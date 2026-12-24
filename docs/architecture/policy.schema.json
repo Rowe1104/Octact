@@ -91,12 +91,13 @@
       "type": "object",
       "properties": {
         "allowed_programs": {"type":"array","items":{"type":"string","minLength":1,"maxLength":1024},"minItems":0,"maxItems":64,"uniqueItems":true},
+        "denied_patterns": {"type":"array","items":{"type":"string","minLength":1,"maxLength":256},"maxItems":64,"uniqueItems":true},
         "allow_shell": {"type":"boolean"},
         "allow_pty": {"type":"boolean"},
         "timeout_max_sec": {"type":"integer","minimum":1,"maximum":300},
         "max_output_bytes": {"type":"integer","minimum":1,"maximum":524288}
       },
-      "required": ["allowed_programs","allow_shell","allow_pty","timeout_max_sec","max_output_bytes"],
+      "required": ["allowed_programs","denied_patterns","allow_shell","allow_pty","timeout_max_sec","max_output_bytes"],
       "additionalProperties": false
     },
     "gui": {

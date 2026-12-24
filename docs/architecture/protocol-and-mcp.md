@@ -9,10 +9,10 @@
 1. 各实例本地生成独立 Ed25519 密钥和自签叶证书。node_id 和 fp 都是 DER SubjectPublicKeyInfo 的 SHA-256，32 字节按无填充 base64url 编码。检查恰好一个叶、自签签名、有效期、Ed25519、非 CA、digitalSignature、用途同时含 clientAuth 和 serverAuth。凭据用操作系统保密存储（服务账号 DPAPI、Keychain、Secret Service）；无密钥库的 headless 需管理员提供独立解锁密钥并加密保存，目录 0700、文件 0600。不可解锁时拒绝启动身份服务。
 2. 被控端 B 本机生成 `octact://pair?v=1&ep=10.20.0.8:7680&fp=<fp>&tok=<tok>&scopes=readonly`。按 RFC3986 百分号解码一次，IPv6 加方括号。仅 ep 可重复（1–4 项），拒绝未知键、片段和大于 2048 字节 URI。tok 为安全随机 32 字节，同 fp 编码，仅存摘要、授予上限和单调时钟 300 s 截止点，重生成、重启、暂停或关闭即失效。通过独立可信渠道交付，A 在本机另行核对 B 完整指纹。不可仅凭可被替换的 URI 建立信任。不得放入命令行、历史、遥测或审计。
 3. TLS 仅 1.3，禁早数据与票据恢复。ALPN `octact-pair/1` 仅有本机有效配对窗口时开放。A 在握手回调校验上述叶和固定 fp，B 强制索取并校验客户端叶。双方 TLS CertificateVerify 证明持有对应私钥。自签 pin 模式须使用独立配置、强制 VerifyConnection 做完整替代验证，禁止仅跳过默认证书检查。B 从握手证书取 A 身份，拒绝 payload 自报公钥。无证书、握手失败直接断开，不伪造远端 RPC 错误。
-4. 配对连接只允许首控制流单次 pair.complete，禁止 hello、数据流和业务。B 恒定时间比对 tok 摘要，按来源 IP 和 fp 各 5 次/min，实例 30 次/min（含失败，TLS 前先限 IP），超限拒绝。命中后原子独占并烧毁令牌，本机在剩余有效期且 RPC 截止前核对独立取得的 A 完整 fp、名称和能力，明确批准才持久写入 inbound_peers，拒绝或崩溃也不退还。名称和 OS 仅显示。授予不得超过令牌记录与当前策略，URI scopes 仅提示。重复身份不得覆盖旧授权。保留已用和已过期摘要至原截止后 5 分钟，仅在已有配对通道上区分错误，不为查询重开通道。响应 node_id 必须等于 B 的 fp。成功后 A 仅写 outbound_peers（别名、端点、pin），关闭连接。
-5. 后续使用 ALPN `octact/1` 双向 TLS。握手完成前 B 必查本地 inbound_peers 活跃 pin，A 必查 outbound_peers pin。两库物理分离，不互推。每请求与数据流再次核对授权世代。拒绝未知身份，禁止回退配对。原密钥续证仍校验叶，换钥须吊销旧项、断开所有相关连接、失效租约和缓存，再本机显式重新配对。A 忘记出站项不替代 B 吊销。配对回包丢失时 A 可用待确认 pin 尝试普通 mTLS 和 status 核实，失败由 B 本机检查并吊销残留后签发新码，不重放旧码。
+4. 配对连接只允许首控制流单次 pair.complete，禁止 hello、数据流和业务。B 恒定时间比对 tok 摘要，按来源 IP 和 fp 各 5 次/min，实例 30 次/min（含失败，TLS 前先限 IP），超限拒绝。命中后原子独占并烧毁令牌，本机在剩余有效期且 RPC 截止前核对独立取得的 A 完整 fp、名称和能力，明确批准才持久写入 inbound_peers，任何拒绝、审批关闭、超时、断链、暂停、禁用或崩溃均终止待批且不退还。名称和 OS 仅显示。授予不得超过令牌记录与当前策略，URI scopes 仅提示。重复身份不得覆盖旧授权。保留已用和已过期摘要至原截止后 5 分钟，仅在已有配对通道上区分错误，不为查询重开通道。响应 node_id 必须等于 B 的 fp。成功后 A 仅写 outbound_peers（别名、端点、pin），关闭连接。
+5. 后续使用 ALPN `octact/1` 双向 TLS。握手完成前 B 必查本地 inbound_peers 活跃 pin，A 必查 outbound_peers pin。两库物理分离，不互推。每请求与数据流再次核对授权世代。拒绝未知身份，禁止回退配对。原密钥续证仍校验叶，换钥须吊销旧项、断开所有相关连接、失效租约和缓存，再本机显式重新配对。A 忘记出站项不替代 B 吊销。仅已持久化的出站 pin 且已放行 outbound_targets 的目标允许普通握手。首次回包丢失或未能落库，严禁使用待确认 pin 探测业务，由 B 本机检查并吊销残留后签发新码，不重放旧码。详见[本机管理](local-admin.md)。
 
-依据 [TLS 1.3 `4.4.3](https://www.rfc-editor.org/rfc/rfc8446.html#section-4.4.3)、[Go tls.Config](https://pkg.go.dev/crypto/tls#Config)。指纹外带和双端确认是本产品初信约束。
+依据 [TLS 1.3 第 4.4.3 节](https://www.rfc-editor.org/rfc/rfc8446.html#section-4.4.3)、[Go tls.Config](https://pkg.go.dev/crypto/tls#Config)。指纹外带和双端确认是本产品初信约束。
 
 ## 复用与帧
 
@@ -31,9 +31,16 @@
 
 node.request_status 只查本主体且重新核验原权限。unknown 表示未找到或已过期；running、indeterminate 和终态均带 method。succeeded 携带原方法 result，failed/cancelled 携带 error，其他不带二者。结果敏感部分加密限时保存，不缓存流内容。超时、取消、断连和急停只能阻止尚未提交的动作，无法确认时保留 indeterminate。禁止客户端自动重发副作用或自动换 ID。只读在明确未收到任何输出时允许上层人工再试。pair.complete 走独占令牌流程，状态确认见初信。
 
-- exec.run 必选 argv 或显式 shell+script。默认工作目录为本机指定的隔离工作目录。退出非零仍为有效 RPC 结果。无效编码按[工程规范](../development/guidelines.md)失败。process.list 仅枚举执行身份可见且策略允许的进程，禁止命令行泄密。launch 只启动受监管非交互任务，kill 须匹配主体、进程句柄、启动时间和不透明 process_id，禁止按裸 PID 或系统进程终止。交互 GUI 拉起另行评审。
-- CLI 多次调用经同一 Daemon，句柄归本地调用 UID/SID、目标、授权世代与控制会话，MCP 再按 stdio 实例隔离。连接池按本地所有者和目标分区，不跨主体复用。会话结束时失效，远端的去重记录仍按证书主体与授权世代保留。每主体最多 4 PTY 和 8 托管进程。PTY 使用 ConPTY/openpty，读写 UTF-8，read 从字节 offset 非消费式读取完整字符，初始 0，游标过期报 ERR_LIMIT，1 MiB 环形缓冲。无数据等至截止，EOF 显式结束。闲置 5 min 或总长 1 h 关闭 PTY，进程最长 1 h。断链、吊销、暂停、所有者退出（CLI 以 Daemon 租约为准）撤销句柄、终止托管进程组、释放端口；无法终止记录残留并报警，绝不自动续接。
-- GUI 先取 windows，再显式请求 snapshot、OCR 或 JPEG。窗口及 ref 绑定会话、窗口世代、主体和 30 s 有效期，重拍或布局变化失效，分别报 ERR_WINDOW_NOT_FOUND、ERR_ELEMENT_STALE。snapshot 默认 120，query 子串过滤，parent 可省。wait 的 appeared/gone 针对窗口标题，enabled/text 针对控件名，均子串。坐标相对目标客户区逻辑宽高 [0,1]，起点小于终点，右下边界夹至最后像素，按实时 DPI 转换。Primary 等价 macOS Cmd、其余 Ctrl，键名用 KeyboardEvent.key，拒绝冲突修饰键。输入互斥、核验前台与目标，拒绝失焦注入；语义失败不自动改用坐标。动作仅确认系统接受，不附图、不证明业务完成。capture 默认 1280 px、JPEG 78，OCR 按平台已授权后端。无权限必须明确失败。
+- exec.run 必选 argv 或显式 shell+script。默认工作目录为本机指定的隔离工作目录。退出非零仍为有效 RPC 结果。无效编码按[工程规范](../development/guidelines.md)失败。process.list 仅枚举执行身份可见且策略允许的进程，禁止命令行泄密。v1.0 launch 只启动受监管非交互任务，kill 须匹配主体、进程句柄、启动时间和不透明 process_id，禁止按裸 PID 或系统进程终止。交互桌面启动按[路线图](../product/roadmap.md)在 Phase 2/3 通过新协商版本交付，旧端拒绝新字段。
+- CLI 多次调用经同一 Daemon，句柄归本地调用 UID/SID、目标、授权世代与控制会话，MCP 再按 stdio 实例隔离。连接池按本地所有者和目标分区，不跨主体复用。会话结束时失效，远端的去重记录仍按证书主体与授权世代保留。每主体最多 4 PTY 和 8 托管进程。PTY 使用 ConPTY/openpty，读写 UTF-8，read 从字节 offset 非消费式读取完整字符，初始 0，成功 next_offset 等于 offset 加 text 的 UTF-8 字节数，写成功 written_bytes 等于完整写入字节数。max_bytes 不足一个字符或游标过期报 ERR_LIMIT，1 MiB 环形缓冲。无数据等至截止，EOF 显式结束。闲置 5 min 或总长 1 h 关闭 PTY，进程最长 1 h。断链、吊销、暂停、所有者退出（CLI 以 Daemon 租约为准）撤销句柄、终止托管进程组、释放端口；无法终止记录残留并报警，绝不自动续接。
+- GUI 除按标题等待外先取 windows，再显式请求 snapshot、OCR 或 JPEG。窗口及 ref 绑定会话、窗口世代、主体和 30 s 有效期，重拍或布局变化失效，分别报 ERR_WINDOW_NOT_FOUND、ERR_ELEMENT_STALE。snapshot 默认 120，query 子串过滤，parent 可省。wait 见下节。坐标相对目标客户区逻辑宽高 [0,1]，起点小于终点，右下边界夹至最后像素，按实时 DPI 转换。Primary 等价 macOS Cmd、其余 Ctrl，键名用 KeyboardEvent.key，拒绝冲突修饰键。输入互斥、核验前台与目标，拒绝失焦注入；语义失败不自动改用坐标。动作仅确认系统接受，不附图、不证明业务完成。capture 默认 1280 px、JPEG 78，OCR 按平台已授权后端。无权限必须明确失败。
+
+## 等待语义
+
+gui.wait 在批准的交互会话内先检查当前状态，再订阅变化或按 100 ms 间隔复查，最长至 timeout_ms。query 为非空、区分大小写的 NFC 子串。满足条件只返回 `{"ok":true}`，超时 ERR_TIMEOUT，权限丢失、锁屏、会话切换或枚举失败立即报对应错误，绝不能将失败解释为消失。
+
+- appeared 与 gone 仅接受 condition 和 query，不接受 window。按可见窗口标题匹配。appeared 在至少一个匹配时成功；gone 在匹配数为零时成功，起初就没有也成立。同名窗口剩一个或出现新的同名窗口仍须等待。不得擅自选中某个句柄，操作前重新调用 gui.windows 并明确选定。
+- enabled 与 text 另必传有效 window。只检查该窗口内可访问控件的 name，text 要求至少一个匹配，enabled 还要求匹配项中至少一个可用。目标窗口消失、代次变化或句柄到期报 ERR_WINDOW_NOT_FOUND，不能改等同名新窗口。需要 OCR 时显式另调，禁止隐式截图。
 
 ## 同步事务
 

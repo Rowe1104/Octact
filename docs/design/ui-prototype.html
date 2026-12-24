@@ -189,6 +189,8 @@ const nodes=[
   ['lab-linux','Linux · amd64','10.24.8.40',0,'ERR_NODE_UNREACHABLE','未知','server']
 ];
 const guests=['review-mac','ci-linux'];
+// 预置设备已单独放行。新配对只保存身份，需本机再次确认出站目标。
+const allowedTargets=new Set(nodes.map(([name])=>name));
 const logs=[
   ['14:36:12','出站','build-win','node.status','OK',12],
   ['14:35:57','出站','studio-mac','gui.capture','ERR_OS_PERMISSION_REQUIRED',32],
@@ -198,7 +200,8 @@ const logs=[
   ['14:27:11','出站','build-win','exec.run','OK',320],
   ['14:22:48','出站','qa-win','gui.windows','ERR_DESKTOP_LOCKED',24]
 ];
-let page='nodes',selected=0,sub=0,enabled=false,paused=false,active='',invite=0,serial=0,query='',roots=[],filter='全部',target=0,tick=0;
+let page='nodes',selected=0,sub=0,enabled=false,paused=false,active='',query='',roots=[],filter='全部',target=0,tick=0;
+let invite=0,serial=0,pending=null;
 const locked=()=>!enabled||paused;
 const status=()=>paused?'已急停':active?'受控中':enabled?'入站已开启':'入站关闭';
 function log(method,result='OK',name='desk-01',direction='本机'){
@@ -224,15 +227,28 @@ function tabs(items){
 function heading(t,action=''){return `<div class="title"><h2 class="grow">${t}</h2>${action}</div>`}
 function rows(entries){return '<dl>'+entries.map(([a,b])=>`<dt>${a}</dt><dd>${b}</dd>`).join('')+'</dl>'}
 function list(){
-  const found=nodes.map(([n,os,ip,ms,gui,scope,k],i)=>
-    (n+' '+ip+' '+os).toLowerCase().includes(query.toLowerCase())?
-    btn('pick:'+i,`<span class="grow"><strong>${n}</strong><small class="mono">${ip}</small></span>
-    <span class="meta">${ms?ms+' ms':'离线'}</span>${dot(ms?'ok':'meta')}`,k,'machine',`aria-pressed="${selected===i}"`):'').join('');
-  $('#detail').hidden=!found;
+  const matches=nodes.map((_,i)=>i).filter(i=>
+    nodes[i].slice(0,3).some(field=>field.toLowerCase().includes(query.trim().toLowerCase())));
+  if(!matches.includes(selected)){
+    selected=matches[0]??-1;
+    sub=0;
+  }
+  const found=matches.map(i=>{
+    const [n,,ip,ms,,,k]=nodes[i];
+    return btn('pick:'+i,`<span class="grow"><strong>${n}</strong><small class="mono">${ip}</small></span>
+    <span class="meta">${!allowedTargets.has(n)?'待放行':ms?ms+' ms':'离线'}</span>${dot(!allowedTargets.has(n)?'warn':ms?'ok':'meta')}`,k,'machine',`aria-pressed="${selected===i}"`);
+  }).join('');
   $('#machines').innerHTML=found||'<div class="empty">无匹配节点</div>';
+  $('#detail').innerHTML=selected<0?'':detail();
+  if(selected>=0) target=selected;
 }
 function detail(){
   const [n,os,ip,ms,gui,scope,k]=nodes[selected];
+  if(!allowedTargets.has(n)){
+    return `<div class="title"><h2 class="grow">${n}</h2>${btn('allow','放行出站','','primary',paused?'disabled':'')}</div>
+      ${rows([['方向','desk-01 → '+n],['私网端点',ip+':7680'],['对方授予',scope]])}
+      ${note('已配对 · 本机尚未放行出站')}`;
+  }
   const history=logs.filter(x=>x[2]===n).map(x=>`<div class="row"><code>${x[0]}</code>${x[3]}<code class="right ${x[4]==='OK'?'ok':'warn'}">${x[4]}</code></div>`).join('');
   return `<div class="title"><div class="device">${icon(k)}</div><div class="grow"><h2>${n}</h2><small>${os}</small></div>
     ${btn('doctor',ms?'体检':'重新探测','check','',paused?'disabled':'')}</div>
@@ -252,7 +268,7 @@ function render(){
   if(page==='nodes'){
     main.innerHTML=`<div class="split"><div class="list"><div class="toolbar"><div class="search">${icon('search')}<input type="search" id="search" placeholder="搜索节点或地址" aria-label="搜索节点或地址" value="${esc(query)}"></div>
     ${tool('add','plus','配对远端')}</div><div class="caption">已配对　/　仅出站</div><div id="machines"></div></div>
-    <div class="sheet" id="detail">${detail()}</div></div>`;
+    <div class="sheet" id="detail"></div></div>`;
     list();
   }else main.innerHTML='<div class="sheet">'+({inbound,policy,tools,audit}[page]())+'</div>';
 }
@@ -262,13 +278,13 @@ function inbound(){
   rows([['状态',status()],['私网端点',enabled&&!paused?'<code>10.24.8.10:7680</code>':'未监听'],['方向','远端 → desk-01　仅入站']])+
   (paused?note('ERR_REMOTE_PAUSED · 仅本机可恢复'):'')+
   `<div class="row"><div class="grow">一次性邀请<small>5 分钟 · 仅 readonly</small></div>${btn('invite',invite?'重新生成':'生成配对码','plus','primary',locked()?'disabled':'')}</div>
-  ${invite?`<div class="row"><code>DEMO-${serial}　<span id="timer">${remaining()}</span></code>${btn('approve','核对申请')+btn('expire','模拟过期')}</div>`:''}
+  ${invite?`<div class="row"><code>DEMO-${serial}　<span id="timer">${remaining(invite)}</span></code>${btn('approve','核对申请')+btn('expire','模拟过期')}</div>`:''}
   <div class="section"><h3>已授权设备 · ${guests.length}</h3>
   ${guests.map((g,i)=>`<div class="row">${icon('laptop')}<strong>${g}</strong><span class="chip">readonly</span><span class="grow"></span>
   ${btn('control:'+i,active===g?'结束模拟':'模拟受控','','',locked()||active&&active!==g?'disabled':'')}
   ${btn('revoke:'+i,'撤销','','bad')}</div>`).join('')||'<div class="empty">无入站授权</div>'}</div>`;
 }
-function remaining(){return Math.max(0,Math.ceil((invite-Date.now())/1000))+' 秒'}
+function remaining(deadline){return Math.max(0,Math.ceil((deadline-Date.now())/1000))+' 秒'}
 function policy(){
   return heading('本机文件策略')+tabs(['写入根','配置预览'])+
   (sub?`<pre>fs:
@@ -286,7 +302,7 @@ function policy(){
 function tools(){
   return heading('接入预览')+tabs(['MCP','CLI'])+
   (sub?`<label for="target">命令目标</label><select id="target">${nodes.map(([n],i)=>`<option value="${i}" ${i===target?'selected':''}>${n}</option>`).join('')}</select>
-  <pre id="snippet">${['status','doctor'].map(c=>'octact '+c+' --target '+nodes[target][0]+' --json').join('\n')}</pre>`:
+  <pre id="snippet">${allowedTargets.has(nodes[target][0])?['status','doctor'].map(c=>'octact '+c+' --target '+nodes[target][0]+' --json').join('\n'):'本机尚未放行出站'}</pre>`:
   `<div class="section"><h3>stdio · 通用配置示例</h3>
   <pre id="snippet">{
   "mcpServers": {
@@ -318,6 +334,15 @@ function hide(){
   confirmed=null;
   if(opener?.isConnected) opener.focus();
 }
+function dismiss(){
+  const rejected=pending;
+  pending=null;
+  hide();
+  if(rejected){
+    log('pair.complete','ERR_AUTH_FAILED',rejected.name,'入站');
+    refresh('已拒绝申请 · 配对码不可复用','invite');
+  }
+}
 function refresh(message,focus){
   const key=focus||document.activeElement?.dataset.a;
   render();
@@ -326,18 +351,23 @@ function refresh(message,focus){
 }
 function expire(){
   invite=0;
-  if(modal.open&&$('#proof')) hide();
+  if(pending){
+    log('pair.complete','ERR_PAIR_EXPIRED',pending.name,'入站');
+    pending=null;
+    hide();
+  }
   if(page==='inbound') refresh('邀请已过期 · ERR_PAIR_EXPIRED','invite');
   else feedback('邀请已过期');
 }
 setInterval(()=>{
-  if(invite&&invite<=Date.now()) expire();
-  if($('#timer')) $('#timer').textContent=remaining();
+  const deadline=pending?.deadline||invite;
+  if(deadline&&deadline<=Date.now()) expire();
+  if($('#timer')) $('#timer').textContent=remaining(deadline);
 },500);
 function pause(){
   if(modal.open) hide();
   log('inbound.block','ERR_REMOTE_PAUSED',active||'desk-01',active?'入站':'本机');
-  paused=true;active='';invite=0;
+  paused=true;active='';invite=0;pending=null;
   log('pause');
   refresh('已切断会话 · 新请求受阻','resume');
 }
@@ -361,16 +391,23 @@ function dispatch(key){
     case 'stop':pause();break;
     case 'resume':
       if(modal.open) hide();
-      show('本机恢复',`已核对策略与残留任务。${enabled?'重新开放私网入站。':'保持入站关闭。'}旧会话不会续接。`,'确认恢复',()=>{
+      show('本机恢复',`模拟状态为已急停。请先核对策略和残留任务。确认后${enabled?'重新开放私网入站。':'保持入站关闭。'}旧会话和邀请均不恢复。`,'确认恢复',()=>{
         paused=false;log('resume');refresh('已本机恢复','stop');
       });break;
-    case 'close':hide();break;
+    case 'close':dismiss();break;
     case 'confirm':{const fn=confirmed;hide();fn?.();break}
     case 'doctor':{
+      if(page!=='nodes'||selected<0||paused||!allowedTargets.has(nodes[selected][0]))return;
       const [n,os,ip,ms,g]=nodes[selected];
       log('node.doctor',ms?'OK':g,n,'出站');
       show(n+' · 体检模拟',ms?rows([['私网',ms+' ms'],['磁盘可用','84 GiB'],['桌面',g]]):note(g,'bad'));
       break;
+    }
+    case 'allow':{
+      const name=nodes[selected][0];
+      show('放行出站',rows([['本机目标',name],['独立核对','DEMO-FP-'+(selected+1)],['方向','desk-01 → '+name]]),'确认放行',()=>{
+        allowedTargets.add(name);log('policy.apply');refresh('已更新模拟出站列表','doctor');
+      });break;
     }
     case 'add':
       if(paused){feedback('ERR_REMOTE_PAUSED');return}
@@ -382,20 +419,35 @@ function dispatch(key){
         $('[data-a="pick:'+selected+'"]').scrollIntoView({block:'nearest'});
       });break;
     case 'toggle':
-      if(enabled){enabled=false;invite=0;active='';log('serve.off');refresh('已关闭入站并结束会话')}
+      if(enabled){
+        if(pending)hide();
+        enabled=false;invite=0;pending=null;active='';log('serve.off');refresh('已关闭入站并结束会话','toggle');
+      }
       else show('开启模拟入站','私网端点 10.24.8.10:7680，允许已授权设备发起只读请求。','确认开启',()=>{
         enabled=true;log('serve');refresh('模拟入站已开启');
       });break;
     case 'invite':
+      if(locked()||pending)return;
       invite=Date.now()+300000;serial++;log('invite');refresh('单次有效 · 旧码已失效');break;
     case 'approve':{
+      if(locked()||pending||!invite)return;
+      if(invite<=Date.now())return expire();
       const name='guest-'+serial;
-      show('核对入站申请',`<div id="proof">${rows([['来源',name],['独立核对','DEMO-CLIENT-'+serial],['本机授予','readonly']])}</div>`,'已核对，允许访问',()=>{
+      const request={name,deadline:invite};
+      pending=request;
+      invite=0;
+      refresh('配对码已消费 · 待本机核对','invite');
+      show('核对入站申请',`<div id="proof">${rows([['来源',name],['独立核对','DEMO-CLIENT-'+serial],['本机授予','readonly']])}
+        <p class="note warn">配对码已消费 · 剩余 <span id="timer">${remaining(request.deadline)}</span></p>
+        <div class="actions">${btn('expire','模拟过期')+btn('toggle','关闭入站')+btn('deny','拒绝','','bad')}</div></div>`,'已核对，允许访问',()=>{
+        if(pending!==request)return;
+        pending=null;
+        if(locked()||request.deadline<=Date.now())return expire();
         if(guests.length>=64){feedback('ERR_LIMIT');return}
-        if(!invite||invite<=Date.now()||locked())return expire();
-        invite=0;guests.push(name);log('pair.complete','OK',name,'入站');refresh('已单向授权 · 邀请已失效','invite');
+        guests.push(name);log('pair.complete','OK',name,'入站');refresh('已单向授权 · 邀请已失效','invite');
       });break;
     }
+    case 'deny':dismiss();break;
     case 'expire':expire();break;
     case 'control':
       active=active?'':guests[i];log('log.tail','OK',guests[i],'入站');refresh(active?'模拟读取日志':'模拟会话已结束');break;
@@ -423,9 +475,13 @@ document.addEventListener('click',e=>{
   const b=e.target.closest('button[data-a]');
   if(b&&!b.disabled) dispatch(b.dataset.a);
 });
-document.addEventListener('input',e=>{
-  if(e.target.id==='search'){query=e.target.value;list()}
-});
+function filterNodes(e){
+  if(e.target.id!=='search'||e.isComposing)return;
+  query=e.target.value;
+  list();
+}
+document.addEventListener('input',filterNodes);
+document.addEventListener('compositionend',filterNodes);
 document.addEventListener('change',e=>{
   if(e.target.id==='target'){target=Number(e.target.value);render();$('#target').focus()}
   if(e.target.id==='filter'){filter=e.target.value;render();$('#filter').focus()}
@@ -435,7 +491,7 @@ document.addEventListener('keydown',e=>{
   if(e.altKey&&e.shiftKey&&e.code==='KeyS'&&!paused){e.preventDefault();pause()}
   if(!modal.open&&e.key==='/'&&!e.target.matches('input,select,textarea')&&$('#search')){e.preventDefault();$('#search').focus()}
 });
-modal.addEventListener('cancel',e=>{e.preventDefault();hide()});
+modal.addEventListener('cancel',e=>{e.preventDefault();dismiss()});
 render();
 </script>
 </body>

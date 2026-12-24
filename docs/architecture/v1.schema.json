@@ -2230,14 +2230,24 @@
       "properties": {
         "timeout_ms": {"type":"integer","minimum":1,"maximum":300000},
         "payload": {
-          "type": "object",
-          "properties": {
-            "window": {"type":"string","minLength":1,"maxLength":64,"pattern":"^[a-zA-Z0-9_-]+$"},
-            "condition": {"enum":["appeared","gone","enabled","text"]},
-            "query": {"type":"string","minLength":1,"maxLength":128}
-          },
-          "required": ["window","condition","query"],
-          "additionalProperties": false
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {"condition":{"enum":["appeared","gone"]},"query":{"type":"string","minLength":1,"maxLength":128}},
+              "required": ["condition","query"],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "window": {"type":"string","minLength":1,"maxLength":64,"pattern":"^[a-zA-Z0-9_-]+$"},
+                "condition": {"enum":["enabled","text"]},
+                "query": {"type":"string","minLength":1,"maxLength":128}
+              },
+              "required": ["window","condition","query"],
+              "additionalProperties": false
+            }
+          ]
         }
       },
       "required": ["timeout_ms","payload"],
@@ -2636,6 +2646,191 @@
         {"$ref":"#/$defs/tunnel_openResponse"},
         {"$ref":"#/$defs/tunnel_listResponse"},
         {"$ref":"#/$defs/tunnel_closeResponse"}
+      ]
+    },
+    "log_tailInput": {
+      "type": "object",
+      "properties": {
+        "host": {"type":"string","minLength":1,"maxLength":48,"pattern":"^[a-z][a-z0-9-]*$"},
+        "timeout_ms": {"type":"integer","minimum":1,"maximum":300000},
+        "payload": {
+          "type": "object",
+          "properties": {
+            "path": {"type":"string","minLength":1,"maxLength":1024},
+            "lines": {"type":"integer","minimum":1,"maximum":1000},
+            "pattern": {"type":"string","minLength":1,"maxLength":256},
+            "regex": {"type":"boolean"},
+            "since": {"type":"string","minLength":24,"maxLength":24,"pattern":"^\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d\\.\\d{3}Z$"},
+            "encoding": {"enum":["utf8","utf16le","gb18030","oem"]}
+          },
+          "required": ["path","lines"],
+          "additionalProperties": false
+        }
+      },
+      "required": ["payload"],
+      "additionalProperties": false
+    },
+    "ui_captureInput": {
+      "type": "object",
+      "properties": {
+        "host": {"type":"string","minLength":1,"maxLength":48,"pattern":"^[a-z][a-z0-9-]*$"},
+        "timeout_ms": {"type":"integer","minimum":1,"maximum":300000},
+        "payload": {
+          "type": "object",
+          "properties": {
+            "window": {"type":"string","minLength":1,"maxLength":64,"pattern":"^[a-zA-Z0-9_-]+$"},
+            "max_edge": {"type":"integer","minimum":64,"maximum":1280},
+            "quality": {"type":"integer","minimum":30,"maximum":90}
+          },
+          "required": ["window"],
+          "additionalProperties": false
+        }
+      },
+      "required": ["payload"],
+      "additionalProperties": false
+    },
+    "ui_actInput": {
+      "type": "object",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "host": {"type":"string","minLength":1,"maxLength":48,"pattern":"^[a-z][a-z0-9-]*$"},
+            "timeout_ms": {"type":"integer","minimum":1,"maximum":300000},
+            "op": {"const":"wait"},
+            "payload": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "properties": {"condition":{"enum":["appeared","gone"]},"query":{"type":"string","minLength":1,"maxLength":128}},
+                  "required": ["condition","query"],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "window": {"type":"string","minLength":1,"maxLength":64,"pattern":"^[a-zA-Z0-9_-]+$"},
+                    "condition": {"enum":["enabled","text"]},
+                    "query": {"type":"string","minLength":1,"maxLength":128}
+                  },
+                  "required": ["window","condition","query"],
+                  "additionalProperties": false
+                }
+              ]
+            }
+          },
+          "required": ["op","payload"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "host": {"type":"string","minLength":1,"maxLength":48,"pattern":"^[a-z][a-z0-9-]*$"},
+            "timeout_ms": {"type":"integer","minimum":1,"maximum":300000},
+            "op": {"const":"act"},
+            "request_id": {"type":"string","minLength":36,"maxLength":36,"pattern":"^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"},
+            "payload": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "window": {"type":"string","minLength":1,"maxLength":64,"pattern":"^[a-zA-Z0-9_-]+$"},
+                    "action": {"enum":["click","double_click","right_click","focus"]},
+                    "ref": {"type":"string","minLength":1,"maxLength":64,"pattern":"^[a-zA-Z0-9_-]+$"}
+                  },
+                  "required": ["window","action","ref"],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "window": {"type":"string","minLength":1,"maxLength":64,"pattern":"^[a-zA-Z0-9_-]+$"},
+                    "action": {"enum":["click","double_click","right_click"]},
+                    "point": {
+                      "type": "object",
+                      "properties": {"x":{"type":"number","minimum":0,"maximum":1},"y":{"type":"number","minimum":0,"maximum":1}},
+                      "required": ["x","y"],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": ["window","action","point"],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "window": {"type":"string","minLength":1,"maxLength":64,"pattern":"^[a-zA-Z0-9_-]+$"},
+                    "action": {"enum":["type_text","set_value"]},
+                    "ref": {"type":"string","minLength":1,"maxLength":64,"pattern":"^[a-zA-Z0-9_-]+$"},
+                    "text": {"type":"string","minLength":0,"maxLength":4096}
+                  },
+                  "required": ["window","action","ref","text"],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "window": {"type":"string","minLength":1,"maxLength":64,"pattern":"^[a-zA-Z0-9_-]+$"},
+                    "action": {"enum":["press_key"]},
+                    "key": {"type":"string","minLength":1,"maxLength":24}
+                  },
+                  "required": ["window","action","key"],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "window": {"type":"string","minLength":1,"maxLength":64,"pattern":"^[a-zA-Z0-9_-]+$"},
+                    "action": {"enum":["hotkey"]},
+                    "key": {"type":"string","minLength":1,"maxLength":24},
+                    "modifiers": {"type":"array","items":{"enum":["Primary","Ctrl","Alt","Shift","Meta"]},"minItems":1,"maxItems":4}
+                  },
+                  "required": ["window","action","key","modifiers"],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "window": {"type":"string","minLength":1,"maxLength":64,"pattern":"^[a-zA-Z0-9_-]+$"},
+                    "action": {"enum":["scroll"]},
+                    "point": {
+                      "type": "object",
+                      "properties": {"x":{"type":"number","minimum":0,"maximum":1},"y":{"type":"number","minimum":0,"maximum":1}},
+                      "required": ["x","y"],
+                      "additionalProperties": false
+                    },
+                    "delta": {"type":"integer","minimum":-120,"maximum":120}
+                  },
+                  "required": ["window","action","point","delta"],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "window": {"type":"string","minLength":1,"maxLength":64,"pattern":"^[a-zA-Z0-9_-]+$"},
+                    "action": {"enum":["drag"]},
+                    "from": {
+                      "type": "object",
+                      "properties": {"x":{"type":"number","minimum":0,"maximum":1},"y":{"type":"number","minimum":0,"maximum":1}},
+                      "required": ["x","y"],
+                      "additionalProperties": false
+                    },
+                    "to": {
+                      "type": "object",
+                      "properties": {"x":{"type":"number","minimum":0,"maximum":1},"y":{"type":"number","minimum":0,"maximum":1}},
+                      "required": ["x","y"],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": ["window","action","from","to"],
+                  "additionalProperties": false
+                }
+              ]
+            }
+          },
+          "required": ["op","payload"],
+          "additionalProperties": false
+        }
       ]
     }
   }

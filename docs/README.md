@@ -6,8 +6,9 @@
 
 1. [路线图与分阶段验收](product/roadmap.md)
 2. [ADR-001 技术决策](architecture/adr-001.md) · [节点架构、三条 IPC 与平台测试](architecture/overview.md)
-3. [私网配对、传输与执行](architecture/protocol-and-mcp.md) · [策略、急停与审计](architecture/policy.md) · [策略样例](../examples/policy.example.yaml) · [策略 Schema](architecture/policy.schema.json)
+3. [私网配对、传输与执行](architecture/protocol-and-mcp.md) · [本机管理与单向配对](architecture/local-admin.md) · [策略、急停与审计](architecture/policy.md) · [策略样例](../examples/policy.example.yaml) · [策略 Schema](architecture/policy.schema.json)
 4. [RPC、CLI、MCP 和错误映射](architecture/interfaces.md) · [JSON Schema](architecture/v1.schema.json) · [有效与无效向量](architecture/v1.vectors.json)
+5. [桌面入站门禁](architecture/overview.md#phase-1-安全提示) · [交互桌面启动](architecture/interfaces.md#交互桌面程序启动) · [客户端接入与撤回](architecture/interfaces.md#接入与撤回)
 
 ## 设计与协作
 

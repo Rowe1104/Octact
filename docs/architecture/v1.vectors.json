@@ -64,9 +64,9 @@
     {
       "method": "node.doctor",
       "request": {"jsonrpc":"2.0","id":"a","method":"node.doctor","params":{"timeout_ms":10000,"payload":{}}},
-      "response": {"jsonrpc":"2.0","id":"a","result":{"disk_free_mib":0,"proxy_set":false,"private_interfaces":0,"process_count":0,"tcp":"reachable"}},
+      "response": {"jsonrpc":"2.0","id":"a","result":{"disk_free_mib":8192,"proxy_set":false,"private_interfaces":1,"process_count":48,"tcp":"skipped"}},
       "invalidRequest": {"jsonrpc":"2.0","id":"a","method":"node.doctor","params":{"timeout_ms":10000,"payload":{"extra":true}}},
-      "invalidResponse": {"jsonrpc":"2.0","id":"a","result":{"proxy_set":false,"private_interfaces":0,"process_count":0,"tcp":"reachable"}}
+      "invalidResponse": {"jsonrpc":"2.0","id":"a","result":{"proxy_set":false,"private_interfaces":1,"process_count":48,"tcp":"skipped"}}
     },
     {
       "method": "node.request_status",
@@ -148,21 +148,21 @@
         "method": "pty.write",
         "params": {"request_id":"0194b1e8-8f2a-7d3c-9c12-4a2b3c4d5e6f","timeout_ms":10000,"payload":{"pty_id":"a","text":"a"}}
       },
-      "response": {"jsonrpc":"2.0","id":"a","result":{"written_bytes":0}},
+      "response": {"jsonrpc":"2.0","id":"a","result":{"written_bytes":1}},
       "invalidRequest": {"jsonrpc":"2.0","id":"a","method":"pty.write","params":{"timeout_ms":10000,"payload":{"pty_id":"a","text":"a"}}},
       "invalidResponse": {"jsonrpc":"2.0","id":"a","result":{}}
     },
     {
       "method": "pty.read",
       "request": {"jsonrpc":"2.0","id":"a","method":"pty.read","params":{"timeout_ms":10000,"payload":{"pty_id":"a","max_bytes":1,"offset":0}}},
-      "response": {"jsonrpc":"2.0","id":"a","result":{"text":"a","eof":false,"next_offset":0}},
+      "response": {"jsonrpc":"2.0","id":"a","result":{"text":"a","eof":false,"next_offset":1}},
       "invalidRequest": {
         "jsonrpc": "2.0",
         "id": "a",
         "method": "pty.read",
         "params": {"timeout_ms":10000,"payload":{"pty_id":"a","max_bytes":1,"offset":0,"extra":true}}
       },
-      "invalidResponse": {"jsonrpc":"2.0","id":"a","result":{"eof":false,"next_offset":0}}
+      "invalidResponse": {"jsonrpc":"2.0","id":"a","result":{"eof":false,"next_offset":1}}
     },
     {
       "method": "pty.resize",
@@ -278,11 +278,11 @@
         "id": "a",
         "result": {
           "mime": "image/jpeg",
-          "bytes": 1,
+          "bytes": 83512,
           "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
-          "logical_width": 1,
-          "logical_height": 1,
-          "scale_factor": 0.25
+          "logical_width": 1280,
+          "logical_height": 720,
+          "scale_factor": 1
         }
       },
       "invalidRequest": {
@@ -295,28 +295,23 @@
         "jsonrpc": "2.0",
         "id": "a",
         "result": {
-          "bytes": 1,
+          "bytes": 83512,
           "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
-          "logical_width": 1,
-          "logical_height": 1,
-          "scale_factor": 0.25
+          "logical_width": 1280,
+          "logical_height": 720,
+          "scale_factor": 1
         }
       }
     },
     {
       "method": "gui.wait",
-      "request": {
-        "jsonrpc": "2.0",
-        "id": "a",
-        "method": "gui.wait",
-        "params": {"timeout_ms":10000,"payload":{"window":"w1","condition":"appeared","query":"a"}}
-      },
+      "request": {"jsonrpc":"2.0","id":"a","method":"gui.wait","params":{"timeout_ms":10000,"payload":{"condition":"appeared","query":"连接设置"}}},
       "response": {"jsonrpc":"2.0","id":"a","result":{"ok":true}},
       "invalidRequest": {
         "jsonrpc": "2.0",
         "id": "a",
         "method": "gui.wait",
-        "params": {"timeout_ms":10000,"payload":{"window":"w1","condition":"appeared","query":"a","extra":true}}
+        "params": {"timeout_ms":10000,"payload":{"condition":"appeared","query":"连接设置","window":"w1"}}
       },
       "invalidResponse": {"jsonrpc":"2.0","id":"a","result":{}}
     },
@@ -393,6 +388,56 @@
       "key": "failure",
       "valid": {"jsonrpc":"2.0","id":"a","error":{"code":-32700,"message":"a","data":{"error_code":"ERR_PARSE","retryable":false}}},
       "invalid": {"jsonrpc":"2.0","id":"a","error":{"code":-32031,"message":"a","data":{"error_code":"ERR_PARSE","retryable":false}}}
+    },
+    {
+      "key": "gui_waitParams",
+      "valid": {"timeout_ms":10000,"payload":{"condition":"appeared","query":"连接设置"}},
+      "invalid": {"timeout_ms":10000,"payload":{"condition":"appeared","query":"连接设置","window":"w1"}}
+    },
+    {
+      "key": "ui_actInput",
+      "valid": {"op":"wait","payload":{"condition":"appeared","query":"连接设置"}},
+      "invalid": {"op":"wait","payload":{"condition":"appeared","query":"连接设置","window":"w1"}}
+    },
+    {
+      "key": "gui_waitParams",
+      "valid": {"timeout_ms":10000,"payload":{"condition":"gone","query":"连接设置"}},
+      "invalid": {"timeout_ms":10000,"payload":{"condition":"gone","query":"连接设置","window":"w1"}}
+    },
+    {
+      "key": "ui_actInput",
+      "valid": {"op":"wait","payload":{"condition":"gone","query":"连接设置"}},
+      "invalid": {"op":"wait","payload":{"condition":"gone","query":"连接设置","window":"w1"}}
+    },
+    {
+      "key": "gui_waitParams",
+      "valid": {"timeout_ms":10000,"payload":{"condition":"enabled","query":"确定","window":"w1"}},
+      "invalid": {"timeout_ms":10000,"payload":{"condition":"enabled","query":"确定"}}
+    },
+    {
+      "key": "ui_actInput",
+      "valid": {"op":"wait","payload":{"condition":"enabled","query":"确定","window":"w1"}},
+      "invalid": {"op":"wait","payload":{"condition":"enabled","query":"确定"}}
+    },
+    {
+      "key": "gui_waitParams",
+      "valid": {"timeout_ms":10000,"payload":{"condition":"text","query":"确定","window":"w1"}},
+      "invalid": {"timeout_ms":10000,"payload":{"condition":"text","query":"确定"}}
+    },
+    {
+      "key": "ui_actInput",
+      "valid": {"op":"wait","payload":{"condition":"text","query":"确定","window":"w1"}},
+      "invalid": {"op":"wait","payload":{"condition":"text","query":"确定"}}
+    },
+    {
+      "key": "log_tailInput",
+      "valid": {"payload":{"path":"/srv/logs/build.log","lines":30}},
+      "invalid": {"payload":{"path":"/srv/logs/build.log","lines":30,"stream":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}}
+    },
+    {
+      "key": "ui_captureInput",
+      "valid": {"payload":{"window":"w1","max_edge":1280}},
+      "invalid": {"payload":{"window":"w1","max_edge":1280,"stream":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}}
     }
   ]
 }

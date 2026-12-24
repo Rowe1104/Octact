@@ -21,4 +21,4 @@ Octact 规划为 Windows、macOS、Linux 上的对等节点软件，让开发者
 
 ## 阅读与贡献
 
-[文档中心](docs/README.md) · [路线图](docs/product/roadmap.md) · [架构决策](docs/architecture/adr-001.md) · [协议](docs/architecture/protocol-and-mcp.md) · [UI 规范](docs/design/ui-style.md) · [贡献](CONTRIBUTING.md) · [安全报告](SECURITY.md) · [Apache-2.0](LICENSE)
+[文档中心](docs/README.md) · [路线图](docs/product/roadmap.md) · [架构决策](docs/architecture/adr-001.md) · [协议](docs/architecture/protocol-and-mcp.md) · [本机配对规划](docs/architecture/local-admin.md) · [UI 规范](docs/design/ui-style.md) · [贡献](CONTRIBUTING.md) · [安全报告](SECURITY.md) · [Apache-2.0](LICENSE)

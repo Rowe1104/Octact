@@ -23,6 +23,10 @@ fs:
     - "**/.env.*"
 exec:
   allowed_programs: []
+  denied_patterns:
+    - '(?i)rm\s+-rf\s+/(\s|$)'
+    - '(?i)format\s+[a-z]:'
+    - '(?i)mkfs\.'
   allow_shell: false
   allow_pty: false
   timeout_max_sec: 300
