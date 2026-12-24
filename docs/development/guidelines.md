@@ -1,55 +1,42 @@
-# Octact 工程开发与发布规范
+# 工程、评审与发布规范
 
-> 沿用高标准工业软件与开源基础设施工程规范。
+适用于后续开发。当前无业务模块、脚本、流水线或可执行产品。先读 [AGENTS](../../AGENTS.md)、[索引](../README.md)、[ADR](../architecture/adr-001.md)与[贡献入口](../../CONTRIBUTING.md)。下列工具是规划门禁，版本在 M1.1 固定。
 
-## 1. 代码分层与依赖边界
+## 分层
 
-- **`core/` 严禁引入 OS 图形或私有 SDK**：任何 `Win32/WinRT`、`Cocoa/AppKit/ScreenCaptureKit`、`X11/Wayland/D-Bus` 调用必须隔离在 `platform/<os>/`，通过 `core/internal/providers/gui` 等抽象接口注入。
-- **Linux 无桌面零依赖原则**：Linux 核心构建禁止静态/动态强链接 `libX11`、`libwayland-client`、`libgtk`；必须在运行时探测图形环境并优雅降级为 `headless`。
-- **单向依赖规则**：`cli` 与 `mcp` 只能依赖 `runtime` 客户端与 `protocol`，禁止绕过 `policy` 与 `runtime` 直接调用底层 `providers`。
+- core/internal 下 protocol、identity、transport、policy、runtime、providers、cli、mcp 分包。入口只依赖协议和 Runtime 客户端。Router 区分 local 与出站，所有执行经过授权、策略、审计与幂等。Provider 不反向引用入口。禁止 init 隐式启动监听或全局可变连接池。
+- core/cmd/octact 保留平台无关命令逻辑。core 下公开的小型 ports 与 app 组装接口供 platform/<os> 启动器实现和调用，外部包不得越过 Go internal 规则。原生系统调用、句柄、服务、IPC 适配、托盘和原生宿主仅在 platform/windows、darwin、linux。desktop/ 仅离线 UI。packaging/ 按平台维护安装元数据。依赖扫描要覆盖传递导入与最终二进制。
+- 接口按使用方定义，显式注入时钟、存储与取消源。禁止 UI 自行做安全裁决或直连 Provider。Linux 核心 CGO_ENABLED=0，独立桌面包可运行时加载图形后端；无桌面是显式能力状态。
 
-## 2. 编码、错误处理与安全红线
+## 语言与依赖
 
-1. **禁止静默降级与伪造成功**：
-   - 非法配置、路径越权、锁屏、无显示器、UIPI 权限不足、macOS TCC / Wayland 权限缺失必须显式返回对应 `error_code`，严禁静默回退默认值或吞掉错误。
-2. **全链路 UTF-8 与零乱码**：
-   - 源码与文档统一 UTF-8 无 BOM + LF 换行（仅 `.ps1/.bat/.cmd` 使用 CRLF）。
-   - 所有跨平台命令行输出与系统 API 错误消息必须做严格 UTF-8 转换与测试，禁止非法字节和 `U+FFFD`。
-3. **路径与符号链接安全**：
-   - 文件同步与读写前先规范化相对路径、阻断 `..` 穿越，再通过真实路径解析校验目标仍位于 `allowed_write_roots` 之内，最后用 `protected_globs` 二次拦截。
-4. **凭据与密钥隔离**：
-   - 严禁把真实私钥、证书、配对码、测试机真实 IP 或现场数据写入代码、测试样例或日志；日志中的令牌与敏感字段必须脱敏。
-5. **副作用幂等**：
-   - 所有带副作用的 RPC 必须写入并校验 `request_id` 幂等状态，不得在不确定执行结果时自动重放。
+| 范围 | 格式与静态检查 | 评审重点 |
+| --- | --- | --- |
+| Go | gofmt、go vet、staticcheck、govulncheck | context 首参，错误用 %w 保留因果，避免导出实现类型，检查 Close 和写回 |
+| C++17 / WinRT | clang-format、clang-tidy、MSVC /W4 /WX、/analyze | RAII，COM apartment、HRESULT、宽字符缓冲与线程归属，异常不跨 ABI |
+| Linux C | clang-format、clang-tidy、-Wall -Wextra -Werror | 长度溢出、动态符号版本、成对释放，ASan/UBSan |
+| Swift | swift-format、SwiftLint、严格并发检查 | UI 限 MainActor，异步任务传递取消，禁止强制解包系统返回值 |
+| TypeScript / CSS | tsc strict、ESLint、Prettier、Stylelint | 禁 any 逃逸和不可信 HTML，组件用 token，运行时校验 IPC，清订阅和计时器 |
+| 配置与契约 | YAML 严格解析、JSON Schema 2020-12、Markdown 链接和锚点检查 | 未知键失败，示例、向量、CLI、工具映射和文档同步 |
 
-## 3. 测试、验证与磁盘资源门禁
+锁 Go 模块与 go.sum、前端包管理器版本和锁文件、原生 SDK 与部署下限。新增依赖说明必要性、维护状态、许可证与传递依赖、漏洞影响、离线来源和 SHA-256。构建禁动态拉最新和未审安装脚本。更新用独立可回滚提交，重跑受影响矩阵，保留 SBOM 和第三方声明。依赖检查豁免须记录责任人、理由、范围和到期时间。
 
-- **测试分层与证据分级**：
-  - **单元测试**：覆盖策略拦截（路径穿越、`*.db` 保护、大小写冲突）、幂等缓存、配对指纹校验、错误码序列化、UTF-8 编码清洗。
-  - **离线集成测试**：基于本机回环（`--target local` 与模拟双节点）验证 TLS 1.3 + Yamux、差量同步 SHA-256、MCP 协议合规性。
-  - **跨平台实机验收**：涉及 GUI、服务安装、权限弹窗或跨 OS 互连时，须明确记录已验证平台、未测平台、界面双主题实拍图与剩余风险。
-- **构建与磁盘规范**：
-  - 在 Windows 开发主机上，临时构建缓存、测试输出、独立 worktree 与发布包归档优先使用非系统盘，避免占用系统盘临时空间。
-  - 清理临时构建前先完成验收取证与交付物归档，清理后复核归档文件哈希一致。
+## 运行时约束
 
-## 4. Git 工作流与 GitHub 开源 PR 规范
+1. 每个连接、goroutine、进程树、文件、临时对象和订阅有唯一收尾责任人。父 context 取消向下传播，截止取调用、策略和剩余预算最小值。单写者与有界队列，不持锁等待网络或 UI。定义锁序（实例、主体、目录、对象），竞争拒绝或限时退出。退出先停接收，再取消、限时等待和复核泄漏，保留未决记录。
+2. 按[协议](../architecture/protocol-and-mcp.md)映射错误，分离安全短消息与内部原因，不吞错、不把超时视为未执行。写调用先登记 request_id，查询状态后再决策。授权、可用性和系统权限分开判断。日志只写允许字段，失败路径也要脱敏。
+3. UTF-8 无 BOM、LF，ps1/bat/cmd 按 .gitattributes 用 CRLF。Windows 系统消息 FormatMessageW 动态缓冲，严格 UTF-16 解码。进程输出按已配置编码或 BOM / 严格 UTF-8，无明确依据不猜 OEM，OEM 必须有实际代码页。分块保留残缺多字节，严格拒绝孤立代理、非法字节及 U+FFFD，报 ERR_ENCODING，禁止替换丢字。测中文路径、空格、引号、反斜杠、换行、emoji、组合字符、GB18030、UTF-16LE 和截断边界。
+4. 安全相关实现逐项核对[策略](../architecture/policy.md)与[IPC](../architecture/overview.md)。测试真实句柄换链、锁定、磁盘不足、急停与权限撤销。任何 UI 自动化只在授权的隔离会话及测试数据上执行。
 
-- **分支策略**：
-  - 默认基于最新远端 `origin/main` 在独立功能分支 / 独立 worktree 开发（命名如 `feat/phase1-transport`、`fix/win-uipi-detect`、`docs/protocol-v1`）。
-  - 禁止直接向 `main` 强推；合并到 `main` 与发版打 Tag 须经项目维护者明确许可。
-- **提交规范**：遵循 **Conventional Commits**（`feat:`、`fix:`、`docs:`、`refactor:`、`test:`、`chore:`、`ci:`）。
-- **仓库纯净门禁**：
-  - 构建产物、临时调试脚本、本地 `.db`/日志、一次性临时验证代码一律不得进入 Git 暂存区或 PR；
-  - 提交和建 PR 前必须核对完整 `git status`、`git diff` 与 `git diff --check`。
-- **PR 质量验收**：
-  - PR 描述须写明变更动机、影响平台、验证清单（编译 / 单测 / 集成 / UI 实拍）、未测边界与破坏性变更说明。
-  - 若由协调者派工给 worker 完成代码变更，协调者必须实质复核代码 diff、构建测试结果与验收证据，不达标直接打回返修，未过验收不得建 PR 或交付。
+## 演进与验证
 
-## 5. 跨平台 CI 与发布矩阵（Phase 1 起启用）
+- 先提契约变更和兼容表，再改 schema、向量、示例、CLI、MCP、日志和 UI。封闭字段不能假设旧端忽略。增加能力需显式协商、保留旧模式测试；删除、改语义或扩权升主版本并提供迁移、拒绝路径和回滚。MCP 日期、IPC 版本、产品版本分开管理。新增安全边界要有 ADR。
+- 单测覆盖正反例、边界、假时钟与并发，解析器/帧/路径做模糊测试。原生支持的 runner 跑 race 或 sanitizer，记录不支持项。离线集成使用临时身份、回环双节点、故障注入与纯净配置，核对命令退出、stdout、审计和残留。禁止用样例成功代替真机验证。
+- 计划 GitHub Actions 构建 windows、darwin、linux 分别 amd64、arm64。逐项记录 GOOS/GOARCH、工具链、依赖锁、命令、退出、产物与摘要。Linux 用 readelf 检查 NEEDED 和包依赖，再在无图形库镜像实际启动。跨编译不计原生测试；服务、权限、输入、系统 WebView、安装与签名按[阶段](../product/roadmap.md)单列目标机与实拍。UI 修改按[检查表](../design/ui-style.md)附前后图、主题、逻辑分辨率、缩放、键盘与错误态。
+- Windows 构建前先检查可用空间。worktree、TEMP/TMP、GOCACHE、GOMODCACHE、包管理缓存、浏览器隔离目录、测试和归档使用非系统盘的仓库外目录。生产配置、私钥、本机状态和临时测试记录禁止入库。
 
-GitHub Actions 规划覆盖 6 个目标构建矩阵：
-- `windows-amd64`、`windows-arm64`
-- `darwin-amd64`、`darwin-arm64`（合并为 Universal `Octact.app` + `.dmg`）
-- `linux-amd64`、`linux-arm64`（验证无图形库依赖）
+## 评审与发布
 
-每个正式 Release 附带 `SHA256SUMS.txt` 与对应 Git Commit / Tag。
+依[贡献流程](../../CONTRIBUTING.md)和 [PR 模板](../../.github/pull_request_template.md)核对完整改动。评审记录固定 commit、文件与行号、复现条件、影响、预期和复验证据。权限扩大、数据损坏、假成功、不可恢复、契约漂移或缺少必要验证阻断合入。实现人自查，协调者实质复核并跟踪返修，按最新 head 重验，未决讨论不得视作通过。
+
+发布另获授权后从干净已验提交构建。Windows MSI、macOS Universal DMG、公证与 Linux DEB/RPM 分包分别记录签名、依赖、安装升级卸载与回滚结果。输出版本、Tag、完整 SHA、工具链、SBOM、许可、变更与已知限制、SHA256SUMS.txt。将交付物归档到 `<deliveries-dir>/Octact/<topic>-<short8>/`，先解包复测与核验哈希，再清本次临时目录并复核归档。密钥只由受控签名环境持有，不写日志。发布失败保留证据，撤回与替换另行授权。

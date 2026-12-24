@@ -54,3 +54,15 @@ desktop.ini
 *.swp
 *.swo
 *~
+
+# Packaging, local identities and desktop tooling
+node_modules/
+desktop/dist/
+*.pfx
+*.der
+*.cer
+*.sqlite-wal
+*.sqlite-shm
+inbound_peers/
+outbound_peers/
+audit.local/

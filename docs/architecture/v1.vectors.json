@@ -1,0 +1,398 @@
+{
+  "cases": [
+    {
+      "method": "pair.complete",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": "a",
+        "method": "pair.complete",
+        "params": {
+          "request_id": "0194b1e8-8f2a-7d3c-9c12-4a2b3c4d5e6f",
+          "timeout_ms": 10000,
+          "payload": {"tok":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","client_name":"lab","client_os":"linux"}
+        }
+      },
+      "response": {"jsonrpc":"2.0","id":"a","result":{"node_id":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","scopes":["readonly"]}},
+      "invalidRequest": {
+        "jsonrpc": "2.0",
+        "id": "a",
+        "method": "pair.complete",
+        "params": {"timeout_ms":10000,"payload":{"tok":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","client_name":"lab","client_os":"linux"}}
+      },
+      "invalidResponse": {"jsonrpc":"2.0","id":"a","result":{"scopes":["readonly"]}}
+    },
+    {
+      "method": "node.status",
+      "request": {"jsonrpc":"2.0","id":"a","method":"node.status","params":{"timeout_ms":10000,"payload":{}}},
+      "response": {
+        "jsonrpc": "2.0",
+        "id": "a",
+        "result": {
+          "node_id": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+          "os": "linux",
+          "arch": "amd64",
+          "default_shell": "sh",
+          "path_sep": "/",
+          "case_sensitive_fs": false,
+          "display_server": "headless",
+          "gui_ready": false,
+          "gui_unavailable_reason": "ERR_HEADLESS_DISPLAY",
+          "displays": [],
+          "scopes": ["readonly"],
+          "paused": false
+        }
+      },
+      "invalidRequest": {"jsonrpc":"2.0","id":"a","method":"node.status","params":{"timeout_ms":10000,"payload":{"extra":true}}},
+      "invalidResponse": {
+        "jsonrpc": "2.0",
+        "id": "a",
+        "result": {
+          "os": "linux",
+          "arch": "amd64",
+          "default_shell": "sh",
+          "path_sep": "/",
+          "case_sensitive_fs": false,
+          "display_server": "headless",
+          "gui_ready": false,
+          "gui_unavailable_reason": "ERR_HEADLESS_DISPLAY",
+          "displays": [],
+          "scopes": ["readonly"],
+          "paused": false
+        }
+      }
+    },
+    {
+      "method": "node.doctor",
+      "request": {"jsonrpc":"2.0","id":"a","method":"node.doctor","params":{"timeout_ms":10000,"payload":{}}},
+      "response": {"jsonrpc":"2.0","id":"a","result":{"disk_free_mib":0,"proxy_set":false,"private_interfaces":0,"process_count":0,"tcp":"reachable"}},
+      "invalidRequest": {"jsonrpc":"2.0","id":"a","method":"node.doctor","params":{"timeout_ms":10000,"payload":{"extra":true}}},
+      "invalidResponse": {"jsonrpc":"2.0","id":"a","result":{"proxy_set":false,"private_interfaces":0,"process_count":0,"tcp":"reachable"}}
+    },
+    {
+      "method": "node.request_status",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": "a",
+        "method": "node.request_status",
+        "params": {"timeout_ms":10000,"payload":{"request_id":"0194b1e8-8f2a-7d3c-9c12-4a2b3c4d5e6f"}}
+      },
+      "response": {"jsonrpc":"2.0","id":"a","result":{"state":"unknown"}},
+      "invalidRequest": {
+        "jsonrpc": "2.0",
+        "id": "a",
+        "method": "node.request_status",
+        "params": {"timeout_ms":10000,"payload":{"request_id":"0194b1e8-8f2a-7d3c-9c12-4a2b3c4d5e6f","extra":true}}
+      },
+      "invalidResponse": {"jsonrpc":"2.0","id":"a","result":{}}
+    },
+    {
+      "method": "exec.run",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": "a",
+        "method": "exec.run",
+        "params": {"request_id":"0194b1e8-8f2a-7d3c-9c12-4a2b3c4d5e6f","timeout_ms":10000,"payload":{"argv":["a"]}}
+      },
+      "response": {"jsonrpc":"2.0","id":"a","result":{"exit_code":0,"stdout":"a","stderr":"a","truncated":false}},
+      "invalidRequest": {"jsonrpc":"2.0","id":"a","method":"exec.run","params":{"timeout_ms":10000,"payload":{"argv":["a"]}}},
+      "invalidResponse": {"jsonrpc":"2.0","id":"a","result":{"stdout":"a","stderr":"a","truncated":false}}
+    },
+    {
+      "method": "process.list",
+      "request": {"jsonrpc":"2.0","id":"a","method":"process.list","params":{"timeout_ms":10000,"payload":{}}},
+      "response": {"jsonrpc":"2.0","id":"a","result":{"items":[],"truncated":false}},
+      "invalidRequest": {"jsonrpc":"2.0","id":"a","method":"process.list","params":{"timeout_ms":10000,"payload":{"extra":true}}},
+      "invalidResponse": {"jsonrpc":"2.0","id":"a","result":{"truncated":false}}
+    },
+    {
+      "method": "process.launch",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": "a",
+        "method": "process.launch",
+        "params": {"request_id":"0194b1e8-8f2a-7d3c-9c12-4a2b3c4d5e6f","timeout_ms":10000,"payload":{"argv":["a"]}}
+      },
+      "response": {"jsonrpc":"2.0","id":"a","result":{"pid":1,"process_id":"a"}},
+      "invalidRequest": {"jsonrpc":"2.0","id":"a","method":"process.launch","params":{"timeout_ms":10000,"payload":{"argv":["a"]}}},
+      "invalidResponse": {"jsonrpc":"2.0","id":"a","result":{"process_id":"a"}}
+    },
+    {
+      "method": "process.kill",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": "a",
+        "method": "process.kill",
+        "params": {"request_id":"0194b1e8-8f2a-7d3c-9c12-4a2b3c4d5e6f","timeout_ms":10000,"payload":{"process_id":"a"}}
+      },
+      "response": {"jsonrpc":"2.0","id":"a","result":{"ok":true}},
+      "invalidRequest": {"jsonrpc":"2.0","id":"a","method":"process.kill","params":{"timeout_ms":10000,"payload":{"process_id":"a"}}},
+      "invalidResponse": {"jsonrpc":"2.0","id":"a","result":{}}
+    },
+    {
+      "method": "pty.open",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": "a",
+        "method": "pty.open",
+        "params": {"request_id":"0194b1e8-8f2a-7d3c-9c12-4a2b3c4d5e6f","timeout_ms":10000,"payload":{"argv":["a"],"rows":1,"cols":1}}
+      },
+      "response": {"jsonrpc":"2.0","id":"a","result":{"pty_id":"a"}},
+      "invalidRequest": {"jsonrpc":"2.0","id":"a","method":"pty.open","params":{"timeout_ms":10000,"payload":{"argv":["a"],"rows":1,"cols":1}}},
+      "invalidResponse": {"jsonrpc":"2.0","id":"a","result":{}}
+    },
+    {
+      "method": "pty.write",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": "a",
+        "method": "pty.write",
+        "params": {"request_id":"0194b1e8-8f2a-7d3c-9c12-4a2b3c4d5e6f","timeout_ms":10000,"payload":{"pty_id":"a","text":"a"}}
+      },
+      "response": {"jsonrpc":"2.0","id":"a","result":{"written_bytes":0}},
+      "invalidRequest": {"jsonrpc":"2.0","id":"a","method":"pty.write","params":{"timeout_ms":10000,"payload":{"pty_id":"a","text":"a"}}},
+      "invalidResponse": {"jsonrpc":"2.0","id":"a","result":{}}
+    },
+    {
+      "method": "pty.read",
+      "request": {"jsonrpc":"2.0","id":"a","method":"pty.read","params":{"timeout_ms":10000,"payload":{"pty_id":"a","max_bytes":1,"offset":0}}},
+      "response": {"jsonrpc":"2.0","id":"a","result":{"text":"a","eof":false,"next_offset":0}},
+      "invalidRequest": {
+        "jsonrpc": "2.0",
+        "id": "a",
+        "method": "pty.read",
+        "params": {"timeout_ms":10000,"payload":{"pty_id":"a","max_bytes":1,"offset":0,"extra":true}}
+      },
+      "invalidResponse": {"jsonrpc":"2.0","id":"a","result":{"eof":false,"next_offset":0}}
+    },
+    {
+      "method": "pty.resize",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": "a",
+        "method": "pty.resize",
+        "params": {"request_id":"0194b1e8-8f2a-7d3c-9c12-4a2b3c4d5e6f","timeout_ms":10000,"payload":{"pty_id":"a","rows":1,"cols":1}}
+      },
+      "response": {"jsonrpc":"2.0","id":"a","result":{"ok":true}},
+      "invalidRequest": {"jsonrpc":"2.0","id":"a","method":"pty.resize","params":{"timeout_ms":10000,"payload":{"pty_id":"a","rows":1,"cols":1}}},
+      "invalidResponse": {"jsonrpc":"2.0","id":"a","result":{}}
+    },
+    {
+      "method": "pty.close",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": "a",
+        "method": "pty.close",
+        "params": {"request_id":"0194b1e8-8f2a-7d3c-9c12-4a2b3c4d5e6f","timeout_ms":10000,"payload":{"pty_id":"a"}}
+      },
+      "response": {"jsonrpc":"2.0","id":"a","result":{"ok":true}},
+      "invalidRequest": {"jsonrpc":"2.0","id":"a","method":"pty.close","params":{"timeout_ms":10000,"payload":{"pty_id":"a"}}},
+      "invalidResponse": {"jsonrpc":"2.0","id":"a","result":{}}
+    },
+    {
+      "method": "sync.manifest",
+      "request": {"jsonrpc":"2.0","id":"a","method":"sync.manifest","params":{"timeout_ms":10000,"payload":{"root":"/srv/demo"}}},
+      "response": {
+        "jsonrpc": "2.0",
+        "id": "a",
+        "result": {"revision":"0000000000000000000000000000000000000000000000000000000000000000","items":[],"skipped":0}
+      },
+      "invalidRequest": {"jsonrpc":"2.0","id":"a","method":"sync.manifest","params":{"timeout_ms":10000,"payload":{"root":"/srv/demo","extra":true}}},
+      "invalidResponse": {"jsonrpc":"2.0","id":"a","result":{"items":[],"skipped":0}}
+    },
+    {
+      "method": "sync.apply",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": "a",
+        "method": "sync.apply",
+        "params": {
+          "request_id": "0194b1e8-8f2a-7d3c-9c12-4a2b3c4d5e6f",
+          "timeout_ms": 10000,
+          "payload": {
+            "root": "/srv/demo",
+            "revision": "0000000000000000000000000000000000000000000000000000000000000000",
+            "changes": [],
+            "stream": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            "bytes": 0,
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          }
+        }
+      },
+      "response": {"jsonrpc":"2.0","id":"a","result":{"matched":[],"revision":"0000000000000000000000000000000000000000000000000000000000000000"}},
+      "invalidRequest": {
+        "jsonrpc": "2.0",
+        "id": "a",
+        "method": "sync.apply",
+        "params": {
+          "timeout_ms": 10000,
+          "payload": {
+            "root": "/srv/demo",
+            "revision": "0000000000000000000000000000000000000000000000000000000000000000",
+            "changes": [],
+            "stream": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            "bytes": 0,
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          }
+        }
+      },
+      "invalidResponse": {"jsonrpc":"2.0","id":"a","result":{"revision":"0000000000000000000000000000000000000000000000000000000000000000"}}
+    },
+    {
+      "method": "log.tail",
+      "request": {"jsonrpc":"2.0","id":"a","method":"log.tail","params":{"timeout_ms":10000,"payload":{"path":"app.log","lines":1}}},
+      "response": {"jsonrpc":"2.0","id":"a","result":{"lines":[],"truncated":false}},
+      "invalidRequest": {"jsonrpc":"2.0","id":"a","method":"log.tail","params":{"timeout_ms":10000,"payload":{"path":"app.log","lines":1,"extra":true}}},
+      "invalidResponse": {"jsonrpc":"2.0","id":"a","result":{"truncated":false}}
+    },
+    {
+      "method": "gui.windows",
+      "request": {"jsonrpc":"2.0","id":"a","method":"gui.windows","params":{"timeout_ms":10000,"payload":{}}},
+      "response": {"jsonrpc":"2.0","id":"a","result":{"items":[],"truncated":false}},
+      "invalidRequest": {"jsonrpc":"2.0","id":"a","method":"gui.windows","params":{"timeout_ms":10000,"payload":{"extra":true}}},
+      "invalidResponse": {"jsonrpc":"2.0","id":"a","result":{"truncated":false}}
+    },
+    {
+      "method": "gui.snapshot",
+      "request": {"jsonrpc":"2.0","id":"a","method":"gui.snapshot","params":{"timeout_ms":10000,"payload":{"window":"w1"}}},
+      "response": {"jsonrpc":"2.0","id":"a","result":{"items":[],"truncated":false}},
+      "invalidRequest": {"jsonrpc":"2.0","id":"a","method":"gui.snapshot","params":{"timeout_ms":10000,"payload":{"window":"w1","extra":true}}},
+      "invalidResponse": {"jsonrpc":"2.0","id":"a","result":{"truncated":false}}
+    },
+    {
+      "method": "gui.ocr",
+      "request": {"jsonrpc":"2.0","id":"a","method":"gui.ocr","params":{"timeout_ms":10000,"payload":{"window":"w1"}}},
+      "response": {"jsonrpc":"2.0","id":"a","result":{"items":[],"truncated":false}},
+      "invalidRequest": {"jsonrpc":"2.0","id":"a","method":"gui.ocr","params":{"timeout_ms":10000,"payload":{"window":"w1","extra":true}}},
+      "invalidResponse": {"jsonrpc":"2.0","id":"a","result":{"truncated":false}}
+    },
+    {
+      "method": "gui.capture",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": "a",
+        "method": "gui.capture",
+        "params": {"timeout_ms":10000,"payload":{"window":"w1","stream":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}}
+      },
+      "response": {
+        "jsonrpc": "2.0",
+        "id": "a",
+        "result": {
+          "mime": "image/jpeg",
+          "bytes": 1,
+          "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+          "logical_width": 1,
+          "logical_height": 1,
+          "scale_factor": 0.25
+        }
+      },
+      "invalidRequest": {
+        "jsonrpc": "2.0",
+        "id": "a",
+        "method": "gui.capture",
+        "params": {"timeout_ms":10000,"payload":{"window":"w1","stream":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","extra":true}}
+      },
+      "invalidResponse": {
+        "jsonrpc": "2.0",
+        "id": "a",
+        "result": {
+          "bytes": 1,
+          "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+          "logical_width": 1,
+          "logical_height": 1,
+          "scale_factor": 0.25
+        }
+      }
+    },
+    {
+      "method": "gui.wait",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": "a",
+        "method": "gui.wait",
+        "params": {"timeout_ms":10000,"payload":{"window":"w1","condition":"appeared","query":"a"}}
+      },
+      "response": {"jsonrpc":"2.0","id":"a","result":{"ok":true}},
+      "invalidRequest": {
+        "jsonrpc": "2.0",
+        "id": "a",
+        "method": "gui.wait",
+        "params": {"timeout_ms":10000,"payload":{"window":"w1","condition":"appeared","query":"a","extra":true}}
+      },
+      "invalidResponse": {"jsonrpc":"2.0","id":"a","result":{}}
+    },
+    {
+      "method": "gui.act",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": "a",
+        "method": "gui.act",
+        "params": {"request_id":"0194b1e8-8f2a-7d3c-9c12-4a2b3c4d5e6f","timeout_ms":10000,"payload":{"window":"w1","action":"click","ref":"a"}}
+      },
+      "response": {"jsonrpc":"2.0","id":"a","result":{"ok":true}},
+      "invalidRequest": {"jsonrpc":"2.0","id":"a","method":"gui.act","params":{"timeout_ms":10000,"payload":{"window":"w1","action":"click","ref":"a"}}},
+      "invalidResponse": {"jsonrpc":"2.0","id":"a","result":{}}
+    },
+    {
+      "method": "tunnel.open",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": "a",
+        "method": "tunnel.open",
+        "params": {
+          "request_id": "0194b1e8-8f2a-7d3c-9c12-4a2b3c4d5e6f",
+          "timeout_ms": 10000,
+          "payload": {"destination":{"ip":"127.0.0.1","port":1},"local_port":1}
+        }
+      },
+      "response": {"jsonrpc":"2.0","id":"a","result":{"tunnel_id":"a"}},
+      "invalidRequest": {
+        "jsonrpc": "2.0",
+        "id": "a",
+        "method": "tunnel.open",
+        "params": {"timeout_ms":10000,"payload":{"destination":{"ip":"127.0.0.1","port":1},"local_port":1}}
+      },
+      "invalidResponse": {"jsonrpc":"2.0","id":"a","result":{}}
+    },
+    {
+      "method": "tunnel.list",
+      "request": {"jsonrpc":"2.0","id":"a","method":"tunnel.list","params":{"timeout_ms":10000,"payload":{}}},
+      "response": {"jsonrpc":"2.0","id":"a","result":{"items":[]}},
+      "invalidRequest": {"jsonrpc":"2.0","id":"a","method":"tunnel.list","params":{"timeout_ms":10000,"payload":{"extra":true}}},
+      "invalidResponse": {"jsonrpc":"2.0","id":"a","result":{}}
+    },
+    {
+      "method": "tunnel.close",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": "a",
+        "method": "tunnel.close",
+        "params": {"request_id":"0194b1e8-8f2a-7d3c-9c12-4a2b3c4d5e6f","timeout_ms":10000,"payload":{"tunnel_id":"a"}}
+      },
+      "response": {"jsonrpc":"2.0","id":"a","result":{"ok":true}},
+      "invalidRequest": {"jsonrpc":"2.0","id":"a","method":"tunnel.close","params":{"timeout_ms":10000,"payload":{"tunnel_id":"a"}}},
+      "invalidResponse": {"jsonrpc":"2.0","id":"a","result":{}}
+    }
+  ],
+  "other": [
+    {
+      "key": "hello",
+      "valid": {"protocol_version":"1.0","node_id":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","os":"linux","arch":"amd64","methods":[]},
+      "invalid": {"protocol_version":"1.0","node_id":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","os":"linux","arch":"amd64","methods":[],"extra":1}
+    },
+    {
+      "key": "attach",
+      "valid": {"protocol_version":"1.0","id":"a","stream":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","kind":"sync"},
+      "invalid": {"protocol_version":"1.0","id":"a","stream":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","kind":"sync","extra":1}
+    },
+    {
+      "key": "cancel",
+      "valid": {"jsonrpc":"2.0","method":"octact.cancel","params":{"id":"a"}},
+      "invalid": {"jsonrpc":"2.0","method":"octact.cancel","params":{"id":"a"},"extra":1}
+    },
+    {
+      "key": "failure",
+      "valid": {"jsonrpc":"2.0","id":"a","error":{"code":-32700,"message":"a","data":{"error_code":"ERR_PARSE","retryable":false}}},
+      "invalid": {"jsonrpc":"2.0","id":"a","error":{"code":-32031,"message":"a","data":{"error_code":"ERR_PARSE","retryable":false}}}
+    }
+  ]
+}

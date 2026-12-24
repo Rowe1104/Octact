@@ -1,126 +1,40 @@
-# Octact 系统架构设计总览
+# 节点架构与本机 IPC
 
-> 文档状态：v0.1 架构基线（对应规划阶段）
-
-## 1. 总体架构：单软件对等节点（Symmetric Node）
-
-Octact 在 Windows、macOS、Linux 上均交付同一套软件，内部抽象为 **统一节点运行时（Unified Node Runtime）**，按角色与策略开关决定是否对外提供服务：
+规划中。选型见 [ADR-001](adr-001.md)，线协议见[协议](protocol-and-mcp.md)，控制规则见[策略](policy.md)。
 
 ```text
-          任意控制端 (Win / macOS / Linux)                        任意被控端 (Win / macOS / Linux)
-┌─────────────────────────────────────────────────┐      ┌─────────────────────────────────────────────────┐
-│ 入口层：CLI (`octact ...`) │ MCP (`octact mcp`) │      │ 桌面托盘 / 桌面控制台 / Headless CLI 管理        │
-└────────────────────────┬────────────────────────┘      └────────────────────────┬────────────────────────┘
-                         │ 本地 IPC (Named Pipe / UDS)                            │ 本地 IPC
-┌────────────────────────▼────────────────────────┐      ┌────────────────────────▼────────────────────────┐
-│ Unified Node Runtime（100% 跨平台共享核心）      │      │ Unified Node Runtime（100% 跨平台共享核心）      │
-│  ├─ Command Router  (--target local / <peer>)   │      │  ├─ Inbound Server   (TLS 1.3 + Yamux, 默认关) │
-│  ├─ Outbound Pool   (多主机长连接池 + NoProxy)  │◄════►│  ├─ Policy Engine    (能力位/目录护栏/黑名单)   │
-│  ├─ Identity Store  (Ed25519 + 系统凭据库)      │ 私网 │  ├─ Idempotency Cache(request_id 10分钟去重)    │
-│  └─ Protocol Norm   (路径/UTF-8/坐标/快捷键)    │ 直连 │  └─ Audit Writer     (本地落盘结构化审计)       │
-└────────────────────────┬────────────────────────┘      └────────────────────────┬────────────────────────┘
-                         │ (支持 --target local)                                  │ 统一 Provider 接口
-                         ▼                                                        ▼
-               Local Capability Providers                               Platform Adapter Layer
-         (Exec/PTY · Delta Sync · GUI · Tunnel)            ├─ platform/windows (Service+Helper/UIA/WGC/OCR)
-                                                           ├─ platform/darwin  (.app/AXUI/SCKit/Vision)
-                                                           └─ platform/linux   (systemd/AT-SPI/X11/Wayland)
+CLI / stdio MCP / 原生桌面宿主
+  → A 本机 Daemon → Router ┬ 出站池 → 私网 TLS → 对端 Daemon 入站
+                           └ local ─┐
+远端入站 → 验证 peer 与方向 ────────┴→ 策略 → 审计与幂等 → Provider
+Windows 服务 → B 登录会话代理 → C GUI Helper
+用户态 Daemon ─────────────────→ C GUI Helper
 ```
 
-### 架构核心收益
-1. **本地与远端 100% 复用执行器**：`--target local` 与 `--target <peer>` 调用完全相同的 `Local Providers`，仅差中间是否经加密 RPC 路由。
-2. **本地连接池低延迟**：本机 Runtime 作为按需懒启动的轻守护进程，维护所有出站长连接与心跳；每次 CLI / MCP 调用仅走本机 IPC，毫秒级复用通道，免去重复 TLS 握手。
-3. **默认零攻击面**：新装机器默认 `server.enabled = false`，不绑定网络端口；只有显式启用接入模式才开启 `Inbound Server`。
+每个安装实例有独立身份、策略、状态库和锁。用户模式按 UID/SID 隔离，服务模式使用专用低权限账号并显式绑定管理组与目标用户。二者不可共享身份目录、转接请求或抢占端口。目的节点只执行本地操作，RPC 无二跳 host。仅本地客户端选择 local 或明确别名。核心依赖抽象接口，平台启动器组装，见[工程分层](../development/guidelines.md)。
 
----
+## 三条链路
 
-## 2. 技术栈选型决策记录（ADR-001）
+| 链路与端点（实例 id 为本地生成的 128 位十六进制） | 双向认证和授权 | 并发、退出与恢复 |
+| --- | --- | --- |
+| A 用户客户端 → Daemon。Windows `\\.\pipe\Octact-<instance>-api`，Unix 私有运行目录下 `api.sock`。管理与急停各用同前缀独立 admin、stop 端点 | 用户端点仅该用户，服务端点按本地 ACL。Pipe 禁远端，DACL 限 SID，模拟获取调用方令牌后立即 revert，客户端核验服务 PID、签名和 SID。Linux SO_PEERCRED、Darwin getpeereid 双验 UID。管理只给实例所有人/服务管理员，急停也给指定会话用户。MCP 只连 api | 首次客户端争用每实例受 ACL 保护的互斥体或 flock，胜者启动一次，其他退避等就绪最多 5 s。服务仅由服务管理器启动。Pipe 用首实例保护，Unix 私有 0700 目录、0600 socket，持锁核实无活主且同属主才清残留。无入站且无任务 5 min 后用户 Daemon 可退出 |
+| B Windows Session 0 服务 ↔ 登录会话代理。服务创建 `\\.\pipe\Octact-<instance>-session-<WTSid>` | 只允服务 SID 和指定登录 SID，本地 Pipe。服务核验进程签名路径、PID、TokenSessionId、登录 LUID、SID 与 WTS 活跃连接，代理反查 SCM 服务 PID 和服务身份。登录任务启动代理，完成一次随机挑战回显并绑定当前 Pipe。只承载会话注册、状态、急停和已批准的 GUI 转发，不能修改授权 | 每次登录一个世代，重复注册拒绝。断线、锁屏、注销、快速切换立即冻结输入，撤旧租约与引用，关闭 C。重连重新校验并由本机重新选择，绝不自动迁移 |
+| C 用户 Runtime 或 B 代理 ↔ 同会话平台 GUI Helper。Windows 两个专用匿名管道，Unix socketpair | 父进程核实安装路径、签名或包摘要、用户和会话再启动，仅继承指定句柄与一次启动 nonce，子进程校验父身份、首帧回显 nonce，不通过 argv/env 暴露。只接受已裁决的 gui 方法与会话代次，Helper 再查系统授权 | 每会话一例，启动锁串行，输入队列深度 1，忙拒绝。父死子退，崩溃清引用、丢未完图片，失败返回 ERR_UNAVAILABLE，1/2/4 s 退避三次后需人工重启，不重放动作 |
 
-### 推荐方案：**Go 统一核心 + 平台原生极薄 GUI Adapter**
+Unix 运行目录采用用户拥有的 XDG_RUNTIME_DIR/octact/实例或 macOS 用户临时私有目录，服务用受保护的 /run/octact/实例（macOS 用 /var/run）。拒绝符号链接与宽权限。服务安装时预设 ACL，不信任消息自报用户。同 UID 下不同进程不构成安全隔离，敏感管理还需原生用户在场确认或独立管理员凭据，自动化账号无管理权。
 
-| 层级 | 选型 | 理由 |
-| :--- | :--- | :--- |
-| **跨平台核心 (`core/`)** | **Go 1.23+** | 标准库 TLS 1.3 / 并发 / 交叉编译极稳；`hashicorp/yamux`、MCP SDK、系统服务与 CLI 生态成熟；编译速度快、团队上手成本低 |
-| **Windows GUI Adapter (`platform/windows/`)** | **C++17 / WinRT**（或 C# Native AOT）轻量 Helper | 原生零障碍调用 `IUIAutomation`、`Windows.Graphics.Capture`、`Windows.Media.Ocr`、`PerMonitorV2` 与 `TokenElevation` 检测 |
-| **macOS GUI Adapter (`platform/darwin/`)** | **Swift** 轻量 Helper（内置于 `Octact.app`） | Swift 调 `ScreenCaptureKit`、`AXUIElement`、`Vision (VNRecognizeTextRequest)` 与 TCC 权限 API 最稳定且紧跟 Apple 官方文档 |
-| **Linux GUI Adapter (`platform/linux/`)** | **Go / 轻量原生 Helper**（D-Bus + X11/Wayland Portal） | 运行时动态探测 `DISPLAY` / `WAYLAND_DISPLAY`；核心二进制零图形库强链接，Headless 服务器原生零依赖运行 |
-| **桌面控制台 UI** | 轻量原生托盘 + 嵌入式 WebView2/WKWebView/WebKitGTK（或按需本地打开 UI） | 保持安装包小巧（< 30 MB），三端视觉与交互 100% 遵循品牌规范且无需捆绑重型 Electron 运行时 |
+## 本地帧与所有权
 
-> **备选评估（ADR-001-Alt）**：若团队核心成员精通 Rust，可采用 **Rust 全栈单二进制**（`tokio` + `rustls` + `yamux` + `windows-rs` + `objc2` + `zbus`），可将三端进一步收敛为单一可执行文件；但 macOS `ScreenCaptureKit` / `Vision` 与 Linux PipeWire 绑定维护成本高于 Swift/Go 混合方案。最终选型在 Phase 1 开工前由项目维护者一次性拍板锁定。
+A/B/C 均为顺序字节流，头为大端 `len:u32 | kind:u8 | channel:u32`，len 仅指后续体长。kind 1 为严格 UTF-8 JSON（1 至 1 MiB），2 为二进制（1 至 64 KiB），3 为结束（零长）。channel 0 只承载握手、心跳与停止，发起方其余从 1 递增，一调用一号，耗尽重连。首帧 3 s 内 `{op:"hello",v:1,instance,role,generation,nonce}`，generation 为会话世代或 A 的 0，nonce 为 32 随机字节 base64url（A 客户端自生，B 由服务先发挑战，C 用启动值）。对侧回同字段、role 改为自身，身份核验通过才接业务。每 5 s 互发 `{op:"ping"}`，15 s 无帧断开。A 的 generation=0，B/C 使用注册时由父进程分配的递增正整数。role 为 cli、mcp、desktop、daemon、agent 或 gui，须与端点及外部验证身份一致。未知版本、字段、越长、重号或错序均关链。
 
----
+普通调用体为 `{op:"call",target,rpc}`，rpc 使用 v1 请求，仅 A 接受别名，B/C 固定 local 并带 generation。A 的 api 另支持 `{op:"hosts",id}`（仅出站缓存，同 id 返回 items）并由 Daemon 维护客户端对应的授权世代与流所有权。A 管理使用 [CLI](interfaces.md) 管理动词与等名参数组成 `{op:"admin",verb,args,request_id}`，stop 仅 `{op:"pause"}`（置位天然幂等且不依赖日志写入）。响应同 channel 用 JSON-RPC 结果或错误，管理 id 为 request_id，pause 用固定 id pause。取消发同号 `{op:"cancel"}`，等待终态或断链。B/C 事件走 0 上 `{op:"state",generation,state}`，state 取 ready、locked、gone、paused。每连接最多 16 个调用，预留急停通道独立读循环。
 
-## 3. 跨平台抽象与差异消解设计
+截图、同步与流式日志不塞 JSON。沿原 channel 先发 `{op:"blob",bytes,sha256}`，按序发送二进制和结束，再给最终响应；日志跟随和隧道用 `{op:"stream"}` 开始、同号双向传块、各自结束，限额同网络。每跳 4 块有界队列，10 s 不前进取消。截图上限 4 MiB，逐跳验长度与摘要，收齐且最终成功才显示。断开传播取消、清暂存和租约，副作用状态不明须查询。B/C 之外保留直达 A stop 的独立本机急停事件，不能排在截图之后。
 
-### 3.1 路径、文件系统与编码规范化
-- **相对路径统一 POSIX `/`**：协议层所有同步与文件操作相对路径统一使用 UTF-8 正斜杠；服务端在映射为本机路径前强制校验：
-  - 禁止 `..` 穿越与符号链接逃逸白名单根目录（`filepath.EvalSymlinks` 真实路径前缀复核）；
-  - 目标为 Windows 时拒绝保留设备名（`CON`、`PRN`、`AUX`、`NUL`、`COM1..9`、`LPT1..9`）及非法字符 `:*?"<>|`；
-  - 同步到大小写不敏感文件系统（Windows / 默认 APFS）遇到仅大小写不同的路径冲突时直接返回 `ERR_CASE_CONFLICT`。
-- **Unix 权限位透传**：`sync` 清单记录最小权限位（是否可执行）；写入 Linux/macOS 时应用 `0755`/`0644`，写入 Windows 时忽略。
-- **全链路严格 UTF-8**：Windows `exec` 输出自动检测 UTF-8 / UTF-16LE / OEM 代码页并转合法 UTF-8；Win32 系统错误统一经 `FormatMessageW` 动态缓冲转换，严禁乱码与 `U+FFFD`。
+## 会话判定与真机矩阵
 
-### 3.2 命令执行与目标自描述
-- `node.status` 显式上报 `os`、`arch`、`default_shell`、`path_sep`、`case_sensitive_fs`、`display_server`、`gui_ready`、`gui_unavailable_reason`，供控制端与 AI 准确构造跨平台操作。
-- `exec.run` 优先 `argv` 模式（直接 `CreateProcess` / `execve`，零 Shell 转义差异），仅在需要管道或复合脚本时显式指定 `shell`。
+每次列举、捕获与输入前及真正派发前复验。显式选择本机绑定的用户与登录会话，多活无选择、用户不匹配、RDP 已断开 → ERR_SESSION_UNAVAILABLE。选定活跃 RDP 可在该会话授权，断开重连必须重选。锁屏、切至安全桌面 → ERR_DESKTOP_LOCKED。无输出或确认无显示 → ERR_HEADLESS_DISPLAY。全黑空帧无法判因 → ERR_CAPTURE_INVALID，不以黑图充成功。无桌面时非 GUI 可用，status 如实报告。逐项在以下系统做允许、拒绝、运行中撤销和恢复测试，核对没有跨会话动作。
 
-### 3.3 通用 GUI 分层抽象（L1 语义 → L2 Web → L3 视觉/OCR）
-- **统一控件角色（Canonical Role）**：将 Windows `UIA_ControlType`、macOS `AXRole`、Linux `ATSPI_ROLE` 映射到精简枚举：`window | dialog | button | input | checkbox | radio | select | tab | list | list_item | menu | menu_item | text | image | canvas | unknown`。
-- **统一归一化坐标**：所有窗口截图附带 `{ logical_width, logical_height, scale_factor }`，交互坐标支持 `[0.0, 1.0]` 窗口归一化坐标，屏蔽 Windows Per-Monitor DPI、macOS Retina 2x 与 Linux 分数缩放差异。
-- **统一语义修饰键**：引入 `Primary`（macOS 自动转 `Cmd`，Windows/Linux 自动转 `Ctrl`），并保留显式 `Ctrl / Alt / Shift / Meta`。
-- **三层自动路由**：
-  1. **L1（首选）**：UIA / AXUI / AT-SPI2 读取裁剪树并执行不抢焦点的语义动作；
-  2. **L2（可选插件）**：探测 Electron / Chrome / Edge CDP 端口执行 DOM 操作；
-  3. **L3（兜底）**：WGC / ScreenCaptureKit / X11-Wayland 捕获缩放 JPEG + 系统原生 OCR（`Windows.Media.Ocr` / Apple `Vision`）定位文字 + 互斥锁保护下的窗口坐标输入注入。
-
----
-
-## 4. 三端进程模型与平台避坑方案
-
-### 4.1 Windows：双进程模型（突破 Session 0 与 UIPI）
-- **开发机 / 便携模式**：单进程在当前交互桌面会话（Session 1+）运行托盘与 Runtime。
-- **长期无人值守模式（`octact service install`）**：
-  - `OctactService`（Session 0，SYSTEM 权限）：开机自启、断网重连、承载网络监听、`exec`、`sync`、`tunnel`；
-  - `OctactSessionHelper`（用户登录桌面后由服务/计划任务在 Session 1+ 自动拉起）：通过受 DACL 保护的 Named Pipe 注册到服务，专司 UIA、WGC 截图、OCR、输入注入与托盘急停。
-- **避坑**：启动即设置 `DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2`；检测目标进程 `TokenElevation` 防 UIPI 静默失败；用 `OpenInputDesktop` + `WTSQuerySessionInformation` 精准检测锁屏与无显示器态。
-
-### 4.2 macOS：签名 `.app` Bundle + `launchd`
-- 必须打包为签名公证的 **`Octact.app`**（CLI 通过软链 `/usr/local/bin/octact -> Octact.app/Contents/MacOS/octact` 共用），确保 macOS TCC 的 **Accessibility（辅助功能）** 与 **Screen Recording（屏幕录制）** 权限稳定绑定在 App 签名身份上。
-- `LaunchAgent` 随登录图形会话启动；启动和每次 `gui.*` 调用前校验 `AXIsProcessTrusted()` 与 `CGPreflightScreenCaptureAccess()`，缺权时返回 `ERR_OS_PERMISSION_REQUIRED` 并在托盘引导用户一键打开系统设置。
-
-### 4.3 Linux：X11 / Wayland / Headless 自适应
-- **Headless 服务器**：未检测到 `DISPLAY` / `WAYLAND_DISPLAY` 时直接跳过 GUI 模块加载，零图形库依赖运行 `systemd` 服务，`node.status` 如实汇报 `display_server: "headless"`。
-- **X11 桌面**：`XShm/XComposite` 截窗 + `XTest` 注入 + `AT-SPI2` over D-Bus。
-- **Wayland 桌面**：走 `xdg-desktop-portal`（`ScreenCast` + `RemoteDesktop`）并持久化 **Restore Token**，首次开启 GUI 接入时用户确认一次，后续免弹窗自动恢复。
-
----
-
-## 5. 安全纵深防御体系
-
-1. **网络隔离层**：`Inbound Server` 默认仅接受私网与回环地址（RFC1918 / CGNAT `100.64/10` / ULA `fc00::/7` / `127.0.0.0/8`）；客户端拨号私网强制 `NoProxy`。
-2. **传输与身份层**：Ed25519 持久化身份密钥 + TLS 1.3 证书指纹强校验 + 5 分钟单次有效配对令牌；凭据存入各 OS 原生凭据库（Credential Manager / Keychain / libsecret 或 `0600` 加密文件）。
-3. **单向信任层**：`outbound_peers` 与 `inbound_peers` 严格分离，绝不双向隐式授信；支持按对端 ID 随时吊销。
-4. **策略门禁层**：所有入站请求先过被控端本地 `policy.yaml` 校验（能力位、目录白名单、`protected_globs`、命令黑名单、输出上限）。
-5. **幂等与现场物理兜底层**：副作用操作强制 `request_id` 去重；远端托盘受控实时提示 + 一键暂停远控 + 本地不可篡改审计日志。
-
----
-
-## 6. 推荐仓库模块划分
-
-```text
-core/
-├─ cmd/octact/           # 唯一 CLI/Daemon/Tray/Service/MCP 启动入口
-└─ internal/
-   ├─ identity/          # Ed25519、自签 TLS、配对码、跨平台 Keyring
-   ├─ transport/         # TLS 1.3 + Yamux、私网过滤、NoProxy 拨号、多地址优选
-   ├─ protocol/          # JSON-RPC 信封、标准错误码、幂等缓存、跨平台规范化
-   ├─ policy/            # policy.yaml 加载、Scope/路径/.db 拦截、审计落盘
-   ├─ runtime/           # 本地连接池 Daemon、Router (local vs peer)、IPC 桥
-   ├─ providers/         # exec, pty, sync, log, tunnel, gui 接口与公共裁剪逻辑
-   ├─ cli/               # --json CLI、语义退出码、integrate 自动注入
-   └─ mcp/               # stdio MCP Server（12 工具 + ImageContent + instructions）
-platform/
-├─ windows/              # Win32 Service/Helper, UIA, WGC, WinOcr, NamedPipe, Tray
-├─ darwin/               # Octact.app, Swift(AXUI/SCKit/Vision), launchd, Keychain
-└─ linux/                # systemd, AT-SPI2, X11, Wayland Portal, Headless fallback
-```
+- Windows 在用户会话启用 PerMonitorV2。Session 0 只协调，禁止服务替用户输入。比对完整性级别、UIAccess 与目标桌面，确定高完整性隔离返回 ERR_UIPI_BLOCKED，SendInput 数量不符且原因不明返回 ERR_INPUT_FAILED。覆盖双屏 150%、普通与管理员窗口、UAC、两用户、RDP 断开。依据 [Interactive Services](https://learn.microsoft.com/en-us/windows/win32/services/interactive-services) 与 [SendInput 限制](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-sendinput)。
+- macOS 分别以 AXIsProcessTrusted 和 [录屏预检](https://developer.apple.com/documentation/coregraphics/cgpreflightscreencaptureaccess%28%29) 检查相关能力。缺 TCC 返回 ERR_OS_PERMISSION_REQUIRED，仅本机引导设置。实测签名更新、Retina、拒绝与撤权。
+- Linux 核对活跃会话、总线与显示，缺后端报 ERR_UNAVAILABLE。X11 需显式允许，Wayland 分别申请 ScreenCast 和 RemoteDesktop，取消、过期或撤销报 ERR_OS_PERMISSION_REQUIRED。按 [ScreenCast](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.ScreenCast.html) 与 [RemoteDesktop](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.RemoteDesktop.html) 区分恢复令牌，只有后端支持且用户同意才安全保存、使用后替换。不保证免弹窗，不切 X11 绕过。测试有无 Portal、分数缩放、重启与纯终端。

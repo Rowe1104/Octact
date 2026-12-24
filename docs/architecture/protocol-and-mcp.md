@@ -1,166 +1,43 @@
-# Octact 传输协议、RPC 清单与 MCP 规范
+# Octact v1.0 传输与执行契约
 
-> 文档状态：v0.1 协议草案（Phase 1 实现基线）
+规划规范，尚无可连接服务。字段以 [JSON Schema 2020-12](v1.schema.json) 为准，状态机和跨字段约束以本文为准。[接口对照](interfaces.md)列出全部 25 个方法（含配对）、控制通知、权限、错误与工具。[策略](policy.md)同时适用于 local。
 
-## 1. 传输与多路复用层
+## 连接与初信
 
-- **底层传输**：TCP + **TLS 1.3** + **Yamux** 多路复用，默认端口 `7680`（可配置）。
-- **流优先级与隔离**：
-  - `Stream 0`（Control Stream）：高优先级控制 RPC（JSON-RPC 2.0 帧，4 字节大端长度前缀）与 15 秒双向心跳；
-  - `Data Streams`（按需新建流）：差量同步 zip 上传/下载（带限速背压）、端口转发 TCP 透传流、日志实时推送流。大文件传输不阻塞控制命令与急停指令。
-- **协议版本协商**：握手首帧交换 `protocol_version: "1.0"`、`node_id`、`os`、`arch` 与双方能力摘要，不兼容主版本直接优雅拒绝。
+默认关闭服务。启用后仅绑定明确的本地私网或回环 IP（默认 127.0.0.1:7680）。TCP 直拨，不用 DNS、代理、重定向。双方把 IPv4 映射地址还原后，只放行 RFC1918、100.64.0.0/10、fc00::/7、127/8、::1。拒绝未指定、组播、广播、zone、链路本地、公网及无效端口。每个候选检查实际连接两端，任一身份不符立即终止，仅建连不可达可按序换地址。私网不等于授权。
 
----
+1. 各实例本地生成独立 Ed25519 密钥和自签叶证书。node_id 和 fp 都是 DER SubjectPublicKeyInfo 的 SHA-256，32 字节按无填充 base64url 编码。检查恰好一个叶、自签签名、有效期、Ed25519、非 CA、digitalSignature、用途同时含 clientAuth 和 serverAuth。凭据用操作系统保密存储（服务账号 DPAPI、Keychain、Secret Service）；无密钥库的 headless 需管理员提供独立解锁密钥并加密保存，目录 0700、文件 0600。不可解锁时拒绝启动身份服务。
+2. 被控端 B 本机生成 `octact://pair?v=1&ep=10.20.0.8:7680&fp=<fp>&tok=<tok>&scopes=readonly`。按 RFC3986 百分号解码一次，IPv6 加方括号。仅 ep 可重复（1–4 项），拒绝未知键、片段和大于 2048 字节 URI。tok 为安全随机 32 字节，同 fp 编码，仅存摘要、授予上限和单调时钟 300 s 截止点，重生成、重启、暂停或关闭即失效。通过独立可信渠道交付，A 在本机另行核对 B 完整指纹。不可仅凭可被替换的 URI 建立信任。不得放入命令行、历史、遥测或审计。
+3. TLS 仅 1.3，禁早数据与票据恢复。ALPN `octact-pair/1` 仅有本机有效配对窗口时开放。A 在握手回调校验上述叶和固定 fp，B 强制索取并校验客户端叶。双方 TLS CertificateVerify 证明持有对应私钥。自签 pin 模式须使用独立配置、强制 VerifyConnection 做完整替代验证，禁止仅跳过默认证书检查。B 从握手证书取 A 身份，拒绝 payload 自报公钥。无证书、握手失败直接断开，不伪造远端 RPC 错误。
+4. 配对连接只允许首控制流单次 pair.complete，禁止 hello、数据流和业务。B 恒定时间比对 tok 摘要，按来源 IP 和 fp 各 5 次/min，实例 30 次/min（含失败，TLS 前先限 IP），超限拒绝。命中后原子独占并烧毁令牌，本机在剩余有效期且 RPC 截止前核对独立取得的 A 完整 fp、名称和能力，明确批准才持久写入 inbound_peers，拒绝或崩溃也不退还。名称和 OS 仅显示。授予不得超过令牌记录与当前策略，URI scopes 仅提示。重复身份不得覆盖旧授权。保留已用和已过期摘要至原截止后 5 分钟，仅在已有配对通道上区分错误，不为查询重开通道。响应 node_id 必须等于 B 的 fp。成功后 A 仅写 outbound_peers（别名、端点、pin），关闭连接。
+5. 后续使用 ALPN `octact/1` 双向 TLS。握手完成前 B 必查本地 inbound_peers 活跃 pin，A 必查 outbound_peers pin。两库物理分离，不互推。每请求与数据流再次核对授权世代。拒绝未知身份，禁止回退配对。原密钥续证仍校验叶，换钥须吊销旧项、断开所有相关连接、失效租约和缓存，再本机显式重新配对。A 忘记出站项不替代 B 吊销。配对回包丢失时 A 可用待确认 pin 尝试普通 mTLS 和 status 核实，失败由 B 本机检查并吊销残留后签发新码，不重放旧码。
 
-## 2. 配对协议（离线指纹固定）
+依据 [TLS 1.3 `4.4.3](https://www.rfc-editor.org/rfc/rfc8446.html#section-4.4.3)、[Go tls.Config](https://pkg.go.dev/crypto/tls#Config)。指纹外带和双端确认是本产品初信约束。
 
-### 配对 URI 格式
-```text
-octact://pair?v=1&ep=10.20.0.2:7680&ep=192.168.1.50:7680&fp=<base64url_sha256>&tok=<256bit_random>&scopes=readonly,exec,sync,gui.inspect,gui.input
-```
-- `ep`：可重复，携带多个候选私网地址（EasyTier + LAN）；
-- `fp`：被控端 Ed25519 公钥 / 自签证书 SHA-256 指纹；
-- `tok`：默认 5 分钟过期、成功使用 1 次即作废的配对令牌；
-- `scopes`：被控端本次授予对端的最大能力集合。
+## 复用与帧
 
-### 握手流程
-1. 控制端按 `ep` 列表并行/顺序发起 `NoProxy` TLS 1.3 拨号；
-2. 校验服务端证书公钥指纹严格等于 `fp`（否则立刻中止连接）；
-3. 控制端发送 `pair.complete({ tok, client_pubkey, client_name, client_os })`；
-4. 被控端核验 `tok` 有效后立即销毁 `tok`，将 `client_pubkey` + `scopes` 持久化写入 `inbound_peers`；
-5. 控制端将 `node_id`、`endpoints`、`fp` 写入 `outbound_peers`，后续连接凭双向客户端证书（mTLS）直接认证。
+按 [Yamux 规范](https://github.com/hashicorp/yamux/blob/master/spec.md)与[会话实现](https://github.com/hashicorp/yamux/blob/master/session.go)，流 ID 0 保留给会话，客户端从 1 取奇数，服务端从 2 取偶数。A 为 Yamux client，TLS 后 5 s 内由 A 打开第一条流 **1** 并立刻写首帧，唯一控制流。B 不主动开流。控制流断即销毁会话和所有子流。启用 Yamux 15 s keepalive，45 s 无响应关闭，控制流同时由单一读循环分派响应和通知，长任务不能阻塞读取。连续失败 1/2/4/8/16/30 s 加随机 0–20% 退避，仅恢复连接。版本、认证或策略失败停止重连。
 
----
+- 控制帧与数据流首帧均为 `length:u32be + body[length]`，长度不含头。控制体 1–1,048,576 字节，数据首帧 ≤ 4096，严格 UTF-8 单 JSON 对象，无 BOM、重复键、孤立代理项、非有限数或深度超过 32。读满再解码，超长先拒绝再分配，截断/错序即关流。普通会话先 A 后 B 各发一次 `$defs.hello`，node_id 匹配证书。仅接受 1.0，方法取双方交集并排除 pair.complete，未知版本断开，客户端报 ERR_VERSION。配对流直接传该 RPC。
+- 控制请求为 [JSON-RPC 2.0](https://www.jsonrpc.org/specification) 受限子集。连接内字符串 id 唯一，不复用，单写者可乱序回包，每连接 16 在途。禁止批量，仅 `octact.cancel` 是无响应通知，params.id 指向同连接未完成调用，未知忽略，取消后仍返回原调用终态。timeout_ms 自收齐起计，排队计入，客户端另算端到端剩余预算。保留取消读取能力。在已验证会话内格式错误按标准码返回，无法辨认 id 时用 null。首部损坏直接断开。
+- 需数据的请求带一次随机 stream（32 字节 base64url）。A 先写请求再立即开新奇数流写 `$defs.attach`，B 以会话、方向、id、kind 和 stream 精确匹配，允许乱序等待最多 3 s、4 个待配项。未匹配、重复、越权或超时关闭，关联请求报 ERR_STREAM。每连接最多 8 条数据流，B 回一个字节（下列类型均为十六进制）01 接受，00 拒绝，接受前不得发数据。sync 为 A→B，capture/log 为 B→A。隧道例外见下。
+- 后续数据帧 `type:u8 | len:u32be | body`，01 数据 1–65536 字节，02 本方向 EOF、03 中止均零长。传输方向各自有序，单向发送方 EOF 后等待控制终态；双向两边 EOF 后关流，TCP 半关映射至对端 CloseWrite。任一中止或短读取消关联工作。校验字节数、SHA-256 与成功终态齐全才接受文件/图片。每流 4 块队列，满则暂停源读取，写阻塞 10 s 取消，连接总数据带宽默认 16 MiB/s，分块轮转，优先调度控制写。Yamux 与 TCP 不保证严格优先级，急停始终走本机独立通道。
+- 日志跟随每块为一个完整 JSON `{"line":"…"}`，行长上限 8192 字节，超限报 ERR_LIMIT。先推尾部再跟随，最终结果 lines 为空；普通 tail 没有流。跟随只认打开时的文件身份，截短、轮转、换链或权限变更停止并报错。最长 300 s 或 16 MiB，达到上限明确标 truncated 后结束。正则用 Go RE2 语义，默认字面子串，since 仅匹配行首 UTC 毫秒时间，无法解析的行不匹配。普通 tail 扫末尾最多 4 MiB、输出最多 512 KiB，任一裁剪显式标记。所有 RPC 在 JSON 转义后仍须满足帧上限，允许 truncated 的结果按完整元素或字符进一步裁剪，其他报 ERR_LIMIT；为状态回查信封预留 2048 字节。
+- tunnel.open 成功后控制端 Daemon 持有回环 127.0.0.1:local_port 监听（禁止端口复用，绑定失败撤销），每个 TCP 连接由 A 新开流，以原 open id、tunnel_id、kind=tunnel 和全新一次 stream 附着。B 复查会话、所有者、有效租约和精确目的 IP:port 白名单，连接后才接受。禁止 DNS、代理、Octact 本身或元数据服务。只转 TCP，不提供反向转发。其他本机用户也可能访问回环端口，共享主机默认禁止。open 的 id 在整个租期不得复用，关闭时控制端先停监听，即使远端 close 超时也不恢复。每主体 4 隧道，每隧道 4 连接，闲置 60 s、绝对 30 min 到期。close 关闭监听与全部子连接。
 
-## 3. RPC 信封与幂等模型
+## 执行、会话与恢复
 
-### 请求信封
-```json
-{
-  "jsonrpc": "2.0",
-  "id": "rpc-00042",
-  "method": "gui.act",
-  "params": {
-    "request_id": "0194b1e8-8f2a-7d3c-9c12-4a2b3c4d5e6f",
-    "timeout_ms": 15000,
-    "payload": { "...": "..." }
-  }
-}
-```
-- **副作用幂等**：`exec.run`、`process.launch`、`process.kill`、`sync.apply`、`gui.act` 必带 `request_id`（UUIDv7）。被控端保留最近 10 分钟内 `request_id -> result` 状态表；若调用超时后重连，控制端可先调 `node.request_status(request_id)` 确认是否已执行，严禁盲目重试导致重复点击或重复触发硬件。
+所有副作用在发出前由入口持久记下 UUIDv7 request_id。B 在执行前事务写入（主体身份、授权世代、request_id）唯一键和方法、规范化 payload 的 [JCS](https://www.rfc-editor.org/rfc/rfc8785.html) SHA-256，包含流标识，timeout 和 RPC id 不计。并发同键同内容返回 ERR_BUSY 或已记终态，不重新附流；内容不同 ERR_REQUEST_CONFLICT。完成后保留 10 min，运行中不淘汰，满 4096 条拒绝新写。状态文件受保护，重启将未决置 indeterminate。去重窗口外无恰好一次保证。
 
-### 统一错误响应与标准错误码
-```json
-{
-  "jsonrpc": "2.0",
-  "id": "rpc-00042",
-  "error": {
-    "code": -32031,
-    "message": "Target window is elevated and requires an elevated Octact helper.",
-    "data": {
-      "error_code": "ERR_UIPI_BLOCKED",
-      "retryable": false,
-      "hint": "Run Octact in service mode or launch the target process without administrator elevation."
-    }
-  }
-}
-```
+node.request_status 只查本主体且重新核验原权限。unknown 表示未找到或已过期；running、indeterminate 和终态均带 method。succeeded 携带原方法 result，failed/cancelled 携带 error，其他不带二者。结果敏感部分加密限时保存，不缓存流内容。超时、取消、断连和急停只能阻止尚未提交的动作，无法确认时保留 indeterminate。禁止客户端自动重发副作用或自动换 ID。只读在明确未收到任何输出时允许上层人工再试。pair.complete 走独占令牌流程，状态确认见初信。
 
-| 标准 `error_code` | 含义 | 可否自动重试 |
-| :--- | :--- | :---: |
-| `ERR_NODE_UNREACHABLE` | 网络不可达或远端未在线 | 否（先探活） |
-| `ERR_TIMEOUT` | RPC 超时（写操作须先查 `request_status`） | 仅只读可重试 |
-| `ERR_AUTH_REVOKED` | 本机证书已被远端吊销 | 否 |
-| `ERR_REMOTE_PAUSED` | 远端人工点击了「暂停远程控制」急停 | 否 |
-| `ERR_SCOPE_DENIED` | 缺少对应能力位（如未开 `gui.input`） | 否 |
-| `ERR_POLICY_PATH_DENIED` | 写入路径不在 `allowed_write_roots` 白名单内 | 否 |
-| `ERR_PATH_PROTECTED` | 命中 `protected_globs`（如 `*.db`） | 否 |
-| `ERR_CASE_CONFLICT` | 大小写不敏感文件系统上的路径冲突 | 否 |
-| `ERR_COMMAND_DENIED` | 命中命令黑名单规则 | 否 |
-| `ERR_DESKTOP_LOCKED` | 远端桌面已锁屏或无活动输入桌面 | 否 |
-| `ERR_HEADLESS_DISPLAY` | 无桌面环境或未连接显示输出 | 否 |
-| `ERR_UIPI_BLOCKED` | Windows 目标窗口为管理员权限，代理权限不足 | 否 |
-| `ERR_OS_PERMISSION_REQUIRED` | macOS TCC 或 Wayland Portal 尚未授权 | 否 |
-| `ERR_WINDOW_NOT_FOUND` | 目标窗口已关闭或句柄失效 | 否（重列窗口） |
-| `ERR_ELEMENT_STALE` | 控件引用 `ref` 已过期 | 否（重拍树） |
+- exec.run 必选 argv 或显式 shell+script。默认工作目录为本机指定的隔离工作目录。退出非零仍为有效 RPC 结果。无效编码按[工程规范](../development/guidelines.md)失败。process.list 仅枚举执行身份可见且策略允许的进程，禁止命令行泄密。launch 只启动受监管非交互任务，kill 须匹配主体、进程句柄、启动时间和不透明 process_id，禁止按裸 PID 或系统进程终止。交互 GUI 拉起另行评审。
+- CLI 多次调用经同一 Daemon，句柄归本地调用 UID/SID、目标、授权世代与控制会话，MCP 再按 stdio 实例隔离。连接池按本地所有者和目标分区，不跨主体复用。会话结束时失效，远端的去重记录仍按证书主体与授权世代保留。每主体最多 4 PTY 和 8 托管进程。PTY 使用 ConPTY/openpty，读写 UTF-8，read 从字节 offset 非消费式读取完整字符，初始 0，游标过期报 ERR_LIMIT，1 MiB 环形缓冲。无数据等至截止，EOF 显式结束。闲置 5 min 或总长 1 h 关闭 PTY，进程最长 1 h。断链、吊销、暂停、所有者退出（CLI 以 Daemon 租约为准）撤销句柄、终止托管进程组、释放端口；无法终止记录残留并报警，绝不自动续接。
+- GUI 先取 windows，再显式请求 snapshot、OCR 或 JPEG。窗口及 ref 绑定会话、窗口世代、主体和 30 s 有效期，重拍或布局变化失效，分别报 ERR_WINDOW_NOT_FOUND、ERR_ELEMENT_STALE。snapshot 默认 120，query 子串过滤，parent 可省。wait 的 appeared/gone 针对窗口标题，enabled/text 针对控件名，均子串。坐标相对目标客户区逻辑宽高 [0,1]，起点小于终点，右下边界夹至最后像素，按实时 DPI 转换。Primary 等价 macOS Cmd、其余 Ctrl，键名用 KeyboardEvent.key，拒绝冲突修饰键。输入互斥、核验前台与目标，拒绝失焦注入；语义失败不自动改用坐标。动作仅确认系统接受，不附图、不证明业务完成。capture 默认 1280 px、JPEG 78，OCR 按平台已授权后端。无权限必须明确失败。
 
----
+## 同步事务
 
-## 4. 核心 RPC 方法清单（v1）
-
-| 命名空间 | 方法 | 所需 Scope | 说明 |
-| :--- | :--- | :--- | :--- |
-| `node` | `node.status` | `readonly` | 返回 OS、Arch、Shell、桌面状态、DPI、多屏信息、已授 scopes、急停态 |
-| `node` | `node.doctor` | `readonly` | 批量检测进程占用、TCP 端点连通性、网卡/代理状态、磁盘余量 |
-| `node` | `node.request_status` | `readonly` | 按 `request_id` 查询历史副作用调用的执行态与结果 |
-| `exec` | `exec.run` | `exec` | 同步执行（`argv` 或指定 `shell`），严格 UTF-8 返回 `exit_code / stdout / stderr / truncated` |
-| `process` | `process.list` | `readonly` | 枚举进程 PID、名称、命令行摘要与提权标记 |
-| `process` | `process.launch` / `kill` | `exec` | 后台启动程序（支持交互桌面）或安全终止指定进程 |
-| `pty` | `pty.open / write / read / resize / close` | `exec` | 托管跨平台交互式 PTY |
-| `sync` | `sync.manifest` | `readonly` | 扫描远端目录哈希清单（自动跳过保护文件） |
-| `sync` | `sync.apply` | `sync` | 接收增量包流 → 可选停进程 → 校验包哈希 → 原子替换 → 逐文件 SHA-256 复核 |
-| `log` | `log.tail` | `readonly` | 按行尾、关键字或正则读取最新日志（自动转 UTF-8） |
-| `gui` | `gui.windows` | `gui.inspect` | 枚举可见窗口、所属进程、UIPI 状态与逻辑/物理矩形 |
-| `gui` | `gui.snapshot` | `gui.inspect` | 返回裁剪后的标准角色无障碍树（带短期 `ref`、`query` 过滤与 `max_elements`） |
-| `gui` | `gui.ocr` | `gui.inspect` | 对目标窗口/区域执行系统原生 OCR，返回文本与归一化坐标框 |
-| `gui` | `gui.capture` | `gui.inspect` | 捕获窗口画面，远端按 `max_edge` 缩放并压为 JPEG/WebP |
-| `gui` | `gui.wait` | `gui.inspect` | 等待窗口出现、文本出现、控件可交互或消失 |
-| `gui` | `gui.act` | `gui.input` | 执行 `click / double_click / right_click / type_text / set_value / press_key / hotkey / scroll / drag / focus`（默认 `capture: false`） |
-| `tunnel` | `tunnel.open / list / close` | `tunnel` | 建立/管理本机回环到远端目标 `host:port` 的 TCP 端口转发 |
-
----
-
-## 5. 标准 MCP Server 契约（`octact mcp`）
-
-### 客户端配置（三端通用）
-```json
-{
-  "mcpServers": {
-    "octact": {
-      "command": "octact",
-      "args": ["mcp"]
-    }
-  }
-}
-```
-
-### 12 个正交 MCP 工具清单
-> 所有工具（除 `host_list`）均接受可选字符串参数 `host`（默认 `"local"` 或当前活跃节点别名），实现 **1 个 MCP Server 路由任意多台跨平台主机**。
-
-| # | MCP 工具名 | 映射底层 RPC | 关键省 Token / 安全约束 |
-| :-: | :--- | :--- | :--- |
-| 1 | `host_list` | 本地节点表 + 探活 | 返回别名、OS、在线状态、延迟 ms、是否默认目标 |
-| 2 | `host_status` | `node.status` | 操作新主机前首选调用，返回 OS、Shell、桌面与权限位 |
-| 3 | `host_doctor` | `node.doctor` | 一次调用拿全进程、端口、代理、磁盘体检结果 |
-| 4 | `exec_run` | `exec.run` | 输出超限时截断并标明 `truncated: true`，强制 UTF-8 |
-| 5 | `sync_delta` | `sync.manifest` + `sync.apply` | 本地自动算差量并打包，返回变更文件列表与逐文件 `MATCH` |
-| 6 | `log_tail` | `log.tail` | 支持 `lines`、`pattern`、`since` 过滤，鼓励“日志优先于界面” |
-| 7 | `ui_windows` | `gui.windows` | 紧凑列表，标注 `elevated`（UIPI）和 `minimized` |
-| 8 | `ui_snapshot` | `gui.snapshot` | 默认 `max_elements: 120`，支持 `query` 精准检索控件 |
-| 9 | `ui_ocr` | `gui.ocr` | 仅在无障碍树为空或自绘画布时调用，返回文本 + 归一化框 |
-| 10 | `ui_act` | `gui.act` / `gui.wait` | 自动生成幂等 `request_id`，默认不附带截图 |
-| 11 | `ui_capture` | `gui.capture` | 默认 JPEG 质量 78、长边 ≤ 1280px，以 MCP `ImageContent` 返回 |
-| 12 | `tunnel_manage` | `tunnel.*` | 开启/查看/关闭端口转发（`action: open|list|close`） |
-
-### MCP 内置 `instructions` 摘要
-MCP Server 在初始化握手时主动向模型注入以下工作原则：
-1. 首次操作某远程节点前，先调用 `host_status` 确认其操作系统、默认 Shell、桌面可用性与已授权限；
-2. 排查与验证优先使用 `log_tail`、`host_doctor`、`exec_run`，仅在需要交互界面或视觉验收时调用 `ui_*`；
-3. 操作桌面优先用 `ui_snapshot` 语义控件，仅在自绘无控件时用 `ui_ocr` / `ui_capture`；
-4. 任何带副作用调用超时后禁止盲目重发，须先确认远端状态；遇到 `ERR_REMOTE_PAUSED`、`ERR_DESKTOP_LOCKED`、`ERR_UIPI_BLOCKED`、`ERR_OS_PERMISSION_REQUIRED` 立即停止重试并向用户报告。
-
----
-
-## 6. CLI 语义退出码规范
-
-面向无 MCP 的 Agent、自动化脚本与 CI 流水线，所有 CLI 命令支持 `--json` 并遵守固定退出码分类：
-
-| 退出码 | 类别 |
-| :-: | :--- |
-| `0` | 执行成功 |
-| `2` | 参数或本地配置错误 |
-| `10` | 网络不可达 / 远端离线 |
-| `20` | 鉴权失效 / 策略拒绝 / 远端已暂停急停 |
-| `30` | 目标状态异常（锁屏、无显示器、UIPI、系统权限缺失） |
-| `40` | 执行超时 |
-| `50` | 远端目标进程返回非零退出码或校验失败（如 SHA-256 不匹配） |
+1. manifest 在读根下扫描，返回文件与空目录，保护项跳过并计数。path 为 NFC UTF-8 正斜杠相对路径，按 UTF-8 字节升序，目录先于子项，revision 为排序 items 的 JCS SHA-256。最多 1024 项，正规文件和目录以外拒绝。超出控制帧或清单上限整体失败，不截取部分视为完整。
+2. A 比较相同规则的源清单，仅发送新增或不同项及缺失父目录。目标多余项保留，禁止删除、类型互换、链接、设备文件和隐含 stop_process。需要停进程先单独授权执行 process.kill。changes 也按上述顺序。数据是各 file 原始内容按顺序拼接，按 size 切分，目录和零字节文件不占字节，bytes 等于总长且 ≤512 MiB，sha256 覆盖整流。空差量也发 EOF。拒绝重复路径、尾随字节与摘要不符。
+3. B 独占重叠目标树，忙或 revision 变化返回 ERR_BUSY。复查读写根和[路径规则](policy.md)，锁定父目录句柄，验证空间、卷、目标可替换性。只在同卷受保护暂存区写入并刷盘，逐文件验哈希，禁止跨卷复制回退。Unix 新文件 0644/0755（受 umask 约束），目录 0755，Windows 继承受限 ACL。已有安全元数据无法保留则拒绝。
+4. 提交前重验策略、世代、版本和句柄身份，按序写持久恢复日志，备份旧对象并逐文件原子替换（Unix rename + 目录同步，Windows ReplaceFileW，新增用同卷不覆盖移动），复读校验后记录 matched 路径和新 revision。只保证单文件原子性。占用、取消、异常或掉电按日志逆序还原，只删本事务新建且未被改动的对象，启动先恢复再开放根。失败报 ERR_IO 或 ERR_HASH_MISMATCH，回滚不完整报 ERR_ROLLBACK，隔离该根并保留证据，等待本机处置。

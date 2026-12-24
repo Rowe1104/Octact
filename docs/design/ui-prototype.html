@@ -1,995 +1,442 @@
-<!DOCTYPE html>
-<html lang="zh-CN" data-theme="dark">
+<!doctype html>
+<html lang="zh-CN">
 <head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Octact — 交互式 UI 原型</title>
-  <style>
-    :root {
-      --bg: #0B1020;
-      --surface: #121A30;
-      --elevated: #182340;
-      --elevated-hover: #1E2C50;
-      --border: rgba(148, 163, 184, 0.16);
-      --border-strong: rgba(148, 163, 184, 0.28);
-      --text: #F8FAFC;
-      --text-muted: #94A3B8;
-      --cyan: #22D3EE;
-      --indigo: #6366F1;
-      --mint: #10B981;
-      --amber: #F59E0B;
-      --coral: #F43F5E;
-      --shadow: 0 20px 50px rgba(3, 7, 18, 0.55);
-      --mono: 'JetBrains Mono', 'Cascadia Code', 'SF Mono', Consolas, monospace;
-      --sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
-    }
-    [data-theme="light"] {
-      --bg: #F1F5F9;
-      --surface: #FFFFFF;
-      --elevated: #F8FAFC;
-      --elevated-hover: #EEF2F7;
-      --border: #E2E8F0;
-      --border-strong: #CBD5E1;
-      --text: #0F172A;
-      --text-muted: #475569;
-      --cyan: #0891B2;
-      --indigo: #4F46E5;
-      --mint: #059669;
-      --amber: #D97706;
-      --coral: #E11D48;
-      --shadow: 0 18px 40px rgba(15, 23, 42, 0.10);
-    }
-
-    * { box-sizing: border-box; margin: 0; padding: 0; }
-    body {
-      font-family: var(--sans);
-      background: var(--bg);
-      color: var(--text);
-      min-height: 100vh;
-      padding: 20px;
-      line-height: 1.5;
-      -webkit-font-smoothing: antialiased;
-    }
-
-    /* Prototype control toolbar */
-    .proto-bar {
-      max-width: 1360px;
-      margin: 0 auto 18px;
-      padding: 12px 16px;
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 14px;
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      justify-content: space-between;
-      gap: 12px;
-    }
-    .proto-title {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      font-weight: 700;
-      font-size: 15px;
-    }
-    .proto-badge {
-      font-size: 11px;
-      font-family: var(--mono);
-      padding: 2px 8px;
-      border-radius: 999px;
-      background: rgba(34, 211, 238, 0.14);
-      color: var(--cyan);
-      border: 1px solid rgba(34, 211, 238, 0.30);
-    }
-    .proto-controls {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      gap: 8px;
-    }
-    .seg {
-      display: inline-flex;
-      background: var(--elevated);
-      border: 1px solid var(--border);
-      border-radius: 9px;
-      padding: 3px;
-      gap: 3px;
-    }
-    .seg button {
-      border: none;
-      background: transparent;
-      color: var(--text-muted);
-      padding: 5px 11px;
-      border-radius: 6px;
-      font-size: 12px;
-      font-weight: 600;
-      cursor: pointer;
-      transition: all 0.15s ease;
-    }
-    .seg button.active {
-      background: var(--surface);
-      color: var(--text);
-      box-shadow: 0 1px 4px rgba(0, 0, 0, 0.2);
-    }
-    .seg button.danger.active {
-      background: rgba(244, 63, 94, 0.18);
-      color: var(--coral);
-    }
-
-    /* Stage layout: Console + Tray side-by-side */
-    .stage {
-      max-width: 1360px;
-      margin: 0 auto;
-      display: grid;
-      grid-template-columns: minmax(0, 1fr) 336px;
-      gap: 20px;
-      align-items: start;
-    }
-    @media (max-width: 1120px) {
-      .stage { grid-template-columns: 1fr; }
-    }
-
-    /* Desktop Console Frame */
-    .window {
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 16px;
-      overflow: hidden;
-      box-shadow: var(--shadow);
-    }
-    .titlebar {
-      height: 44px;
-      padding: 0 16px;
-      background: var(--elevated);
-      border-bottom: 1px solid var(--border);
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-    }
-    .titlebar-left {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      font-size: 13px;
-      font-weight: 600;
-    }
-    .win-dots { display: flex; gap: 6px; margin-right: 6px; }
-    .win-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--border-strong); }
-    .titlebar-right {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      font-size: 12px;
-      font-family: var(--mono);
-      color: var(--text-muted);
-    }
-
-    .controlled-banner {
-      display: none;
-      padding: 10px 18px;
-      background: rgba(244, 63, 94, 0.13);
-      border-bottom: 1px solid rgba(244, 63, 94, 0.35);
-      align-items: center;
-      justify-content: space-between;
-      gap: 12px;
-      font-size: 13px;
-    }
-    .controlled-banner.show { display: flex; }
-    .paused-banner {
-      display: none;
-      padding: 10px 18px;
-      background: rgba(245, 158, 11, 0.13);
-      border-bottom: 1px solid rgba(245, 158, 11, 0.35);
-      align-items: center;
-      justify-content: space-between;
-      gap: 12px;
-      font-size: 13px;
-    }
-    .paused-banner.show { display: flex; }
-
-    .pulse-dot {
-      width: 9px; height: 9px; border-radius: 50%;
-      background: var(--coral);
-      display: inline-block;
-      box-shadow: 0 0 0 0 rgba(244, 63, 94, 0.7);
-      animation: pulse 1.8s infinite;
-    }
-    @keyframes pulse {
-      0% { box-shadow: 0 0 0 0 rgba(244, 63, 94, 0.65); }
-      70% { box-shadow: 0 0 0 9px rgba(244, 63, 94, 0); }
-      100% { box-shadow: 0 0 0 0 rgba(244, 63, 94, 0); }
-    }
-
-    .app-body {
-      display: grid;
-      grid-template-columns: 208px minmax(0, 1fr);
-      min-height: 600px;
-    }
-    @media (max-width: 780px) {
-      .app-body { grid-template-columns: 1fr; }
-    }
-
-    .sidebar {
-      border-right: 1px solid var(--border);
-      padding: 14px 10px;
-      display: flex;
-      flex-direction: column;
-      justify-content: space-between;
-      background: var(--elevated);
-    }
-    .nav-list { display: flex; flex-direction: column; gap: 4px; }
-    .nav-item {
-      border: 1px solid transparent;
-      background: transparent;
-      color: var(--text-muted);
-      padding: 9px 12px;
-      border-radius: 9px;
-      font-size: 13px;
-      font-weight: 600;
-      text-align: left;
-      cursor: pointer;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      transition: all 0.15s ease;
-    }
-    .nav-item:hover { background: var(--elevated-hover); color: var(--text); }
-    .nav-item.active {
-      background: rgba(34, 211, 238, 0.12);
-      color: var(--cyan);
-      border-color: rgba(34, 211, 238, 0.25);
-    }
-    .nav-count {
-      font-size: 11px;
-      font-family: var(--mono);
-      padding: 1px 6px;
-      border-radius: 6px;
-      background: var(--surface);
-      color: var(--text-muted);
-    }
-
-    .sidebar-foot {
-      padding: 10px;
-      border-radius: 10px;
-      background: var(--surface);
-      border: 1px solid var(--border);
-      font-size: 11px;
-      font-family: var(--mono);
-      color: var(--text-muted);
-    }
-    .sidebar-foot strong { color: var(--text); display: block; margin-bottom: 4px; font-family: var(--sans); font-size: 12px; }
-
-    .content { padding: 20px 22px; overflow: hidden; }
-    .view { display: none; }
-    .view.active { display: block; }
-
-    .view-head {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      margin-bottom: 16px;
-      gap: 12px;
-    }
-    .view-head h2 { font-size: 18px; font-weight: 700; letter-spacing: -0.02em; }
-
-    /* Buttons */
-    .btn {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      gap: 6px;
-      padding: 7px 14px;
-      border-radius: 8px;
-      font-size: 12.5px;
-      font-weight: 600;
-      cursor: pointer;
-      border: 1px solid var(--border-strong);
-      background: var(--elevated);
-      color: var(--text);
-      transition: all 0.15s ease;
-    }
-    .btn:hover { background: var(--elevated-hover); }
-    .btn-primary {
-      background: linear-gradient(135deg, var(--cyan), var(--indigo));
-      border-color: transparent;
-      color: #FFFFFF;
-    }
-    .btn-primary:hover { filter: brightness(1.08); }
-    .btn-danger {
-      background: var(--coral);
-      border-color: transparent;
-      color: #FFFFFF;
-    }
-    .btn-danger:hover { filter: brightness(1.08); }
-    .btn-sm { padding: 5px 10px; font-size: 12px; }
-
-    /* KPI Strip */
-    .kpi-grid {
-      display: grid;
-      grid-template-columns: repeat(4, minmax(0, 1fr));
-      gap: 10px;
-      margin-bottom: 16px;
-    }
-    @media (max-width: 720px) { .kpi-grid { grid-template-columns: repeat(2, 1fr); } }
-    .kpi {
-      padding: 12px 14px;
-      background: var(--elevated);
-      border: 1px solid var(--border);
-      border-radius: 11px;
-    }
-    .kpi-label { font-size: 11.5px; color: var(--text-muted); margin-bottom: 4px; }
-    .kpi-val { font-size: 18px; font-weight: 700; font-family: var(--mono); font-variant-numeric: tabular-nums; }
-
-    /* Node Cards */
-    .node-grid {
-      display: grid;
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 12px;
-    }
-    @media (max-width: 720px) { .node-grid { grid-template-columns: 1fr; } }
-    .node-card {
-      padding: 14px 16px;
-      background: var(--elevated);
-      border: 1px solid var(--border);
-      border-radius: 12px;
-      transition: border-color 0.15s ease;
-    }
-    .node-card.selected { border-color: var(--cyan); }
-    .node-top {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      margin-bottom: 10px;
-    }
-    .node-name {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      font-weight: 700;
-      font-size: 14px;
-    }
-    .os-pill {
-      font-size: 11px;
-      font-family: var(--mono);
-      padding: 2px 7px;
-      border-radius: 6px;
-      background: var(--surface);
-      border: 1px solid var(--border);
-      color: var(--text-muted);
-    }
-    .status-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
-    .dot-online { background: var(--mint); }
-    .dot-warn { background: var(--amber); }
-    .dot-off { background: var(--text-muted); }
-
-    .node-meta {
-      font-size: 12px;
-      font-family: var(--mono);
-      color: var(--text-muted);
-      display: flex;
-      justify-content: space-between;
-      margin-bottom: 10px;
-      font-variant-numeric: tabular-nums;
-    }
-    .tags { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 12px; }
-    .tag {
-      font-size: 11px;
-      font-family: var(--mono);
-      padding: 2px 7px;
-      border-radius: 6px;
-      background: rgba(99, 102, 241, 0.14);
-      color: var(--indigo);
-      border: 1px solid rgba(99, 102, 241, 0.25);
-    }
-    [data-theme="dark"] .tag { color: #A5B4FC; }
-    .tag-mint { background: rgba(16, 185, 129, 0.13); color: var(--mint); border-color: rgba(16, 185, 129, 0.25); }
-    .tag-amber { background: rgba(245, 158, 11, 0.13); color: var(--amber); border-color: rgba(245, 158, 11, 0.25); }
-
-    .node-foot {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      padding-top: 10px;
-      border-top: 1px solid var(--border);
-    }
-
-    /* Panels / Code / Tables */
-    .panel {
-      padding: 16px;
-      background: var(--elevated);
-      border: 1px solid var(--border);
-      border-radius: 12px;
-      margin-bottom: 14px;
-    }
-    .panel-title {
-      font-size: 13px;
-      font-weight: 700;
-      margin-bottom: 12px;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-    }
-    .codebox {
-      font-family: var(--mono);
-      font-size: 12px;
-      padding: 12px;
-      border-radius: 9px;
-      background: var(--surface);
-      border: 1px solid var(--border);
-      color: var(--cyan);
-      overflow-x: auto;
-      white-space: pre;
-      line-height: 1.55;
-    }
-    .row-item {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      padding: 10px 12px;
-      border-radius: 9px;
-      background: var(--surface);
-      border: 1px solid var(--border);
-      margin-bottom: 8px;
-      gap: 10px;
-      font-size: 12.5px;
-    }
-    .row-item:last-child { margin-bottom: 0; }
-    .mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
-    .muted { color: var(--text-muted); }
-
-    /* Toggle switch */
-    .switch {
-      position: relative;
-      width: 38px; height: 22px;
-      border-radius: 999px;
-      background: var(--border-strong);
-      border: none;
-      cursor: pointer;
-      transition: background 0.15s ease;
-      flex-shrink: 0;
-    }
-    .switch::after {
-      content: '';
-      position: absolute;
-      top: 3px; left: 3px;
-      width: 16px; height: 16px;
-      border-radius: 50%;
-      background: #FFFFFF;
-      transition: transform 0.15s ease;
-    }
-    .switch.on { background: var(--cyan); }
-    .switch.on::after { transform: translateX(16px); }
-
-    /* Audit table */
-    table { width: 100%; border-collapse: collapse; font-size: 12px; }
-    th { text-align: left; padding: 8px 10px; color: var(--text-muted); border-bottom: 1px solid var(--border); font-weight: 600; }
-    td { padding: 9px 10px; border-bottom: 1px solid var(--border); font-family: var(--mono); font-variant-numeric: tabular-nums; }
-    .pill-ok { color: var(--mint); }
-    .pill-deny { color: var(--coral); font-weight: 700; }
-
-    /* Tray Popover Mockup */
-    .tray-wrap {
-      display: flex;
-      flex-direction: column;
-      gap: 10px;
-    }
-    .tray-caption {
-      font-size: 12px;
-      font-weight: 700;
-      color: var(--text-muted);
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-    }
-    .tray {
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 16px;
-      overflow: hidden;
-      box-shadow: var(--shadow);
-    }
-    .tray-head {
-      padding: 14px 16px;
-      background: var(--elevated);
-      border-bottom: 1px solid var(--border);
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-    }
-    .tray-brand { display: flex; align-items: center; gap: 9px; font-weight: 700; font-size: 14px; }
-    .tray-pill {
-      font-size: 11px;
-      font-family: var(--mono);
-      padding: 3px 8px;
-      border-radius: 999px;
-      background: rgba(16, 185, 129, 0.15);
-      color: var(--mint);
-    }
-    .tray-pill.controlled { background: rgba(244, 63, 94, 0.18); color: var(--coral); }
-    .tray-pill.paused { background: rgba(245, 158, 11, 0.18); color: var(--amber); }
-
-    .tray-alert {
-      display: none;
-      padding: 12px 14px;
-      background: rgba(244, 63, 94, 0.13);
-      border-bottom: 1px solid rgba(244, 63, 94, 0.30);
-    }
-    .tray-alert.show { display: block; }
-    .tray-body { padding: 14px 16px; display: flex; flex-direction: column; gap: 12px; }
-
-    .scope-grid {
-      display: grid;
-      grid-template-columns: repeat(2, 1fr);
-      gap: 6px;
-    }
-    .scope-btn {
-      padding: 7px 9px;
-      border-radius: 8px;
-      border: 1px solid var(--border);
-      background: var(--elevated);
-      color: var(--text-muted);
-      font-size: 11.5px;
-      font-family: var(--mono);
-      cursor: pointer;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      transition: all 0.15s ease;
-    }
-    .scope-btn.on {
-      border-color: rgba(34, 211, 238, 0.45);
-      background: rgba(34, 211, 238, 0.12);
-      color: var(--cyan);
-    }
-    .tray-node {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      padding: 8px 10px;
-      border-radius: 8px;
-      background: var(--elevated);
-      border: 1px solid var(--border);
-      font-size: 12px;
-    }
-    .toast {
-      position: fixed;
-      bottom: 20px;
-      right: 20px;
-      padding: 10px 14px;
-      border-radius: 10px;
-      background: var(--elevated);
-      border: 1px solid var(--cyan);
-      color: var(--text);
-      font-size: 12.5px;
-      box-shadow: var(--shadow);
-      opacity: 0;
-      pointer-events: none;
-      transform: translateY(8px);
-      transition: all 0.18s ease;
-    }
-    .toast.show { opacity: 1; transform: translateY(0); }
-  </style>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file: data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
+<title>Octact · 离线工作台原型</title>
+<style>
+:root {
+  color-scheme:dark;
+  --rail:#222428; --canvas:#15171A; --pane:#1B1D21; --line:#33363D; --field:#777F8E;
+  --ink:#EDF0F5; --muted:#A6AFBD; --hover:#2B2E34; --selected:#243841;
+  --accent:#70D9ED; --on-accent:#10252C; --ok:#54D6A3; --warn:#F5BE68;
+  --bad:#FF8297; --stop:#BE123C; --pulse:#F43F5E; --focus:#77DDF5;
+  --mono:"Cascadia Mono",Consolas,monospace; --radius:6px; --pad:24px; --side:208px;
+}
+:root.light {
+  color-scheme:light;
+  --rail:#F0F1F4; --canvas:#FFFFFF; --pane:#F8F9FB; --line:#DDE1E7; --field:#808794;
+  --ink:#20252E; --muted:#566070; --hover:#E7EAF0; --selected:#DCEFF5;
+  --accent:#00687D; --on-accent:#FFFFFF; --ok:#047451; --warn:#8E5204;
+  --bad:#B31539; --focus:#00667F;
+}
+* {box-sizing:border-box;min-width:0}
+body {margin:0;background:var(--canvas);color:var(--ink);font:13px/20px "Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+body {height:100dvh;display:grid;grid-template-columns:var(--side) minmax(0,1fr);grid-template-rows:auto minmax(0,1fr) auto}
+button,input,select,textarea {font:inherit;color:inherit;border:1px solid var(--line);border-radius:var(--radius);background:var(--pane);padding:4px 10px;min-height:30px}
+button {cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:7px;transition:background-color 120ms ease-out}
+button:hover:not(:disabled) {background:var(--hover);border-color:var(--field)}
+button:active:not(:disabled) {transform:translateY(1px)}
+button:disabled {opacity:.5;cursor:not-allowed}
+:focus-visible {outline:2px solid var(--focus);outline-offset:2px}
+input,select,textarea {border-color:var(--field);background:var(--canvas)}
+input:not([type=checkbox]),textarea {width:100%}
+input[type=checkbox] {min-height:0;accent-color:var(--accent);width:16px;height:16px}
+textarea {resize:vertical;min-height:84px}
+svg {width:16px;height:16px;flex:none;display:block}
+h1,h2,h3,p,dl,dd {margin:0}
+h1 {font-size:16px;line-height:24px;font-weight:600}
+h2 {font-size:20px;line-height:28px;letter-spacing:-.35px}
+h3 {font-size:13px;font-weight:600}
+small,.meta,dt,footer {font-size:12px;line-height:18px;color:var(--muted)}
+code,pre,textarea,.mono {font:12px/20px var(--mono)}
+pre {white-space:pre-wrap;overflow-wrap:anywhere;padding:16px;border:1px solid var(--line);background:var(--pane);border-radius:var(--radius)}
+small {display:block}
+.ok {color:var(--ok)} .bad {color:var(--bad)} .warn {color:var(--warn)} .accent {color:var(--accent)}
+.flex,.bar,.row,.title,.actions,footer,.tabs {display:flex;align-items:center;gap:10px}
+.actions,.row,.title {flex-wrap:wrap}
+.grow {flex:1} .right {margin-left:auto}
+.primary,button.primary:hover:not(:disabled) {background:var(--accent);color:var(--on-accent);border-color:transparent;font-weight:600}
+.stop,button.stop:hover:not(:disabled) {background:var(--stop);color:white;border-color:transparent;font-weight:600}
+.primary:hover,.stop:hover {filter:brightness(1.08)}
+.flat {border-color:transparent;background:transparent;color:var(--muted);padding:4px 7px}
+aside {grid-row:1/3;background:var(--rail);border-right:1px solid var(--line);display:flex;flex-direction:column;overflow:auto;padding:0 10px}
+.brand {height:52px;flex:none;padding:0 5px;gap:6px;font-size:16px}
+.brand img {width:32px;height:32px}
+.caption {color:var(--muted);font-size:12px;padding:22px 10px 6px}
+nav button,aside .link {width:100%;justify-content:flex-start;gap:10px;margin:1px 0;min-height:34px;padding:5px 10px;color:var(--ink)}
+nav [aria-current=page] {background:var(--hover);font-weight:600}
+nav [aria-current=page] svg {color:var(--accent)}
+.dot {width:7px;height:7px;border-radius:50%;background:currentColor;display:inline-block;flex:none}
+.me {border-top:1px solid var(--line);padding:14px 8px;margin-top:auto}
+.bar {padding:8px 16px;min-height:52px;border-bottom:1px solid var(--line);flex-wrap:wrap;gap:8px}
+.pulse {background:var(--pulse);animation:pulse 2s infinite}
+@keyframes pulse {50%{box-shadow:0 0 0 5px #F43F5E35}}
+main {overflow:auto}
+footer {grid-column:1/-1;border-top:1px solid var(--line);background:var(--pane);padding:4px 12px;flex-wrap:wrap;gap:4px 12px}
+.split {display:grid;grid-template-columns:clamp(252px,29%,368px) minmax(0,1fr);min-height:100%}
+.list {background:var(--pane);border-right:1px solid var(--line);padding:0 8px}
+.toolbar {min-height:54px;padding:10px 6px;display:flex;align-items:center;gap:6px}
+.search {position:relative;flex:1}
+.search svg {position:absolute;top:8px;left:9px;color:var(--muted)}
+.search input {padding-left:31px}
+.list .caption {padding-top:10px;padding-bottom:8px}
+.machine {background:transparent;text-align:left;width:100%;padding:10px;justify-content:flex-start;border:1px solid transparent;gap:10px;margin-bottom:2px}
+.machine[aria-pressed=true] {background:var(--selected);box-shadow:inset 3px 0 var(--accent)}
+.machine strong {font-size:13px;font-weight:600}
+.machine small {margin-top:3px}
+.machine svg,.device {color:var(--muted)}
+.machine[aria-pressed=true] svg {color:var(--accent)}
+.sheet {padding:0 var(--pad) 24px;max-width:1080px}
+.title {min-height:72px;padding:16px 0;gap:12px}
+.device {display:grid;place-items:center;border:1px solid var(--line);border-radius:10px;background:var(--pane);width:44px;height:44px;flex:none}
+.device svg {width:23px;height:23px}
+.tabs {border-bottom:1px solid var(--line);gap:20px}
+.tabs button {background:none;border:0;border-radius:0;padding:8px 1px;color:var(--muted);border-bottom:2px solid transparent}
+.tabs [aria-pressed=true] {color:var(--ink);border-color:var(--accent)}
+.section {padding:20px 0;border-bottom:1px solid var(--line)}
+.section:last-child {border:0}
+.section h3 {margin-bottom:10px}
+dl {display:grid;grid-template-columns:112px minmax(0,1fr);row-gap:9px;align-items:baseline}
+label {display:block;margin:12px 0 6px}
+.row {padding:12px 0;border-bottom:1px solid var(--line)}
+.chip {font-size:12px;background:var(--hover);padding:1px 6px;border-radius:4px;display:inline-block;margin:1px 4px 1px 0}
+.empty {padding:36px 8px;text-align:center;color:var(--muted)}
+.note {border-left:2px solid currentColor;padding:4px 12px;margin:12px 0;background:var(--pane)}
+#root {flex:1}
+.chart {display:flex;align-items:flex-end;gap:3px;height:44px}
+.chart i {background:var(--accent);flex:1;max-width:20px;opacity:.7;border-radius:2px}
+.audit {display:grid;grid-template-columns:72px 50px 1fr 1fr 1.5fr 62px;gap:8px;padding:10px 4px;text-align:left;width:100%;border:none;border-bottom:1px solid var(--line);border-radius:0;background:transparent}
+.audit span:last-child {text-align:right}
+dialog {border:1px solid var(--field);border-radius:10px;background:var(--pane);color:var(--ink);width:min(462px,94vw);padding:0;max-height:92dvh;box-shadow:0 16px 50px #0004}
+dialog::backdrop {background:#05080E66}
+dialog .bar {position:sticky;top:0;background:var(--pane);z-index:1}
+.inside {padding:18px}
+.inside .actions {margin-top:18px;justify-content:flex-end}
+#feedback:not(:empty) {color:var(--ink);font-weight:600}
+@media(max-width:1120px){
+  :root {--side:174px;--pad:16px}
+  .split {grid-template-columns:236px minmax(0,1fr)}
+  .machine {padding:9px 7px;gap:7px}
+  .bar {padding:8px 10px}
+  .section {padding:14px 0}
+  dl {grid-template-columns:88px minmax(0,1fr)}
+}
+@media(max-width:900px){
+  :root {--side:54px}
+  aside {padding:0 5px}
+  aside .text,aside small,aside .caption,#recent,.crumb {display:none}
+  .me,nav button,aside .link {justify-content:center}
+}
+@media(max-width:760px){
+  .split {display:block}
+  .list {border-bottom:1px solid var(--line);border-right:none}
+  .machine {width:100%}
+  .audit {grid-template-columns:1fr 1fr 1.5fr}
+  .audit.meta {display:none}
+  .bar {gap:4px}
+  footer .extra {display:none}
+}
+@media(max-width:520px){
+  :root {--pad:10px}
+  .bar {padding:4px}
+  dl {display:block} dd {margin-bottom:8px}
+  .audit {grid-template-columns:1fr 1fr}
+  .audit span:last-child {text-align:left}
+}
+@media(max-height:460px){
+  dialog .inside {padding:10px}
+  dialog .section {padding:8px 0}
+  dialog dl {display:grid;grid-template-columns:72px minmax(0,1fr);row-gap:4px}
+  dialog dd {margin:0}
+  dialog .actions {margin-top:10px}
+}
+@media(prefers-reduced-motion:reduce){* {animation:none!important;transition:none!important}}
+</style>
 </head>
 <body>
+<aside>
+  <div class="brand flex"><img alt="" src="../../assets/brand/octact-mark.svg"><strong class="text">Octact</strong></div>
+  <nav aria-label="工作台"></nav>
+  <div class="caption">常用节点</div>
+  <div id="recent"></div>
+  <div class="me flex"><span id="pc"></span><div class="text">desk-01<small>本机 · Windows</small></div></div>
+</aside>
+<header class="bar"></header>
+<main tabindex="-1"></main>
+<footer><span class="accent">离线原型 · 模拟数据</span><span id="feedback" role="status"></span><span class="right extra">规划中　/　仅本页内存</span></footer>
+<dialog aria-labelledby="dialogTitle"></dialog>
+<script>
+'use strict';
+const $ = s=>document.querySelector(s);
+const main=$('main'), modal=$('dialog');
+const paths={
+  nodes:'M3 4h18v12H3z M8 20h8 M12 16v4',
+  inbound:'M14 4h6v16h-6 M3 12h12 M10 7l5 5-5 5',
+  policy:'M12 2l8 3v6q0 7-8 11-8-4-8-11V5z M8 11l3 3 5-5',
+  tools:'M3 5h18v14H3z M6 9l3 3-3 3 M12 15h5',
+  audit:'M3 12a9 9 0 1 0 2-6L3 8 M3 3v5h5 M12 7v5l4 2',
+  server:'M3 3h18v7H3z M3 14h18v7H3z M7 6v1 M7 17v1',
+  sun:'M17 12a5 5 0 1 0-10 0 5 5 0 1 0 10 0 M12 1v3 M12 20v3 M1 12h3 M20 12h3 M4 4l2 2 M18 18l2 2 M4 20l2-2 M18 6l2-2',
+  tray:'M5 4h14l3 13v3H2v-3z M3 14h6v2h6v-2h6',
+  plus:'M12 4v16 M4 12h16',search:'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0 M15 15l6 6',
+  close:'M5 5l14 14 M5 19L19 5',stop:'M5 5h14v14H5z',check:'M3 12h4l3-8 4 16 3-8h4',
+  laptop:'M5 5h14v12H5z M2 19h20'
+};
+const icon=k=>`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${paths[k]}"/></svg>`;
+const esc=x=>String(x).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
+const btn=(a,t,k='',cls='',attr='')=>`<button data-a="${a}" class="${cls}" ${attr}>${k?icon(k):''}${t}</button>`;
+const tool=(a,k,t)=>btn(a,'',k,'flat',`title="${t}" aria-label="${t}"`);
+const dot=c=>`<span class="dot ${c}"></span>`;
+const note=(t,c='warn')=>`<div class="note ${c}">${t}</div>`;
+const pages={nodes:'远端节点',inbound:'入站授权',policy:'安全策略',tools:'MCP 与 CLI',audit:'审计日志'};
+const nodes=[
+  ['build-win','Windows 11 · amd64','10.24.8.12',12,'桌面可用','readonly exec sync','nodes'],
+  ['edge-arm','Linux · arm64','10.24.8.23',19,'ERR_HEADLESS_DISPLAY','readonly sync','server'],
+  ['studio-mac','macOS · arm64','10.24.8.16',8,'ERR_OS_PERMISSION_REQUIRED','readonly gui.inspect','laptop'],
+  ['qa-win','Windows 11 · amd64','10.24.8.31',26,'ERR_DESKTOP_LOCKED','readonly gui.inspect','nodes'],
+  ['lab-linux','Linux · amd64','10.24.8.40',0,'ERR_NODE_UNREACHABLE','未知','server']
+];
+const guests=['review-mac','ci-linux'];
+const logs=[
+  ['14:36:12','出站','build-win','node.status','OK',12],
+  ['14:35:57','出站','studio-mac','gui.capture','ERR_OS_PERMISSION_REQUIRED',32],
+  ['14:34:15','出站','build-win','sync.apply','ERR_PATH_PROTECTED',18],
+  ['14:31:06','出站','edge-arm','log.tail','OK',46],
+  ['14:29:33','本机','desk-01','policy.check','OK',3],
+  ['14:27:11','出站','build-win','exec.run','OK',320],
+  ['14:22:48','出站','qa-win','gui.windows','ERR_DESKTOP_LOCKED',24]
+];
+let page='nodes',selected=0,sub=0,enabled=false,paused=false,active='',invite=0,serial=0,query='',roots=[],filter='全部',target=0,tick=0;
+const locked=()=>!enabled||paused;
+const status=()=>paused?'已急停':active?'受控中':enabled?'入站已开启':'入站关闭';
+function log(method,result='OK',name='desk-01',direction='本机'){
+  logs.unshift([new Date(52573000+1000*++tick).toISOString().slice(11,19),direction,name,method,result,5]);
+}
+function feedback(s){$('#feedback').textContent=s}
+function safety(){
+  return `<span role="status" class="flex ${active?'bad':paused?'warn':'meta'}">${dot(active?'pulse':enabled&&!paused?'ok':'')}${status()}${active?' · '+active+' / log.tail':''}</span>
+    ${paused?btn('resume','本机恢复'):btn('stop','急停','stop','stop')}`;
+}
+function chrome(){
+  $('#pc').innerHTML=icon('nodes');
+  $('nav').innerHTML=Object.entries(pages).map(([k,v],i)=>
+    (i===0?'<div class="caption">连接</div>':i===2?'<div class="caption">管理</div>':'')+
+    btn('page:'+k,`<span class="text">${v}</span>${i===0?'<small class="right">'+nodes.length+'</small>':''}`,k,'flat',`title="${v}" aria-label="${v}" ${page===k?'aria-current="page"':''}`)).join('');
+  $('#recent').innerHTML=nodes.slice(0,3).map(([n],i)=>btn('recent:'+i,dot('ok')+`<span class="text">${n}</span>`,'','flat link',`title="${n}" aria-label="${n}"`)).join('');
+  $('header').innerHTML=`<span class="meta crumb">工作台　/</span><h1>${pages[page]}</h1><span class="grow"></span>
+    ${safety()}${tool('tray','tray','托盘')+tool('theme','sun','切换主题')}`;
+}
+function tabs(items){
+  return `<div class="tabs">${items.map((t,i)=>btn('sub:'+i,t,'','',`aria-pressed="${sub===i}"`)).join('')}</div>`;
+}
+function heading(t,action=''){return `<div class="title"><h2 class="grow">${t}</h2>${action}</div>`}
+function rows(entries){return '<dl>'+entries.map(([a,b])=>`<dt>${a}</dt><dd>${b}</dd>`).join('')+'</dl>'}
+function list(){
+  const found=nodes.map(([n,os,ip,ms,gui,scope,k],i)=>
+    (n+' '+ip+' '+os).toLowerCase().includes(query.toLowerCase())?
+    btn('pick:'+i,`<span class="grow"><strong>${n}</strong><small class="mono">${ip}</small></span>
+    <span class="meta">${ms?ms+' ms':'离线'}</span>${dot(ms?'ok':'meta')}`,k,'machine',`aria-pressed="${selected===i}"`):'').join('');
+  $('#detail').hidden=!found;
+  $('#machines').innerHTML=found||'<div class="empty">无匹配节点</div>';
+}
+function detail(){
+  const [n,os,ip,ms,gui,scope,k]=nodes[selected];
+  const history=logs.filter(x=>x[2]===n).map(x=>`<div class="row"><code>${x[0]}</code>${x[3]}<code class="right ${x[4]==='OK'?'ok':'warn'}">${x[4]}</code></div>`).join('');
+  return `<div class="title"><div class="device">${icon(k)}</div><div class="grow"><h2>${n}</h2><small>${os}</small></div>
+    ${btn('doctor',ms?'体检':'重新探测','check','',paused?'disabled':'')}</div>
+    ${tabs(['连接详情','近期活动'])}
+    ${sub?history||'<div class="empty">暂无活动</div>':`
+    <div class="section">${rows([['方向','desk-01　<span class="accent">→</span>　'+n+'　<span class="meta">仅出站</span>'],
+    ['私网端点','<code>'+ip+':7680</code>'],['连接',ms?'<span class="ok">在线</span>　'+ms+' ms':'离线'],
+    ['桌面',gui.startsWith('ERR')?'<code class="warn">'+gui+'</code>':gui],
+    ['远端授予',scope.split(' ').map(s=>'<span class="chip">'+s+'</span>').join('')]])}</div>
+    ${ms?`<div class="section"><h3>往返延迟 <span class="meta">　最近 30 次 · ms</span></h3>
+    <div class="chart" aria-label="历史延迟示意">${Array.from({length:30},(_,i)=>`<i style="height:${i===29?ms:Math.round(ms*(0.65+0.6*Math.abs(Math.sin(i*2.4+selected)))+(i%11===5?9:0))}px"></i>`).join('')}</div></div>`:''}
+    <div class="section"><h3>命令预览</h3><code>octact status --target ${n} --json</code></div>`}`;
+}
+function render(){
+  window.getSelection().removeAllRanges();
+  chrome();
+  if(page==='nodes'){
+    main.innerHTML=`<div class="split"><div class="list"><div class="toolbar"><div class="search">${icon('search')}<input type="search" id="search" placeholder="搜索节点或地址" aria-label="搜索节点或地址" value="${esc(query)}"></div>
+    ${tool('add','plus','配对远端')}</div><div class="caption">已配对　/　仅出站</div><div id="machines"></div></div>
+    <div class="sheet" id="detail">${detail()}</div></div>`;
+    list();
+  }else main.innerHTML='<div class="sheet">'+({inbound,policy,tools,audit}[page]())+'</div>';
+}
 
-  <!-- Interactive Prototype Switcher -->
-  <div class="proto-bar">
-    <div class="proto-title">
-      <svg width="24" height="24" viewBox="0 0 256 256" aria-hidden="true">
-        <defs><linearGradient id="pGrad" x1="50%" y1="12%" x2="50%" y2="92%"><stop offset="0%" stop-color="#67E8F9"/><stop offset="45%" stop-color="#22D3EE"/><stop offset="100%" stop-color="#6366F1"/></linearGradient></defs>
-        <g fill="none" stroke="url(#pGrad)" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M109 116 C81 116 80 81 60 76" stroke-width="11"/><circle cx="52" cy="75" r="7" stroke-width="4"/>
-          <path d="M110 126 C80 133 67 121 41 123" stroke-width="11"/><circle cx="32" cy="123" r="7" stroke-width="4"/>
-          <path d="M114 137 C89 154 66 151 53 174" stroke-width="11"/><circle cx="48" cy="182" r="7" stroke-width="4"/>
-          <path d="M121 143 C111 170 98 181 97 206" stroke-width="11"/><circle cx="97" cy="215" r="7" stroke-width="4"/>
-          <path d="M147 116 C175 116 176 81 196 76" stroke-width="11"/><circle cx="204" cy="75" r="7" stroke-width="4"/>
-          <path d="M146 126 C176 133 189 121 215 123" stroke-width="11"/><circle cx="224" cy="123" r="7" stroke-width="4"/>
-          <path d="M142 137 C167 154 190 151 203 174" stroke-width="11"/><circle cx="208" cy="182" r="7" stroke-width="4"/>
-          <path d="M135 143 C145 170 158 181 159 206" stroke-width="11"/><circle cx="159" cy="215" r="7" stroke-width="4"/>
-          <circle cx="128" cy="88" r="38" stroke-width="12"/><circle cx="128" cy="88" r="14" stroke-width="8"/>
-        </g>
-      </svg>
-      <span>Octact 交互原型</span>
-      <span class="proto-badge">v0.1 · Deep-Sea Precision</span>
-    </div>
-    <div class="proto-controls">
-      <div class="seg" aria-label="Theme">
-        <button id="theme-dark" class="active" onclick="setTheme('dark')">深色 Abyss</button>
-        <button id="theme-light" onclick="setTheme('light')">浅色 Daylight</button>
-      </div>
-      <div class="seg" aria-label="Runtime State">
-        <button id="state-ready" class="active" onclick="setRuntimeState('ready')">常规就绪</button>
-        <button id="state-controlled" class="danger" onclick="setRuntimeState('controlled')">模拟受控中</button>
-        <button id="state-paused" onclick="setRuntimeState('paused')">已急停暂停</button>
-      </div>
-    </div>
-  </div>
-
-  <!-- Main Stage: Desktop Console + System Tray Popover -->
-  <div class="stage">
-
-    <!-- Desktop Console -->
-    <div class="window">
-      <div class="titlebar">
-        <div class="titlebar-left">
-          <div class="win-dots"><span class="win-dot"></span><span class="win-dot"></span><span class="win-dot"></span></div>
-          <span>Octact Console</span>
-        </div>
-        <div class="titlebar-right">
-          <span>local: dev-workstation (Win11)</span>
-          <span>10.20.0.1</span>
-        </div>
-      </div>
-
-      <div id="console-controlled" class="controlled-banner">
-        <div style="display:flex;align-items:center;gap:10px;">
-          <span class="pulse-dot"></span>
-          <span><strong>远端操控进行中</strong> · 来源 <span class="mono">macbook-pro (10.20.0.8)</span> · 动作 <span class="mono">gui.act</span></span>
-        </div>
-        <button class="btn btn-danger btn-sm" onclick="setRuntimeState('paused')">暂停远程控制</button>
-      </div>
-
-      <div id="console-paused" class="paused-banner">
-        <span><strong>已暂停全部入站控制</strong> · 新请求将返回 <span class="mono">ERR_REMOTE_PAUSED</span></span>
-        <button class="btn btn-sm" onclick="setRuntimeState('ready')">恢复接入</button>
-      </div>
-
-      <div class="app-body">
-        <aside class="sidebar">
-          <div class="nav-list">
-            <button class="nav-item active" data-view="nodes" onclick="switchView('nodes')"><span>节点总览</span><span class="nav-count">4</span></button>
-            <button class="nav-item" data-view="inbound" onclick="switchView('inbound')"><span>入站接入</span><span class="nav-count" id="nav-inbound-state">ON</span></button>
-            <button class="nav-item" data-view="policy" onclick="switchView('policy')"><span>安全护栏</span><span class="nav-count">6</span></button>
-            <button class="nav-item" data-view="mcp" onclick="switchView('mcp')"><span>MCP &amp; CLI</span><span class="nav-count">12</span></button>
-            <button class="nav-item" data-view="audit" onclick="switchView('audit')"><span>审计日志</span><span class="nav-count">4</span></button>
-          </div>
-          <div class="sidebar-foot">
-            <strong>本机身份指纹</strong>
-            fp: 9f4a...c82e<br/>
-            TLS 1.3 · Yamux
-          </div>
-        </aside>
-
-        <main class="content">
-          <!-- View 1: Nodes -->
-          <section id="view-nodes" class="view active">
-            <div class="view-head">
-              <h2>跨平台节点总览</h2>
-              <button class="btn btn-primary" onclick="toast('打开配对弹窗：粘贴远端 octact://pair?... 配对码')">+ 配对新节点</button>
-            </div>
-            <div class="kpi-grid">
-              <div class="kpi"><div class="kpi-label">在线节点</div><div class="kpi-val" style="color:var(--mint)">3 / 4</div></div>
-              <div class="kpi"><div class="kpi-label">默认目标</div><div class="kpi-val" style="color:var(--cyan);font-size:15px;padding-top:3px">ipc-win-01</div></div>
-              <div class="kpi"><div class="kpi-label">平均私网延迟</div><div class="kpi-val">14 ms</div></div>
-              <div class="kpi"><div class="kpi-label">活跃端口转发</div><div class="kpi-val">1</div></div>
-            </div>
-            <div class="node-grid">
-              <div class="node-card selected">
-                <div class="node-top">
-                  <div class="node-name"><span class="status-dot dot-online"></span>ipc-win-01</div>
-                  <span class="os-pill">Windows · x64</span>
-                </div>
-                <div class="node-meta"><span>10.20.0.2:7680</span><span>11 ms · DPI 150%</span></div>
-                <div class="tags">
-                  <span class="tag tag-mint">GUI 就绪</span>
-                  <span class="tag">exec</span><span class="tag">sync</span><span class="tag">gui.input</span><span class="tag">tunnel</span>
-                </div>
-                <div class="node-foot">
-                  <span class="mono muted" style="font-size:11px">单向出站 →</span>
-                  <div style="display:flex;gap:6px">
-                    <button class="btn btn-sm" onclick="toast('已对 ipc-win-01 执行 node.doctor 体检')">体检</button>
-                    <button class="btn btn-sm" onclick="toast('已设为默认目标：ipc-win-01')">当前默认</button>
-                  </div>
-                </div>
-              </div>
-
-              <div class="node-card">
-                <div class="node-top">
-                  <div class="node-name"><span class="status-dot dot-online"></span>edge-linux-02</div>
-                  <span class="os-pill">Linux · arm64</span>
-                </div>
-                <div class="node-meta"><span>10.20.0.5:7680</span><span>19 ms · Headless</span></div>
-                <div class="tags">
-                  <span class="tag tag-amber">无桌面模式</span>
-                  <span class="tag">exec</span><span class="tag">sync</span><span class="tag">tunnel</span>
-                </div>
-                <div class="node-foot">
-                  <span class="mono muted" style="font-size:11px">单向出站 →</span>
-                  <div style="display:flex;gap:6px">
-                    <button class="btn btn-sm" onclick="toast('已对 edge-linux-02 执行 node.doctor 体检')">体检</button>
-                    <button class="btn btn-sm" onclick="toast('已切换默认目标：edge-linux-02')">设为默认</button>
-                  </div>
-                </div>
-              </div>
-
-              <div class="node-card">
-                <div class="node-top">
-                  <div class="node-name"><span class="status-dot dot-online"></span>studio-mac-03</div>
-                  <span class="os-pill">macOS · arm64</span>
-                </div>
-                <div class="node-meta"><span>10.20.0.8:7680</span><span>12 ms · Retina 2x</span></div>
-                <div class="tags">
-                  <span class="tag tag-mint">SCKit + AXUI</span>
-                  <span class="tag">readonly</span><span class="tag">exec</span><span class="tag">gui.inspect</span>
-                </div>
-                <div class="node-foot">
-                  <span class="mono muted" style="font-size:11px">单向出站 →</span>
-                  <div style="display:flex;gap:6px">
-                    <button class="btn btn-sm" onclick="toast('已对 studio-mac-03 执行 node.doctor 体检')">体检</button>
-                    <button class="btn btn-sm" onclick="toast('已切换默认目标：studio-mac-03')">设为默认</button>
-                  </div>
-                </div>
-              </div>
-
-              <div class="node-card">
-                <div class="node-top">
-                  <div class="node-name"><span class="status-dot dot-off"></span>lab-ubuntu-04</div>
-                  <span class="os-pill">Linux · x64</span>
-                </div>
-                <div class="node-meta"><span>192.168.10.42:7680</span><span>离线</span></div>
-                <div class="tags">
-                  <span class="tag">Wayland Portal</span>
-                  <span class="tag">exec</span><span class="tag">sync</span>
-                </div>
-                <div class="node-foot">
-                  <span class="mono muted" style="font-size:11px">单向出站 →</span>
-                  <button class="btn btn-sm" onclick="toast('正在探活 lab-ubuntu-04...')">重试探活</button>
-                </div>
-              </div>
-            </div>
-          </section>
-
-          <!-- View 2: Inbound -->
-          <section id="view-inbound" class="view">
-            <div class="view-head">
-              <h2>入站接入与配对</h2>
-              <button class="btn btn-primary" onclick="regenPairCode()">重新生成配对码</button>
-            </div>
-            <div class="panel">
-              <div class="panel-title">
-                <span>一次性配对码（5 分钟有效 · 仅私网直连）</span>
-                <button class="btn btn-sm" onclick="toast('配对码已复制')">复制</button>
-              </div>
-              <div id="pair-uri" class="codebox">octact://pair?v=1&amp;ep=10.20.0.1:7680&amp;fp=9f4a8b12e7c3d901&amp;tok=7d92f1a8c4e0b621&amp;scopes=readonly,exec,sync,gui.inspect</div>
-            </div>
-            <div class="panel">
-              <div class="panel-title"><span>已授权连入本机的客户端（单向入站表）</span><span class="mono muted">inbound_peers</span></div>
-              <div class="row-item">
-                <div><strong>macbook-pro</strong> <span class="mono muted">· fp:4c19...a72b</span></div>
-                <div style="display:flex;align-items:center;gap:8px">
-                  <span class="tag">exec</span><span class="tag">sync</span><span class="tag">gui.input</span>
-                  <button class="btn btn-sm" onclick="toast('已吊销 macbook-pro 的入站证书')">吊销</button>
-                </div>
-              </div>
-              <div class="row-item">
-                <div><strong>ci-runner-linux</strong> <span class="mono muted">· fp:a802...19ef</span></div>
-                <div style="display:flex;align-items:center;gap:8px">
-                  <span class="tag">readonly</span><span class="tag">exec</span>
-                  <button class="btn btn-sm" onclick="toast('已吊销 ci-runner-linux 的入站证书')">吊销</button>
-                </div>
-              </div>
-            </div>
-          </section>
-
-          <!-- View 3: Policy -->
-          <section id="view-policy" class="view">
-            <div class="view-head">
-              <h2>安全护栏策略</h2>
-              <button class="btn btn-primary" onclick="toast('policy.yaml 语法校验通过并已热加载')">校验并生效</button>
-            </div>
-            <div class="panel">
-              <div class="panel-title"><span>允许写入根目录白名单</span><span class="mono muted">allowed_write_roots</span></div>
-              <div class="row-item"><span class="mono">D:\TestDeploy</span><span class="tag tag-mint">允许差量同步</span></div>
-              <div class="row-item"><span class="mono">D:\DebugWorkspace</span><span class="tag tag-mint">允许读写</span></div>
-            </div>
-            <div class="panel">
-              <div class="panel-title"><span>全局硬保护规则（高于白名单）</span><span class="mono muted">protected_globs</span></div>
-              <div class="tags" style="margin-bottom:0">
-                <span class="tag" style="color:var(--coral);border-color:rgba(244,63,94,0.35);background:rgba(244,63,94,0.10)">**/*.db</span>
-                <span class="tag" style="color:var(--coral);border-color:rgba(244,63,94,0.35);background:rgba(244,63,94,0.10)">**/*.db-wal</span>
-                <span class="tag" style="color:var(--coral);border-color:rgba(244,63,94,0.35);background:rgba(244,63,94,0.10)">**/*.db-shm</span>
-                <span class="tag" style="color:var(--coral);border-color:rgba(244,63,94,0.35);background:rgba(244,63,94,0.10)">**/settings/**</span>
-                <span class="tag" style="color:var(--coral);border-color:rgba(244,63,94,0.35);background:rgba(244,63,94,0.10)">**/.env*</span>
-              </div>
-            </div>
-          </section>
-
-          <!-- View 4: MCP & CLI -->
-          <section id="view-mcp" class="view">
-            <div class="view-head">
-              <h2>MCP 与 CLI 生态接入</h2>
-              <button class="btn btn-primary" onclick="toast('已复制 5 行标准 MCP 配置')">复制 MCP JSON</button>
-            </div>
-            <div class="panel">
-              <div class="panel-title"><span>标准 MCP Server 配置（单配置路由全部主机）</span><span class="mono muted">12 tools</span></div>
-              <div class="codebox">{
+function inbound(){
+  return heading('允许远端访问本机',btn('toggle',enabled?'关闭入站':'开启入站','','',paused?'disabled':''))+
+  rows([['状态',status()],['私网端点',enabled&&!paused?'<code>10.24.8.10:7680</code>':'未监听'],['方向','远端 → desk-01　仅入站']])+
+  (paused?note('ERR_REMOTE_PAUSED · 仅本机可恢复'):'')+
+  `<div class="row"><div class="grow">一次性邀请<small>5 分钟 · 仅 readonly</small></div>${btn('invite',invite?'重新生成':'生成配对码','plus','primary',locked()?'disabled':'')}</div>
+  ${invite?`<div class="row"><code>DEMO-${serial}　<span id="timer">${remaining()}</span></code>${btn('approve','核对申请')+btn('expire','模拟过期')}</div>`:''}
+  <div class="section"><h3>已授权设备 · ${guests.length}</h3>
+  ${guests.map((g,i)=>`<div class="row">${icon('laptop')}<strong>${g}</strong><span class="chip">readonly</span><span class="grow"></span>
+  ${btn('control:'+i,active===g?'结束模拟':'模拟受控','','',locked()||active&&active!==g?'disabled':'')}
+  ${btn('revoke:'+i,'撤销','','bad')}</div>`).join('')||'<div class="empty">无入站授权</div>'}</div>`;
+}
+function remaining(){return Math.max(0,Math.ceil((invite-Date.now())/1000))+' 秒'}
+function policy(){
+  return heading('本机文件策略')+tabs(['写入根','配置预览'])+
+  (sub?`<pre>fs:
+  allowed_read_roots: ["D:/Lab/Logs"]
+  allowed_write_roots: ${esc(JSON.stringify(roots))}
+  protected_globs: ["**/*.db", "**/*.db-wal", "**/*.db-shm", "**/*.sqlite", "**/*.sqlite3", "**/settings/**", "**/.env", "**/.env.*"]</pre><small>演示环境 · 仅文件策略片段</small>`:
+  `<div class="section"><h3>同步允许写入的目录</h3>
+  ${roots.map((r,i)=>`<div class="row"><code class="grow">${esc(r)}</code>${btn('remove:'+i,'移除')}</div>`).join('')||'<div class="meta">列表为空，禁止写入</div>'}
+  <label for="root">新增目录 · 限演示工作区 D:/Lab 下一级</label>
+  <div class="flex"><input id="root" placeholder="D:/Lab/Release"><span>${btn('root','添加','','primary')}</span></div>
+  <div id="validation" class="bad" role="alert"></div></div>
+  <div class="section"><h3>强制保护</h3>${rows([['数据库','*.db、*.db-wal、*.db-shm、*.sqlite、*.sqlite3'],['配置','settings/、.env、.env.*'],['系统','Octact 配置、密钥、审计及运行状态']])}</div>
+  <small>写入根不授予 sync 权限。exec 受执行账号权限约束。</small>`);
+}
+function tools(){
+  return heading('接入预览')+tabs(['MCP','CLI'])+
+  (sub?`<label for="target">命令目标</label><select id="target">${nodes.map(([n],i)=>`<option value="${i}" ${i===target?'selected':''}>${n}</option>`).join('')}</select>
+  <pre id="snippet">${['status','doctor'].map(c=>'octact '+c+' --target '+nodes[target][0]+' --json').join('\n')}</pre>`:
+  `<div class="section"><h3>stdio · 通用配置示例</h3>
+  <pre id="snippet">{
   "mcpServers": {
-    "octact": {
-      "command": "octact",
-      "args": ["mcp"]
+    "octact": { "command": "octact", "args": ["mcp"] }
+  }
+}</pre><h3>首版工具 · M1.5 规划</h3>
+  ${'host_list host_status host_doctor request_status exec_run sync_delta log_tail'.split(' ').map(s=>'<code class="chip">'+s+'</code>').join('')}</div>`)+
+  `<div class="actions">${btn('select','选中文本')}<small>仅预览 · 不执行或写入配置</small></div>`;
+}
+function audit(){
+  const data=logs.map(([t,d,n,m,r,ms],i)=>filter==='全部'||(filter==='成功'?r==='OK':filter==='急停'?r==='ERR_REMOTE_PAUSED':r!=='OK'&&r!=='ERR_REMOTE_PAUSED')?
+    btn('event:'+i,`<span>${t}</span><span>${d}</span><span>${n}</span><span>${m}</span><span class="${r==='OK'?'ok':'bad'}">${r}</span><span>${ms} ms</span>`,'','audit mono'):'').join('');
+  return heading('操作记录',`<select aria-label="筛选审计" id="filter">${['全部','成功','异常','急停'].map(f=>`<option ${f===filter?'selected':''}>${f}</option>`).join('')}</select>`)+
+  `<div class="audit meta"><span>时间 UTC</span><span>方向</span><span>节点</span><span>方法</span><span>结果</span><span>耗时</span></div>${data||'<div class="empty">暂无匹配记录</div>'}`;
+}
+let confirmed,opener;
+function show(title,body,action='',fn=null,cls='primary'){
+  opener=document.activeElement;
+  confirmed=fn;
+  modal.innerHTML=`<div class="bar">${paused?'已急停':safety()}<span class="grow"></span>${tool('close','close','关闭')}</div>
+  <div class="inside"><h1 id="dialogTitle">${title}</h1><div class="section">${body}</div>
+  <div class="actions">${btn('close',action?'取消':'返回')}${action?btn('confirm',action,'',cls):''}</div></div>`;
+  modal.showModal();
+  modal.querySelector('[data-a=close]').focus();
+}
+function hide(){
+  modal.close();
+  modal.replaceChildren();
+  confirmed=null;
+  if(opener?.isConnected) opener.focus();
+}
+function refresh(message,focus){
+  const key=focus||document.activeElement?.dataset.a;
+  render();
+  feedback(message);
+  ($('[data-a="'+key+'"]')||$('nav [aria-current]')).focus({preventScroll:true});
+}
+function expire(){
+  invite=0;
+  if(modal.open&&$('#proof')) hide();
+  if(page==='inbound') refresh('邀请已过期 · ERR_PAIR_EXPIRED','invite');
+  else feedback('邀请已过期');
+}
+setInterval(()=>{
+  if(invite&&invite<=Date.now()) expire();
+  if($('#timer')) $('#timer').textContent=remaining();
+},500);
+function pause(){
+  if(modal.open) hide();
+  log('inbound.block','ERR_REMOTE_PAUSED',active||'desk-01',active?'入站':'本机');
+  paused=true;active='';invite=0;
+  log('pause');
+  refresh('已切断会话 · 新请求受阻','resume');
+}
+function navigate(k){
+  page=k;sub=0;query='';
+  refresh('','page:'+page);
+  main.scrollTop=0;
+}
+function dispatch(key){
+  const [a,value]=key.split(':'),i=Number(value);
+  switch(a){
+    case 'page':navigate(value);break;
+    case 'recent':selected=i;navigate('nodes');break;
+    case 'theme':document.documentElement.classList.toggle('light');break;
+    case 'sub':sub=i;refresh('');break;
+    case 'pick':
+      selected=i;sub=0;refresh('');
+      if(innerWidth<=760) $('#detail').scrollIntoView();
+      break;
+    case 'tray':show('desk-01 · 托盘预览',rows([['入站',status()],['授权设备',guests.length],['常用节点',nodes.slice(0,3).map(n=>n[0]).join(' · ')]]),'查看授权',()=>navigate('inbound'));break;
+    case 'stop':pause();break;
+    case 'resume':
+      if(modal.open) hide();
+      show('本机恢复',`已核对策略与残留任务。${enabled?'重新开放私网入站。':'保持入站关闭。'}旧会话不会续接。`,'确认恢复',()=>{
+        paused=false;log('resume');refresh('已本机恢复','stop');
+      });break;
+    case 'close':hide();break;
+    case 'confirm':{const fn=confirmed;hide();fn?.();break}
+    case 'doctor':{
+      const [n,os,ip,ms,g]=nodes[selected];
+      log('node.doctor',ms?'OK':g,n,'出站');
+      show(n+' · 体检模拟',ms?rows([['私网',ms+' ms'],['磁盘可用','84 GiB'],['桌面',g]]):note(g,'bad'));
+      break;
+    }
+    case 'add':
+      if(paused){feedback('ERR_REMOTE_PAUSED');return}
+      if(nodes.length>=64){feedback('ERR_LIMIT');return}
+      show('配对远端 · 仅出站',rows([['示例目标','bench-'+(nodes.length+1)],['独立核对','DEMO-FP-'+(nodes.length+1)],['对方授予','readonly']]),'已核对，模拟配对',()=>{
+        const n='bench-'+(nodes.length+1);
+        nodes.push([n,'Linux · amd64','10.24.9.'+(nodes.length+1),16,'ERR_HEADLESS_DISPLAY','readonly','server']);
+        selected=nodes.length-1;query='';sub=0;log('pair.complete','OK',n,'出站');refresh('已添加出站节点','pick:'+selected);
+        $('[data-a="pick:'+selected+'"]').scrollIntoView({block:'nearest'});
+      });break;
+    case 'toggle':
+      if(enabled){enabled=false;invite=0;active='';log('serve.off');refresh('已关闭入站并结束会话')}
+      else show('开启模拟入站','私网端点 10.24.8.10:7680，允许已授权设备发起只读请求。','确认开启',()=>{
+        enabled=true;log('serve');refresh('模拟入站已开启');
+      });break;
+    case 'invite':
+      invite=Date.now()+300000;serial++;log('invite');refresh('单次有效 · 旧码已失效');break;
+    case 'approve':{
+      const name='guest-'+serial;
+      show('核对入站申请',`<div id="proof">${rows([['来源',name],['独立核对','DEMO-CLIENT-'+serial],['本机授予','readonly']])}</div>`,'已核对，允许访问',()=>{
+        if(guests.length>=64){feedback('ERR_LIMIT');return}
+        if(!invite||invite<=Date.now()||locked())return expire();
+        invite=0;guests.push(name);log('pair.complete','OK',name,'入站');refresh('已单向授权 · 邀请已失效','invite');
+      });break;
+    }
+    case 'expire':expire();break;
+    case 'control':
+      active=active?'':guests[i];log('log.tail','OK',guests[i],'入站');refresh(active?'模拟读取日志':'模拟会话已结束');break;
+    case 'revoke':
+      show('撤销 '+guests[i]+' 的入站授权','立即结束该设备的会话。出站授权保持不变。','确认撤销',()=>{
+        if(active===guests[i])active='';
+        guests.splice(i,1);log('revoke');refresh('入站授权已撤销','page:inbound');
+      },'stop');break;
+    case 'root':{
+      const r=$('#root').value.trim();
+      if(roots.length>=64){feedback('ERR_LIMIT');return}
+      if(!/^D:\/Lab\/[a-z0-9_\-\u4e00-\u9fff]{1,40}$/i.test(r)||/\/(con|prn|aux|nul|com[1-9]|lpt[1-9]|settings|octact)$/i.test(r)||roots.some(x=>x.toLowerCase()===r.toLowerCase())){
+        $('#validation').textContent='目录不符合演示范围或已存在';$('#root').focus();return;
+      }
+      roots.push(r);log('policy.preview');refresh('仅更新演示列表');break;
+    }
+    case 'remove':roots.splice(i,1);refresh('已移除演示目录');break;
+    case 'select':window.getSelection().selectAllChildren($('#snippet'));feedback('已选中 · 可手动复制');break;
+    case 'event':{
+      const [t,d,n,m,r,ms]=logs[i];show('审计详情',rows([['时间',t+' UTC'],['方向',d],['节点',n],['方法',m],['结果',r],['耗时',ms+' ms']]));break;
     }
   }
-}</div>
-            </div>
-            <div class="panel">
-              <div class="panel-title"><span>一键自动注入</span><span class="mono muted">octact integrate</span></div>
-              <div class="row-item"><strong>Claude Code</strong><button class="btn btn-sm" onclick="toast('已写入 Claude Code MCP 配置')">自动注入</button></div>
-              <div class="row-item"><strong>Cursor</strong><button class="btn btn-sm" onclick="toast('已写入 Cursor MCP 配置')">自动注入</button></div>
-              <div class="row-item"><strong>Codex CLI</strong><button class="btn btn-sm" onclick="toast('已写入 Codex MCP 配置')">自动注入</button></div>
-              <div class="row-item"><strong>Antigravity</strong><button class="btn btn-sm" onclick="toast('已写入 Antigravity MCP 配置')">自动注入</button></div>
-            </div>
-          </section>
-
-          <!-- View 5: Audit -->
-          <section id="view-audit" class="view">
-            <div class="view-head">
-              <h2>实时操作审计流</h2>
-              <button class="btn btn-sm" onclick="toast('审计日志位于 ProgramData/Octact/audit')">导出 JSONL</button>
-            </div>
-            <div class="panel" style="padding:8px 10px">
-              <table>
-                <thead>
-                  <tr><th>时间</th><th>来源</th><th>方法</th><th>摘要</th><th>结果</th></tr>
-                </thead>
-                <tbody>
-                  <tr><td>23:42:18</td><td>macbook-pro</td><td>sync.apply</td><td>2 files (1.4 MB) · SHA-256</td><td class="pill-ok">MATCH</td></tr>
-                  <tr><td>23:42:25</td><td>macbook-pro</td><td>gui.snapshot</td><td>TDStudio · 48 nodes</td><td class="pill-ok">OK (62ms)</td></tr>
-                  <tr><td>23:42:31</td><td>macbook-pro</td><td>sync.apply</td><td>System.db</td><td class="pill-deny">ERR_PATH_PROTECTED</td></tr>
-                  <tr><td>23:42:40</td><td>macbook-pro</td><td>gui.capture</td><td>JPEG 1280px · 118 KB</td><td class="pill-ok">OK (145ms)</td></tr>
-                </tbody>
-              </table>
-            </div>
-          </section>
-        </main>
-      </div>
-    </div>
-
-    <!-- System Tray Popover -->
-    <div class="tray-wrap">
-      <div class="tray-caption">
-        <span>系统托盘弹层（Tray Popover）</span>
-        <span class="mono">320px</span>
-      </div>
-      <div class="tray">
-        <div class="tray-head">
-          <div class="tray-brand">
-            <svg width="20" height="20" viewBox="0 0 32 32" aria-hidden="true">
-              <g fill="none" stroke="var(--cyan)" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M13.5 14.5 C9.8 14.5 9.8 10.2 6.8 9.4" stroke-width="2"/>
-                <path d="M13.5 16 C9.5 17 7.6 15.2 4.2 15.5" stroke-width="2"/>
-                <path d="M14 17.5 C10.8 19.8 7.8 19.6 6.2 22.8" stroke-width="2"/>
-                <path d="M15 18.2 C13.8 21.8 12.2 23.4 12 26.8" stroke-width="2"/>
-                <path d="M18.5 14.5 C22.2 14.5 22.2 10.2 25.2 9.4" stroke-width="2"/>
-                <path d="M18.5 16 C22.5 17 24.4 15.2 27.8 15.5" stroke-width="2"/>
-                <path d="M18 17.5 C21.2 19.8 24.2 19.6 25.8 22.8" stroke-width="2"/>
-                <path d="M17 18.2 C18.2 21.8 19.8 23.4 20 26.8" stroke-width="2"/>
-                <circle cx="16" cy="10.8" r="5" stroke-width="2.1"/>
-              </g>
-            </svg>
-            <span>Octact</span>
-          </div>
-          <span id="tray-status-pill" class="tray-pill">已开启接入</span>
-        </div>
-
-        <div id="tray-alert" class="tray-alert">
-          <div style="display:flex;align-items:center;gap:8px;font-size:12px;margin-bottom:8px;">
-            <span class="pulse-dot"></span>
-            <span>正被 <strong class="mono">macbook-pro</strong> 操控</span>
-          </div>
-          <button class="btn btn-danger" style="width:100%" onclick="setRuntimeState('paused')">一键暂停远程控制</button>
-        </div>
-
-        <div class="tray-body">
-          <div class="row-item" style="margin-bottom:0">
-            <div>
-              <div style="font-weight:700;font-size:12.5px">允许远端接入</div>
-              <div class="mono muted" style="font-size:11px">10.20.0.1:7680</div>
-            </div>
-            <button id="inbound-switch" class="switch on" onclick="toggleInbound()" aria-label="允许远端接入"></button>
-          </div>
-
-          <div>
-            <div style="font-size:11.5px;color:var(--text-muted);margin-bottom:6px;font-weight:600">入站能力位</div>
-            <div class="scope-grid">
-              <button class="scope-btn on" onclick="toggleScope(this)"><span>readonly</span><span>●</span></button>
-              <button class="scope-btn on" onclick="toggleScope(this)"><span>exec</span><span>●</span></button>
-              <button class="scope-btn on" onclick="toggleScope(this)"><span>sync</span><span>●</span></button>
-              <button class="scope-btn on" onclick="toggleScope(this)"><span>gui.input</span><span>●</span></button>
-            </div>
-          </div>
-
-          <button class="btn btn-primary" style="width:100%" onclick="regenPairCode(); switchView('inbound')">生成 5 分钟配对码</button>
-
-          <div>
-            <div style="font-size:11.5px;color:var(--text-muted);margin-bottom:6px;font-weight:600">常用远端节点</div>
-            <div style="display:flex;flex-direction:column;gap:6px">
-              <div class="tray-node">
-                <span><span class="status-dot dot-online" style="margin-right:6px"></span><strong>ipc-win-01</strong></span>
-                <span class="mono muted">11 ms</span>
-              </div>
-              <div class="tray-node">
-                <span><span class="status-dot dot-online" style="margin-right:6px"></span><strong>edge-linux-02</strong></span>
-                <span class="mono muted">19 ms</span>
-              </div>
-              <div class="tray-node">
-                <span><span class="status-dot dot-online" style="margin-right:6px"></span><strong>studio-mac-03</strong></span>
-                <span class="mono muted">12 ms</span>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-    </div>
-  </div>
-
-  <div id="toast" class="toast"></div>
-
-  <script>
-    function setTheme(theme) {
-      document.documentElement.setAttribute('data-theme', theme);
-      document.getElementById('theme-dark').classList.toggle('active', theme === 'dark');
-      document.getElementById('theme-light').classList.toggle('active', theme === 'light');
-    }
-
-    function switchView(name) {
-      document.querySelectorAll('.view').forEach(el => el.classList.remove('active'));
-      document.querySelectorAll('.nav-item').forEach(el => el.classList.remove('active'));
-      document.getElementById('view-' + name).classList.add('active');
-      document.querySelector('.nav-item[data-view="' + name + '"]').classList.add('active');
-    }
-
-    function setRuntimeState(state) {
-      ['ready', 'controlled', 'paused'].forEach(s => {
-        document.getElementById('state-' + s).classList.toggle('active', s === state);
-      });
-      document.getElementById('console-controlled').classList.toggle('show', state === 'controlled');
-      document.getElementById('console-paused').classList.toggle('show', state === 'paused');
-      document.getElementById('tray-alert').classList.toggle('show', state === 'controlled');
-
-      const pill = document.getElementById('tray-status-pill');
-      pill.className = 'tray-pill';
-      if (state === 'controlled') {
-        pill.classList.add('controlled');
-        pill.textContent = '受控中';
-      } else if (state === 'paused') {
-        pill.classList.add('paused');
-        pill.textContent = '已急停暂停';
-        toast('已硬切断全部入站控制');
-      } else {
-        pill.textContent = document.getElementById('inbound-switch').classList.contains('on') ? '已开启接入' : '纯客户端';
-      }
-    }
-
-    function toggleInbound() {
-      const sw = document.getElementById('inbound-switch');
-      sw.classList.toggle('on');
-      const on = sw.classList.contains('on');
-      document.getElementById('nav-inbound-state').textContent = on ? 'ON' : 'OFF';
-      setRuntimeState('ready');
-      toast(on ? '已开启私网入站监听' : '已关闭入站监听，退回纯客户端模式');
-    }
-
-    function toggleScope(btn) {
-      btn.classList.toggle('on');
-      btn.lastElementChild.textContent = btn.classList.contains('on') ? '●' : '○';
-    }
-
-    function regenPairCode() {
-      const hex = () => Math.floor(Math.random() * 0xffffffff).toString(16).padStart(8, '0');
-      const tok = hex() + hex();
-      document.getElementById('pair-uri').textContent =
-        'octact://pair?v=1&ep=10.20.0.1:7680&fp=9f4a8b12e7c3d901&tok=' + tok + '&scopes=readonly,exec,sync,gui.inspect';
-      toast('已生成新的 5 分钟一次性配对码');
-    }
-
-    let toastTimer;
-    function toast(msg) {
-      const el = document.getElementById('toast');
-      el.textContent = msg;
-      el.classList.add('show');
-      clearTimeout(toastTimer);
-      toastTimer = setTimeout(() => el.classList.remove('show'), 2200);
-    }
-  </script>
+}
+document.addEventListener('click',e=>{
+  const b=e.target.closest('button[data-a]');
+  if(b&&!b.disabled) dispatch(b.dataset.a);
+});
+document.addEventListener('input',e=>{
+  if(e.target.id==='search'){query=e.target.value;list()}
+});
+document.addEventListener('change',e=>{
+  if(e.target.id==='target'){target=Number(e.target.value);render();$('#target').focus()}
+  if(e.target.id==='filter'){filter=e.target.value;render();$('#filter').focus()}
+});
+document.addEventListener('keydown',e=>{
+  if(e.isComposing||e.repeat)return;
+  if(e.altKey&&e.shiftKey&&e.code==='KeyS'&&!paused){e.preventDefault();pause()}
+  if(!modal.open&&e.key==='/'&&!e.target.matches('input,select,textarea')&&$('#search')){e.preventDefault();$('#search').focus()}
+});
+modal.addEventListener('cancel',e=>{e.preventDefault();hide()});
+render();
+</script>
 </body>
 </html>

@@ -1,26 +1,17 @@
-# Octact 安全策略模板（policy.example.yaml）
-# 部署位置：
-#   Windows: C:\ProgramData\Octact\policy.yaml
-#   macOS  : ~/Library/Application Support/Octact/policy.yaml
-#   Linux  : /etc/octact/policy.yaml 或 ~/.config/octact/policy.yaml
-
+# Octact v1 规划样例。空列表表示拒绝，路径按目标系统配置。
+version: 1
 server:
-  enabled: false                      # 默认关闭入站，安全零暴露；远端机按需开启
-  listen: "0.0.0.0:7680"
-  private_networks_only: true         # 仅允许回环与 RFC1918/CGNAT/ULA 私网来源（适配 LAN / EasyTier / Tailscale）
-  allow_public: false                 # 禁止公网直连
-
-# 新配对客户端默认授予的最小能力集
-default_scopes:
-  - "readonly"
-  - "gui.inspect"
-
+  enabled: false
+  listen: "127.0.0.1:7680"
+  private_networks_only: true
+  allow_public: false
+default_scopes: [readonly]
+inbound_max_scopes: [readonly]
+local_scopes: [readonly]
+outbound_targets: []
 fs:
-  # 写/差量同步严格限定在以下白名单目录内（空列表表示禁止一切写入）
-  # 示例：Windows 填 "D:\\DebugWorkspace"，Linux/macOS 填 "/opt/octact-workspace"
+  allowed_read_roots: []
   allowed_write_roots: []
-
-  # 全局强制保护规则（高于白名单，使用正斜杠通配，禁止覆盖/删除/同步）
   protected_globs:
     - "**/*.db"
     - "**/*.db-wal"
@@ -30,25 +21,23 @@ fs:
     - "**/settings/**"
     - "**/.env"
     - "**/.env.*"
-
 exec:
+  allowed_programs: []
+  allow_shell: false
+  allow_pty: false
   timeout_max_sec: 300
-  max_output_bytes: 524288            # 512 KB 输出保护，避免上下文爆炸
-  denied_patterns:
-    - "(?i)rm\\s+-rf\\s+/(\\s|$)"
-    - "(?i)format\\s+[a-z]:"
-    - "(?i)mkfs\\."
-
+  max_output_bytes: 524288
 gui:
-  allow_input: false                  # 需显式开启 gui.input 才放行远程键鼠注入
+  allow_input: false
   max_screenshot_edge: 1280
   default_jpeg_quality: 78
-  block_when_local_user_active_ms: 0  # 可选：现场人工动鼠标时自动暂停远端输入 N 毫秒
-
+  block_when_local_user_active_ms: 3000
+doctor:
+  allowed_endpoints: []
 tunnel:
-  allow_loopback_only: false          # true 时只允许转发目标机自身回环端口
-
+  allowed_destinations: []
 audit:
   enabled: true
   retain_days: 30
-  record_args_summary: true
+  rotate_bytes: 10485760
+  max_files: 10
