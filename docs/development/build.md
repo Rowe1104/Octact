@@ -1,0 +1,94 @@
+# M1.1 构建与离线契约
+
+根目录为单一 Go 模块 `octact`，尚无项目远端。Go 1.26.12 为最低受测补丁，Go 1.27.5 为首选构建器。`go.mod` 的 `toolchain` 指令只表达首选版本。复验时设置 `GOTOOLCHAIN=local`，核对 `go version`，使用指定版本的完整安装目录，禁止自动换版。产品开发版本 `0.1.0-dev`、线协议 `1.0`、JSON-RPC `2.0` 和未来 MCP 日期独立管理。
+
+## 准备与运行
+
+Windows PowerShell 从根目录执行。下面的 `E:\Tools\go1.27.5` 指向解压后的 Go 根目录。只修改本进程环境。先从 [Go 官方下载页](https://go.dev/dl/) 获取对应平台的归档并比对 SHA-256。Windows amd64 的两份 ZIP 如下。
+
+| 文件 | SHA-256 |
+| --- | --- |
+| go1.27.5.windows-amd64.zip | d32fac0b088b92c35df5c230fd5e8a71f3b68c5196c5c53dd349cbcb989e1847 |
+| go1.26.12.windows-amd64.zip | 9c7ccefaccc9865cc5493fb02f6eddc053d45acbc6e86f30ab6c400613d7fcf4 |
+
+```powershell
+Get-PSDrive E
+$work = 'E:\OctactBuild'
+New-Item -ItemType Directory -Force "$work\tmp" | Out-Null
+$env:TEMP = $env:TMP = $env:TMPDIR = $env:GOTMPDIR = "$work\tmp"
+$env:GOCACHE = "$work\cache"
+$env:GOPATH = "$work\gopath"
+$env:GOMODCACHE = "$work\gopath\pkg\mod"
+$env:APPDATA = "$work\appdata"
+$env:LOCALAPPDATA = "$work\local"
+$env:PATH = "E:\Tools\go1.27.5\bin;$work\gopath\bin;$env:PATH"
+$env:GOENV = 'off'
+$env:GOTOOLCHAIN = 'local'
+$env:CGO_ENABLED = '0'
+$env:GOPROXY = 'https://proxy.golang.org'
+go version
+go mod download
+go mod tidy -diff
+go mod verify
+```
+
+首次准备依赖需网络，保留默认的 sum.golang.org 校验。工具另装到隔离 GOPATH，执行 `go install honnef.co/go/tools/cmd/staticcheck@v0.8.2` 与 `go install golang.org/x/vuln/cmd/govulncheck@v1.11.0`。`govulncheck -test ./...` 需要漏洞库，离线时须提供经核验的本地库或单列未测。准备后切到离线模式。其他平台使用相同 Go 命令与等效环境变量。
+
+```powershell
+$env:GOPROXY = 'off'
+gofmt -l checks core docs/architecture platform
+go vet ./...
+staticcheck ./...
+go test -count=1 ./...
+go run ./platform/windows version
+```
+
+格式检查输出须为空。Linux 使用 `go run ./platform/linux version`，macOS 使用 `go run ./platform/darwin version`。仅 `version` 或 `--version` 输出版本并退出 0。修订号或工作树状态不可得时显示 `unknown`。无参数、多余参数及业务子命令只写 stderr 用法并退出 2。无配置加载、监听、拨号、配对、执行、桌面或 MCP 入口，`methods=[]` 表示无可用会话方法。
+
+## 六目标复验
+
+使用干净提交，显式写入完整 SHA，避免独立工作树缺失自动 VCS 信息。下例沿用上面的 PowerShell 会话与隔离变量。
+
+```powershell
+if (git status --porcelain) { throw '需要干净工作树' }
+$sha = git rev-parse HEAD
+if ($LASTEXITCODE -ne 0) { throw '缺少提交' }
+$flags = "-X octact/core/app.revision=$sha -X octact/core/app.modified=false"
+foreach ($osName in 'windows','linux','darwin') {
+    foreach ($arch in 'amd64','arm64') {
+        $env:GOOS = $osName
+        $env:GOARCH = $arch
+        $out = "$work\octact-$osName-$arch"
+        if ($osName -eq 'windows') { $out += '.exe' }
+        go build -trimpath -buildvcs=false -mod=readonly -ldflags $flags -o $out "./platform/$osName"
+        if ($LASTEXITCODE -ne 0) { throw $out }
+        go version -m $out
+        Get-FileHash -Algorithm SHA256 $out
+        if ($osName -eq 'linux') { readelf -h -d $out }
+    }
+}
+Remove-Item Env:GOOS,Env:GOARCH
+```
+
+Linux 检查 ELF 架构与 NEEDED，不得依赖桌面库。交叉编译不代表原生启动、无桌面实机、权限验证、安装或签名通过。Windows amd64 有兼容 MinGW 时另用 `CGO_ENABLED=1` 跑 `go test -race -count=1 ./...`，交付构建保持 0。模糊测试按目标分别执行 `go test ./core/internal/protocol -run '^$' -fuzz '^FuzzControl$' -fuzztime 10s` 和同参数的 `FuzzChunk`。
+
+## 依赖与来源
+
+`go.sum` 固定模块内容及 go.mod 校验值。下表为官方 Go 模块代理 `https://proxy.golang.org/<模块>/@v/<版本>.zip` 的归档 SHA-256。隔离缓存由 `go env GOMODCACHE` 定位，保留 `cache/download` 可供离线复验。用 `go list -deps ./platform/windows` 查实际导入，用 `go version -m` 核对最终产物。升级前复查上游维护、许可、漏洞影响和传递依赖，重跑矩阵。
+
+| 模块与版本 | 用途与许可 | ZIP SHA-256 |
+| --- | --- | --- |
+| github.com/santhosh-tekuri/jsonschema/v6 v6.0.3 | 上游 v6 正式版，执行 Draft 2020-12，Apache-2.0，依赖 x/text | 79282583888de6fd146e513f01e09bd3b228976942d2114688e97608279b1ebe |
+| golang.org/x/text v0.45.0 | Go 项目维护，检查 NFC，BSD-3-Clause | 548fc71c2caac7220b40ec9df5dd11f66f75879f9e27e674804825fb008521a0 |
+| go.yaml.in/yaml/v4 v4.0.0 | YAML 组织维护，仅策略样例测试，Apache-2.0，移植部分见上游 MIT NOTICE | 06fd129dc0c517aacd9d50d1dfafa2b9aea04017959786aa77edf3a21d00cb00 |
+| github.com/dlclark/regexp2 v1.11.0 | jsonschema 自身测试间接锁定，MIT，未链接到节点 | 2a93432600feacb866669789bb7910ff283e1af764fcd03d70c6592f9619aeb4 |
+
+本阶段未引入 Yamux 或 MCP 依赖。源码核对 github.com/modelcontextprotocol/go-sdk v1.9.1 的 `mcp/shared.go` 支持列表含 `2025-11-25`，默认版本较新。M1.5 接入时须重新锁定、显式限定日期并实测互操作。
+
+## 编解码边界
+
+- `platform/<os>` 启动器实现 `core/ports.Platform`，`core/app` 组装，`core/cmd/octact` 只负责命令。`checks` 的正式测试对六目标运行 `go list -deps`，检查实际导入、反向依赖和本阶段禁用的联网、进程与原生依赖。
+- `core/internal/protocol` 按 [v1.schema.json](../architecture/v1.schema.json) 校验。`docs/architecture/embed.go` 只嵌入这一个源文件。编译器不加载外部引用。`Decode` 与 `Encode` 验证请求、hello、attach、取消及独立错误。用 `Bind` 保存请求快照，再用 `Call.DecodeResponse` 或 `Call.EncodeResponse` 校验方法专属成功结果或同 id 的错误。独立错误允许 null id，不能用它完成调用。
+- `ReadControl`、`ReadAttach` 只切帧，随后按预期类型解码。写入前先编码。`CheckAttach` 核对关联字段，`ReadAcceptance` 和 `ReadChunk` 处理确认与数据帧，日志块再用 `DecodeLogLine` 验证。错误后由调用方终止相应流，禁止盲重放。编解码器不跟踪连接、先后顺序、证书、令牌时效、权限、文件摘要或流生命周期。
+- JSON 层拒绝重复键、孤立代理、非法编码、U+FFFD 与深度超过 32 的容器。对精确数值校验设置资源上限，单个数字最多 1024 字节，十进制指数绝对值最多 1024，拒绝浮点溢出。另检查私网地址、流标识、部分路径与区域约束、字节总数及 PTY 游标等。完整文件系统、策略和会话裁决仍在规划中。
+- [向量](../architecture/v1.vectors.json)先验结构，再用生产代码测试线消息往返和错误路径。MCP Input 仅验结构。[策略样例](../../examples/policy.example.yaml)检查 YAML、[策略 Schema](../architecture/policy.schema.json)及默认拒绝项，不访问实际策略位置。

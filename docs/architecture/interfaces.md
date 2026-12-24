@@ -1,6 +1,6 @@
 # CLI、MCP 与 RPC 对照
 
-规划中的 v1.0。所有命令都是未来语法。[传输与行为](protocol-and-mcp.md) · [字段定义](v1.schema.json) · [正反向量](v1.vectors.json) · [本机授权](policy.md)
+v1.0 已提供离线编解码与错误映射。当前仅 `octact version` 和 `octact --version` 可运行，下表业务命令仍在规划中。[传输与行为](protocol-and-mcp.md) · [字段定义](v1.schema.json) · [正反向量](v1.vectors.json) · [本机授权](policy.md)
 
 ## 可达性
 

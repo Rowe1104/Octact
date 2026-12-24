@@ -7,7 +7,7 @@
 - **项目名称**：`Octact`（`One Node. Eight Arms. Reach Every OS.`）
 - **项目定位**：跨平台（Windows / macOS / Linux）单软件对等节点远程操控与 AI 联调桥，计划在 GitHub 开源，协议为 Apache-2.0。
 - **核心边界**：纯私网直连（依赖局域网或 EasyTier / Tailscale / WireGuard 等私网组网），**不做内网穿透/云中继、不做云账号、不做 WebRTC 实时视频流远控**。
-- **当前阶段**：`Planning & Architecture`（前期文档、品牌视觉、UI 原型与仓库骨架准备已完成；**尚未启动业务代码实现**，所有规划能力必须明确标明“规划中”，严禁虚报为已实现）。
+- **当前阶段**：M1.1 工程与离线契约。仅实现版本入口、平台骨架与 v1 编解码。业务能力、服务与桌面产品仍在规划中，严禁虚报为已实现。
 
 ## 2. 文档入口（按需查阅）
 
@@ -19,7 +19,7 @@
 - [UI 工作台规范](docs/design/ui-style.md) · [贡献与评审](CONTRIBUTING.md)
 - [docs/design/brand-and-ui.md](./docs/design/brand-and-ui.md) — 品牌 VI 与资产用途
 - [docs/design/ui-prototype.html](./docs/design/ui-prototype.html) — 高保真交互 UI 原型
-- [docs/development/guidelines.md](./docs/development/guidelines.md) — 开发、编码、测试与 GitHub PR 规范
+- [docs/development/guidelines.md](./docs/development/guidelines.md) — 开发、编码、测试与 GitHub PR 规范 · [M1.1 构建与验证](./docs/development/build.md)
 
 ## 3. 不可妥协的工程与安全红线
 

@@ -1,4 +1,4 @@
-# Octact v1 规划样例。空列表表示拒绝，路径按目标系统配置。
+# Octact v1 契约测试样例。策略加载仍在规划中。空列表表示拒绝，路径按目标系统配置。
 version: 1
 server:
   enabled: false

@@ -6,9 +6,11 @@
 
 Octact 规划为 Windows、macOS、Linux 上的对等节点软件，让开发者和 AI 工具经局域网或已有私网完成部署、诊断与桌面联调。
 
-**当前为 Planning & Architecture。** 已有设计规范、机器可读契约、示例和可交互的离线原型。业务代码、可用命令、CI 和安装包均未实现。
+**当前为 M1.1 工程与离线契约。** 已有 Go 版本入口和 v1 协议编解码器。配对、监听服务、远程操作、MCP、桌面产品、CI 与安装包仍在规划中。
 
 ## 现在可以体验
+
+按[构建与测试指南](docs/development/build.md)准备 Go 环境，在仓库根目录执行 `go run ./platform/windows version`。Linux 和 macOS 分别改用 `./platform/linux` 和 `./platform/darwin`。`methods=[]` 表示当前尚无可调用的远程方法。运行 `go test -count=1 ./...` 可离线复验契约。
 
 从本地仓库用浏览器打开 [ui-prototype.html](docs/design/ui-prototype.html)。选择远端节点查看连接方向和异常；进入“入站授权”，开启模拟入站，选择“模拟受控”，可跨页或在托盘弹层单击急停。仅在本机确认恢复。演示数据随刷新重置，不连接真实设备。
 

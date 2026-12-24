@@ -1,6 +1,6 @@
 # 工程、评审与发布规范
 
-适用于后续开发。当前无业务模块、脚本、流水线或可执行产品。先读 [AGENTS](../../AGENTS.md)、[索引](../README.md)、[ADR](../architecture/adr-001.md)与[贡献入口](../../CONTRIBUTING.md)。下列工具是规划门禁，版本在 M1.1 固定。
+当前 M1.1 已有工程入口和离线契约，业务模块与流水线仍在规划中。先读 [AGENTS](../../AGENTS.md)、[索引](../README.md)、[ADR](../architecture/adr-001.md)与[贡献入口](../../CONTRIBUTING.md)。已使用的工具和版本见[构建与验证](build.md)，后续语言和发布工具在引入时锁定。
 
 ## 分层
 

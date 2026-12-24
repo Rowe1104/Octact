@@ -1,6 +1,6 @@
 # 节点架构与本机 IPC
 
-规划中。选型见 [ADR-001](adr-001.md)，线协议见[协议](protocol-and-mcp.md)，控制规则见[策略](policy.md)。
+M1.1 仅有平台启动器、核心接口与离线编解码。以下运行时、IPC 与桌面能力均为规划中。选型见 [ADR-001](adr-001.md)，线协议见[协议](protocol-and-mcp.md)，控制规则见[策略](policy.md)。
 
 ```text
 CLI / stdio MCP / 原生桌面宿主

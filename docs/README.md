@@ -1,6 +1,6 @@
 # Octact 文档中心
 
-先读 [AGENTS](../AGENTS.md) 和[项目简介](../README.md)。当前为规划阶段，业务功能和 CI 尚未启动。规范定义预期行为，原型仅演示交互。
+先读 [AGENTS](../AGENTS.md) 和[项目简介](../README.md)。M1.1 已提供[工程构建、版本命令与离线契约测试](development/build.md)。业务功能和 CI 仍在规划中，原型仅演示交互。
 
 ## 产品与技术
 
