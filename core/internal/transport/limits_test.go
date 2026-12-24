@@ -13,24 +13,24 @@ func TestLimitsAndBackoff(t *testing.T) {
 	f.invite()
 	for i := range 30 {
 		ip := string(rune('a' + i/5))
-		a, err := f.b.reserve(ip)
+		a, err := f.b.reserve(t.Context(), ip)
 		if err != nil {
 			t.Fatal("unexpected rate limit")
 		}
-		if err := f.b.charge(a, "same"); (i >= 5) != (err == limited) {
+		if err := f.b.charge(t.Context(), a, "same"); (i >= 5) != (err == limited) {
 			t.Fatal("fp rate")
 		}
 		if i%5 == 4 {
-			if _, err := f.b.reserve(ip); err != limited {
+			if _, err := f.b.reserve(t.Context(), ip); err != limited {
 				t.Fatal("ip rate")
 			}
 		}
 	}
-	if _, err := f.b.reserve("new"); err != limited {
+	if _, err := f.b.reserve(t.Context(), "new"); err != limited {
 		t.Fatal("instance rate")
 	}
 	f.offset.Add(int64(time.Minute))
-	if _, err := f.b.reserve("new"); err != nil {
+	if _, err := f.b.reserve(t.Context(), "new"); err != nil {
 		t.Fatal(err)
 	}
 	for i, v := range []time.Duration{1, 2, 4, 8, 16, 30, 30} {
@@ -87,28 +87,83 @@ func TestRevokePendingStream(t *testing.T) {
 
 func TestConcurrentPair(t *testing.T) {
 	f := setup(t)
-	uri := f.invite()
-	done := make(chan error, 2)
-	servers := []<-chan accepted{f.accept(), f.accept()}
-	for range 2 {
-		go func() { done <- f.a.Pair(t.Context(), "bench", uri) }()
+	target, tok, err := parseInvite(f.invite())
+	if err != nil {
+		t.Fatal(err)
 	}
+	// Establish both authenticated channels before either sends a token.
+	// Both requests now contend at consumption, regardless of scheduling.
+	var links []*link
+	var servers []<-chan accepted
+	for range 2 {
+		servers = append(servers, f.accept())
+		l, err := f.a.dial(t.Context(), target, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer l.close()
+		links = append(links, l)
+	}
+	// Both first streams must be acknowledged by the server, even on TLS
+	// implementations where the client finishes before client verification.
+	for _, l := range links {
+		if _, err := l.mux.Ping(); err != nil {
+			t.Fatal("pair barrier")
+		}
+	}
+	start := make(chan struct{})
+	results := make(chan error, 2)
+	for _, l := range links {
+		raw, err := p.Encode(p.Request, p.Object{"jsonrpc": "2.0", "id": randomID(), "method": "pair.complete", "params": p.Object{
+			"request_id": uuid(f.now()), "timeout_ms": 5000,
+			"payload": p.Object{"tok": tok, "client_name": "controller", "client_os": "windows"}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		call, err := p.Bind(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		go func() {
+			<-start
+			if err := p.WriteControl(l.control, raw); err != nil {
+				results <- err
+				return
+			}
+			body, err := p.ReadControl(l.control)
+			if err != nil {
+				results <- err
+				return
+			}
+			resp, err := call.DecodeResponse(body)
+			if err == nil && resp["error"] != nil {
+				err = p.Code(resp["error"].(p.Object)["data"].(p.Object)["error_code"].(string))
+			}
+			results <- err
+		}()
+	}
+	close(start)
 	a := f.pending()
-	// Both clients have reached TCP before the winner can persist its alias.
-	waitFor(t, func() bool { f.b.mu.Lock(); defer f.b.mu.Unlock(); return len(f.b.attempts) == 2 })
+	if err := receive(t, results); err != used {
+		t.Fatal("second consumer", err)
+	}
 	if err := f.b.Decide(a, f.a.store.Fingerprint(), true); err != nil {
 		t.Fatal(err)
 	}
-	wins, commits := 0, 0
+	if err := receive(t, results); err != nil {
+		t.Fatal("winner", err)
+	}
+	commits := 0
 	for _, server := range servers {
-		if (<-server).err == nil {
+		switch err := receive(t, server).err; err {
+		case nil:
 			commits++
-		}
-		if <-done == nil {
-			wins++
+		case used:
+		default:
+			t.Fatal(err)
 		}
 	}
-	if wins != 1 || commits != 1 || f.a.out.Revision != 1 || f.b.in.Revision != 1 {
+	if commits != 1 || f.b.in.Revision != 1 || len(f.b.in.Peers) != 1 {
 		t.Fatal("multiple winners")
 	}
 }

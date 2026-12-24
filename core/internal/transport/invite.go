@@ -154,14 +154,18 @@ func parseInvite(uri string) (identity.Peer, string, error) {
 	return r, q.Get("tok"), nil
 }
 
-// Called before any TLS handshake is processed on the pairing path.
+// Charge pairing attempts only once the ClientHello selects pairing,
+// before server certificate exchange. Earlier admission uses slots.
 // The same entry is charged to the certificate once it has been verified.
-func (n *Node) reserve(ip string) (*attempt, error) {
+func (n *Node) reserve(ctx context.Context, ip string) (*attempt, error) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
+	if ctx.Err() != nil {
+		return nil, auth
+	}
 	n.sweep()
 	if n.invite == nil || !n.invite.shown {
-		return nil, nil // regular sessions remain possible outside a pairing window
+		return nil, auth
 	}
 	now := n.now()
 	n.attempts = slices.DeleteFunc(n.attempts, func(a *attempt) bool { return now.Sub(a.at) >= time.Minute })
@@ -179,19 +183,12 @@ func (n *Node) reserve(ip string) (*attempt, error) {
 	return a, nil
 }
 
-// ClientHello proved this was an ordinary session, not a pairing attempt.
-func (n *Node) unreserve(a *attempt) {
-	if a == nil {
-		return
+func (n *Node) charge(ctx context.Context, a *attempt, fp string) error {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if ctx.Err() != nil {
+		return auth
 	}
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	n.attempts = slices.DeleteFunc(n.attempts, func(x *attempt) bool { return x == a })
-}
-
-func (n *Node) charge(a *attempt, fp string) error {
-	n.mu.Lock()
-	defer n.mu.Unlock()
 	n.sweep()
 	if n.invite == nil || !n.invite.shown {
 		return auth
@@ -271,6 +268,8 @@ func (n *Node) finish(a *approval, err error) {
 // Decide is local only. Closing the approval surface calls Decide with
 // approve=false. IndependentFP must come from the out-of-band comparison.
 func (n *Node) Decide(view Pending, independentFP string, approve bool) error {
+	n.commit.Lock()
+	defer n.commit.Unlock()
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	a := n.pending
@@ -286,7 +285,9 @@ func (n *Node) Decide(view Pending, independentFP string, approve bool) error {
 		view.Name != a.Name || view.OS != a.OS || !slices.Equal(view.Scopes, a.Scopes) || !n.allowed("approve", r):
 		err = auth
 	default:
-		err = n.persist(true, a.FP, r)
+		err = n.persist(true, a.FP, r, func() bool {
+			return n.pending == a && a.ctx.Err() == nil && n.now().Before(a.Expires) && n.allowed("approve", r)
+		})
 	}
 	n.finish(a, err)
 	return err

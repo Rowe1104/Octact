@@ -3,9 +3,11 @@ package transport
 import (
 	"context"
 	"errors"
+	"io"
 	"runtime"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	p "octact/core/internal/protocol"
@@ -16,9 +18,16 @@ type invocation struct {
 	cancel   context.CancelFunc
 	response chan []byte
 }
+
+// The caller and writer compete once for ownership of a queued request.
+// If the writer wins it must report whether the entire frame was sent.
+type ticket struct {
+	claimed atomic.Bool
+	result  chan error
+}
 type write struct {
 	raw  []byte
-	sent chan struct{}
+	sent *ticket
 	ctx  context.Context
 }
 
@@ -66,7 +75,7 @@ func (l *link) hello() (*Session, error) {
 	}
 	s := &Session{link: l, methods: methods, done: make(chan struct{}), writes: make(chan write, 32),
 		calls: map[string]*invocation{}, seen: map[string]bool{}, tokens: map[string]bool{}, streams: make(chan struct{}, 8), waiting: map[string]*match{}}
-	s.wg.Go(s.writer)
+	s.wg.Go(func() { s.writer(s.control) })
 	s.wg.Go(s.reader)
 	if l.in {
 		s.wg.Go(s.acceptData)
@@ -90,18 +99,34 @@ func (s *Session) Close()                { s.cancel(); <-s.done }
 func (s *Session) Done() <-chan struct{} { return s.done }
 func (s *Session) Methods() []string     { return slices.Clone(s.methods) }
 
-func (s *Session) writer() {
+func (s *Session) writer(dst io.Writer) {
 	defer s.cancel()
 	for {
 		select {
 		case <-s.ctx.Done():
 			return
 		case w := <-s.writes:
-			if !s.valid() || w.ctx.Err() != nil || s.control.SetWriteDeadline(time.Now().Add(stall)) != nil || p.WriteControl(s.control, w.raw) != nil {
+			if w.sent != nil && !w.sent.claimed.CompareAndSwap(false, true) {
+				continue
+			}
+			if w.ctx.Err() != nil {
+				if w.sent != nil {
+					w.sent.result <- s.contextError(w.ctx)
+				}
+				continue
+			}
+			if !s.valid() {
+				return
+			}
+			if s.control.SetWriteDeadline(time.Now().Add(stall)) != nil || p.WriteControl(dst, w.raw) != nil {
+				// A short header or body corrupts framing. Never retry the request.
+				if w.sent != nil {
+					w.sent.result <- p.ErrStream
+				}
 				return
 			}
 			if w.sent != nil {
-				close(w.sent)
+				w.sent.result <- nil
 			}
 		}
 	}
@@ -112,7 +137,9 @@ func (s *Session) enqueue(w write) bool {
 	case s.writes <- w:
 		return true
 	default:
-		s.cancel()
+		if w.sent == nil {
+			s.cancel()
+		}
 		return false
 	}
 }
@@ -293,6 +320,63 @@ func (s *Session) authorized(req p.Object) bool {
 	}
 }
 
+func (s *Session) contextError(ctx context.Context) error {
+	if s.ctx.Err() != nil {
+		return p.ErrStream
+	}
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return timeout
+	}
+	return canceled
+}
+
+func (s *Session) sendRequest(ctx context.Context, raw []byte) error {
+	if ctx.Err() != nil {
+		return s.contextError(ctx)
+	}
+	t := &ticket{result: make(chan error, 1)}
+	if !s.enqueue(write{raw, t, ctx}) {
+		return busy
+	}
+	select {
+	case err := <-t.result:
+		return err
+	case <-ctx.Done():
+		if t.claimed.CompareAndSwap(false, true) {
+			return s.contextError(ctx)
+		}
+	}
+	// Writing already started. Its bounded outcome decides whether to cancel
+	// by id or tear down a damaged transport. A session exit can strand a ticket.
+	select {
+	case err := <-t.result:
+		return err
+	case <-s.ctx.Done():
+		select {
+		case err := <-t.result:
+			return err
+		default:
+			return p.ErrStream
+		}
+	}
+}
+
+func (s *Session) cancelSent(id string, c *invocation, call p.Call) {
+	msg, err := p.Encode(p.Cancel, p.Object{"jsonrpc": "2.0", "method": "octact.cancel", "params": p.Object{"id": id}})
+	if err != nil || !s.enqueue(write{raw: msg, ctx: s.ctx}) {
+		return
+	}
+	select {
+	case raw := <-c.response:
+		if _, err := call.DecodeResponse(raw); err != nil {
+			s.cancel()
+		}
+	case <-s.ctx.Done():
+	case <-time.After(stall):
+		s.cancel()
+	}
+}
+
 // Call has no enabled production method yet. A common capability, a live
 // outbound lease and a valid bound request are all required.
 func (s *Session) Call(ctx context.Context, request p.Object, transfer func(context.Context, *DataStream) error) (p.Object, error) {
@@ -333,20 +417,12 @@ func (s *Session) Call(ctx context.Context, request p.Object, transfer func(cont
 		return nil, err
 	}
 	defer s.remove(id)
-	sent := make(chan struct{})
-	if ctx.Err() != nil || !s.enqueue(write{raw, sent, ctx}) {
-		return nil, canceled
-	}
-	select {
-	case <-sent:
-	case <-ctx.Done():
-		s.cancel()
-		return nil, canceled
+	if err := s.sendRequest(ctx, raw); err != nil {
+		return nil, err
 	}
 	var dataDone chan error
 	var receipt *DataStream
-	var dataErr error
-	if transfer != nil {
+	if transfer != nil && ctx.Err() == nil {
 		dataDone = make(chan error, 1)
 		go func() { dataDone <- s.transfer(ctx, req, transfer, &receipt) }()
 		defer func() {
@@ -358,6 +434,7 @@ func (s *Session) Call(ctx context.Context, request p.Object, transfer func(cont
 	}
 	var response p.Object
 	for {
+		var cause error
 		select {
 		case body := <-c.response:
 			response, err = call.DecodeResponse(body)
@@ -365,47 +442,42 @@ func (s *Session) Call(ctx context.Context, request p.Object, transfer func(cont
 				s.cancel()
 				return nil, err
 			}
-			if response["error"] != nil {
-				if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-					return nil, timeout
-				}
-				if ctx.Err() != nil {
-					return nil, canceled
-				}
-				return response, nil
-			}
-		case dataErr = <-dataDone:
+		case cause = <-dataDone:
 			dataDone = nil
-			if dataErr != nil {
-				cancel()
-			}
 		case <-ctx.Done():
-			if response == nil {
-				msg, e := p.Encode(p.Cancel, p.Object{"jsonrpc": "2.0", "method": "octact.cancel", "params": p.Object{"id": id}})
-				if e != nil || !s.enqueue(write{raw: msg, ctx: s.ctx}) {
-					return nil, canceled
-				}
-				select {
-				case raw := <-c.response:
-					if _, e := call.DecodeResponse(raw); e != nil {
-						s.cancel()
-					}
-				case <-s.ctx.Done():
-					return nil, revoked
-				case <-time.After(stall):
-					s.cancel()
-				}
-			}
-			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-				return nil, timeout
-			}
-			if dataErr != nil {
-				return nil, dataErr
-			}
-			return nil, canceled
 		}
-		if response != nil && dataDone == nil && ctx.Err() == nil && s.valid() {
-			if receipt != nil && kind(req) == "capture" && !receipt.matches(response["result"].(p.Object)) {
+		// Preserve a completed local validation failure even if the peer sent
+		// its terminal response concurrently. It must never become a success.
+		if dataDone != nil {
+			select {
+			case cause = <-dataDone:
+				dataDone = nil
+			default:
+			}
+		}
+		if cause == nil || errors.Is(cause, context.Canceled) || errors.Is(cause, context.DeadlineExceeded) {
+			switch {
+			case s.ctx.Err() != nil:
+				cause = p.ErrStream
+			case ctx.Err() != nil:
+				cause = s.contextError(ctx)
+			case errors.Is(cause, context.Canceled):
+				cause = canceled
+			case errors.Is(cause, context.DeadlineExceeded):
+				cause = timeout
+			}
+		}
+		if cause != nil {
+			if response == nil && s.ctx.Err() == nil {
+				s.cancelSent(id, c, call)
+			}
+			return nil, cause
+		}
+		if response != nil && (response["error"] != nil || dataDone == nil) {
+			if !s.valid() {
+				return nil, revoked
+			}
+			if response["error"] == nil && receipt != nil && kind(req) == "capture" && !receipt.matches(response["result"].(p.Object)) {
 				return nil, p.Code("ERR_HASH_MISMATCH")
 			}
 			return response, nil

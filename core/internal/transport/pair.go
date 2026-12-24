@@ -49,8 +49,14 @@ func (l *link) rejectExtra() {
 }
 
 func (n *Node) Pair(ctx context.Context, alias, uri string) error {
-	ctx, cancel := context.WithTimeout(ctx, 300*time.Second)
+	deadline, cancel := context.WithTimeout(ctx, 300*time.Second)
 	defer cancel()
+	ctx, endOp, e := n.begin(deadline)
+	if e != nil {
+		return e
+	}
+	defer endOp()
+	end, _ := deadline.Deadline()
 	r, tok, err := parseInvite(uri)
 	if err != nil || !namePattern.MatchString(alias) || alias == "local" || r.FP == n.store.Fingerprint() {
 		return auth
@@ -59,13 +65,13 @@ func (n *Node) Pair(ctx context.Context, alias, uri string) error {
 	r.Scopes = nil // URI scopes never grant authority.
 	n.mu.Lock()
 	_, exists := n.out.Peers[alias]
-	allowed := !exists && len(n.out.Peers) < 64 && n.allowed("pair", r)
+	allowed := ctx.Err() == nil && !exists && len(n.out.Peers) < 64 && n.allowed("pair", r)
 	n.mu.Unlock()
 	if !allowed {
 		return auth
 	}
 	fp, err := n.gate.Confirm(ctx, alias)
-	if err != nil || fp != r.FP {
+	if err != nil || fp != r.FP || ctx.Err() != nil {
 		return auth
 	}
 	l, err := n.dial(ctx, r, true)
@@ -74,7 +80,9 @@ func (n *Node) Pair(ctx context.Context, alias, uri string) error {
 	}
 	defer l.close()
 	go l.rejectExtra()
-	end, _ := ctx.Deadline()
+	if !l.valid() {
+		return auth
+	}
 	req := p.Object{"jsonrpc": "2.0", "id": randomID(), "method": "pair.complete", "params": p.Object{
 		"request_id": uuid(n.now()), "timeout_ms": time.Until(end).Milliseconds(),
 		"payload": p.Object{"tok": tok, "client_name": n.name, "client_os": runtime.GOOS}}}
@@ -104,12 +112,14 @@ func (n *Node) Pair(ctx context.Context, alias, uri string) error {
 	for _, s := range result["scopes"].([]any) {
 		r.Scopes = append(r.Scopes, s.(string))
 	}
+	n.commit.Lock()
+	defer n.commit.Unlock()
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if !l.validLocked() || !validScopes(r.Scopes) {
 		return auth
 	}
-	return n.persist(false, alias, r)
+	return n.persist(false, alias, r, l.validLocked)
 }
 
 func (l *link) complete() error {

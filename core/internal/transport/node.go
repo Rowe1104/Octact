@@ -46,18 +46,23 @@ type Gate interface {
 }
 
 type Node struct {
-	store    *identity.Store
-	gate     Gate
-	name     string
-	now      func() time.Time
-	mu       sync.Mutex
-	epoch    uint64
-	in, out  identity.Book
-	active   map[*lease]bool
-	invite   *invitation
-	pending  *approval
-	history  map[[32]byte]tombstone
-	attempts []*attempt
+	store           *identity.Store
+	save            func(bool, identity.Book) error
+	gate            Gate
+	name            string
+	now             func() time.Time
+	mu              sync.Mutex
+	epoch           uint64
+	operations      map[*operation]struct{}
+	ingress, normal slots
+	commit          sync.Mutex
+	writing, fault  bool
+	in, out         identity.Book
+	active          map[*lease]bool
+	invite          *invitation
+	pending         *approval
+	history         map[[32]byte]tombstone
+	attempts        []*attempt
 	// Only package tests install synthetic capabilities and a handler.
 	methods []string
 	handle  handler
@@ -75,7 +80,7 @@ func New(s *identity.Store, g Gate, name string, now func() time.Time) (*Node, e
 	if err != nil {
 		return nil, storage
 	}
-	return &Node{store: s, gate: g, name: name, now: now, in: in, out: out, active: map[*lease]bool{}, history: map[[32]byte]tombstone{}, methods: p.Capabilities()}, nil
+	return &Node{store: s, save: s.Save, gate: g, name: name, now: now, in: in, out: out, active: map[*lease]bool{}, history: map[[32]byte]tombstone{}, methods: p.Capabilities()}, nil
 }
 
 // Activate is called by the local owner only, after policy validation.
@@ -83,9 +88,16 @@ func New(s *identity.Store, g Gate, name string, now func() time.Time) (*Node, e
 func (n *Node) Activate(epoch uint64) error {
 	n.mu.Lock()
 	defer n.mu.Unlock()
+	if n.fault {
+		return storage
+	}
+	if n.writing {
+		return busy
+	}
 	if epoch == 0 || n.epoch != 0 || !n.gate.Allow("activate", n.name, n.store.Fingerprint(), nil, epoch, 0) {
 		return auth
 	}
+	n.operations = make(map[*operation]struct{})
 	n.epoch = epoch
 	return nil
 }
@@ -96,10 +108,39 @@ func (n *Node) Stop() {
 }
 func (n *Node) stop() {
 	n.epoch = 0
-	n.invalidate()
+	for op := range n.operations {
+		op.cancel()
+	}
+	n.operations = nil
 	for l := range n.active {
 		l.cancel()
 	}
+	n.invalidate()
+}
+
+type operation struct{ cancel context.CancelFunc }
+
+// Each activation owns a fresh set, independent of the policy number.
+// Bind to the caller's context (including identity and deadline) before
+// confirmation, backoff, dialing or TLS. Stop cancels the whole set synchronously.
+func (n *Node) begin(parent context.Context) (context.Context, context.CancelFunc, error) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if err := parent.Err(); err != nil {
+		return nil, nil, err
+	}
+	if n.epoch == 0 {
+		return nil, nil, denied
+	}
+	ctx, cancel := context.WithCancel(parent)
+	op := &operation{cancel}
+	n.operations[op] = struct{}{}
+	return ctx, func() {
+		cancel()
+		n.mu.Lock()
+		delete(n.operations, op)
+		n.mu.Unlock()
+	}, nil
 }
 
 func randomID() string {
@@ -145,8 +186,13 @@ func (n *Node) book(in bool) *identity.Book {
 	return &n.out
 }
 
-// Serialized copy-on-write. A failed durable write locks the instance.
-func (n *Node) persist(in bool, key string, r identity.Peer) error {
+// Lock order: commit, then mu. Writers keep commit through I/O to prevent
+// lost updates. Stop, lease checks and the handshake never take commit.
+// persist enters and returns with both locks held.
+func (n *Node) persist(in bool, key string, r identity.Peer, valid func() bool) error {
+	if n.fault {
+		return storage
+	}
 	b := n.book(in)
 	next := identity.Book{Revision: b.Revision + 1, Peers: maps.Clone(b.Peers)}
 	if next.Revision == 0 {
@@ -166,12 +212,66 @@ func (n *Node) persist(in bool, key string, r identity.Peer) error {
 		r.Generation = next.Revision
 		next.Peers[key] = r
 	}
-	if n.store.Save(in, next) != nil {
-		n.stop()
-		return storage
+	safe := *b
+	removing := r.FP == ""
+	if removing {
+		// Deny new handshakes immediately. Stop cannot undo a removal.
+		safe = next
+		*b = next
+	}
+	n.writing = true
+	defer func() { n.writing = false }()
+	n.mu.Unlock()
+	err := n.store.Prepare(in, safe)
+	if err == nil {
+		err = n.save(in, next)
+	}
+	n.mu.Lock()
+	if err != nil {
+		return n.storageFault()
+	}
+
+	// Restore the old book on interrupted grants. A recovery record left by
+	// any failed write always selects the less privileged snapshot on reopen.
+	stale := !removing && !valid()
+	n.mu.Unlock()
+	if stale {
+		err = n.save(in, safe)
+	}
+	if err == nil {
+		err = n.store.Finish(in)
+	}
+	n.mu.Lock()
+	if err != nil {
+		return n.storageFault()
+	}
+	if stale {
+		return revoked
+	}
+	if !removing && !valid() {
+		// Stop can also arrive during finalization. Do not publish the grant.
+		n.mu.Unlock()
+		err = n.store.Prepare(in, safe)
+		if err == nil {
+			err = n.save(in, safe)
+		}
+		if err == nil {
+			err = n.store.Finish(in)
+		}
+		n.mu.Lock()
+		if err != nil {
+			return n.storageFault()
+		}
+		return revoked
 	}
 	*b = next
 	return nil
+}
+
+func (n *Node) storageFault() error {
+	n.fault = true
+	n.stop()
+	return storage
 }
 
 // Revoke uses an inbound fingerprint. Forget uses a local outbound alias.
@@ -179,6 +279,8 @@ func (n *Node) persist(in bool, key string, r identity.Peer) error {
 func (n *Node) Revoke(fp string) error    { return n.remove(true, fp) }
 func (n *Node) Forget(alias string) error { return n.remove(false, alias) }
 func (n *Node) remove(in bool, key string) error {
+	n.commit.Lock()
+	defer n.commit.Unlock()
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	r, ok := n.book(in).Peers[key]
@@ -194,7 +296,7 @@ func (n *Node) remove(in bool, key string) error {
 			l.cancel()
 		}
 	}
-	return n.persist(in, key, identity.Peer{})
+	return n.persist(in, key, identity.Peer{}, nil)
 }
 
 type lease struct {

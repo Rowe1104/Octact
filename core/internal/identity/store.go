@@ -204,8 +204,37 @@ func bookName(in bool) string {
 	}
 	return outbound
 }
+
+// Prepare records the fail-closed book before a replacement. Only the
+// instance's serialized book writer calls Prepare/Save/Finish. On an
+// interrupted grant keep the previous book, on removal keep the new one.
+func (s *Store) Prepare(in bool, safe Book) error {
+	if safe.Peers == nil || len(safe.Peers) > 64 {
+		return ErrLocked
+	}
+	return s.write(bookName(in)+".recovery", safe)
+}
+
+func (s *Store) Finish(in bool) error {
+	if s.root.Remove(bookName(in)+".recovery") != nil {
+		return ErrLocked
+	}
+	return nil
+}
+
+// Load is for exclusive startup, never concurrent with a change. Recovering
+// twice after interruption is safe: the same authenticated book is installed.
 func (s *Store) Load(in bool) (Book, error) {
 	var b Book
+	name := bookName(in) + ".recovery"
+	if _, err := s.root.Lstat(name); err == nil {
+		if s.read(name, &b) != nil || s.Save(in, b) != nil || s.Finish(in) != nil {
+			return Book{}, ErrLocked
+		}
+		return b, nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return Book{}, ErrLocked
+	}
 	if s.read(bookName(in), &b) != nil || b.Peers == nil || len(b.Peers) > 64 {
 		return Book{}, ErrLocked
 	}

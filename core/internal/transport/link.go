@@ -8,6 +8,7 @@ import (
 	"math/rand/v2"
 	"net"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/hashicorp/yamux"
@@ -21,6 +22,36 @@ const (
 	firstWait   = 5 * time.Second
 	stall       = 10 * time.Second
 )
+
+// Bound unclassified handshakes before TLS parsing. The ordinary ALPN has
+// its own concurrency budget, never a debit against pairing attempt rates.
+type slots struct {
+	mu    sync.Mutex
+	total int
+	byIP  map[string]int
+}
+
+func (s *slots) take(ip string, total, perIP int) (func(), error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.total >= total || s.byIP[ip] >= perIP {
+		return nil, limited
+	}
+	if s.byIP == nil {
+		s.byIP = make(map[string]int)
+	}
+	s.total++
+	s.byIP[ip]++
+	return func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.total--
+		s.byIP[ip]--
+		if s.byIP[ip] == 0 {
+			delete(s.byIP, ip)
+		}
+	}, nil
+}
 
 type link struct {
 	*lease
@@ -85,10 +116,17 @@ func (n *Node) open(ctx context.Context, tcp *net.TCPConn, in, pair bool, r iden
 	}
 	var l *lease
 	var reservation *attempt
+	var admissionErr error
+	var releaseNormal func()
+	defer func() {
+		if releaseNormal != nil {
+			releaseNormal()
+		}
+	}()
 	check := func(fp string) error {
 		if in {
 			if pair {
-				if err := n.charge(reservation, fp); err != nil {
+				if err := n.charge(ctx, reservation, fp); err != nil {
 					return err
 				}
 				r.FP = fp
@@ -118,11 +156,12 @@ func (n *Node) open(ctx context.Context, tcp *net.TCPConn, in, pair bool, r iden
 		if !allow {
 			return nil, auth
 		}
-		var reserveErr error
-		reservation, reserveErr = n.reserve(remote.Addr().String())
-		if reserveErr != nil {
-			return nil, reserveErr
+		ip := remote.Addr().String()
+		release, err := n.ingress.take(ip, 64, 16)
+		if err != nil {
+			return nil, err
 		}
+		defer release()
 		cfg := n.config(sessionALPN, check)
 		cfg.GetConfigForClient = func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
 			if len(hello.SupportedProtos) != 1 {
@@ -130,14 +169,15 @@ func (n *Node) open(ctx context.Context, tcp *net.TCPConn, in, pair bool, r iden
 			}
 			switch hello.SupportedProtos[0] {
 			case pairALPN:
-				if reservation == nil {
-					return nil, auth
+				reservation, admissionErr = n.reserve(ctx, ip)
+				if admissionErr != nil {
+					return nil, admissionErr
 				}
 				pair = true
 				return n.config(pairALPN, check), nil
 			case sessionALPN:
-				n.unreserve(reservation)
-				return nil, nil
+				releaseNormal, admissionErr = n.normal.take(ip, 32, 8)
+				return nil, admissionErr
 			default:
 				return nil, auth
 			}
@@ -155,7 +195,11 @@ func (n *Node) open(ctx context.Context, tcp *net.TCPConn, in, pair bool, r iden
 	}
 	hs, cancel := context.WithTimeout(ctx, firstWait)
 	defer cancel()
-	if conn.HandshakeContext(hs) != nil || l == nil || !l.valid() {
+	handshakeErr := conn.HandshakeContext(hs)
+	if admissionErr != nil {
+		return nil, admissionErr
+	}
+	if handshakeErr != nil || l == nil || !l.valid() {
 		return nil, auth
 	}
 	context.AfterFunc(l.ctx, func() { tcp.Close() })
@@ -211,10 +255,17 @@ func (n *Node) dial(ctx context.Context, r identity.Peer, pair bool) (*link, err
 // Accept takes ownership of one already accepted private TCP connection.
 // Pairing never returns a session. On success the caller owns the session.
 func (n *Node) Accept(ctx context.Context, tcp *net.TCPConn) (*Session, error) {
-	l, err := n.open(ctx, tcp, true, false, identity.Peer{})
+	ctx, done, err := n.begin(ctx)
 	if err != nil {
+		tcp.Close()
 		return nil, err
 	}
+	l, err := n.open(ctx, tcp, true, false, identity.Peer{})
+	if err != nil {
+		done()
+		return nil, err
+	}
+	context.AfterFunc(l.ctx, done)
 	if l.pair {
 		defer l.close()
 		return nil, l.complete()
@@ -223,6 +274,10 @@ func (n *Node) Accept(ctx context.Context, tcp *net.TCPConn) (*Session, error) {
 }
 
 func (n *Node) Connect(ctx context.Context, alias string) (*Session, error) {
+	return n.connect(ctx, alias, false)
+}
+
+func (n *Node) dialSession(ctx context.Context, alias string) (*Session, error) {
 	n.mu.Lock()
 	r, ok := n.out.Peers[alias]
 	allow := ok && n.allowed("outbound", r)
@@ -244,15 +299,31 @@ func backoff(failures int) time.Duration {
 
 // Reconnect retries only a failed TCP dial. It cannot replay an RPC.
 func (n *Node) Reconnect(ctx context.Context, alias string) (*Session, error) {
+	return n.connect(ctx, alias, true)
+}
+
+func (n *Node) connect(parent context.Context, alias string, retry bool) (*Session, error) {
+	ctx, done, err := n.begin(parent)
+	if err != nil {
+		return nil, err
+	}
 	for i := 0; ; i++ {
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-time.After(backoff(i)):
+		if retry {
+			select {
+			case <-ctx.Done():
+				done()
+				return nil, ctx.Err()
+			case <-time.After(backoff(i)):
+			}
 		}
-		s, err := n.Connect(ctx, alias)
-		if err != unreachable {
-			return s, err
+		s, err := n.dialSession(ctx, alias)
+		if err == nil {
+			context.AfterFunc(s.ctx, done)
+			return s, nil
+		}
+		if !retry || err != unreachable || ctx.Err() != nil {
+			done()
+			return nil, err
 		}
 	}
 }

@@ -114,8 +114,8 @@ func TestPressureCancellation(t *testing.T) {
 	cancel()
 	select {
 	case err := <-done:
-		if err == nil {
-			t.Fatal("cancel succeeded")
+		if err != canceled {
+			t.Fatal("cancel reason", err)
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("blocked call")
