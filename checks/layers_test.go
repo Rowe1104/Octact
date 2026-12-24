@@ -40,7 +40,7 @@ func forbidden(p pkg) error {
 			allowed = dep == "octact/core/app" || dep == "octact/core/ports"
 		case "octact/core/app":
 			allowed = dep == "octact/core/cmd/octact" || dep == "octact/core/ports"
-		case "octact/core/cmd/octact":
+		case "octact/core/cmd/octact", "octact/core/internal/requests":
 			allowed = dep == "octact/core/internal/protocol"
 		case "octact/core/internal/protocol":
 			allowed = dep == "octact/docs/architecture"
@@ -65,6 +65,7 @@ func TestForbiddenImports(t *testing.T) {
 		{ImportPath: "octact/core/internal/providers", Imports: []string{"octact/core/cmd/octact"}},
 		{ImportPath: "octact/core/app", Imports: []string{"syscall"}},
 		{ImportPath: "octact/core/internal/policy", Imports: []string{"octact/core/app"}},
+		{ImportPath: "octact/core/internal/requests", Imports: []string{"octact/core/internal/providers"}},
 		{ImportPath: "octact/core/internal/protocol", Imports: []string{"octact/core/internal/policy"}},
 		{ImportPath: "octact/core/internal/protocol", Deps: []string{"bridge", "octact/platform/windows"}},
 		{ImportPath: "bridge", Deps: []string{"golang.org/x/sys/unix"}},
