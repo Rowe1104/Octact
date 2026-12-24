@@ -1,0 +1,56 @@
+# Build artifacts
+/bin/
+/build/
+/dist/
+/out/
+/target/
+*.exe
+*.dll
+*.so
+*.dylib
+*.app
+*.dmg
+*.msi
+*.deb
+*.rpm
+*.pkg
+*.zip
+*.tar.gz
+
+# Test & coverage outputs
+*.test
+*.prof
+coverage.*
+/tmp/
+/temp/
+/.tmp/
+
+# Logs, runtime state & local databases
+*.log
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.pid
+*.sock
+
+# Secrets & local machine configs (NEVER commit)
+*.key
+*.pem
+*.crt
+*.p12
+.env
+.env.*
+policy.local.yaml
+peers.local.json
+
+# OS & Editor files
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+*.swp
+*.swo
+*~

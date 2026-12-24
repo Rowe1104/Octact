@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 160" width="640" height="160" role="img" aria-label="Octact Wordmark Light">
+  <defs>
+    <linearGradient id="wlGrad" x1="50%" y1="10%" x2="50%" y2="95%">
+      <stop offset="0%" stop-color="#06B6D4"/>
+      <stop offset="45%" stop-color="#0891B2"/>
+      <stop offset="100%" stop-color="#4F46E5"/>
+    </linearGradient>
+  </defs>
+  <rect width="640" height="160" rx="24" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="2"/>
+  <g transform="translate(26,12) scale(0.54)" fill="none" stroke="url(#wlGrad)" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M 109 116 C 81 116, 80 81, 60 76" stroke-width="9"/>
+    <circle cx="52" cy="75" r="6.5" stroke-width="3.5"/>
+    <path d="M 110 126 C 80 133, 67 121, 41 123" stroke-width="9"/>
+    <circle cx="32" cy="123" r="6.5" stroke-width="3.5"/>
+    <path d="M 114 137 C 89 154, 66 151, 53 174" stroke-width="9"/>
+    <circle cx="48" cy="182" r="6.5" stroke-width="3.5"/>
+    <path d="M 121 143 C 111 170, 98 181, 97 206" stroke-width="9"/>
+    <circle cx="97" cy="215" r="6.5" stroke-width="3.5"/>
+    <path d="M 147 116 C 175 116, 176 81, 196 76" stroke-width="9"/>
+    <circle cx="204" cy="75" r="6.5" stroke-width="3.5"/>
+    <path d="M 146 126 C 176 133, 189 121, 215 123" stroke-width="9"/>
+    <circle cx="224" cy="123" r="6.5" stroke-width="3.5"/>
+    <path d="M 142 137 C 167 154, 190 151, 203 174" stroke-width="9"/>
+    <circle cx="208" cy="182" r="6.5" stroke-width="3.5"/>
+    <path d="M 135 143 C 145 170, 158 181, 159 206" stroke-width="9"/>
+    <circle cx="159" cy="215" r="6.5" stroke-width="3.5"/>
+    <circle cx="128" cy="88" r="38" stroke-width="10"/>
+    <circle cx="128" cy="88" r="14" stroke-width="7"/>
+  </g>
+  <text x="190" y="90" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="64" font-weight="700" letter-spacing="-1.8" fill="#0F172A">Octact</text>
+  <text x="194" y="124" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="17" font-weight="500" letter-spacing="0.3" fill="#475569">One Node. Eight Arms. Reach Every OS.</text>
+</svg>
