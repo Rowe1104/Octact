@@ -7,3 +7,8 @@ import _ "embed"
 var schema string
 
 func V1() string { return schema }
+
+//go:embed policy.schema.json
+var policySchema string
+
+func PolicyV1() string { return policySchema }
