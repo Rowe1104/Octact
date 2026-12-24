@@ -24,6 +24,12 @@ func forbidden(p pkg) error {
 		return fmt.Errorf("cgo in %s", p.ImportPath)
 	}
 	for _, dep := range p.Imports {
+		if dep == "github.com/hashicorp/yamux" && p.ImportPath != "octact/core/internal/transport" {
+			return fmt.Errorf("yamux in %s", p.ImportPath)
+		}
+		if dep == "net" && p.ImportPath == "octact/core/internal/transport" {
+			continue
+		}
 		switch dep {
 		case "C", "syscall", "unsafe", "plugin", "os/exec", "net", "net/http":
 			if strings.HasPrefix(p.ImportPath, "octact/") {
@@ -42,6 +48,8 @@ func forbidden(p pkg) error {
 			allowed = dep == "octact/core/cmd/octact" || dep == "octact/core/ports"
 		case "octact/core/cmd/octact":
 			allowed = dep == "octact/core/internal/protocol"
+		case "octact/core/internal/transport":
+			allowed = dep == "octact/core/internal/protocol" || dep == "octact/core/internal/identity"
 		case "octact/core/internal/protocol":
 			allowed = dep == "octact/docs/architecture"
 		}
@@ -49,8 +57,9 @@ func forbidden(p pkg) error {
 			return fmt.Errorf("forbidden import %s -> %s", p.ImportPath, dep)
 		}
 	}
+	network := p.ImportPath == "octact/core/internal/transport" || p.ImportPath == "octact/core/internal/identity" || p.ImportPath == "github.com/hashicorp/yamux"
 	for _, dep := range p.Deps {
-		if strings.HasPrefix(dep, "octact/platform/") || strings.HasPrefix(dep, "golang.org/x/sys/") || dep == "runtime/cgo" || dep == "net" || dep == "os/exec" {
+		if strings.HasPrefix(dep, "octact/platform/") || strings.HasPrefix(dep, "golang.org/x/sys/") || dep == "runtime/cgo" || dep == "net" && !network || dep == "net/http" || dep == "os/exec" {
 			return fmt.Errorf("%s depends on %s", p.ImportPath, dep)
 		}
 	}
@@ -59,6 +68,12 @@ func forbidden(p pkg) error {
 
 func TestForbiddenImports(t *testing.T) {
 	for _, bad := range []pkg{
+		{ImportPath: "octact/core/internal/identity", Imports: []string{"net"}},
+		{ImportPath: "octact/core/internal/identity", Imports: []string{"github.com/hashicorp/yamux"}},
+		{ImportPath: "octact/core/internal/protocol", Deps: []string{"net"}},
+		{ImportPath: "octact/core/internal/transport", Deps: []string{"net/http"}},
+		{ImportPath: "octact/core/app", Deps: []string{"net"}},
+		{ImportPath: "other", Deps: []string{"net"}},
 		{ImportPath: "octact/core/cmd/octact", Imports: []string{"octact/core/internal/providers"}},
 		{ImportPath: "octact/core/internal/providers", Imports: []string{"octact/core/cmd/octact"}},
 		{ImportPath: "octact/core/app", Imports: []string{"syscall"}},

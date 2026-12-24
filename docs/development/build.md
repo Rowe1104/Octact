@@ -1,4 +1,4 @@
-# M1.1 构建与离线契约
+# 工程构建、离线契约与回环验证
 
 根目录为单一 Go 模块 `octact`，尚无项目远端。Go 1.26.12 为最低受测补丁，Go 1.27.5 为首选构建器。`go.mod` 的 `toolchain` 指令只表达首选版本。复验时设置 `GOTOOLCHAIN=local`，核对 `go version`，使用指定版本的完整安装目录，禁止自动换版。产品开发版本 `0.1.0-dev`、线协议 `1.0`、JSON-RPC `2.0` 和未来 MCP 日期独立管理。
 
@@ -78,17 +78,27 @@ Linux 检查 ELF 架构与 NEEDED，不得依赖桌面库。交叉编译不代�
 
 | 模块与版本 | 用途与许可 | ZIP SHA-256 |
 | --- | --- | --- |
+| github.com/hashicorp/yamux v0.1.2 | HashiCorp 上游 tag 17017e90，MPL-2.0，独立流与背压，无外部模块依赖 | 8ba2b4b2d37260d4aeabf85ac9c26841a287a264c02bc629f40f19d2bd977df4 |
 | github.com/santhosh-tekuri/jsonschema/v6 v6.0.3 | 上游 v6 正式版，执行 Draft 2020-12，Apache-2.0，依赖 x/text | 79282583888de6fd146e513f01e09bd3b228976942d2114688e97608279b1ebe |
 | golang.org/x/text v0.45.0 | Go 项目维护，检查 NFC，BSD-3-Clause | 548fc71c2caac7220b40ec9df5dd11f66f75879f9e27e674804825fb008521a0 |
 | go.yaml.in/yaml/v4 v4.0.0 | YAML 组织维护，仅策略样例测试，Apache-2.0，移植部分见上游 MIT NOTICE | 06fd129dc0c517aacd9d50d1dfafa2b9aea04017959786aa77edf3a21d00cb00 |
 | github.com/dlclark/regexp2 v1.11.0 | jsonschema 自身测试间接锁定，MIT，未链接到节点 | 2a93432600feacb866669789bb7910ff283e1af764fcd03d70c6592f9619aeb4 |
 
-本阶段未引入 Yamux 或 MCP 依赖。源码核对 github.com/modelcontextprotocol/go-sdk v1.9.1 的 `mcp/shared.go` 支持列表含 `2025-11-25`，默认版本较新。M1.5 接入时须重新锁定、显式限定日期并实测互操作。
+Yamux 保持上游原样，打包时须保留模块许可、来源和相应源码获取说明，升级前复核上游维护与漏洞库。版本命令未链接 Yamux。未引入 MCP 依赖。源码核对 github.com/modelcontextprotocol/go-sdk v1.9.1 的 `mcp/shared.go` 支持列表含 `2025-11-25`，默认版本较新。M1.5 接入时须重新锁定、显式限定日期并实测互操作。
 
 ## 编解码边界
 
-- `platform/<os>` 启动器实现 `core/ports.Platform`，`core/app` 组装，`core/cmd/octact` 只负责命令。`checks` 的正式测试对六目标运行 `go list -deps`，检查实际导入、反向依赖和本阶段禁用的联网、进程与原生依赖。
+- `platform/<os>` 启动器实现 `core/ports.Platform`，`core/app` 组装，`core/cmd/octact` 只负责命令。`checks` 的正式测试对六目标运行 `go list -deps`，检查实际导入、反向依赖和进程与原生依赖。仅 transport 可直接导入 net 与 Yamux，identity 通过 TLS/X.509 间接依赖 net。
 - `core/internal/protocol` 按 [v1.schema.json](../architecture/v1.schema.json) 校验。`docs/architecture/embed.go` 只嵌入这一个源文件。编译器不加载外部引用。`Decode` 与 `Encode` 验证请求、hello、attach、取消及独立错误。用 `Bind` 保存请求快照，再用 `Call.DecodeResponse` 或 `Call.EncodeResponse` 校验方法专属成功结果或同 id 的错误。独立错误允许 null id，不能用它完成调用。
 - `ReadControl`、`ReadAttach` 只切帧，随后按预期类型解码。写入前先编码。`CheckAttach` 核对关联字段，`ReadAcceptance` 和 `ReadChunk` 处理确认与数据帧，日志块再用 `DecodeLogLine` 验证。错误后由调用方终止相应流，禁止盲重放。编解码器不跟踪连接、先后顺序、证书、令牌时效、权限、文件摘要或流生命周期。
 - JSON 层拒绝重复键、孤立代理、非法编码、U+FFFD 与深度超过 32 的容器。对精确数值校验设置资源上限，单个数字最多 1024 字节，十进制指数绝对值最多 1024，拒绝浮点溢出。另检查私网地址、流标识、部分路径与区域约束、字节总数及 PTY 游标等。完整文件系统、策略和会话裁决仍在规划中。
 - [向量](../architecture/v1.vectors.json)先验结构，再用生产代码测试线消息往返和错误路径。MCP Input 仅验结构。[策略样例](../../examples/policy.example.yaml)检查 YAML、[策略 Schema](../architecture/policy.schema.json)及默认拒绝项，不访问实际策略位置。
+
+## M1.2 隔离配对与传输
+
+在 E 盘隔离环境执行 `go test -count=1 -v ./core/internal/identity ./core/internal/transport`。正式测试只用 127.0.0.1 随机端口、临时目录、测试密钥库与本机策略替身。输出只保留协议、流号、顺序和判定。运行 `go build -mod=readonly ./core/...` 验证未链接到平台入口的库，六目标分别执行。交付入口的依赖仍应独立检查。
+
+- `identity.Open` 要求平台 Vault 先验证私有目录、独占实例并提供独立的 32 字节受保护密钥。新建只接受空目录。身份和两个方向的授权簿分别使用标准库 AES-GCM 随机 nonce 与文件名附加认证数据，写入临时文件、刷盘后改名。授权簿分别递增世代。密钥、身份或授权簿打不开时拒绝工作。未提供真实系统密钥库、账户 ACL、跨进程锁、抗存储回滚或断电恢复保证。
+- `transport.New` 后默认闭锁。可信宿主注入 Gate 并显式 Activate，策略切换、暂停或关闭必须先 Stop。Gate 负责已认证本机身份、提示与急停就绪、邀请范围与策略快照、路由和审批权限。出站放行绑定别名、完整 pin 和授权世代，忘记时宿主还须清除对应策略条目。可信界面只通过 Reveal / Confirm 交付邀请和独立核对目标指纹，B 端对 Pending 复核来源并 Decide，关闭审批必须明确拒绝。Withdraw 撤回邀请与待批。已烧毁令牌只保留限时摘要。A 落库失败需 B 端撤销残留后重新配对。
+- Accept 只接管一条已接入的 TCP 连接，未实现监听器。配对窗口内在 TLS 前预占来源与实例限额，识别到普通 ALPN 后释放。窗口内打满限额可能同时拒绝普通握手。Connect 仅接受已有且策略放行的出站别名。Reconnect 只重试 TCP 不可达，身份、策略和版本失败停止，不发送旧请求。
+- 每条会话独立绑定租约、控制流、请求 ID 和附件表。最多 16 个在途、8 条数据流、4 个待配、每流 4 块，4096 个不同请求 ID 后关闭以限制历史占用。控制写有独立队列，数据按块共享 16 MiB/s 节奏，无法保证 TCP 严格优先级。调用方必须遵守取消并等待终态才提交内容。合成日志测试才安装处理器，产品能力仍为空。真实文件、进程、转发、GUI、业务审计、管理 IPC 和跨平台互连均未在此阶段交付。
