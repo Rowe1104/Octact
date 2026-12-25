@@ -1,5 +1,5 @@
-// Package requests tracks v1 side effects. It has no provider, production
-// store or runtime wiring. A reservation alone never authorizes execution.
+// Package requests tracks v1 side effects. It has no provider
+// or runtime wiring. A reservation alone never authorizes execution.
 package requests
 
 import (
@@ -55,7 +55,7 @@ type Record struct {
 // confidentiality, and serialize transactions over the entire bounded table.
 // Update calls edit once, rolls back on callback error, and returns nil only
 // after durable commit. It must also purge expired data at rest. There is no
-// in-memory fallback. A production adapter and key management are pending.
+// in-memory fallback. The host provisions the FileStore key.
 type Store interface {
 	Update(ctx context.Context, edit func(map[Key]Record) error) error
 }

@@ -101,3 +101,13 @@ func (code Code) ExitStatus() (int, bool) {
 		return 0, false
 	}
 }
+
+// KnownMethod reports membership in the offline v1 contract, not runtime support.
+func KnownMethod(name string) bool {
+	c, err := loadContract()
+	if err != nil {
+		return false
+	}
+	_, ok := c.methods[name]
+	return ok
+}

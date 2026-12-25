@@ -1,0 +1,158 @@
+// Package latch fences all business dispatch for one instance. Server
+// enablement belongs to policy. Turning it off can never release a latch.
+package latch
+
+import (
+	"io"
+	"os"
+	"path/filepath"
+	"sync"
+	"sync/atomic"
+
+	"octact/core/internal/protocol"
+	"octact/core/ports"
+)
+
+const (
+	Paused      protocol.Code = "ERR_REMOTE_PAUSED"
+	failure     protocol.Code = "ERR_IO"
+	unavailable protocol.Code = "ERR_UNAVAILABLE"
+)
+
+type Hooks struct {
+	// Synchronous, bounded cancellation signals. Do not wait for completion
+	// or reenter a transition. Residual work must be checked independently.
+	Cancel      func()
+	ClearQueues func()
+	// Receives the invalidated generation's successor. Never awaited.
+	AuditPause func(uint64)
+}
+
+type Checks struct {
+	NoResiduals, NoQuarantinedRoots, PolicyValid, AuditWritable, LocalAdminConfirmed, IndependentStopReady bool
+}
+
+// Odd values are paused. An admission ticket is valid only within the
+// issuing instance and while its exact even generation remains current.
+type Latch struct {
+	state    atomic.Uint64
+	mu       sync.Mutex
+	fs       ports.StateFS
+	lock     io.Closer
+	path     string
+	hooks    Hooks
+	auditing atomic.Bool
+	pauseErr error
+}
+
+// Open accepts only a clean shutdown of a running instance as unpaused.
+// Missing, damaged, paused and dirty markers all require explicit Resume.
+func Open(fs ports.StateFS, path string, h Hooks) (*Latch, error) {
+	if fs == nil || !filepath.IsAbs(path) || h.Cancel == nil || h.ClearQueues == nil || h.AuditPause == nil {
+		return nil, unavailable
+	}
+	lock, err := fs.Lock(path + ".lock")
+	if err != nil {
+		return nil, unavailable
+	}
+	l := &Latch{fs: fs, path: path, hooks: h, lock: lock}
+	l.state.Store(1)
+	st, err := os.Lstat(path)
+	if err == nil {
+		if !st.Mode().IsRegular() || st.Size() > 32 {
+			lock.Close()
+			return nil, failure
+		}
+		b, err := os.ReadFile(path)
+		if err != nil {
+			lock.Close()
+			return nil, failure
+		}
+		if string(b) == "clean\n" {
+			l.state.Store(2)
+		}
+	} else if !os.IsNotExist(err) {
+		lock.Close()
+		return nil, failure
+	}
+	// Persist before returning a usable instance. An unsuccessful Pause can
+	// never expose the previous clean marker after a crash.
+	if ports.SaveState(fs, path, []byte("dirty\n")) != nil {
+		lock.Close()
+		return nil, failure
+	}
+	return l, nil
+}
+
+func (l *Latch) Generation() uint64 { return l.state.Load() }
+
+// Admit is common to inbound, pairing, local and outbound dispatch.
+// Repeat with the original generation at every action and block boundary.
+func (l *Latch) Admit(generation uint64) error {
+	if generation == 0 || generation&1 != 0 || l.state.Load() != generation {
+		return Paused
+	}
+	return nil
+}
+
+func (l *Latch) Pause() error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.lock == nil {
+		return unavailable
+	}
+	g := l.Generation()
+	if g&1 != 0 {
+		return l.pauseErr
+	}
+	l.state.Store(g + 1)
+	l.hooks.Cancel()
+	l.hooks.ClearQueues()
+	err := ports.SaveState(l.fs, l.path, []byte("paused\n"))
+	if l.auditing.CompareAndSwap(false, true) {
+		go func() { defer l.auditing.Store(false); l.hooks.AuditPause(g + 1) }()
+	}
+	if err != nil {
+		l.pauseErr = failure
+	}
+	return l.pauseErr
+}
+
+// Resume is called by trusted local administration after fresh checks
+// for this paused generation. No old ticket, task or connection is renewed.
+func (l *Latch) Resume(generation uint64, c Checks) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.lock == nil || generation != l.Generation() || generation&1 == 0 || !c.NoResiduals || !c.NoQuarantinedRoots || !c.PolicyValid || !c.AuditWritable || !c.LocalAdminConfirmed || !c.IndependentStopReady {
+		return Paused
+	}
+	if ports.SaveState(l.fs, l.path, []byte("dirty\n")) != nil {
+		return failure
+	}
+	l.pauseErr = nil
+	l.state.Store(generation + 1)
+	return nil
+}
+
+// Close is for orderly shutdown after all dispatch and stop sources have
+// drained. A paused instance never writes a clean marker.
+func (l *Latch) Close() error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.lock == nil {
+		return nil
+	}
+	g := l.Generation()
+	var err error
+	if g&1 == 0 {
+		l.state.Store(g + 1)
+		if ports.SaveState(l.fs, l.path, []byte("clean\n")) != nil {
+			err = failure
+		}
+	}
+	if l.lock.Close() != nil {
+		err = failure
+	}
+	l.lock = nil
+	return err
+}

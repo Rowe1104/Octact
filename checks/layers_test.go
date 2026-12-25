@@ -23,7 +23,15 @@ func forbidden(p pkg) error {
 	if len(p.CgoFiles) > 0 {
 		return fmt.Errorf("cgo in %s", p.ImportPath)
 	}
+	native := p.ImportPath == "octact/platform/windows" || p.ImportPath == "octact/platform/linux" || p.ImportPath == "octact/platform/darwin"
+	unix := p.ImportPath == "octact/platform/linux" || p.ImportPath == "octact/platform/darwin"
 	for _, dep := range p.Imports {
+		if native && dep == "syscall" || p.ImportPath == "octact/platform/windows" && dep == "unsafe" {
+			continue
+		}
+		if strings.HasPrefix(dep, "golang.org/x/sys/") && (!unix || dep != "golang.org/x/sys/unix") {
+			return fmt.Errorf("%s imports %s", p.ImportPath, dep)
+		}
 		switch dep {
 		case "C", "syscall", "unsafe", "plugin", "os/exec", "net", "net/http":
 			if strings.HasPrefix(p.ImportPath, "octact/") {
@@ -40,7 +48,9 @@ func forbidden(p pkg) error {
 			allowed = dep == "octact/core/app" || dep == "octact/core/ports"
 		case "octact/core/app":
 			allowed = dep == "octact/core/cmd/octact" || dep == "octact/core/ports"
-		case "octact/core/cmd/octact", "octact/core/internal/requests":
+		case "octact/core/internal/requests", "octact/core/internal/latch", "octact/core/internal/pathguard":
+			allowed = dep == "octact/core/internal/protocol" || dep == "octact/core/ports"
+		case "octact/core/cmd/octact", "octact/core/internal/audit":
 			allowed = dep == "octact/core/internal/protocol"
 		case "octact/core/internal/protocol":
 			allowed = dep == "octact/docs/architecture"
@@ -52,7 +62,7 @@ func forbidden(p pkg) error {
 		}
 	}
 	for _, dep := range p.Deps {
-		if strings.HasPrefix(dep, "octact/platform/") || strings.HasPrefix(dep, "golang.org/x/sys/") || dep == "runtime/cgo" || dep == "net" || dep == "os/exec" {
+		if strings.HasPrefix(dep, "octact/platform/") || (strings.HasPrefix(dep, "golang.org/x/sys/") && !(unix && dep == "golang.org/x/sys/unix")) || dep == "runtime/cgo" || dep == "net" || dep == "os/exec" {
 			return fmt.Errorf("%s depends on %s", p.ImportPath, dep)
 		}
 	}
@@ -61,6 +71,16 @@ func forbidden(p pkg) error {
 
 func TestForbiddenImports(t *testing.T) {
 	for _, bad := range []pkg{
+		{ImportPath: "octact/core/internal/pathguard", Imports: []string{"syscall"}},
+		{ImportPath: "octact/core/internal/pathguard", Imports: []string{"unsafe"}},
+		{ImportPath: "octact/core/internal/pathguard", Deps: []string{"golang.org/x/sys/unix"}},
+		{ImportPath: "octact/core/internal/audit", Imports: []string{"octact/core/internal/latch"}},
+		{ImportPath: "octact/core/internal/latch", Imports: []string{"octact/core/internal/audit"}},
+		{ImportPath: "octact/core/internal/requests", Imports: []string{"octact/core/internal/latch"}},
+		{ImportPath: "octact/core/ports", Imports: []string{"octact/core/internal/pathguard"}},
+		{ImportPath: "octact/platform/windows", Imports: []string{"golang.org/x/sys/windows"}},
+		{ImportPath: "octact/platform/windows", Imports: []string{"net"}},
+		{ImportPath: "octact/platform/linux", Imports: []string{"unsafe"}},
 		{ImportPath: "octact/core/cmd/octact", Imports: []string{"octact/core/internal/providers"}},
 		{ImportPath: "octact/core/internal/providers", Imports: []string{"octact/core/cmd/octact"}},
 		{ImportPath: "octact/core/app", Imports: []string{"syscall"}},
