@@ -92,3 +92,9 @@ Linux 检查 ELF 架构与 NEEDED，不得依赖桌面库。交叉编译不代�
 - `ReadControl`、`ReadAttach` 只切帧，随后按预期类型解码。写入前先编码。`CheckAttach` 核对关联字段，`ReadAcceptance` 和 `ReadChunk` 处理确认与数据帧，日志块再用 `DecodeLogLine` 验证。错误后由调用方终止相应流，禁止盲重放。编解码器不跟踪连接、先后顺序、证书、令牌时效、权限、文件摘要或流生命周期。
 - JSON 层拒绝重复键、孤立代理、非法编码、U+FFFD 与深度超过 32 的容器。对精确数值校验设置资源上限，单个数字最多 1024 字节，十进制指数绝对值最多 1024，拒绝浮点溢出。另检查私网地址、流标识、部分路径与区域约束、字节总数及 PTY 游标等。完整文件系统、策略和会话裁决仍在规划中。
 - [向量](../architecture/v1.vectors.json)先验结构，再用生产代码测试线消息往返和错误路径。MCP Input 仅验结构。[策略样例](../../examples/policy.example.yaml)检查 YAML、[策略 Schema](../architecture/policy.schema.json)及默认拒绝项，不访问实际策略位置。
+
+## M1.3 离线路径端口
+
+仅 Linux 与 Darwin 平台适配器使用 Go 团队维护的 `golang.org/x/sys/unix` v0.51.0（BSD-3-Clause，无新增传递模块）。它提供标准库未公开的 Darwin Openat 与 Linux Openat2 及挂载限制常量。Windows 使用标准库 syscall，core 禁止依赖 x/sys。发布时须附模块 LICENSE。
+
+离线来源为已缓存的 Go 模块归档 `cache/download/golang.org/x/sys/@v/v0.51.0.zip`，SHA-256 为 `10f9cb628114e11cc863455fadc93013e1b666dc99267c37eb9125dabab4b02c`，同时以 go.sum 和 go mod verify 复核。原生调用直接影响路径隔离，升级须复查句柄、链接及挂载测试。离线校验不覆盖新公布的漏洞，接入可信漏洞库后须按上文补测两个 Unix 目标。
