@@ -23,10 +23,16 @@ func forbidden(p pkg) error {
 	if len(p.CgoFiles) > 0 {
 		return fmt.Errorf("cgo in %s", p.ImportPath)
 	}
+	unix := p.ImportPath == "octact/platform/linux" || p.ImportPath == "octact/platform/darwin"
+	native := unix || p.ImportPath == "octact/platform/windows" || p.ImportPath == "octact/platform/internal/uds"
 	for _, dep := range p.Imports {
 		switch dep {
-		case "C", "syscall", "unsafe", "plugin", "os/exec", "net", "net/http":
+		case "C", "plugin", "os/exec", "net", "net/http":
 			if strings.HasPrefix(p.ImportPath, "octact/") {
+				return fmt.Errorf("%s imports %s", p.ImportPath, dep)
+			}
+		case "syscall", "unsafe":
+			if strings.HasPrefix(p.ImportPath, "octact/") && !native {
 				return fmt.Errorf("%s imports %s", p.ImportPath, dep)
 			}
 		}
@@ -37,22 +43,26 @@ func forbidden(p pkg) error {
 		allowed := false
 		switch p.ImportPath {
 		case "octact/platform/windows", "octact/platform/linux", "octact/platform/darwin":
-			allowed = dep == "octact/core/app" || dep == "octact/core/ports"
+			allowed = dep == "octact/core/app" || dep == "octact/core/ports" || unix && dep == "octact/platform/internal/uds"
+		case "octact/platform/internal/uds":
+			allowed = dep == "octact/core/ports"
 		case "octact/core/app":
-			allowed = dep == "octact/core/cmd/octact" || dep == "octact/core/ports"
+			allowed = dep == "octact/core/cmd/octact" || dep == "octact/core/ports" || dep == "octact/core/internal/ipc"
 		case "octact/core/cmd/octact", "octact/core/internal/requests":
 			allowed = dep == "octact/core/internal/protocol"
 		case "octact/core/internal/protocol":
 			allowed = dep == "octact/docs/architecture"
 		case "octact/core/internal/policy":
 			allowed = dep == "octact/docs/architecture" || dep == "octact/core/internal/protocol"
+		case "octact/core/internal/ipc":
+			allowed = dep == "octact/core/internal/protocol" || dep == "octact/core/ports"
 		}
 		if !allowed {
 			return fmt.Errorf("forbidden import %s -> %s", p.ImportPath, dep)
 		}
 	}
 	for _, dep := range p.Deps {
-		if strings.HasPrefix(dep, "octact/platform/") || strings.HasPrefix(dep, "golang.org/x/sys/") || dep == "runtime/cgo" || dep == "net" || dep == "os/exec" {
+		if strings.HasPrefix(dep, "octact/platform/") && !(unix && dep == "octact/platform/internal/uds") || strings.HasPrefix(dep, "golang.org/x/sys/") || dep == "runtime/cgo" || dep == "net" || dep == "os/exec" {
 			return fmt.Errorf("%s depends on %s", p.ImportPath, dep)
 		}
 	}
@@ -68,6 +78,22 @@ func TestForbiddenImports(t *testing.T) {
 		{ImportPath: "octact/core/internal/requests", Imports: []string{"octact/core/internal/providers"}},
 		{ImportPath: "octact/core/internal/protocol", Imports: []string{"octact/core/internal/policy"}},
 		{ImportPath: "octact/core/internal/protocol", Deps: []string{"bridge", "octact/platform/windows"}},
+		{ImportPath: "octact/core/internal/ipc", Imports: []string{"syscall"}},
+		{ImportPath: "octact/core/internal/ipc", Imports: []string{"unsafe"}},
+		{ImportPath: "octact/core/internal/ipc", Imports: []string{"net"}},
+		{ImportPath: "octact/core/internal/ipc", Imports: []string{"octact/core/app"}},
+		{ImportPath: "octact/core/internal/ipc", Imports: []string{"octact/core/internal/policy"}},
+		{ImportPath: "octact/core/internal/ipc", Imports: []string{"octact/platform/windows"}},
+		{ImportPath: "octact/core/ports", Imports: []string{"octact/core/internal/ipc"}},
+		{ImportPath: "octact/core/ports", Imports: []string{"syscall"}},
+		{ImportPath: "octact/core/internal/protocol", Imports: []string{"octact/core/internal/ipc"}},
+		{ImportPath: "octact/platform/windows", Imports: []string{"net"}},
+		{ImportPath: "octact/platform/windows", Imports: []string{"octact/core/internal/ipc"}},
+		{ImportPath: "octact/platform/windows", Imports: []string{"octact/platform/linux"}},
+		{ImportPath: "octact/platform/windows", Imports: []string{"octact/platform/internal/uds"}},
+		{ImportPath: "octact/platform/other", Imports: []string{"syscall"}},
+		{ImportPath: "octact/platform/internal/uds", Imports: []string{"octact/core/app"}},
+		{ImportPath: "octact/core/internal/ipc", Deps: []string{"octact/platform/internal/uds"}},
 		{ImportPath: "bridge", Deps: []string{"golang.org/x/sys/unix"}},
 		{ImportPath: "bridge", CgoFiles: []string{"gui.go"}},
 	} {
