@@ -307,6 +307,31 @@ func TestInvitationLifecycle(t *testing.T) {
 	}
 }
 
+func TestPairReplyRequiresEnd(t *testing.T) {
+	for _, extra := range []bool{false, true} {
+		client, server := net.Pipe()
+		done := make(chan error, 1)
+		go func() {
+			defer client.Close()
+			_, err := readPairReply(client, time.Now().Add(firstWait))
+			done <- err
+		}()
+		if err := p.WriteControl(server, []byte("{}")); err != nil {
+			t.Fatal(err)
+		}
+		// An unbuffered write can finish only if the reader checked for EOF.
+		if extra {
+			if _, err := server.Write([]byte{1}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		server.Close()
+		if err := receive(t, done); extra && err != auth || !extra && err != nil {
+			t.Fatal("pair reply termination", extra, err)
+		}
+	}
+}
+
 func TestRejectWrongPinAndAbort(t *testing.T) {
 	f := setup(t)
 	uri := f.invite()

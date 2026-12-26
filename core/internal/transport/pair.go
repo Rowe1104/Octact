@@ -7,6 +7,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
+	"net"
 	"runtime"
 	"time"
 
@@ -94,7 +96,7 @@ func (n *Node) Pair(ctx context.Context, alias, uri string) error {
 	if err != nil || p.WriteControl(l.control, raw) != nil || l.control.SetReadDeadline(end) != nil {
 		return auth
 	}
-	raw, err = p.ReadControl(l.control)
+	raw, err = readPairReply(l.control, end)
 	if err != nil {
 		return auth
 	}
@@ -120,6 +122,24 @@ func (n *Node) Pair(ctx context.Context, alias, uri string) error {
 		return auth
 	}
 	return n.persist(false, alias, r, l.validLocked)
+}
+
+func readPairReply(control net.Conn, end time.Time) ([]byte, error) {
+	raw, err := p.ReadControl(control)
+	if err != nil {
+		return nil, err
+	}
+	// Accept closes this one-shot link after WriteControl returns. Closing
+	// first can race yamux's write completion even after we read the reply.
+	// Require the end of this single response before committing any trust.
+	if until := time.Now().Add(stall); until.Before(end) && control.SetReadDeadline(until) != nil {
+		return nil, auth
+	}
+	var extra [1]byte
+	if n, err := control.Read(extra[:]); n != 0 || err != io.EOF {
+		return nil, auth
+	}
+	return raw, nil
 }
 
 func (l *link) complete() error {

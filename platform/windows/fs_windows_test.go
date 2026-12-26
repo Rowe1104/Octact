@@ -13,6 +13,17 @@ import (
 	"octact/core/ports"
 )
 
+// Expand short names only in the fresh fixture root, before creating
+// test entries. All paths under test still go through exact enumeration.
+func fixtureRoot(t *testing.T) string {
+	t.Helper()
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return root
+}
+
 func pinDir(t *testing.T, p string) ports.Handle {
 	t.Helper()
 	v := filepath.VolumeName(p)
@@ -38,7 +49,7 @@ func pinDir(t *testing.T, p string) ports.Handle {
 }
 
 func TestWindowsNoFollow(t *testing.T) {
-	dir := t.TempDir()
+	dir := fixtureRoot(t)
 	child := filepath.Join(dir, "中文 😀 空格")
 	if err := os.Mkdir(child, 0700); err != nil {
 		t.Fatal(err)

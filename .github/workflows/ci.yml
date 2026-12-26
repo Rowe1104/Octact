@@ -71,6 +71,9 @@ jobs:
       - name: Native tests
         run: |
           test "$(go env GOHOSTOS)/$(go env GOHOSTARCH)" = "$GOOS/$GOARCH"
+          # The daemon pins its executable directory by exact enumerated names.
+          # Keep test binaries out of the Windows profile's 8.3 TEMP path.
+          if [[ "$GOOS" == windows ]]; then export GOTMPDIR="$RUNNER_TEMP"; fi
           go mod download
           go mod verify
           go test -mod=readonly -count=1 -v ./...

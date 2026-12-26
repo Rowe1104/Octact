@@ -258,10 +258,39 @@ func Run(t *testing.T, fs ports.SyncFS) {
 		if m.Revision != "" || m.Items != nil {
 			t.Fatal("partial manifest")
 		}
+		// Create leaves relative to an open directory. The temporary root
+		// alone can push valid relative names past Darwin's PATH_MAX.
+		src, err := os.OpenRoot(f.src)
+		must(t, err)
+		defer src.Close()
+		dir := strings.Repeat(strings.Repeat("a", 255)+"/", 3) + "b"
+		must(t, src.MkdirAll(dir, 0755))
+		leaf, err := src.OpenRoot(dir)
+		must(t, err)
+		defer leaf.Close()
+		prefix := dir + "/"
+		name := strings.Repeat("x", 1024-len(prefix))
+		if leaf.WriteFile(strings.Repeat("x", 256), nil, 0644) == nil {
+			t.Fatal("accepted overlong path component")
+		}
+		must(t, leaf.WriteFile(name, nil, 0644))
+		m, err = f.engine.Manifest(t.Context(), f.ticket, f.src)
+		must(t, err)
+		if len(m.Items) != 1 || m.Items[0].Path != prefix+name {
+			t.Fatal("missing maximum-length path")
+		}
+		must(t, leaf.WriteFile(name+"x", nil, 0644))
+		m, err = f.engine.Manifest(t.Context(), f.ticket, f.src)
+		want(t, err, protocol.ErrLimit)
+		if m.Revision != "" || m.Items != nil {
+			t.Fatal("partial manifest for overlong path")
+		}
+		must(t, leaf.Remove(name+"x"))
+		must(t, leaf.Remove(name))
+
 		// A deeply nested shared prefix exceeds the frame before the item limit.
-		prefix := strings.Repeat(strings.Repeat("a", 200)+"/", 4)
 		for j := range 950 {
-			f.write(f.src, prefix+fmt.Sprintf("%04d", j)+strings.Repeat("x", 180), "")
+			must(t, leaf.WriteFile(fmt.Sprintf("%04d", j)+strings.Repeat("x", 214), nil, 0644))
 		}
 		m, err = f.engine.Manifest(t.Context(), f.ticket, f.src)
 		want(t, err, protocol.ErrLimit)

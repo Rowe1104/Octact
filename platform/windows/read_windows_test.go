@@ -10,7 +10,7 @@ import (
 )
 
 func TestWindowsReadPin(t *testing.T) {
-	dir := t.TempDir()
+	dir := fixtureRoot(t)
 	parent := pinDir(t, dir).(ports.ReadParent)
 	for _, mode := range []string{"rotate", "acl", "link"} {
 		t.Run(mode, func(t *testing.T) {
