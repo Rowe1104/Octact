@@ -81,6 +81,9 @@ func forbidden(p pkg) error {
 		if dep == "net" && p.ImportPath == "octact/core/internal/transport" {
 			continue
 		}
+		if dep == "net/http" && p.ImportPath == "octact/core/internal/update" && fileImport(p, dep, "github.go", "command.go") {
+			continue
+		}
 		switch dep {
 		case "C", "plugin", "os/exec", "net", "net/http":
 			if strings.HasPrefix(p.ImportPath, "octact/") {
@@ -119,6 +122,8 @@ func forbidden(p pkg) error {
 			allowed = dep == "octact/core/internal/protocol" || dep == "octact/core/internal/policy" || dep == "octact/core/internal/latch" || dep == "octact/core/internal/pathguard" || dep == "octact/core/ports"
 		case "octact/core/app":
 			switch dep {
+			case "octact/core/internal/update":
+				allowed = true
 			case "octact/core/internal/integrate", "octact/core/cmd/octact", "octact/core/ports", "octact/core/internal/ipc", "octact/core/internal/runtime", "octact/core/internal/cli", "octact/core/internal/mcp", "octact/core/internal/protocol":
 				allowed = true
 			}
@@ -153,14 +158,15 @@ func forbidden(p pkg) error {
 			return fmt.Errorf("forbidden import %s -> %s", p.ImportPath, dep)
 		}
 	}
-	network := p.ImportPath == "octact/core/internal/transport" || p.ImportPath == "octact/core/internal/identity" || p.ImportPath == "github.com/hashicorp/yamux"
+	updater := p.ImportPath == "octact/core/internal/update" || (native || p.ImportPath == "octact/core/app") && slices.Contains(p.Deps, "octact/core/internal/update")
+	network := updater || p.ImportPath == "octact/core/internal/transport" || p.ImportPath == "octact/core/internal/identity" || p.ImportPath == "github.com/hashicorp/yamux"
 	for _, dep := range p.Deps {
 		if dep == "octact/core/internal/transport" && (native || p.ImportPath == "octact/core/app" || p.ImportPath == "octact/core/internal/runtime") {
 			network = true
 		}
 	}
 	for _, dep := range p.Deps {
-		if strings.HasPrefix(dep, "octact/platform/") && !(unix && dep == "octact/platform/internal/uds") || (strings.HasPrefix(dep, "golang.org/x/sys/") && !(unix && dep == "golang.org/x/sys/unix")) || dep == "runtime/cgo" || dep == "net" && !network || dep == "net/http" || dep == "os/exec" {
+		if strings.HasPrefix(dep, "octact/platform/") && !(unix && dep == "octact/platform/internal/uds") || (strings.HasPrefix(dep, "golang.org/x/sys/") && !(unix && dep == "golang.org/x/sys/unix")) || dep == "runtime/cgo" || dep == "net" && !network || dep == "net/http" && !updater || dep == "os/exec" {
 			return fmt.Errorf("%s depends on %s", p.ImportPath, dep)
 		}
 	}

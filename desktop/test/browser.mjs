@@ -353,6 +353,11 @@ try {
           "2px",
         );
         await capture("inbound-controlled");
+        await navigate("本机更新");
+        await waitText("main", "octact update check");
+        await waitText("header", "review-mac");
+        assert.ok(await button("检查更新").isDisabled());
+        await capture("updates");
         await navigate("远端节点");
         await $(".chart").waitFor();
         await capture("controlled");
