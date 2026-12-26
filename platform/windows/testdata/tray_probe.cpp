@@ -4,6 +4,7 @@
 #define _UNICODE
 #include <windows.h>
 #include <shellapi.h>
+#include <shlobj.h>
 #include <stddef.h>
 #include <stdio.h>
 
@@ -63,6 +64,16 @@ int main() {
     printf("tray control shell=%d taskbar=%d visible=%d notification_area=%d same_session=%d default_input=%d job=%d\n",
            !!shell, !!taskbar, !!IsWindowVisible(taskbar),
            taskbar && FindWindowExW(taskbar, nullptr, L"TrayNotifyWnd", nullptr), same, visible, !!job);
+    // Read-only context for a hosted Shell. Notification state describes
+    // interruption policy, not whether an icon was actually registered.
+    QUERY_USER_NOTIFICATION_STATE state{};
+    HRESULT query = SHQueryUserNotificationState(&state);
+    DWORD desktopPID = 0;
+    GetWindowThreadProcessId(shell, &desktopPID);
+    printf("tray context shell_owns_taskbar=%d hung=%d remote_session=%d tray_hidden_policy=%d notification_state=%d\n",
+           !!desktopPID && desktopPID == taskPID, taskbar && IsHungAppWindow(taskbar),
+           !!GetSystemMetrics(SM_REMOTESESSION), !!SHRestricted(REST_NOTRAYITEMSDISPLAY),
+           SUCCEEDED(query) ? static_cast<int>(state) : -1);
     HWND window = CreateWindowExW(0, L"STATIC", L"Octact CI", WS_POPUP, 0, 0, 0, 0,
                                   nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
     HICON icon = LoadIconW(nullptr, IDI_APPLICATION); // shared system resource

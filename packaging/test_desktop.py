@@ -16,39 +16,68 @@ import tarfile
 from startup_report import instance_state, markers
 
 
-def painted_state(image, paused):
-    # Window titles can lead WebKit's presentation by several frames.
-    # Match the fresh profile's primary CTA and stop button in dark mode.
+class EvidenceError(RuntimeError):
+    """Only fixed, non-sensitive reasons may appear in the capture log."""
+
+
+def paint_error(image, paused, platform=None):
+    # Normalized coordinates for the fresh desktop window. macOS places
+    # traffic lights at left, Windows and GTK reserve the rightmost 144
+    # CSS pixels. Keep those controls and the sidebar out of BOTH tests.
     colors = image.convert("RGB").resize((320, 200))
-    header = colors.crop((0, 0, 320, 40))
-    body = colors.crop((80, 50, 320, 170))
-    stop = sum(r > 135 and r > g * 2 and b < 120 for r, g, b in header.getdata())
-    pair = sum(r < 85 and g > 165 and b > 180 for r, g, b in body.getdata())
+    mac = (platform or sys.platform) == "darwin"
+    left, right = (254, 291) if mac else (175, 262)
+    action = colors.crop((left, 0, right, 20))
+    stop = sum(r > 135 and r > g * 2 and b < 120 for r, g, b in action.getdata())
+    restore = [left + i % action.width for i, (r, g, b) in enumerate(action.getdata())
+               if r < 75 and g > 90 and b > 110 and g > r + 55]
     if paused:
+        if stop >= 5:
+            return "stop-still-visible"
+        if len(restore) < 24:
+            return "restore-missing"
+        # The amber status must be adjacent to and left of Restore. Do
+        # not count the native minimize button, sidebar or button text.
+        x = min(restore)
+        badge = colors.crop((x - 40, 0, x, 20))
         amber = sum(r > 155 and g > 100 and b < 145 and r > b * 1.5
-                    for r, g, b in header.getdata())
-        restore = sum(r < 75 and g > 90 and b > 110 and g > r + 55
-                      for r, g, b in header.crop((160, 0, 320, 24)).getdata())
-        return stop < 5 and amber >= 2 and restore >= 24
-    return stop > 15 and pair > 15
+                    for r, g, b in badge.getdata())
+        if amber < 2:
+            return "pause-status-missing"
+    else:
+        if stop <= 15 or len(restore) >= 24:
+            return "stop-missing-or-mixed"
+        body = colors.crop((80, 50, 320, 170))
+        if sum(r < 85 and g > 165 and b > 180 for r, g, b in body.getdata()) <= 15:
+            return "pair-action-missing"
+    return None
+
+
+def painted_state(image, paused):
+    # WebKit titles can lead the compositor by several frames.
+    return paint_error(image, paused) is None
 
 
 def save_window(image, paused):
     # Refuse blank render surfaces and write only pixels, no source metadata.
     from PIL import Image, ImageChops
 
-    if not painted_state(image, paused):
-        raise RuntimeError("window state did not reach the compositor")
     if image.width < 640 or image.height < 420 or image.width > 8192 or image.height > 8192:
-        raise RuntimeError("unexpected capture bounds")
+        raise EvidenceError("capture-bounds")
+    reason = paint_error(image, paused)
+    if reason:
+        raise EvidenceError(reason)
     if len(image.convert("RGB").resize((160, 100)).getcolors(16384)) < 32:
-        raise RuntimeError("empty or incomplete window")
+        raise EvidenceError("capture-incomplete")
     ready = Path("dist/window-ready.png")
     if paused:
         with Image.open(ready) as before:
-            if before.size != image.size or not ImageChops.difference(
-                    before.convert("RGB"), image.convert("RGB")).getbbox():
-                raise RuntimeError("unchanged pause capture")
+            if before.size != image.size:
+                raise EvidenceError("window-bounds-changed")
+            if not ImageChops.difference(before.convert("RGB"), image.convert("RGB")).getbbox():
+                raise EvidenceError("capture-unchanged")
+            if not painted_state(before, False):
+                raise EvidenceError("invalid-ready-frame")
     destination = Path("dist/window-paused.png") if paused else ready
     image.info.clear()
     image.save(destination)
@@ -140,6 +169,8 @@ class MacCaptures:
                 return
             with Image.open(shot) as image:
                 save_window(image.convert("RGB"), title.endswith("已急停"))
+        except EvidenceError as error:
+            self.failed(title, str(error))
         except Exception as error:
             # Never print an exception containing arguments or temporary paths.
             self.failed(title, type(error).__name__)
