@@ -230,6 +230,11 @@ func (n *Node) open(ctx context.Context, tcp *net.TCPConn, in, pair bool, r iden
 	if err != nil || control.StreamID() != 1 || control.SetDeadline(deadline) != nil {
 		tcp.Close()
 		mux.Close()
+		// A TLS 1.3 client may receive the final peer rejection while opening
+		// stream 1. Until hello completes there is no authenticated RPC stream.
+		if !in && !pair {
+			return nil, auth
+		}
 		return nil, p.ErrStream
 	}
 	success = true

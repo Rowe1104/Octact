@@ -501,7 +501,15 @@ func TestRuntimeLoopback(t *testing.T) {
 	run("ok", "", "ERR_SCOPE_DENIED")
 	syncFiles(dest, "ERR_SCOPE_DENIED")
 	b.ok(t, "revoke", "--fp", fp)
-	time.Sleep(50 * time.Millisecond)
+	// Wait for the revoked control connection to disappear before probing
+	// a *new* TLS handshake. Never retry a business request on disconnect.
+	until := time.Now().Add(3 * time.Second)
+	for a.ok(t, "hosts")["items"].([]any)[0].(obj)["online"] != false {
+		if time.Now().After(until) {
+			t.Fatal("revoked session still online")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 	a.want(t, "ERR_AUTH_FAILED", "status", "--target", "bench-b")
 	status(c)
 	b.ok(t, "serve", "--off")

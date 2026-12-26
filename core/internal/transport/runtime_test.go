@@ -97,3 +97,27 @@ func TestRuntimeScopeBeforeStream(t *testing.T) {
 	}
 	t.Log("24 closed attachments preserved ERR_SCOPE_DENIED, zero executions")
 }
+
+func TestFreshHandshakeAfterRevoke(t *testing.T) {
+	f := setup(t)
+	f.pair()
+	f.ga.route.Store(true)
+	a, b := f.connect()
+	if err := f.b.Revoke(b.peer.FP); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-a.Done():
+	case <-time.After(3 * time.Second):
+		t.Fatal("revoked control still live")
+	}
+	for range 4 {
+		rejected := f.accept()
+		if s, e := f.a.Connect(t.Context(), "bench"); s != nil || e != auth {
+			t.Fatal("fresh handshake", e)
+		}
+		if (<-rejected).err == nil {
+			t.Fatal("accepted revoked pin")
+		}
+	}
+}
