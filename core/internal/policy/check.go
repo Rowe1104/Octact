@@ -86,6 +86,9 @@ func (s *Store) ProviderSnapshot(a Authority, method string) (*Snapshot, error) 
 }
 
 func (st *state) precheck(a Authority, call Call, provider bool) error {
+	return check(st, a, call, provider, false)
+}
+func check(st *state, a Authority, call Call, provider, session bool) error {
 	if st == nil || st.paused || !st.valid {
 		return ErrPaused
 	}
@@ -151,8 +154,12 @@ func (st *state) precheck(a Authority, call Call, provider bool) error {
 			return ErrTarget
 		}
 	}
-	// No ownership/history check for request_status yet, nor any provider
-	// checks for files, isolated processes, PTY, GUI, handles or tunnels.
+	if session {
+		switch call.Method {
+		case "process.list", "process.launch", "process.kill", "pty.open", "pty.write", "pty.read", "pty.resize", "pty.close", "tunnel.list", "tunnel.close", "tunnel.open":
+			return nil
+		}
+	}
 	return ErrUnavailable
 }
 
