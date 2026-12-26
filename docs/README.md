@@ -1,6 +1,6 @@
 # Octact 文档中心
 
-先读 [AGENTS](../AGENTS.md) 和[项目简介](../README.md)。M1.1 已提供[工程构建、版本命令与离线契约测试](development/build.md)。业务功能和 CI 仍在规划中，原型仅演示交互。
+先读 [AGENTS](../AGENTS.md) 和[项目简介](../README.md)。M1.1 已提供[工程构建、版本命令与离线契约测试](development/build.md)。M1.5 的 CLI 与 MCP 已可离线测试，[六目标 CI](../.github/workflows/ci.yml) 待远端运行。公开入口仍仅支持版本查询，原型仅演示交互。
 
 ## 产品与技术
 
@@ -9,6 +9,7 @@
 3. [私网配对、传输与执行](architecture/protocol-and-mcp.md) · [本机管理与单向配对](architecture/local-admin.md) · [策略、急停与审计](architecture/policy.md) · [策略样例](../examples/policy.example.yaml) · [策略 Schema](architecture/policy.schema.json)
 4. [RPC、CLI、MCP 和错误映射](architecture/interfaces.md) · [JSON Schema](architecture/v1.schema.json) · [有效与无效向量](architecture/v1.vectors.json)
 5. [桌面入站门禁](architecture/overview.md#phase-1-安全提示) · [交互桌面启动](architecture/interfaces.md#交互桌面程序启动) · [客户端接入与撤回](architecture/interfaces.md#接入与撤回)
+6. [CLI 代理操作指引](cli/SKILL.md)
 
 ## 设计与协作
 

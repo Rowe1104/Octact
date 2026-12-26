@@ -47,6 +47,13 @@ func forbidden(p pkg) error {
 			return fmt.Errorf("%s imports %s", p.ImportPath, dep)
 		}
 		if !strings.HasPrefix(dep, "octact/") {
+			// Keep the ADR's SDK edge specific to MCP. Transitive checks still apply.
+			if p.ImportPath == "octact/core/internal/mcp" && dep == "github.com/modelcontextprotocol/go-sdk/mcp" {
+				continue
+			}
+			if (p.ImportPath == "octact/core/internal/cli" || p.ImportPath == "octact/core/internal/mcp") && strings.Contains(strings.SplitN(dep, "/", 2)[0], ".") {
+				return fmt.Errorf("forbidden client import %s -> %s", p.ImportPath, dep)
+			}
 			continue
 		}
 		// Project edges are explicit. New runtime layers require their own rules.
@@ -67,7 +74,7 @@ func forbidden(p pkg) error {
 			}
 		case "octact/core/internal/requests", "octact/core/internal/latch", "octact/core/internal/pathguard":
 			allowed = dep == "octact/core/internal/protocol" || dep == "octact/core/ports"
-		case "octact/core/cmd/octact", "octact/core/internal/audit":
+		case "octact/core/internal/cli", "octact/core/internal/mcp", "octact/core/cmd/octact", "octact/core/internal/audit":
 			allowed = dep == "octact/core/internal/protocol"
 		case "octact/core/internal/protocol":
 			allowed = dep == "octact/docs/architecture"
@@ -100,7 +107,20 @@ func TestProviderLayers(t *testing.T) {
 }
 
 func TestForbiddenImports(t *testing.T) {
-	for _, dep := range []string{"octact/core/internal/cli", "octact/core/internal/mcp", "octact/core/cmd/octact", "octact/platform/windows", "octact/core/internal/requests", "os/exec", "net", "go.yaml.in/yaml/v4", "golang.org/x/sys/unix"} {
+	for _, client := range []string{"octact/core/internal/cli", "octact/core/internal/mcp"} {
+		for _, dep := range []string{"octact/core/internal/providers", "octact/platform/windows", "octact/core/internal/policy", "octact/core/internal/requests", "example.com/bridge"} {
+			if forbidden(pkg{ImportPath: client, Imports: []string{dep}}) == nil {
+				t.Errorf("%s allowed %s", client, dep)
+			}
+		}
+		if err := forbidden(pkg{ImportPath: client, Imports: []string{"octact/core/internal/protocol"}}); err != nil {
+			t.Error(err)
+		}
+	}
+	if err := forbidden(pkg{ImportPath: "octact/core/internal/mcp", Imports: []string{"github.com/modelcontextprotocol/go-sdk/mcp"}}); err != nil {
+		t.Error(err)
+	}
+		for _, dep := range []string{"octact/core/internal/cli", "octact/core/internal/mcp", "octact/core/cmd/octact", "octact/platform/windows", "octact/core/internal/requests", "os/exec", "net", "go.yaml.in/yaml/v4", "golang.org/x/sys/unix"} {
 		if forbidden(pkg{ImportPath: "octact/core/internal/providers/syncprov", Imports: []string{dep}}) == nil {
 			t.Error(dep)
 		}
@@ -116,6 +136,11 @@ func TestForbiddenImports(t *testing.T) {
 		{ImportPath: "octact/platform/windows", Imports: []string{"golang.org/x/sys/windows"}},
 		{ImportPath: "octact/platform/windows", Imports: []string{"net"}},
 		{ImportPath: "octact/platform/linux", Imports: []string{"unsafe"}},
+
+		{ImportPath: "octact/core/internal/cli", Imports: []string{"github.com/modelcontextprotocol/go-sdk/mcp"}},
+		{ImportPath: "octact/core/internal/mcp", Imports: []string{"github.com/modelcontextprotocol/go-sdk/mcpfake"}},
+		{ImportPath: "octact/core/internal/mcp", Imports: []string{"octact/core/internal/cli"}},
+		{ImportPath: "octact/core/internal/cli", Imports: []string{"octact/core/internal/mcp"}},
 		{ImportPath: "octact/core/cmd/octact", Imports: []string{"octact/core/internal/providers"}},
 		{ImportPath: "octact/core/internal/providers", Imports: []string{"octact/core/cmd/octact"}},
 		{ImportPath: "octact/core/app", Imports: []string{"syscall"}},
