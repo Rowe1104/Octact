@@ -136,3 +136,6 @@ func encode(obj Object, decode func([]byte) (Object, error)) ([]byte, error) {
 	}
 	return raw, nil
 }
+
+// ParseObject applies v1 JSON limits to an IPC envelope before operation validation.
+func ParseObject(raw []byte) (Object, error) { return parse(raw, MaxControl) }
