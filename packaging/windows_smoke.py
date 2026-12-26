@@ -1,6 +1,8 @@
 """Exercise the unpacked launcher. Inspect and capture only its owned main HWND."""
 import ctypes as c
 from ctypes import wintypes as w
+import _winapi
+from contextlib import contextmanager
 import json
 import os
 import subprocess
@@ -18,22 +20,124 @@ gdi.SelectObject.restype = w.HANDLE
 user.SetProcessDPIAware()
 
 
-def ps(command, **values):
-    result = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
-                             "$ErrorActionPreference='Stop';" + command],
-                            env={**os.environ, **values}, timeout=15, capture_output=True)
-    if result.returncode:
-        raise RuntimeError("Windows process or UI Automation query failed")
-    return result.stdout.strip()
+kernel = c.WinDLL("kernel32", use_last_error=True)
+kernel.CreateJobObjectW.restype = w.HANDLE
+kernel.OpenProcess.restype = w.HANDLE
+kernel.CreateToolhelp32Snapshot.restype = w.HANDLE
+user.GetWindow.restype = w.HWND
+INVALID = w.HANDLE(-1).value
 
 
-def owner(launcher, exe):
-    raw = ps("""
-        Get-CimInstance Win32_Process -Filter "ParentProcessId=$env:SMOKE_PARENT" |
-          Where-Object { $_.ExecutablePath -eq $env:SMOKE_IMAGE } |
-          ForEach-Object { $_.ProcessId }
-    """, SMOKE_PARENT=str(launcher.pid), SMOKE_IMAGE=str(exe))
-    return int(raw) if raw else None
+class ProcessEntry(c.Structure):
+    _fields_ = [
+        ("size", w.DWORD), ("usage", w.DWORD), ("pid", w.DWORD),
+        ("heap", c.c_size_t), ("module", w.DWORD), ("threads", w.DWORD),
+        ("parent", w.DWORD), ("priority", w.LONG), ("flags", w.DWORD),
+        ("image", w.WCHAR * 260),
+    ]
+
+
+def children(parent):
+    snapshot = kernel.CreateToolhelp32Snapshot(2, 0)  # TH32CS_SNAPPROCESS
+    if snapshot == INVALID:
+        raise c.WinError(c.get_last_error())
+    entry = ProcessEntry()
+    entry.size = c.sizeof(entry)
+    try:
+        result = []
+        more = kernel.Process32FirstW(w.HANDLE(snapshot), c.byref(entry))
+        while more:
+            if entry.parent == parent and entry.image.lower() == "octact.exe":
+                result.append(entry.pid)
+            more = kernel.Process32NextW(w.HANDLE(snapshot), c.byref(entry))
+        return result
+    finally:
+        _winapi.CloseHandle(snapshot)
+
+
+def owned(job, parent, exe):
+    for pid in children(parent):
+        handle = kernel.OpenProcess(0x101000, False, pid)  # SYNCHRONIZE | QUERY_LIMITED
+        if not handle:
+            continue
+        member = w.BOOL()
+        path = c.create_unicode_buffer(32768)
+        length = w.DWORD(len(path))
+        try:
+            if (kernel.IsProcessInJob(w.HANDLE(handle), w.HANDLE(job), c.byref(member))
+                    and member.value
+                    and kernel.QueryFullProcessImageNameW(w.HANDLE(handle), 0, path, c.byref(length))
+                    and os.path.normcase(os.path.realpath(path.value)) == os.path.normcase(str(exe))
+                    and os.path.samefile(path.value, exe)
+                    and _winapi.WaitForSingleObject(handle, 0) == _winapi.WAIT_TIMEOUT):
+                return pid, handle
+        except BaseException:
+            _winapi.CloseHandle(handle)
+            raise
+        _winapi.CloseHandle(handle)
+    return None
+
+
+def idle(job):
+    # JOBOBJECT_BASIC_ACCOUNTING_INFORMATION.ActiveProcesses
+    accounting = (c.c_uint64 * 6)()
+    if not kernel.QueryInformationJobObject(w.HANDLE(job), 1, c.byref(accounting),
+                                             c.sizeof(accounting), None):
+        raise c.WinError(c.get_last_error())
+    return c.cast(accounting, c.POINTER(w.DWORD))[10] == 0
+
+
+@contextmanager
+def launched(exe, instance, wait_for):
+    # The launcher exits immediately. Assign it BEFORE its main thread runs
+    # to contain every descendant, even on failure before a HWND exists.
+    job = kernel.CreateJobObjectW(None, None)
+    if not job:
+        raise c.WinError(c.get_last_error())
+    process = thread = child = None
+    failed = True
+    try:
+        # 64-bit JOBOBJECT_EXTENDED_LIMIT_INFORMATION, LimitFlags at byte 16.
+        limits = (c.c_uint64 * 18)()
+        limits[2] = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        if not kernel.SetInformationJobObject(w.HANDLE(job), 9, c.byref(limits), c.sizeof(limits)):
+            raise c.WinError(c.get_last_error())
+        launcher = str(exe.with_name("OctactDesktop.exe"))
+        command = subprocess.list2cmdline([launcher, "--instance-dir", str(instance)])
+        process, thread, parent, _ = _winapi.CreateProcess(
+            launcher, command, None, None, False, 4, None, str(exe.parent), subprocess.STARTUPINFO())
+        if not kernel.AssignProcessToJobObject(w.HANDLE(job), w.HANDLE(process)):
+            error = c.WinError(c.get_last_error())
+            _winapi.TerminateProcess(process, 1)
+            raise error
+        if kernel.ResumeThread(w.HANDLE(thread)) != 1:
+            raise RuntimeError("launcher resume failed")
+        if _winapi.WaitForSingleObject(process, 15000) != 0 or _winapi.GetExitCodeProcess(process):
+            raise RuntimeError("launcher did not complete")
+        pid, child = wait_for("owned launcher child", lambda: owned(job, parent, exe), timeout=12)
+
+        def alive():
+            return _winapi.WaitForSingleObject(child, 0) == _winapi.WAIT_TIMEOUT
+
+        yield pid, alive
+        if _winapi.WaitForSingleObject(child, 15000) != 0 or _winapi.GetExitCodeProcess(child):
+            raise RuntimeError("desktop shutdown failed")
+        wait_for("owned WebView2 shutdown", lambda: idle(job), timeout=30)
+        failed = False
+    finally:
+        try:
+            if failed:
+                # Only this anonymous job. Never kill by PID, name or profile.
+                kernel.TerminateJobObject(w.HANDLE(job), 1)
+                wait_for("failed test cleanup", lambda: idle(job), timeout=10)
+                # Chromium cache handles can outlive process accounting briefly.
+                time.sleep(1)
+        except Exception:
+            print("secondary isolated job cleanup failure", flush=True)
+        finally:
+            for handle in (child, thread, process, job):
+                if handle:
+                    _winapi.CloseHandle(handle)
 
 
 def windows(pid, kind):
@@ -56,15 +160,25 @@ def windows(pid, kind):
 
 def document(hwnd, title):
     # The main window's caption is static. Check the actual WebView document.
-    return ps("""
+    script = """
         Add-Type -AssemblyName UIAutomationClient
         $root=[System.Windows.Automation.AutomationElement]::FromHandle([intptr]([long]$env:SMOKE_HWND))
         $filter=[System.Windows.Automation.PropertyCondition]::new(
           [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
           [System.Windows.Automation.ControlType]::Document)
         $doc=$root.FindFirst([System.Windows.Automation.TreeScope]::Descendants,$filter)
-        if ($doc -and !$doc.Current.IsOffscreen -and $doc.Current.Name -eq $env:SMOKE_TITLE) { 'visible' }
-    """, SMOKE_HWND=str(hwnd), SMOKE_TITLE=title) == b"visible"
+        if ($doc -and !$doc.Current.IsOffscreen -and $doc.Current.Name -eq $env:SMOKE_TITLE) { exit 0 }
+        exit 3
+    """
+    result = subprocess.run(
+        ["powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-Command",
+         "$ErrorActionPreference='Stop';" + script],
+        env={**os.environ, "SMOKE_HWND": str(hwnd), "SMOKE_TITLE": title},
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        creationflags=subprocess.CREATE_NO_WINDOW, close_fds=True, timeout=20)
+    if result.returncode not in (0, 3):
+        raise RuntimeError("UI Automation document query failed")
+    return result.returncode == 0
 
 
 def capture(pid, hwnd):
@@ -99,50 +213,40 @@ def capture(pid, hwnd):
 def smoke(stage, wait_for, painted_state, save):
     exe = stage / "Octact/octact.exe"
     instance = stage / "instance"
-    version = subprocess.check_output([exe, "version"], stderr=subprocess.PIPE, timeout=12, text=True)
+    version = subprocess.check_output([exe, "version"], stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=12, text=True)
     assert "windows/" + os.environ["GOARCH"] in version and os.environ["GITHUB_SHA"] in version
-    launcher = subprocess.Popen([exe.with_name("OctactDesktop.exe"), "--instance-dir", instance])
-    assert launcher.wait(15) == 0
-    pid = wait_for("launcher child", lambda: owner(launcher, exe))
-    main = None
-    try:
+    with launched(exe, instance, wait_for) as (pid, alive):
         main, = wait_for("native workbench", lambda: windows(pid, "Octact.Workbench"))
         for paused, title in ((False, "Octact · 工作台就绪"), (True, "Octact · 已急停")):
-            assert owner(launcher, exe) == pid
+            assert alive()
             if paused:
                 subprocess.run([exe, "pause", "--instance-dir", instance], check=True,
-                               capture_output=True, timeout=15)
+                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
             wait_for("WebView2 document " + title, lambda: document(main, title))
             state = json.loads(subprocess.check_output(
                 [exe, "inspect", "--json", "--instance-dir", instance],
-                stderr=subprocess.PIPE, timeout=15))["result"]
+                stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15))["result"]
             assert state["paused"] is paused and not state["enabled"]
             assert state["audit_ready"] and state["policy_valid"]
             assert paused or state["indicator_ready"]
-            assert owner(launcher, exe) == pid
+            assert alive()
+
             def painted():
+                assert alive()
                 image = capture(pid, main)
-                return image if painted_state(image, paused) else None
+                if painted_state(image, paused):
+                    return image
+                # A title can change ahead of the compositor. Request paint on
+                # this HWND and its children without activating or moving it.
+                user.RedrawWindow(main, None, None, 0x181)
+                return None
 
-            save(wait_for("painted WebView2", painted, timeout=15), paused)
+            save(wait_for("painted WebView2", painted, timeout=30), paused)
             print("launcher and authenticated document", title, flush=True)
-    finally:
-        if main and windows(pid, "Octact.Workbench") == [main]:
-            user.PostMessageW(main, 0x10, 0, 0)
-            dialog, = wait_for("exit confirmation", lambda: windows(pid, "#32770"), timeout=8)
-            # IDYES only on this workbench's explicitly requested exit dialog.
-            if user.GetWindow(dialog, 4) != main:
-                raise RuntimeError("unexpected modal owner")
-            user.PostMessageW(dialog, 0x111, 6, 0)
-            wait_for("desktop shutdown", lambda: owner(launcher, exe) is None, timeout=15)
-            # WebView2 may retain GPU cache files after the owner exits.
-            # Wait for this isolated profile only. Never terminate a browser.
-            def profile_idle():
-                return not ps("""
-                    Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" |
-                      Where-Object { $_.CommandLine -and $_.CommandLine.IndexOf(
-                        $env:SMOKE_PROFILE, [StringComparison]::OrdinalIgnoreCase) -ge 0 } |
-                      ForEach-Object { 'busy' }
-                """, SMOKE_PROFILE=str(instance / "webview"))
-
-            wait_for("WebView2 profile release", profile_idle, timeout=30)
+        assert alive() and windows(pid, "Octact.Workbench") == [main]
+        user.PostMessageW(main, 0x10, 0, 0)
+        dialog, = wait_for("exit confirmation", lambda: windows(pid, "#32770"), timeout=8)
+        if user.GetWindow(dialog, 4) != main or not alive():
+            raise RuntimeError("unexpected modal owner")
+        user.PostMessageW(dialog, 0x111, 6, 0)  # IDYES, owned exit request only.
+    print("owned launcher process group exited cleanly", flush=True)

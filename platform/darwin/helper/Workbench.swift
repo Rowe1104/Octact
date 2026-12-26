@@ -4,11 +4,6 @@ import WebKit
 let document = URL(string: "https://octact.invalid/index.html")!
 let mode = CommandLine.arguments.last!
 let app = NSApplication.shared
-let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1180, height: 780),
-                      styleMask: [.titled, .closable, .miniaturizable, .resizable],
-                      backing: .buffered, defer: false)
-window.isReleasedWhenClosed = false
-
 func emit(_ text: String) {
     FileHandle.standardOutput.write(Data((text + "\n").utf8))
 }
@@ -59,18 +54,40 @@ final class DragStrip: NSView {
 
 final class Controller: NSObject, NSWindowDelegate, WKNavigationDelegate,
                         WKUIDelegate, WKScriptMessageHandler, NSApplicationDelegate {
+    // NSApplication.delegate and NSWindow.delegate are weak. The process
+    // retains this controller for the event loop, and it owns both surfaces.
+    private let window: NSWindow
+    private var browser: WKWebView?
     private var titleObservation: NSKeyValueObservation?
     var initial = true
     var controlled = false
     let stop = NSButton(title: "Octact · 点击急停", target: nil, action: nil)
 
+    override init() {
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1180, height: 780),
+                          styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                          backing: .buffered, defer: false)
+        super.init()
+        window.isReleasedWhenClosed = false
+        window.delegate = self
+    }
+
+    private func closeView() {
+        guard let web = browser else { return }
+        titleObservation?.invalidate()
+        titleObservation = nil
+        web.configuration.userContentController.removeScriptMessageHandler(forName: "octact")
+        browser = nil
+        emit("closed")
+    }
+
     func windowWillClose(_ notification: Notification) {
-        if mode == "view" { emit("closed") }
+        closeView()
         exit(0)
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        if mode == "view" { emit("closed") }
+        closeView()
         return .terminateNow
     }
 
@@ -95,7 +112,7 @@ final class Controller: NSObject, NSWindowDelegate, WKNavigationDelegate,
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         let origin = message.frameInfo.securityOrigin
-        guard message.frameInfo.isMainFrame, message.webView?.url == document,
+        guard let web = browser, message.webView === web, message.frameInfo.isMainFrame, web.url == document,
               origin.protocol == "https", origin.host == "octact.invalid",
               origin.port == 0 || origin.port == 443,
               let value = message.body as? String, value.utf8.count <= 65537,
@@ -122,6 +139,7 @@ final class Controller: NSObject, NSWindowDelegate, WKNavigationDelegate,
         config.preferences.javaScriptCanOpenWindowsAutomatically = false
         config.userContentController.add(self, name: "octact")
         let web = WKWebView(frame: window.contentView!.bounds, configuration: config)
+        browser = web
         web.navigationDelegate = self
         web.uiDelegate = self
         web.allowsLinkPreview = false
@@ -137,19 +155,21 @@ final class Controller: NSObject, NSWindowDelegate, WKNavigationDelegate,
         window.title = "Octact · 私网工作台"
         window.center()
         window.makeKeyAndOrderFront(nil)
-        titleObservation = web.observe(\.title, options: [.new]) { view, _ in
-            guard view.url == document, let title = view.title,
+        titleObservation = web.observe(\WKWebView.title, options: [.new]) { [weak self] view, _ in
+            guard let self = self, self.browser === view, view.url == document, let title = view.title,
                   ["Octact · 工作台就绪", "Octact · 已急停", "Octact · 服务不可用"].contains(title),
-                  window.isVisible, window.isOnActiveSpace, !window.isMiniaturized else { return }
-            window.title = title
+                  self.window.isVisible, self.window.isOnActiveSpace, !self.window.isMiniaturized else { return }
+            self.window.title = title
             FileHandle.standardError.write(Data((title + "\n").utf8))
         }
-        web.loadHTMLString(input(), baseURL: document)
-        listen { value in
-            guard web.url == document else { return }
+        guard web.loadHTMLString(input(), baseURL: document) != nil else { exit(1) }
+        listen { [weak self] value in
+            guard let web = self?.browser, web.url == document else { exit(1) }
             web.callAsyncJavaScript("window.postMessage(reply,'https://octact.invalid')",
                                     arguments: ["reply": value], in: nil, in: .page,
-                                    completionHandler: nil)
+                                    completionHandler: { result in
+                if case .failure = result { exit(1) }
+            })
         }
     }
 
@@ -187,7 +207,7 @@ final class Controller: NSObject, NSWindowDelegate, WKNavigationDelegate,
             if self.controlled && (parts.count != 2 || UInt64(parts[0]) == nil) { exit(1) }
             self.stop.title = self.controlled ? "受控中 · " + String(parts[1]) + " · 急停" : "Octact · 点击急停"
             self.stop.bezelColor = self.controlled ? NSColor(srgbRed: 244/255, green: 63/255, blue: 94/255, alpha: 1) : nil
-            window.display()
+            self.window.display()
             self.ensureVisible()
             if self.controlled { emit("visible:" + String(parts[0])) }
         }
@@ -225,7 +245,6 @@ func panel() {
 
 let controller = Controller()
 app.delegate = controller
-window.delegate = controller
 app.setActivationPolicy(mode == "view" ? .regular : .accessory)
 if mode != "bar" {
     let menu = NSMenu()
@@ -249,4 +268,4 @@ case "view": controller.view()
 case "bar": controller.bar()
 default: panel()
 }
-app.run()
+withExtendedLifetime(controller) { app.run() }

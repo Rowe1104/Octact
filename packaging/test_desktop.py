@@ -129,6 +129,7 @@ def verify_unix_entry(stage, exe):
         capture_tool = stage / "capture"
         subprocess.run(["xcrun", "swiftc", "-parse-as-library", "-swift-version", "5",
                         "packaging/macos_capture.swift", "-o", capture_tool], check=True)
+        assert os.access(exe, os.X_OK) and os.access(app / "Contents/Resources/OctactView", os.X_OK)
         view_log.touch(mode=0o600)
         launch = ["open", "-n", "-W", "--stderr", view_log, app, "--args",
                   "--instance-dir", instance]
@@ -209,7 +210,9 @@ def verify_unix_entry(stage, exe):
         def check():
             assert find_owner() == pid, "desktop exited or changed owner"
             if mac:
-                return title in view_log.read_text(errors="replace").splitlines()
+                states = [line for line in view_log.read_text(errors="replace").splitlines()
+                          if line in ("Octact · 工作台就绪", "Octact · 已急停", "Octact · 服务不可用")]
+                return states and states[-1] == title
             return window_id(title)
         xid = wait_for(title, check)
         time.sleep(.8)
@@ -260,7 +263,7 @@ def verify_unix_entry(stage, exe):
         assert result.returncode == 0
         return obj["result"]
 
-    launcher = subprocess.Popen(launch, env=env)
+    launcher = subprocess.Popen(launch, env=env, stdin=subprocess.DEVNULL, close_fds=True)
     try:
         if not mac:
             assert launcher.wait(10) == 0
@@ -370,8 +373,17 @@ if __name__ == "__main__":
     print(name, os.environ["GITHUB_SHA"], hashlib.sha256(package.read_bytes()).hexdigest(), flush=True)
     # UDS enforces owner/mode on all ancestors and Darwin limits socket paths.
     options = {} if os.name == "nt" else {"dir": Path.home()}
-    with tempfile.TemporaryDirectory(prefix="Oc 中文 #&", **options) as directory:
-        (windows if os.name == "nt" else unix)(Path(directory))
+    directory = tempfile.TemporaryDirectory(prefix="Oc 中文 #&", **options)
+    try:
+        (windows if os.name == "nt" else unix)(Path(directory.name).resolve())
+    except BaseException:
+        try:
+            directory.cleanup()
+        except OSError:
+            print("secondary cleanup failure in disposable test directory")
+        raise
+    else:
+        directory.cleanup()
     print("desktop launch and service smoke PASS", flush=True)
     if all(Path("dist/window-" + phase + ".png").is_file() for phase in ("ready", "paused")):
         print("window evidence PASS")

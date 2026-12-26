@@ -105,6 +105,8 @@ jobs:
           corepack pnpm test
           corepack pnpm native
       - name: Package desktop and smoke test native views
+        env:
+          OCTACT_RUNNER: ${{ runner.environment }}
         run: |
           set -eo pipefail
           if [[ "$GOOS" == darwin ]]; then xcrun swiftc --version; fi
@@ -122,8 +124,8 @@ jobs:
           "$py" -B packaging/desktop.py "$GOOS" "$GOARCH" dist --sha "$GITHUB_SHA" --sdk webview.nupkg
           if [[ "$GOOS" == linux ]]; then
             sudo apt-get update
-            sudo apt-get install -y xvfb xauth xdotool x11-apps desktop-file-utils libglib2.0-bin python3-gi gir1.2-gtk-4.0 gir1.2-webkit-6.0 fonts-noto-cjk dbus-daemon
-            dbus-run-session -- xvfb-run -a -s "-screen 0 1400x950x24 -nolisten tcp" "$py" -u -B packaging/test_desktop.py | tee dist/smoke.log
+            sudo apt-get install -y apparmor bubblewrap at-spi2-core xvfb xauth xdotool x11-apps desktop-file-utils libglib2.0-bin python3-gi gir1.2-gtk-4.0 gir1.2-webkit-6.0 fonts-noto-cjk dbus-daemon
+            bash packaging/linux_smoke.sh "$py" | tee dist/smoke.log
           else
             "$py" -u -B packaging/test_desktop.py | tee dist/smoke.log
           fi
