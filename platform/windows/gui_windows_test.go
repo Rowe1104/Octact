@@ -347,7 +347,12 @@ func (h *bench) PauseDurable(a, b time.Time) {
 }
 func TestGUIStop(t *testing.T) {
 	fixture := fixture(t)
-	for _, busy := range []bool{false, true} {
+	for _, msg := range []nativeMessage{
+		{kind: 0x201},
+		{kind: trayEvent, wp: 1, lp: 0x201},              // queued before NIM_SETVERSION
+		{kind: trayEvent, wp: 0x1234, lp: 1<<16 | 0x201}, // version 4
+	} {
+		busy := msg.kind == trayEvent
 		h := &bench{recorded: make(chan [2]time.Time, 1), dir: filepath.Join(fixtureRoot(t), "stoptest")}
 		shutdown := h.start(t)
 		local := h.IPC(h.dir)
@@ -384,10 +389,6 @@ func TestGUIStop(t *testing.T) {
 				})
 			}
 			time.Sleep(50 * time.Millisecond)
-		}
-		msg := nativeMessage{kind: 0x201}
-		if busy {
-			msg = nativeMessage{kind: trayEvent, wp: 1, lp: 0x201}
 		}
 		var start time.Time
 		var err error

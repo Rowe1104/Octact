@@ -182,6 +182,11 @@ func (t *trayIcon) remove() {
 
 func stopEvent(msg nativeMessage) bool {
 	if msg.kind == trayEvent {
+		// NIM_ADD precedes NIM_SETVERSION. A click can already be queued
+		// in the original format when the message loop starts.
+		if msg.wp == trayID && msg.lp == 0x201 {
+			return true
+		}
 		// NOTIFYICON_VERSION_4 packs the ID and event in lParam.
 		event := uint16(msg.lp)
 		return uint16(msg.lp>>16) == trayID && (event == 0x201 || event == 0x400 || event == 0x401)
