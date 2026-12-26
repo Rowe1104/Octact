@@ -28,7 +28,7 @@
 
 这两项只走经过实例身份验证的 admin 通道，不进入 CLI、节点 RPC 或 MCP。桌面工作台的网络访问仍通过 api 的固定状态和体检方法。
 
-- `workbench {}` 回读 `{status,name,os,active,policy,routes}`。status 与 inspect 同形，active 仅含受控来源与方法，policy 仅含路径、世代、出站目标、权限上限、保护规则、程序列表与读写根。routes 返回别名、已知端点、作用域、放行标志和本机匿名审计主体。暂停时返回配置状态，不代表正在监听。
+- `workbench {}` 回读 `{status,name,os,pending,active,policy,routes}`。status 与 inspect 同形，pending 为当前申请号或空字符串，active 仅含受控来源与方法，policy 仅含路径、世代、出站目标、权限上限、保护规则、程序列表与读写根。routes 返回别名、已知端点、作用域、放行标志和本机匿名审计主体。暂停时返回配置状态，不代表正在监听。
 - `route {name,fp,enabled}` 按当前出站簿复核指纹，确认后仅修改一个 outbound_targets 条目。按 UUIDv7 去重，记入 admin.policy，重新校验并加载。桌面发起 forget 时还要匹配原指纹，revoke 时还要匹配原入站世代。
 
 ## 邀请显示与输入

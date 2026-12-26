@@ -15,15 +15,9 @@ export function Inbound() {
     () => client.call("listPeers", { direction: "inbound" }),
     String(revision),
   );
-  const [tick, poll] = useState(0);
-  useEffect(() => {
-    if (!self?.enabled || self.paused || busy || simulate) return;
-    const timer = setInterval(() => poll((x) => x + 1), 3000);
-    return () => clearInterval(timer);
-  }, [self?.enabled, self?.paused, busy, simulate]);
   const pending = useRead(
     () => client.call("listPending", {}),
-    revision + ":" + tick,
+    revision + ":" + (self?.pending ?? ""),
   );
   const policy = useRead(
     () => client.call("previewPolicy", {}),

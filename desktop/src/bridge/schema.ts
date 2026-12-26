@@ -135,6 +135,7 @@ const identity = v.pipe(
     listen: v.nullable(text),
     active: v.nullable(activity),
     indicator: v.optional(bool),
+    pending: v.optional(v.union([token, v.literal("")])),
     valid: v.optional(bool),
     audit: v.optional(bool),
   }),

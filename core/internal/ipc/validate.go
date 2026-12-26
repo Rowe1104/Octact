@@ -163,7 +163,8 @@ func validResult(verb string, r Object) bool {
 	case "workbench":
 		st, ok := r["status"].(Object)
 		routes, list := r["routes"].([]any)
-		if !ok || !list || len(routes) > 64 || !validResult("inspect", st) || !exact(r, "status", "name", "os", "active", "policy", "routes") {
+		pending, hasID := r["pending"].(string)
+		if !ok || !list || !hasID || (pending != "" && !ValidID(pending)) || len(routes) > 64 || !validResult("inspect", st) || !exact(r, "status", "pending", "name", "os", "active", "policy", "routes") {
 			return false
 		}
 		if active := r["active"]; active != nil {

@@ -18,7 +18,10 @@ import (
 
 func (d *daemon) workbench() (object, error) {
 	system, _ := d.Host.Target()
-	out := object{"name": d.Name, "os": system, "status": d.inspect(), "active": nil, "policy": nil, "routes": []object{}}
+	out := object{"name": d.Name, "os": system, "status": d.inspect(), "pending": "", "active": nil, "policy": nil, "routes": []object{}}
+	if pending, ok := d.node.Pending(); ok {
+		out["pending"] = pending.ID
+	}
 	d.activity.mu.Lock()
 	if d.activity.count > 0 && !d.paused() {
 		out["active"] = object{"source": d.activity.source, "action": d.activity.method}
@@ -210,7 +213,7 @@ func (w *Workbench) Execute(ctx context.Context, op string, a object) (any, erro
 			}
 			return r["policy"], nil
 		}
-		return object{"name": r["name"], "os": r["os"], "active": r["active"], "listen": s["listen"], "paused": s["paused"], "enabled": s["enabled"], "indicator": s["indicator_ready"], "valid": s["policy_valid"], "audit": s["audit_ready"]}, nil
+		return object{"name": r["name"], "os": r["os"], "active": r["active"], "pending": r["pending"], "listen": s["listen"], "paused": s["paused"], "enabled": s["enabled"], "indicator": s["indicator_ready"], "valid": s["policy_valid"], "audit": s["audit_ready"]}, nil
 	case "listPending", "listPeers":
 		verb := "pending"
 		if op == "listPeers" {

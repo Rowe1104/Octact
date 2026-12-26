@@ -53,7 +53,7 @@ func runDesktop() error {
 }
 
 func main() {
-	if app.DesktopHash != "" && (len(os.Args) == 1 || os.Args[1] == "desktop" || os.Args[1] == "--instance-dir" || os.Args[1] == "indicator-host") {
+	if app.DesktopHash != "" && (len(os.Args) == 1 || os.Args[1] == "desktop" || len(os.Args) == 3 && os.Args[1] == "--instance-dir" || os.Args[1] == "indicator-host") {
 		if e := runDesktop(); e != nil {
 			fmt.Fprintln(os.Stderr, e)
 			if desktop != nil && (len(os.Args) < 2 || os.Args[1] != "indicator-host") {
