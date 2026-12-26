@@ -11,7 +11,7 @@ import {
 } from "./bridge/schema.ts";
 import { ErrorNote, Heading, Rows, useConsole, useRead } from "./common.tsx";
 
-const directions = { local: "本机", inbound: "入站", outbound: "出站" };
+const directions = { local: "• 本机", inbound: "← 入站", outbound: "→ 出站" };
 const labels = {
   from: "起始 UTC（含）",
   to: "结束 UTC（不含）",
@@ -25,6 +25,24 @@ type Field = keyof typeof labels;
 const fields = Object.keys(labels) as Field[];
 function EventRow({ row }: { row: AuditEntry }) {
   const { open } = useConsole();
+  const direction = (
+    <span
+      className={
+        row.direction === "local"
+          ? "meta"
+          : row.direction === "outbound"
+            ? "accent"
+            : "warn"
+      }
+    >
+      {directions[row.direction]}
+    </span>
+  );
+  const result = (
+    <code className={"chip " + (row.result === "OK" ? "ok" : "bad")}>
+      {row.result}
+    </code>
+  );
   return (
     <button
       className="audit mono"
@@ -35,12 +53,12 @@ function EventRow({ row }: { row: AuditEntry }) {
             <Rows
               rows={[
                 ["时间 UTC", <code>{row.utc}</code>],
-                ["方向", directions[row.direction]],
-                ["匿名主体", <code>{row.subject}</code>],
+                ["方向", direction],
                 ["方法", row.method],
-                ["request_id", <code>{row.request_id || "—"}</code>],
-                ["结果", <code>{row.result}</code>],
                 ["耗时", row.duration + " ms"],
+                ["结果", result, "full"],
+                ["匿名主体", <code>{row.subject}</code>, "full"],
+                ["request_id", <code>{row.request_id || "—"}</code>, "full"],
               ]}
             />
           ),
@@ -51,10 +69,10 @@ function EventRow({ row }: { row: AuditEntry }) {
         {row.utc.slice(0, 10)}
         <small>{row.utc.slice(11, -1)}</small>
       </span>
-      <span>{directions[row.direction]}</span>
+      {direction}
       <span>{row.subject}</span>
       <span>{row.method}</span>
-      <span className={row.result === "OK" ? "ok" : "bad"}>{row.result}</span>
+      <span>{result}</span>
       <span>{row.duration} ms</span>
     </button>
   );
@@ -132,60 +150,62 @@ export function Audit() {
   }
   return (
     <>
-      <Heading title="本机审计">
-        <button
-          disabled={dirty || !page || exporting}
-          title={dirty ? "请先检索当前条件" : "按已检索条件申请导出"}
-          onClick={requestExport}
+      <section className="card">
+        <Heading title="本机审计日志">
+          <button
+            disabled={dirty || !page || exporting}
+            title={dirty ? "请先检索当前条件" : "按已检索条件申请导出"}
+            onClick={requestExport}
+          >
+            申请脱敏导出
+          </button>
+        </Heading>
+        <form
+          className="filters"
+          onChange={() => setDirty(true)}
+          autoComplete="off"
+          onSubmit={(e) => {
+            e.preventDefault();
+            submit(e.currentTarget);
+          }}
         >
-          申请脱敏导出
-        </button>
-      </Heading>
-      <form
-        className="filters"
-        onChange={() => setDirty(true)}
-        autoComplete="off"
-        onSubmit={(e) => {
-          e.preventDefault();
-          submit(e.currentTarget);
-        }}
-      >
-        {fields.map((key) => (
-          <label key={key}>
-            {labels[key]}
-            {key === "direction" || key === "result" ? (
-              <select name={key}>
-                <option value="">全部</option>
-                {key === "direction"
-                  ? Object.entries(directions).map(([v, k]) => (
-                      <option key={v} value={v}>
-                        {k}
-                      </option>
-                    ))
-                  : ["OK", ...Object.keys(codes)].map((k) => (
-                      <option key={k}>{k}</option>
-                    ))}
-              </select>
-            ) : (
-              <input
-                className="mono"
-                name={key}
-                defaultValue={query[key]}
-                aria-invalid={invalid?.field === key}
-              />
-            )}
-            {invalid?.field === key && (
-              <small role="alert" className="bad">
-                {invalid.why}
-              </small>
-            )}
-          </label>
-        ))}
-        <button className="primary" disabled={!data && !error}>
-          检索
-        </button>
-      </form>
-      <div className="row">
+          {fields.map((key) => (
+            <label key={key}>
+              {labels[key]}
+              {key === "direction" || key === "result" ? (
+                <select name={key}>
+                  <option value="">全部</option>
+                  {key === "direction"
+                    ? Object.entries(directions).map(([v, k]) => (
+                        <option key={v} value={v}>
+                          {k}
+                        </option>
+                      ))
+                    : ["OK", ...Object.keys(codes)].map((k) => (
+                        <option key={k}>{k}</option>
+                      ))}
+                </select>
+              ) : (
+                <input
+                  className="mono"
+                  name={key}
+                  defaultValue={query[key]}
+                  aria-invalid={invalid?.field === key}
+                />
+              )}
+              {invalid?.field === key && (
+                <small role="alert" className="bad">
+                  {invalid.why}
+                </small>
+              )}
+            </label>
+          ))}
+          <button className="primary" disabled={!data && !error}>
+            检索
+          </button>
+        </form>
+      </section>
+      <div className="actions">
         <small className="grow">
           第 {cursors.length + 1} 页　·　{page?.items.length ?? 0} 条　·　UTC
           倒序
@@ -207,18 +227,20 @@ export function Audit() {
           下一页
         </button>
       </div>
-      <div className="audit meta">
-        {["时间 UTC", "方向", "匿名主体", "方法", "结果", "耗时"].map((k) => (
-          <span key={k}>{k}</span>
-        ))}
-      </div>
-      {error ? (
-        <ErrorNote message={error} />
-      ) : page?.items.length ? (
-        page.items.map((row) => <EventRow key={row.seq} row={row} />)
-      ) : (
-        <p className="empty">{page ? "暂无匹配记录" : "正在读取"}</p>
-      )}
+      <section className="table">
+        <div className="audit meta">
+          {["时间 UTC", "方向", "匿名主体", "方法", "结果", "耗时"].map((k) => (
+            <span key={k}>{k}</span>
+          ))}
+        </div>
+        {error ? (
+          <ErrorNote message={error} />
+        ) : page?.items.length ? (
+          page.items.map((row) => <EventRow key={row.seq} row={row} />)
+        ) : (
+          <p className="empty">{page ? "暂无匹配记录" : "正在读取"}</p>
+        )}
+      </section>
     </>
   );
 }

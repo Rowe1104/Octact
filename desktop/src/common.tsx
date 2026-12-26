@@ -3,7 +3,6 @@ import {
   useContext,
   useEffect,
   useState,
-  Fragment,
   type ReactNode,
 } from "react";
 import {
@@ -48,6 +47,57 @@ export function Icon({ id }: { id: Glyph }) {
     </svg>
   );
 }
+export function Mark({
+  tray = false,
+  active = false,
+  paused = false,
+}: {
+  tray?: boolean;
+  active?: boolean;
+  paused?: boolean;
+}) {
+  return (
+    <svg
+      className={tray ? "tray-mark" : "mark"}
+      viewBox="0 0 128 128"
+      aria-hidden="true"
+      fill={
+        tray ? (active ? "var(--reach)" : "currentColor") : "var(--mark-dot)"
+      }
+      strokeLinecap="round"
+    >
+      <path
+        d="M 102 64 A 38 38 0 1 1 64 26"
+        fill="none"
+        stroke={tray ? "currentColor" : "var(--mark-main)"}
+        strokeWidth={tray ? 14 : 13}
+      />
+      {!tray && (
+        <path
+          d="M 84 64 A 20 20 0 1 1 64 44"
+          fill="none"
+          stroke="var(--mark-sub)"
+          strokeWidth="10.5"
+        />
+      )}
+      <circle cx="64" cy="64" r={tray ? 11 : 7.5} />
+      <circle
+        cx={tray ? 93 : 92}
+        cy={tray ? 35 : 36}
+        r={tray ? 13 : 11.5}
+        fill={paused ? "var(--warn)" : undefined}
+      />
+      {tray && (active || paused) && (
+        <circle
+          cx="106"
+          cy="106"
+          r="19"
+          fill={paused ? "var(--warn)" : "var(--pulse)"}
+        />
+      )}
+    </svg>
+  );
+}
 export function Tool({
   id,
   title,
@@ -74,22 +124,28 @@ export function Tool({
     </button>
   );
 }
-export function Rows({ rows }: { rows: [string, ReactNode][] }) {
+export function Rows({ rows }: { rows: [string, ReactNode, "full"?][] }) {
   return (
     <dl>
-      {rows.map(([k, value]) => (
-        <Fragment key={k}>
+      {rows.map(([k, value, size]) => (
+        <div className={size} key={k}>
           <dt>{k}</dt>
           <dd>{value}</dd>
-        </Fragment>
+        </div>
       ))}
     </dl>
   );
 }
-export function Chips({ items }: { items: string[] }) {
+export function Chips({
+  items,
+  tone = "accent",
+}: {
+  items: string[];
+  tone?: "accent" | "ok" | "bad" | "warn" | "neutral";
+}) {
   return items.length ? (
     items.map((item) => (
-      <code key={item} className="chip">
+      <code key={item} className={"chip " + tone}>
         {item}
       </code>
     ))
@@ -125,6 +181,7 @@ export type ModalData = {
   action?: string;
   request?: Management;
   danger?: boolean;
+  tray?: boolean;
   edit?: {
     peer: Result<"listPeers">[number];
     maximum: Result<"previewPolicy">["maximum"];

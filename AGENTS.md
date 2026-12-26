@@ -4,7 +4,7 @@
 
 ## 1. 项目概览与当前阶段
 
-- **项目名称**：`Octact`（`One Node. Eight Arms. Reach Every OS.`）
+- **项目名称**：`Octact`（`Borderless reach. Explicit trust.`）
 - **项目定位**：跨平台（Windows / macOS / Linux）单软件对等节点远程操控与 AI 联调桥，协议为 Apache-2.0。
 - **核心边界**：纯私网直连（依赖局域网或 EasyTier / Tailscale / WireGuard 等私网组网），**不做内网穿透/云中继、不做云账号、不做 WebRTC 实时视频流远控**。
 - **当前阶段**：v1 本地集成版已接入用户态 Daemon、24 个业务 RPC、CLI 和 15 个 stdio MCP 工具。已验证六目标编译与 Windows 回环，生产隔离执行助手、跨系统实机互连、原生桌面与安装验收仍待完成。按[运行指南](docs/development/runtime.md)区分已验证能力与规划。
@@ -41,7 +41,7 @@
 
 ## 4. 品牌与 UI 规范红线
 
-- 界面布局、组件与无障碍按 `docs/design/ui-style.md`，品牌遵循 `docs/design/brand-and-ui.md` 定义的 **Deep-Sea Precision（深海精密美学）**，支持深色（默认）与浅色双主题。
+- 界面布局、组件与无障碍按 `docs/design/ui-style.md`，品牌遵循 `docs/design/brand-and-ui.md` 定义的 **无界触达（Borderless Reach）**，支持深色（默认）与浅色双主题。
 - 界面文案简洁克制，禁用口语化解释小字、营销卖点列表与冗余底层术语。
 - 远程受控状态必须具备醒目视觉标识（珊瑚红 `#F43F5E` 脉冲提示）与随时可触发的**一键暂停/切断远控**入口。
 

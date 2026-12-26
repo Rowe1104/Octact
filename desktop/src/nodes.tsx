@@ -29,9 +29,9 @@ function device(n: Machine) {
 }
 function State({ code }: { code: string }) {
   return code === "OK" ? (
-    <span className="ok">桌面可用</span>
+    <span className="chip ok">桌面可用</span>
   ) : (
-    <span className="warn">
+    <span className="chip warn">
       {labels[code] ?? "受限"}　<code>{code}</code>
     </span>
   );
@@ -88,6 +88,7 @@ export function Nodes({
                   search(e.currentTarget.value);
               }}
             />
+            <kbd>/</kbd>
           </label>
           <Tool
             id="plus"
@@ -102,7 +103,7 @@ export function Nodes({
             }
           />
         </div>
-        <div className="caption">已配对　/　仅出站</div>
+        <div className="caption">已配对　/　仅出站（{found.length}）</div>
         {found.map((n) => (
           <button
             key={n.name}
@@ -114,24 +115,28 @@ export function Nodes({
                 document.getElementById("detail")?.scrollIntoView();
             }}
           >
-            <Icon id={device(n)} />
+            <span className="tile">
+              <Icon id={device(n)} />
+            </span>
             <span className="grow">
-              <strong>{n.name}</strong>
+              <span className="flex">
+                <strong className="grow">{n.name}</strong>
+                <span
+                  className={
+                    "flex latency " +
+                    (!n.allowed ? "warn" : n.latency !== null ? "ok" : "meta")
+                  }
+                >
+                  <span className="dot" />
+                  {!n.allowed
+                    ? "待放行"
+                    : n.latency !== null
+                      ? n.latency + " ms"
+                      : (labels[n.state] ?? "未知")}
+                </span>
+              </span>
               <small className="mono">{n.endpoint}</small>
             </span>
-            <span className="meta">
-              {!n.allowed
-                ? "待放行"
-                : n.latency !== null
-                  ? n.latency + " ms"
-                  : (labels[n.state] ?? "未知")}
-            </span>
-            <span
-              className={
-                "dot " +
-                (!n.allowed ? "warn" : n.latency !== null ? "ok" : "meta")
-              }
-            />
           </button>
         ))}
         {error ? (
@@ -167,7 +172,9 @@ function Detail({ node: n }: { node: Machine }) {
       "ERR_AUTH_REVOKED",
       "ERR_REMOTE_PAUSED",
       "ERR_AUTH_FAILED",
+      "ERR_NODE_UNREACHABLE",
     ].includes(state);
+  const live = enabled && !status.error && n.latency !== null && !!status.data;
   const history = status.data?.history;
   async function doctor() {
     setChecking(true);
@@ -201,39 +208,62 @@ function Detail({ node: n }: { node: Machine }) {
   }
   return (
     <div ref={mounted} id="detail" className="sheet">
-      <div className="title">
-        <div className="device">
-          <Icon id={device(n)} />
+      <section className="card">
+        <div className="title">
+          <div className="device">
+            <Icon id={device(n)} />
+          </div>
+          <div className="grow">
+            <h2>{n.name}</h2>
+            <small>
+              {n.os} · <code>{n.subject}</code>
+            </small>
+          </div>
+          <button
+            className="primary"
+            disabled={!enabled || checking}
+            onClick={doctor}
+          >
+            <Icon id="check" />
+            {checking ? "体检中" : "体检"}
+          </button>
+          <button
+            className="flat"
+            disabled={busy}
+            onClick={() =>
+              open({
+                title: "忘记 " + n.name,
+                body: "移除出站记录和目标放行项，结束该方向的会话。入站授权保持不变。",
+                request: { op: "requestForget", args },
+                danger: true,
+              })
+            }
+          >
+            忘记
+          </button>
         </div>
-        <div className="grow">
-          <h2>{n.name}</h2>
-          <small>{n.os}</small>
+        <div className={"topology " + (live ? "accent" : "warn")}>
+          <span className="flex mono">
+            <span className={"dot " + (locked ? "warn" : "ok")} />
+            {self?.name ?? "本机"}
+          </span>
+          <span className="route">
+            <span className={"chip " + (live ? "accent" : "warn")}>
+              {live ? "单向直达 · 仅出站" : "出站受限"}
+            </span>
+          </span>
+          <span className="flex mono">
+            <span className={"dot " + (live ? "ok" : "warn")} />
+            {n.name}
+          </span>
         </div>
-        <button disabled={!enabled || checking} onClick={doctor}>
-          <Icon id="check" />
-          {checking ? "体检中" : "体检"}
-        </button>
-        <button
-          className="flat"
-          disabled={busy}
-          onClick={() =>
-            open({
-              title: "忘记 " + n.name,
-              body: "移除出站记录和目标放行项，结束该方向的会话。入站授权保持不变。",
-              request: { op: "requestForget", args },
-              danger: true,
-            })
-          }
-        >
-          忘记
-        </button>
-      </div>
+      </section>
       <div className="tabs">
         {["连接详情", "命令与接入", "近期事件"].map((s, i) => (
           <button
             key={s}
             disabled={i === 1 && !enabled}
-            aria-pressed={tab === i}
+            aria-pressed={(tab === 1 && !enabled ? 0 : tab) === i}
             onClick={() => setTab(i)}
           >
             {s}
@@ -252,48 +282,50 @@ function Detail({ node: n }: { node: Machine }) {
         </p>
       )}
       {tab === 2 ? (
-        <Events node={n} />
+        <section className="card">
+          <h3>近期出站事件</h3>
+          <Events node={n} />
+        </section>
       ) : tab === 1 && enabled ? (
         <Commands node={n} />
       ) : (
         <>
-          <div className="section">
-            <Rows
-              rows={[
-                [
-                  "方向",
+          <Rows
+            rows={[
+              ["私网端点", <code>{n.endpoint}</code>],
+              [
+                "连通状态",
+                live ? (
                   <>
-                    {self?.name}　<span className="accent">→</span>　{n.name}　
-                    <span className="meta direction-label">仅出站</span>
-                  </>,
-                ],
-                ["私网端点", <code>{n.endpoint}</code>],
-                [
-                  "连接",
-                  n.latency !== null && enabled && !status.error ? (
-                    <>
-                      <span className="ok">在线</span>　{n.latency} ms
-                    </>
-                  ) : locked ? (
-                    "已阻止"
-                  ) : (
-                    (labels[state] ?? "未知")
-                  ),
-                ],
-                ["桌面", <State code={state} />],
-                ["远端授予", n.scopes ? <Chips items={n.scopes} /> : "未知"],
-              ]}
-            />
-          </div>
+                    <span className="dot ok" /> <strong>在线</strong>　
+                    {n.latency} ms
+                  </>
+                ) : locked ? (
+                  "已阻止"
+                ) : state === "OK" ? (
+                  "待确认"
+                ) : (
+                  (labels[state] ?? "未知")
+                ),
+              ],
+              ["桌面能力", <State code={state} />],
+              [
+                "远端授予作用域",
+                n.scopes && n.allowed ? <Chips items={n.scopes} /> : "未知",
+              ],
+            ]}
+          />
           {enabled && history?.length ? (
-            <div className="section">
-              <h3>
-                往返延迟{" "}
-                <span className="meta">　最近 {history.length} 次 · ms</span>
+            <div className="card">
+              <h3 className="flex">
+                往返延迟轨迹{" "}
+                <span className="right meta">
+                  最近 {history.length} 次 · ms
+                </span>
               </h3>
               <svg
                 className="chart"
-                viewBox="0 0 600 44"
+                viewBox={"0 0 " + history.length * 20 + " 44"}
                 preserveAspectRatio="none"
                 role="img"
                 aria-label="往返延迟"
@@ -316,12 +348,27 @@ function Detail({ node: n }: { node: Machine }) {
                   );
                 })}
               </svg>
+              <div className="stats mono meta">
+                <span>最新 {history.at(-1)} ms</span>
+                <span>最小 {Math.min(...history)} ms</span>
+                <span>
+                  均值{" "}
+                  {Math.round(
+                    history.reduce((sum, t) => sum + t, 0) / history.length,
+                  )}{" "}
+                  ms
+                </span>
+                <span>峰值 {Math.max(...history)} ms</span>
+              </div>
             </div>
           ) : null}
           {enabled && (
-            <div className="section">
-              <h3>命令预览</h3>
-              <code>octact status --target {n.name} --json</code>
+            <div className="card">
+              <h3 className="flex">
+                快速探活命令
+                <small className="right">只读预览 · 不自动执行</small>
+              </h3>
+              <pre>octact status --target {n.name} --json</pre>
             </div>
           )}
         </>
@@ -333,44 +380,53 @@ function Commands({ node }: { node: Machine }) {
   const { notify } = useConsole();
   const ref = useRef<HTMLDivElement>(null);
   return (
-    <div className="section">
-      <div ref={ref}>
-        <h3>CLI</h3>
-        <pre>
-          {["status", "doctor"]
-            .map((c) => "octact " + c + " --target " + node.name + " --json")
-            .join("\n")}
-        </pre>
-        <h3>MCP · stdio</h3>
-        <pre>
-          {JSON.stringify(
-            { mcpServers: { octact: { command: "octact", args: ["mcp"] } } },
-            null,
-            2,
-          )}
-        </pre>
-        <pre>
-          {JSON.stringify(
-            {
-              name: "host_status",
-              arguments: { host: node.name, payload: {} },
-            },
-            null,
-            2,
-          )}
-        </pre>
+    <>
+      <div className="flex">
+        <small>仅选中文本 · 不自动执行</small>
+        <button
+          className="right"
+          onClick={() => {
+            if (ref.current) {
+              window.getSelection()?.selectAllChildren(ref.current);
+              notify("已选中文本 · 未执行");
+            }
+          }}
+        >
+          选中文本
+        </button>
       </div>
-      <button
-        onClick={() => {
-          if (ref.current) {
-            window.getSelection()?.selectAllChildren(ref.current);
-            notify("已选中文本 · 未执行");
-          }
-        }}
-      >
-        选中文本
-      </button>
-    </div>
+      <div className="stack" ref={ref}>
+        <section className="card">
+          <h3>CLI 命令</h3>
+          <pre>
+            {["status", "doctor"]
+              .map((c) => "octact " + c + " --target " + node.name + " --json")
+              .join("\n")}
+          </pre>
+        </section>
+        <section className="card">
+          <h3>MCP · stdio 配置</h3>
+          <pre>
+            {JSON.stringify(
+              { mcpServers: { octact: { command: "octact", args: ["mcp"] } } },
+              null,
+              2,
+            )}
+          </pre>
+          <h3>Agent 工具调用示例</h3>
+          <pre>
+            {JSON.stringify(
+              {
+                name: "host_status",
+                arguments: { host: node.name, payload: {} },
+              },
+              null,
+              2,
+            )}
+          </pre>
+        </section>
+      </div>
+    </>
   );
 }
 function Events({ node }: { node: Machine }) {
@@ -390,9 +446,10 @@ function Events({ node }: { node: Machine }) {
       <div key={e.seq} className="row">
         <code>{e.utc.slice(0, 19).replace("T", " ")} UTC</code>
         {e.method}
-        <code className={"right " + (e.result === "OK" ? "ok" : "warn")}>
+        <code className={"right chip " + (e.result === "OK" ? "ok" : "bad")}>
           {e.result}
         </code>
+        <small>{e.duration} ms</small>
       </div>
     ))
   ) : (

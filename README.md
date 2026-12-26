@@ -2,7 +2,7 @@
 
 # Octact
 
-**One Node. Eight Arms. Reach Every OS.** 一端起念，八触即达。
+**Borderless reach. Explicit trust.** 无界触达，跨域即行。
 
 Octact 规划为 Windows、macOS、Linux 上的对等节点软件，让开发者和 AI 工具经局域网或已有私网完成部署、诊断与桌面联调。
 
