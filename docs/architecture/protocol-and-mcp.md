@@ -1,6 +1,6 @@
 # Octact v1.0 传输与执行契约
 
-M1.1 已实现[离线编解码与正式契约测试](../development/build.md)。在线会话、执行和 MCP 仍在规划中，尚无可连接服务。字段以 [JSON Schema 2020-12](v1.schema.json) 为准，状态机和跨字段约束以本文为准。[接口对照](interfaces.md)列出全部 25 个方法（含配对）、控制通知、权限、错误与工具。[策略](policy.md)同时适用于 local。
+M1.1 已实现[离线编解码与正式契约测试](../development/build.md)。M1.2 实现隔离的配对、双向 TLS 与 Yamux 会话组件，尚无可连接服务、业务执行或 MCP。字段以 [JSON Schema 2020-12](v1.schema.json) 为准，状态机和跨字段约束以本文为准。[接口对照](interfaces.md)列出全部 25 个方法（含配对）、控制通知、权限、错误与工具。[策略](policy.md)同时适用于 local。
 
 ## 连接与初信
 

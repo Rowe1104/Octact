@@ -1,6 +1,6 @@
 # Octact 文档中心
 
-先读 [AGENTS](../AGENTS.md) 和[项目简介](../README.md)。M1.1 已提供[工程构建、版本命令与离线契约测试](development/build.md)。M1.5 的 CLI 与 MCP 已可离线测试，[六目标 CI](../.github/workflows/ci.yml) 待远端运行。公开入口仍仅支持版本查询，原型仅演示交互。
+先读 [AGENTS](../AGENTS.md) 和[项目简介](../README.md)。M1.1 已提供[工程构建、版本命令与离线契约测试](development/build.md)。M1.2 的配对传输已有隔离回环测试。M1.5 的 CLI 与 MCP 已可离线测试，[六目标 CI](../.github/workflows/ci.yml) 待远端运行。公开入口仍仅支持版本查询，原型仅演示交互。
 
 ## 产品与技术
 

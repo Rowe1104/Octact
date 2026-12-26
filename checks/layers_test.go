@@ -33,6 +33,12 @@ func forbidden(p pkg) error {
 		if strings.HasPrefix(dep, "golang.org/x/sys/") && (!unix || dep != "golang.org/x/sys/unix") {
 			return fmt.Errorf("%s imports %s", p.ImportPath, dep)
 		}
+		if dep == "github.com/hashicorp/yamux" && p.ImportPath != "octact/core/internal/transport" {
+			return fmt.Errorf("yamux in %s", p.ImportPath)
+		}
+		if dep == "net" && p.ImportPath == "octact/core/internal/transport" {
+			continue
+		}
 		switch dep {
 		case "C", "plugin", "os/exec", "net", "net/http":
 			if strings.HasPrefix(p.ImportPath, "octact/") {
@@ -76,6 +82,8 @@ func forbidden(p pkg) error {
 			allowed = dep == "octact/core/internal/protocol" || dep == "octact/core/ports"
 		case "octact/core/internal/cli", "octact/core/internal/mcp", "octact/core/cmd/octact", "octact/core/internal/audit":
 			allowed = dep == "octact/core/internal/protocol"
+		case "octact/core/internal/transport":
+			allowed = dep == "octact/core/internal/protocol" || dep == "octact/core/internal/identity"
 		case "octact/core/internal/protocol":
 			allowed = dep == "octact/docs/architecture"
 		case "octact/core/internal/policy":
@@ -87,8 +95,9 @@ func forbidden(p pkg) error {
 			return fmt.Errorf("forbidden import %s -> %s", p.ImportPath, dep)
 		}
 	}
+	network := p.ImportPath == "octact/core/internal/transport" || p.ImportPath == "octact/core/internal/identity" || p.ImportPath == "github.com/hashicorp/yamux"
 	for _, dep := range p.Deps {
-		if strings.HasPrefix(dep, "octact/platform/") && !(unix && dep == "octact/platform/internal/uds") || (strings.HasPrefix(dep, "golang.org/x/sys/") && !(unix && dep == "golang.org/x/sys/unix")) || dep == "runtime/cgo" || dep == "net" || dep == "os/exec" {
+		if strings.HasPrefix(dep, "octact/platform/") && !(unix && dep == "octact/platform/internal/uds") || (strings.HasPrefix(dep, "golang.org/x/sys/") && !(unix && dep == "golang.org/x/sys/unix")) || dep == "runtime/cgo" || dep == "net" && !network || dep == "net/http" || dep == "os/exec" {
 			return fmt.Errorf("%s depends on %s", p.ImportPath, dep)
 		}
 	}
@@ -141,6 +150,12 @@ func TestForbiddenImports(t *testing.T) {
 		{ImportPath: "octact/core/internal/mcp", Imports: []string{"github.com/modelcontextprotocol/go-sdk/mcpfake"}},
 		{ImportPath: "octact/core/internal/mcp", Imports: []string{"octact/core/internal/cli"}},
 		{ImportPath: "octact/core/internal/cli", Imports: []string{"octact/core/internal/mcp"}},
+		{ImportPath: "octact/core/internal/identity", Imports: []string{"net"}},
+		{ImportPath: "octact/core/internal/identity", Imports: []string{"github.com/hashicorp/yamux"}},
+		{ImportPath: "octact/core/internal/protocol", Deps: []string{"net"}},
+		{ImportPath: "octact/core/internal/transport", Deps: []string{"net/http"}},
+		{ImportPath: "octact/core/app", Deps: []string{"net"}},
+		{ImportPath: "other", Deps: []string{"net"}},
 		{ImportPath: "octact/core/cmd/octact", Imports: []string{"octact/core/internal/providers"}},
 		{ImportPath: "octact/core/internal/providers", Imports: []string{"octact/core/cmd/octact"}},
 		{ImportPath: "octact/core/app", Imports: []string{"syscall"}},

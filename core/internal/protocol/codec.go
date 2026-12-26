@@ -191,3 +191,13 @@ func Negotiate(raw []byte, peerID string, local []string) ([]string, error) {
 	}
 	return common, nil
 }
+
+// CorrelationID extracts only a structurally safe ID for routing a response
+// or reporting a malformed request. It never authenticates a message.
+func CorrelationID(raw []byte) any {
+	obj, err := parse(raw, MaxControl)
+	if err != nil || !validID(obj["id"]) {
+		return nil
+	}
+	return obj["id"]
+}
