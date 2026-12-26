@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -127,7 +128,7 @@ func (h *bench) want(t *testing.T, want string, args ...string) obj {
 	return res
 }
 func (h *bench) ok(t *testing.T, args ...string) obj { t.Helper(); return h.want(t, "OK", args...) }
-func (h *bench) start(t *testing.T) func() {
+func (h *bench) launch(t *testing.T) func() {
 	ctx, cancel := context.WithCancel(t.Context())
 	h.ready = make(chan struct{})
 	done := make(chan int, 1)
@@ -159,12 +160,17 @@ func (h *bench) start(t *testing.T) func() {
 	case <-time.After(30 * time.Second):
 		t.Fatal("admin endpoint never published")
 	}
+	return stop
+}
+func (h *bench) start(t *testing.T) func() {
+	stop := h.launch(t)
 	r := h.ok(t, "inspect")
 	if r["paused"] == true && h.pin != "" {
 		h.ok(t, "resume")
 		r = h.ok(t, "inspect")
 	}
-	if r["enabled"] != false || r["paused"] != false || r["policy_valid"] != true || r["indicator_ready"] != true {
+	if r["enabled"] != false || r["paused"] != false || r["policy_valid"] != true || r["indicator_ready"] != true ||
+		r["audit_ready"] != true || r["residual_count"] != float64(0) {
 		t.Fatal("unsafe initial state", r)
 	}
 	t.Log(filepath.Base(h.dir), "default off, unpaused, policy valid, explicit test headless")
@@ -251,7 +257,7 @@ func freePort(t *testing.T) int {
 	return l.Addr().(*net.TCPAddr).Port
 }
 func TestRuntimeLoopback(t *testing.T) {
-	root := t.TempDir()
+	root := fixtureRoot(t)
 	exe, _ := os.Executable()
 	dir := func(name string) string {
 		path := filepath.Join(root, name)
@@ -663,8 +669,40 @@ func (h *bench) follow(t *testing.T, payload obj) func() {
 		t.Log("in-flight follow terminated", terminal["error"].(obj)["message"])
 	}
 }
+func TestRuntimeShortTemp(t *testing.T) {
+	root := fixtureRoot(t)
+	p, err := syscall.UTF16PtrFromString(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buf [32768]uint16
+	n, err := syscall.GetShortPathName(p, &buf[0], uint32(len(buf)))
+	if err != nil || n == 0 || n >= uint32(len(buf)) {
+		t.Fatal("short path", n, err)
+	}
+	short := syscall.UTF16ToString(buf[:n])
+	if strings.EqualFold(short, root) {
+		t.Skip("volume has no distinct 8.3 alias")
+	}
+	t.Setenv("TMP", short)
+	t.Setenv("TEMP", short)
+	t.Run("canonical", func(t *testing.T) {
+		h := &bench{dir: filepath.Join(fixtureRoot(t), "clean")}
+		h.start(t)
+	})
+	t.Run("alias", func(t *testing.T) {
+		h := &bench{dir: filepath.Join(short, "alias")}
+		h.launch(t)
+		r := h.ok(t, "inspect")
+		if r["enabled"] != false || r["paused"] != true || r["policy_valid"] != true || r["residual_count"] != float64(1) {
+			t.Fatal("unverified private root did not latch", r)
+		}
+		h.want(t, "ERR_REMOTE_PAUSED", "resume")
+	})
+}
+
 func TestRuntimeRepair(t *testing.T) {
-	h := &bench{dir: filepath.Join(t.TempDir(), "repair")}
+	h := &bench{dir: filepath.Join(fixtureRoot(t), "repair")}
 	stop := h.start(t)
 	path := filepath.Join(h.dir, "policy.yaml")
 	raw, e := os.ReadFile(path)

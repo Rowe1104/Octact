@@ -143,7 +143,7 @@ func (d *isolatedGUI) Act(ctx context.Context, w ports.Window, a ports.Action, _
 }
 func TestGUIIsolated(t *testing.T) {
 	d := fixture(t)
-	root := t.TempDir()
+	root := fixtureRoot(t)
 	b := &bench{dir: filepath.Join(root, "bravo"), desktop: d}
 	stopB := b.start(t)
 	out := filepath.Join(root, "out")
@@ -348,7 +348,7 @@ func (h *bench) PauseDurable(a, b time.Time) {
 func TestGUIStop(t *testing.T) {
 	fixture := fixture(t)
 	for _, busy := range []bool{false, true} {
-		h := &bench{recorded: make(chan [2]time.Time, 1), dir: filepath.Join(t.TempDir(), "stoptest")}
+		h := &bench{recorded: make(chan [2]time.Time, 1), dir: filepath.Join(fixtureRoot(t), "stoptest")}
 		shutdown := h.start(t)
 		local := h.IPC(h.dir)
 		userID, e := local.CurrentIdentity()

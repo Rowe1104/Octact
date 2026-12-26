@@ -37,6 +37,36 @@ func (n *node) Child(s string) (ports.Handle, error) {
 	return nil, os.ErrNotExist
 }
 
+// Model a volume where opening an 8.3 name succeeds but enumeration
+// reports only the long name, even on hosts without short-name creation.
+type shortAliasDir struct{ *node }
+
+func (d shortAliasDir) Child(name string) (ports.Handle, error) {
+	if name == "LONGNA~1" {
+		name = "Long name"
+	}
+	return d.node.Child(name)
+}
+
+func TestUnlistedShortAlias(t *testing.T) {
+	d := shortAliasDir{dir(1)}
+	d.children["Long name"] = dir(2)
+	g := &Guard{}
+	h, err := g.child(d, "Long name", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.Close()
+	for _, private := range []bool{false, true} {
+		if _, err := g.child(d, "LONGNA~1", private); err != Denied {
+			t.Fatal("unlisted alias accepted", private, err)
+		}
+	}
+	if _, err := g.lookup(d, "LONGNA~1", false, true, false); err != Denied {
+		t.Fatal("existing alias considered absent", err)
+	}
+}
+
 func tree() (*node, Config) {
 	volume := dir(1)
 	data := dir(2)
