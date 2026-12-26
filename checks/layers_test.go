@@ -26,7 +26,8 @@ func forbidden(p pkg) error {
 	native := p.ImportPath == "octact/platform/windows" || p.ImportPath == "octact/platform/linux" || p.ImportPath == "octact/platform/darwin"
 	unix := p.ImportPath == "octact/platform/linux" || p.ImportPath == "octact/platform/darwin"
 	for _, dep := range p.Imports {
-		if native && dep == "syscall" || p.ImportPath == "octact/platform/windows" && dep == "unsafe" {
+		// Darwin uses fgetattrlist to reject ACLs invisible to listxattr.
+		if native && dep == "syscall" || (p.ImportPath == "octact/platform/windows" || p.ImportPath == "octact/platform/darwin") && dep == "unsafe" {
 			continue
 		}
 		if strings.HasPrefix(dep, "golang.org/x/sys/") && (!unix || dep != "golang.org/x/sys/unix") {
@@ -38,6 +39,9 @@ func forbidden(p pkg) error {
 				return fmt.Errorf("%s imports %s", p.ImportPath, dep)
 			}
 		}
+		if p.ImportPath == "octact/core/internal/providers/syncprov" && strings.Contains(strings.Split(dep, "/")[0], ".") && dep != "golang.org/x/text/cases" && dep != "golang.org/x/text/unicode/norm" {
+			return fmt.Errorf("%s imports %s", p.ImportPath, dep)
+		}
 		if !strings.HasPrefix(dep, "octact/") {
 			continue
 		}
@@ -48,6 +52,11 @@ func forbidden(p pkg) error {
 			allowed = dep == "octact/core/app" || dep == "octact/core/ports"
 		case "octact/core/app":
 			allowed = dep == "octact/core/cmd/octact" || dep == "octact/core/ports"
+		case "octact/core/internal/providers/syncprov":
+			switch dep {
+			case "octact/core/internal/protocol", "octact/core/internal/policy", "octact/core/internal/latch", "octact/core/internal/pathguard", "octact/core/ports":
+				allowed = true
+			}
 		case "octact/core/internal/requests", "octact/core/internal/latch", "octact/core/internal/pathguard":
 			allowed = dep == "octact/core/internal/protocol" || dep == "octact/core/ports"
 		case "octact/core/cmd/octact", "octact/core/internal/audit":
@@ -70,6 +79,11 @@ func forbidden(p pkg) error {
 }
 
 func TestForbiddenImports(t *testing.T) {
+	for _, dep := range []string{"octact/core/internal/cli", "octact/core/internal/mcp", "octact/core/cmd/octact", "octact/platform/windows", "octact/core/internal/requests", "os/exec", "net", "go.yaml.in/yaml/v4", "golang.org/x/sys/unix"} {
+		if forbidden(pkg{ImportPath: "octact/core/internal/providers/syncprov", Imports: []string{dep}}) == nil {
+			t.Error(dep)
+		}
+	}
 	for _, bad := range []pkg{
 		{ImportPath: "octact/core/internal/pathguard", Imports: []string{"syscall"}},
 		{ImportPath: "octact/core/internal/pathguard", Imports: []string{"unsafe"}},

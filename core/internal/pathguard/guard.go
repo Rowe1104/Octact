@@ -41,6 +41,7 @@ type Config struct {
 }
 
 type Guard struct {
+	staging ports.Handle
 	fs      ports.FileSystem
 	roots   map[string]*root
 	private map[ports.Identity]bool
@@ -162,7 +163,7 @@ func New(fs ports.FileSystem, c Config) (*Guard, error) {
 		g.globs = append(g.globs, parts)
 	}
 	d := c.Private
-	for _, p := range []string{d.Install, d.Config, d.Credentials, d.Keys, d.Pairing, d.Audit, d.Requests, d.Staging, d.Recovery} {
+	for _, p := range []string{d.Staging, d.Install, d.Config, d.Credentials, d.Keys, d.Pairing, d.Audit, d.Requests, d.Recovery} {
 		v, s, err := absolute(p)
 		if err != nil {
 			g.Close()
@@ -179,6 +180,9 @@ func New(fs ports.FileSystem, c Config) (*Guard, error) {
 		}
 		g.blocked = append(g.blocked, k)
 		g.private[last(chain).ID()] = true
+		if p == d.Staging {
+			g.staging = last(chain)
+		}
 		g.pins = append(g.pins, chain...)
 	}
 	for _, list := range []struct {
@@ -270,6 +274,9 @@ func (g *Guard) lookup(h ports.Handle, name string, private, absent bool) (ports
 	}
 	// A name absent from enumeration may be an 8.3 alias. Never accept it.
 	next, err := h.Child(name)
+	if errors.Is(err, ports.ErrLocked) {
+		return nil, protocol.Code("ERR_IO")
+	}
 	if absent {
 		if err == nil {
 			next.Close()
@@ -295,6 +302,7 @@ func (g *Guard) lookup(h ports.Handle, name string, private, absent bool) (ports
 }
 
 type Pin struct {
+	rootOnly  bool
 	g         *Guard
 	base, rel string
 	absent    bool
@@ -303,6 +311,44 @@ type Pin struct {
 }
 
 func (p *Pin) Close() { release(p.chain); p.chain = nil }
+
+// Borrowed handles remain owned by the Guard or Pin. For a PinNew, Target
+// is nil and Parent is the directory in which absence was checked.
+func (g *Guard) Staging() ports.Handle            { return g.staging }
+func (g *Guard) IsPrivate(id ports.Identity) bool { return g.private[id] }
+func ValidateRelative(name string) error          { return validate(name, false) }
+func (p *Pin) Target() ports.Handle {
+	if p.absent {
+		return nil
+	}
+	return last(p.chain)
+}
+func (p *Pin) Parent() ports.Handle {
+	if p.absent {
+		return last(p.chain)
+	}
+	return p.chain[len(p.chain)-2]
+}
+func (p *Pin) Chain() []ports.Identity {
+	ids := make([]ports.Identity, len(p.chain))
+	for i, h := range p.chain {
+		ids[i] = h.ID()
+	}
+	return ids
+}
+
+// CheckName is lexical only, including for descendants of planned directories.
+func (g *Guard) CheckName(base, rel string) error {
+	v, s, err := absolute(base)
+	if err != nil || validate(rel, false) != nil {
+		return Denied
+	}
+	return g.protect(v, s, rel)
+}
+
+func (g *Guard) Root(base string, a Access) (*Pin, error) {
+	return g.resolve(base, "", a, false, true)
+}
 
 // Pin checks both the configured grant and the current volume-to-root
 // identity chain. Sync requires both grants on this root.
@@ -320,28 +366,45 @@ func (g *Guard) PinNew(base, rel string, a Access) (*Pin, error) {
 }
 
 func (g *Guard) pin(base, rel string, a Access, absent bool) (*Pin, error) {
+	return g.resolve(base, rel, a, absent, false)
+}
+
+func (g *Guard) resolve(base, rel string, a Access, absent, rootOnly bool) (*Pin, error) {
 	v, s, err := absolute(base)
-	if err != nil || validate(rel, false) != nil || a == 0 || a&^Sync != 0 {
+	if err != nil || !rootOnly && validate(rel, false) != nil || a == 0 || a&^Sync != 0 {
 		return nil, Denied
 	}
 	if err = g.protect(v, s, rel); err != nil {
 		return nil, err
 	}
-	r := g.roots[v+s]
-	if r == nil || r.access&a != a {
+	var grants []*root
+	var have Access
+	for key, r := range g.roots {
+		if v+s == key || strings.HasPrefix(v+s, key+"/") {
+			grants = append(grants, r)
+			have |= r.access
+		}
+	}
+	if have&a != a {
 		return nil, Denied
 	}
 	chain, err := g.walk(v, s, false)
 	if err != nil {
 		return nil, err
 	}
-	for i, h := range chain {
-		if h.ID() != r.chain[i].ID() {
-			release(chain)
-			return nil, Denied
+	for _, r := range grants {
+		for i, h := range r.chain {
+			if h.ID() != chain[i].ID() {
+				release(chain)
+				return nil, Denied
+			}
 		}
 	}
 	p := &Pin{g: g, base: base, rel: rel, access: a, chain: chain, absent: absent}
+	if rootOnly {
+		p.rootOnly = true
+		return p, nil
+	}
 	parts := strings.Split(rel, "/")
 	for i, part := range parts {
 		h, err := g.lookup(last(p.chain), part, false, absent && i == len(parts)-1)
@@ -363,7 +426,7 @@ func (p *Pin) Recheck() error {
 	if len(p.chain) == 0 {
 		return Denied
 	}
-	fresh, err := p.g.pin(p.base, p.rel, p.access, p.absent)
+	fresh, err := p.g.resolve(p.base, p.rel, p.access, p.absent, p.rootOnly)
 	if err != nil {
 		return err
 	}

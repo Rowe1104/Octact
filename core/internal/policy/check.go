@@ -46,6 +46,33 @@ type Call struct {
 // idempotency, target authorization and OS checks remain mandatory. Recheck
 // with the original generation before every action.
 func (s *Store) Precheck(a Authority, call Call) error {
+	return s.check(a, call, false)
+}
+
+// CheckSync checks the provider scope only. The provider must independently
+// enforce the same generation's directory grants and path protections.
+func (s *Store) CheckSync(a Authority, write bool) error {
+	if a.Direction == Outbound {
+		return ErrScope
+	}
+	method := "sync.manifest"
+	if write {
+		method = "sync.apply"
+	}
+	return s.check(a, Call{Method: method}, true)
+}
+
+// FileRules returns detached configuration for building a guard, not authority.
+func (s *Store) FileRules() (generation uint64, read, write, globs []string) {
+	st := s.current.Load()
+	if st == nil || !st.valid || st.paused {
+		return
+	}
+	f := st.snapshot.config.FS
+	return st.generation, slices.Clone(f.Read), slices.Clone(f.Write), slices.Clone(f.Globs)
+}
+
+func (s *Store) check(a Authority, call Call, syncProvider bool) error {
 	st := s.current.Load()
 	if st == nil || st.paused || !st.valid {
 		return ErrPaused
@@ -90,6 +117,10 @@ func (s *Store) Precheck(a Authority, call Call) error {
 		return protocol.ErrParams
 	}
 	switch call.Method {
+	case "sync.manifest", "sync.apply":
+		if syncProvider {
+			return nil
+		}
 	case "node.status":
 		return nil
 	case "node.doctor":
