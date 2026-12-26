@@ -15,7 +15,6 @@ import (
 )
 
 type mock struct {
-	ports.Desktop
 	state              ports.SessionInfo
 	ws                 []ports.Window
 	nodes              []ports.Element
@@ -29,6 +28,12 @@ func (m *mock) Session(context.Context) (ports.SessionInfo, ports.GUIError) {
 func (m *mock) Windows(context.Context, string) ([]ports.Window, ports.GUIError) { return m.ws, m.enum }
 func (m *mock) Controls(context.Context, ports.Window) ([]ports.Element, ports.GUIError) {
 	return m.nodes, ""
+}
+func (*mock) Capture(context.Context, ports.Window) (image.Image, ports.GUIError) {
+	return nil, "ERR_UNAVAILABLE"
+}
+func (*mock) OCR(context.Context, ports.Window, *ports.Bounds) ([]ports.Word, ports.GUIError) {
+	return nil, "ERR_UNAVAILABLE"
 }
 func (m *mock) Act(_ context.Context, _ ports.Window, a ports.Action, _ int, admit func() error) error {
 	if m.act != "" {
@@ -48,7 +53,13 @@ func TestGUIProvider(t *testing.T) {
 	owner := "alice"
 	run := func(name string, obj p.Object, want error) p.Object {
 		t.Helper()
-		ctx, cancel := context.WithTimeout(t.Context(), 150*time.Millisecond)
+		// The first validation compiles the embedded schema, especially
+		// expensive under -race. Only the negative waits test a deadline.
+		budget := 10 * time.Second
+		if name == "wait" && want == context.DeadlineExceeded {
+			budget = 150 * time.Millisecond
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), budget)
 		defer cancel()
 		r, e := g.Run(ctx, Call{Method: "gui." + name, Payload: obj, Owner: owner, Admit: func() error { return nil }})
 		if !errors.Is(e, want) {

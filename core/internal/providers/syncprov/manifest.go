@@ -119,6 +119,10 @@ func safe(err error) error {
 // hashFile reads through a freshly checked handle and optionally emits
 // the same bytes. No unbounded in-memory file or stream buffering.
 func (e *Engine) hashFile(entry ports.Entry, strict bool, w io.Writer, gate check) (Item, ports.Security, error) {
+	return e.hashFileBuffer(entry, strict, w, gate, nil)
+}
+
+func (e *Engine) hashFileBuffer(entry ports.Entry, strict bool, w io.Writer, gate check, buf []byte) (Item, ports.Security, error) {
 	var i Item
 	f, s, err := e.fs.Read(entry, strict)
 	if err != nil {
@@ -129,7 +133,7 @@ func (e *Engine) hashFile(entry ports.Entry, strict bool, w io.Writer, gate chec
 	if w != nil {
 		dst = io.MultiWriter(h, w)
 	}
-	n, err := io.Copy(dst, io.LimitReader(checkedReader{f, gate}, maxBytes+1))
+	n, err := io.CopyBuffer(dst, io.LimitReader(checkedReader{f, gate}, maxBytes+1), buf)
 	if closeErr := f.Close(); err == nil {
 		err = closeErr
 	}

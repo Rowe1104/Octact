@@ -198,6 +198,9 @@ func (w *fileWriter) Write(p []byte) (int, error) {
 
 func (e *Engine) pack(base string, tr *tree, d Delta, w io.Writer, gate check) (string, error) {
 	h := sha256.New()
+	// Reuse one frame per pack. Full reads then need one IPC and one
+	// transport chunk instead of two default 32 KiB copies.
+	buf := make([]byte, protocol.MaxChunk)
 	var dst io.Writer = h
 	if w != nil {
 		dst = io.MultiWriter(h, w)
@@ -220,7 +223,7 @@ func (e *Engine) pack(base string, tr *tree, d Delta, w io.Writer, gate check) (
 		}
 		if i.Kind == "file" {
 			entry := ports.Entry{Dir: p.Parent(), Name: path.Base(n.raw), Expected: n.id}
-			actual, _, err := e.hashFile(entry, false, &fileWriter{dst, i.Size}, gate)
+			actual, _, err := e.hashFileBuffer(entry, false, &fileWriter{dst, i.Size}, gate, buf)
 			actual.Path = i.Path
 			if err != nil || actual != i {
 				p.Close()

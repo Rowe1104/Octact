@@ -204,6 +204,12 @@ func (n *Node) open(ctx context.Context, tcp *net.TCPConn, in, pair bool, r iden
 	}
 	context.AfterFunc(l.ctx, func() { tcp.Close() })
 	cfg := yamux.DefaultConfig()
+	if in && !pair {
+		// Advertise more receive credit for uploads on authenticated links.
+		// Yamux replenishes at half-window. Application queues and pacing
+		// remain independent of this transport-level limit.
+		cfg.MaxStreamWindowSize = 1 << 20
+	}
 	cfg.AcceptBacklog = 9
 	cfg.LogOutput = io.Discard
 	cfg.KeepAliveInterval = 15 * time.Second

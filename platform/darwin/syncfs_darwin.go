@@ -38,11 +38,12 @@ func (platform) Available(d ports.Handle) (uint64, error) {
 
 // Darwin ACLs are not ordinary xattrs. Ask the kernel for the extended
 // security attrreference and reject non-empty or unrecognized responses.
-// x/sys has the ABI constants but no fgetattrlist wrapper.
+// Neither package exposes a Go fgetattrlist wrapper. Use the Darwin trap
+// from syscall alongside Syscall6, keeping the lookup bound to the open fd.
 func noACL(fd int) bool {
 	attrs := unix.Attrlist{Bitmapcount: 5, Commonattr: unix.ATTR_CMN_EXTENDED_SECURITY}
 	var result [12]byte
-	_, _, errno := syscall.Syscall6(unix.SYS_FGETATTRLIST, uintptr(fd), uintptr(unsafe.Pointer(&attrs)), uintptr(unsafe.Pointer(&result[0])), uintptr(len(result)), 0, 0)
+	_, _, errno := syscall.Syscall6(syscall.SYS_FGETATTRLIST, uintptr(fd), uintptr(unsafe.Pointer(&attrs)), uintptr(unsafe.Pointer(&result[0])), uintptr(len(result)), 0, 0)
 	return errno == 0 && binary.LittleEndian.Uint32(result[:4]) == 12 && binary.LittleEndian.Uint32(result[8:]) == 0
 }
 
