@@ -5,11 +5,11 @@ import json
 import os
 import secrets
 import sys
-import threading
 
 try:
     import gi
     gi.require_version("Gtk", "4.0")
+    gi.require_version("Gdk", "4.0")
     from gi.repository import Gdk, Gio, GLib, Gtk
 except (ImportError, ValueError):
     sys.exit("ERR_UNAVAILABLE · GTK4 / PyGObject")
@@ -42,13 +42,34 @@ def line():
 
 
 def listen(receive):
-    def read():
+    # Keep the pipe on the GTK loop. A daemon thread blocked in a buffered
+    # readline can abort CPython at shutdown, even after sending "closed".
+    fd = sys.stdin.fileno()
+    pending = bytearray()
+
+    def read(_, condition):
         try:
-            while True:
-                GLib.idle_add(receive, line())
-        except (ValueError, EOFError, OSError):
+            if condition & (GLib.IO_HUP | GLib.IO_ERR | GLib.IO_NVAL):
+                os._exit(1)
+            chunk = os.read(fd, 16384)
+            if not chunk:
+                os._exit(1)
+            pending.extend(chunk)
+            while b"\n" in pending:
+                end = pending.index(10)
+                if end > 96 << 10:
+                    os._exit(1)
+                message = base64.b64decode(pending[:end], validate=True).decode()
+                del pending[:end + 1]
+                receive(message)
+            if len(pending) > 96 << 10:
+                os._exit(1)
+            return True
+        except Exception:
             os._exit(1)
-    threading.Thread(target=read, daemon=True).start()
+
+    GLib.io_add_watch(fd, GLib.PRIORITY_DEFAULT,
+                      GLib.IO_IN | GLib.IO_HUP | GLib.IO_ERR | GLib.IO_NVAL, read)
 
 
 def panel(kind, label):

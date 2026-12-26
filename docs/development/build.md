@@ -70,7 +70,11 @@ foreach ($osName in 'windows','linux','darwin') {
 Remove-Item Env:GOOS,Env:GOARCH
 ```
 
-Linux 检查 ELF 架构与 NEEDED，不得依赖桌面库。交叉编译不代表原生启动、无桌面实机、权限验证、安装或签名通过。Windows amd64 有兼容 MinGW 时另用 `CGO_ENABLED=1` 跑 `go test -race -count=1 ./...`，交付构建保持 0。模糊测试按目标分别执行 `go test ./core/internal/protocol -run '^$' -fuzz '^FuzzControl$' -fuzztime 10s` 和同参数的 `FuzzChunk`。
+Linux 检查 ELF 架构与 NEEDED，不得依赖桌面库。交叉编译不代表原生启动、无桌面实机、权限验证、安装或签名通过。Windows amd64 有兼容 MinGW 时另用 `CGO_ENABLED=1` 跑 `go test -race -count=1 ./...`，交付构建保持 0。
+
+Windows amd64 原生任务另用 Go 1.27.5、CGO_ENABLED=1 与提供 libsynchronization.a 的 x64 MinGW-w64 GCC 运行 `python -B packaging/windows_race.py`。只选择桌面桥、独立提示、IPC 与窗口相关用例。每包最长 90 秒，整条测试命令最长 420 秒。校验退出码、每项 PASS、包结果及 PASS 后诊断，存在 racefini、fatal、崩溃、跳过或竞态均失败。只保留脱敏结论 windows-race.log，原始合并输出留在进程内。可用 `python -B packaging/test_windows_race.py` 离线验证判定逻辑。
+
+模糊测试按目标分别执行 `go test ./core/internal/protocol -run '^$' -fuzz '^FuzzControl$' -fuzztime 10s` 和同参数的 `FuzzChunk`。
 
 ## 依赖与来源
 

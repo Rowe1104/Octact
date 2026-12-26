@@ -14,34 +14,54 @@ import zipfile
 import tarfile
 
 
+def painted_state(image, paused):
+    # Window titles can lead WebKit's presentation by several frames.
+    # Match the fresh profile's primary CTA and stop button in dark mode.
+    colors = image.convert("RGB").resize((320, 200))
+    header = colors.crop((0, 0, 320, 40))
+    body = colors.crop((80, 50, 320, 170))
+    stop = sum(r > 135 and r > g * 2 and b < 120 for r, g, b in header.getdata())
+    pair = sum(r < 85 and g > 165 and b > 180 for r, g, b in body.getdata())
+    if paused:
+        amber = sum(r > 155 and g > 100 and b < 145 and r > b * 1.5
+                    for r, g, b in header.getdata())
+        restore = sum(r < 75 and g > 90 and b > 110 and g > r + 55
+                      for r, g, b in header.crop((160, 0, 320, 24)).getdata())
+        return stop < 5 and amber >= 2 and restore >= 24
+    return stop > 15 and pair > 15
+
+
+def save_window(image, paused):
+    # Refuse blank render surfaces and write only pixels, no source metadata.
+    from PIL import Image, ImageChops
+
+    if not painted_state(image, paused):
+        raise RuntimeError("window state did not reach the compositor")
+    if image.width < 640 or image.height < 420 or image.width > 8192 or image.height > 8192:
+        raise RuntimeError("unexpected capture bounds")
+    if len(image.convert("RGB").resize((160, 100)).getcolors(16384)) < 32:
+        raise RuntimeError("empty or incomplete window")
+    ready = Path("dist/window-ready.png")
+    if paused:
+        with Image.open(ready) as before:
+            if before.size != image.size or not ImageChops.difference(
+                    before.convert("RGB"), image.convert("RGB")).getbbox():
+                raise RuntimeError("unchanged pause capture")
+    destination = Path("dist/window-paused.png") if paused else ready
+    image.info.clear()
+    image.save(destination)
+    print("window", destination.name, image.size, hashlib.sha256(destination.read_bytes()).hexdigest())
+
+
 def windows(stage):
+    from windows_smoke import smoke
+
     with zipfile.ZipFile(package) as src:
         src.extractall(stage)
-    exe = stage / "Octact/octact.exe"
-    instance = stage / "instance"
-    # Run the exact image used by the GUI launcher, with an isolated profile.
-    process = subprocess.Popen([exe, "desktop", "--instance-dir", instance])
-    try:
-        for _ in range(80):
-            if process.poll() is not None:
-                raise AssertionError("desktop exited early")
-            if (instance / "webview").is_dir():
-                break
-            time.sleep(.25)
-        assert (instance / "webview").is_dir()
-        time.sleep(3)
-        assert process.poll() is None
-        state = json.loads(subprocess.check_output(
-            [exe, "inspect", "--json", "--instance-dir", instance]))["result"]
-        assert not state["enabled"] and state["indicator_ready"]
-        subprocess.run([exe, "pause", "--instance-dir", instance], check=True)
-    finally:
-        process.terminate()
-        process.wait()
+    smoke(stage, wait_for, painted_state, save_window)
 
 
-
-def wait_for(label, probe, timeout=30):
+def wait_for(label, probe, timeout=60):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         value = probe()
@@ -49,6 +69,40 @@ def wait_for(label, probe, timeout=30):
             return value
         time.sleep(.2)
     raise TimeoutError(label)
+
+
+def linux_helper(parent, script, mode):
+    """Resolve just the native child of this freshly unpacked owner."""
+    for proc in Path("/proc").glob("[0-9]*"):
+        try:
+            if f"PPid:\t{parent}" not in (proc / "status").read_text().splitlines():
+                continue
+            args = (proc / "cmdline").read_bytes().split(b"\0")
+            if args[-3:] != [os.fsencode(script), mode.encode(), b""]:
+                continue
+            return proc.name
+        except (FileNotFoundError, PermissionError, ProcessLookupError):
+            continue
+    return None
+
+
+def linux_capture(xid):
+    import struct
+    from PIL import Image
+
+    # No -root, -screen, interactive selection or fallback. Xvfb is private.
+    if not xid.isdecimal() or int(xid) <= 0:
+        raise ValueError("invalid X11 window id")
+    raw = subprocess.check_output(["xwd", "-silent", "-id", xid], timeout=12)
+    fields = struct.unpack_from(">25I", raw)
+    size, version, fmt, depth, width, height = fields[:6]
+    assert (version, fmt, depth, fields[7], fields[11]) in (
+        (7, 2, 24, 0, 32), (7, 2, 32, 0, 32))
+    assert fields[14:17] == (0xff0000, 0xff00, 0xff)
+    assert (width, height) == fields[20:22] and 0 < width <= 8192 and 0 < height <= 8192
+    pixels = raw[size + fields[19] * 12:]
+    assert len(pixels) == fields[12] * height
+    return Image.frombytes("RGB", (width, height), pixels, "raw", "BGRX", fields[12], 1)
 
 
 def verify_unix_entry(stage, exe):
@@ -62,7 +116,7 @@ def verify_unix_entry(stage, exe):
     app = stage / "Octact.app"
     env = os.environ.copy()
     env.pop("OCTACT_KEY_FILE", None)
-    instance = stage / "i" if mac else stage / "Octact/default"
+    instance = stage / "i" if mac else stage / "cfg/Octact/default"
     view_log = stage / "view.log"
     if mac:
         with (app / "Contents/Info.plist").open("rb") as f:
@@ -72,6 +126,9 @@ def verify_unix_entry(stage, exe):
         for binary in [exe, app / "Contents/Resources/OctactView"]:
             assert subprocess.check_output(["lipo", "-archs", binary], text=True).strip() == (
                 "x86_64" if arch == "amd64" else "arm64")
+        capture_tool = stage / "capture"
+        subprocess.run(["xcrun", "swiftc", "-parse-as-library", "-swift-version", "5",
+                        "packaging/macos_capture.swift", "-o", capture_tool], check=True)
         view_log.touch(mode=0o600)
         launch = ["open", "-n", "-W", "--stderr", view_log, app, "--args",
                   "--instance-dir", instance]
@@ -79,13 +136,44 @@ def verify_unix_entry(stage, exe):
         entry = exe.with_name("Octact.desktop")
         assert os.access(entry, os.X_OK) and os.access(exe, os.X_OK)
         subprocess.run(["desktop-file-validate", entry], check=True)
-        env["XDG_CONFIG_HOME"] = str(stage)
+        # Never drive a normal user session. Match this test's Xvfb
+        # display and UID before sending any keyboard events.
+        display = env["DISPLAY"]
+        isolated = False
+        for proc in Path("/proc").glob("[0-9]*"):
+            try:
+                if proc.stat().st_uid != os.getuid() or (proc / "comm").read_bytes().strip() != b"Xvfb":
+                    continue
+                argv = (proc / "cmdline").read_bytes().split(b"\0")
+                if display.encode() in argv and b"-nolisten" in argv and b"tcp" in argv:
+                    isolated = True
+                    break
+            except (FileNotFoundError, PermissionError, ProcessLookupError):
+                continue
+        if not isolated:
+            raise RuntimeError("private non-networked Xvfb required")
+        env["XDG_CONFIG_HOME"] = str(stage / "cfg")
         # Xvfb has no verified login seat. Demand the real restricted flow.
         env.pop("WAYLAND_DISPLAY", None)
         env.pop("XDG_SESSION_TYPE", None)
-        launch = ["gio", "launch", entry]
+        # Opening the file by name preserves the %k expansion. Some
+        # versions of "gio launch" instead load an anonymous key file.
+        launch = ["/usr/bin/python3", "-I", "-c",
+                  "import sys; from gi.repository import Gio; "
+                  "info=Gio.DesktopAppInfo.new_from_filename(sys.argv[1]); "
+                  "assert info and info.get_filename()==sys.argv[1] and info.launch([],None)",
+                  str(entry)]
 
     def find_owner():
+        if not mac:
+            for candidate in Path("/proc").glob("[0-9]*/exe"):
+                try:
+                    if os.readlink(candidate) == str(exe) and (
+                            candidate.parent / "cmdline").read_bytes().split(b"\0")[1:2] == [b"desktop"]:
+                        return int(candidate.parent.name)
+                except (FileNotFoundError, PermissionError, ProcessLookupError):
+                    continue
+            return None
         rows = subprocess.check_output(["ps", "-axww", "-o", "pid=,command="], text=True)
         for line in rows.splitlines():
             fields = line.strip().split(None, 1)
@@ -97,10 +185,25 @@ def verify_unix_entry(stage, exe):
                 return int(pid)
         return None
 
-    def window_id(title):
-        result = subprocess.run(["xdotool", "search", "--onlyvisible", "--name", "^" + title + "$"],
+    def window_id(title, mode="view"):
+        helper = linux_helper(pid, exe.with_name("workbench.py"), mode)
+        if not helper:
+            return None
+        result = subprocess.run(["xdotool", "search", "--onlyvisible", "--all", "--pid", helper,
+                                 "--name", "^" + title + "$"],
                                 capture_output=True, text=True)
         return result.stdout.strip().splitlines()[-1] if result.returncode == 0 else None
+
+    def mac_view():
+        rows = subprocess.check_output(["ps", "-axww", "-o", "pid=,ppid=,command="], text=True)
+        expected = str(app / "Contents/Resources/OctactView") + " view"
+        matches = []
+        for line in rows.splitlines():
+            fields = line.strip().split(None, 2)
+            if len(fields) == 3 and fields[1:] == [str(pid), expected]:
+                matches.append(fields[0])
+        assert len(matches) == 1
+        return matches[0]
 
     def window(title):
         def check():
@@ -108,8 +211,34 @@ def verify_unix_entry(stage, exe):
             if mac:
                 return title in view_log.read_text(errors="replace").splitlines()
             return window_id(title)
-        wait_for(title, check)
+        xid = wait_for(title, check)
+        time.sleep(.8)
+        if mac:
+            from PIL import Image
+            helper = mac_view()
+            shot = stage / ("paused.png" if title.endswith("已急停") else "ready.png")
+            result = subprocess.run([capture_tool, helper, title, shot], timeout=20)
+            if result.returncode == 77:
+                print("::warning::CAPTURE_UNAVAILABLE: macOS 14+ and previously authorized screen capture required")
+            else:
+                result.check_returncode()
+                assert mac_view() == helper and check()
+                with Image.open(shot) as image:
+                    save_window(image.convert("RGB"), title.endswith("已急停"))
+        else:
+            # A WebKit title event can precede presentation of the next
+            # compositor frame. Allow painting, never accept a blank frame.
+            def painted():
+                assert check() == xid
+                image = linux_capture(xid)
+                assert check() == xid
+                if not painted_state(image, title.endswith("已急停")):
+                    return None
+                return image
+            image = wait_for("painted WebKit window", painted, timeout=20)
+            save_window(image, title.endswith("已急停"))
         print("native window", title, flush=True)
+        return xid
 
     def inspect(*args, denied=False):
         assert find_owner() == pid
@@ -135,24 +264,38 @@ def verify_unix_entry(stage, exe):
     try:
         if not mac:
             assert launcher.wait(10) == 0
-            prompt = wait_for("restricted confirmation", lambda: window_id("Octact"))
+            pid = wait_for("desktop owner", find_owner)
+            prompt = wait_for("restricted confirmation", lambda: window_id("Octact", "confirm"))
+            print("entry GIO DesktopAppInfo and scoped GTK prompt ready", flush=True)
             # Only the disposable Xvfb keyboard is used. No pointer automation.
             subprocess.run(["xdotool", "windowfocus", "--sync", prompt, "key", "Tab", "space"],
                            timeout=5, check=True)
         pid = wait_for("desktop owner", find_owner)
-        window("Octact · 工作台就绪" if mac else "Octact · 仅出站")
+        ready = window("Octact · 工作台就绪" if mac else "Octact · 仅出站")
         state = inspect("inspect")
         assert state["policy_valid"] and state["audit_ready"] and not state["paused"]
         assert state["indicator_ready"] is mac and not state["enabled"]
         if not mac:
             inspect("serve", "--listen", "127.0.0.1:37681", denied=True)
             assert not inspect("inspect")["enabled"]
-        inspect("pause")
-        window("Octact · 已急停")
+            print("restricted serve refused", flush=True)
+            assert window_id("Octact · 仅出站") == ready
+            subprocess.run(["xdotool", "windowfocus", "--sync", ready, "key", "alt+shift+s"],
+                           timeout=5, check=True)
+            print("keyboard Alt+Shift+S sent to isolated Xvfb workbench", flush=True)
+        else:
+            inspect("pause")
+        paused = window("Octact · 已急停")
         assert inspect("inspect")["paused"]
         if not mac:
             inspect("resume", denied=True)
             assert inspect("inspect")["paused"]
+            print("restricted resume refused", flush=True)
+            assert window_id("Octact · 已急停") == paused
+            subprocess.run(["xdotool", "windowfocus", "--sync", paused, "key", "alt+F4"],
+                           timeout=5, check=True)
+            wait_for("keyboard exit", lambda: find_owner() is None, timeout=15)
+            print("keyboard Alt+F4 closed the owned window", flush=True)
         print("authenticated service and live pause round trip OK", flush=True)
     finally:
         # Only a process executing this exact freshly unpacked entry can match.
@@ -166,7 +309,16 @@ def unix(stage):
     # Exercise the real renderer under the OS WebView. No response fixtures
     # or developer ports. Require both expected initial messages.
     with tarfile.open(package) as src:
-        src.extractall(stage, filter="data")
+        # Our desktop tarballs contain regular files only. Use exclusive
+        # creation and reject traversal, links and duplicates on Python 3.11 too.
+        for member in src:
+            path = Path(member.name)
+            assert member.isfile() and not path.is_absolute() and ".." not in path.parts
+            target = stage / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with target.open("xb") as destination:
+                destination.write(src.extractfile(member).read())
+            target.chmod(member.mode & 0o755)
     if sys.platform == "darwin":
         base = stage / "Octact.app/Contents/Resources"
         args = [base / "OctactView", "view"]
@@ -178,14 +330,16 @@ def unix(stage):
         assert "NEEDED" not in subprocess.check_output(["readelf", "-d", exe]).decode()
         headless = subprocess.run([exe, "desktop", "--instance-dir", stage / "headless"],
                                   env={"HOME": str(stage)}, capture_output=True, timeout=10)
-        assert headless.returncode and b"ERR_HEADLESS_DISPLAY" in headless.stderr
+        assert headless.returncode == 50 and b"ERR_HEADLESS_DISPLAY" in headless.stderr
+        assert not (stage / "headless/installed").exists()
+        print("headless desktop refused: ERR_HEADLESS_DISPLAY", flush=True)
     version = subprocess.check_output([exe, "version"], text=True)
     assert os.environ["GOOS"] + "/" + os.environ["GOARCH"] in version
     assert os.environ["GITHUB_SHA"] in version
     nonce = secrets.token_urlsafe(32)
     html = (base / "workbench.html").read_bytes().replace(b"OCTACT_DOCUMENT_TOKEN", nonce.encode())
     with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
-        watchdog = threading.Timer(30, proc.kill)
+        watchdog = threading.Timer(60, proc.kill)
         watchdog.start()
         try:
             proc.stdin.write(base64.b64encode(html) + b"\n")
@@ -209,6 +363,8 @@ def unix(stage):
 if __name__ == "__main__":
     if not __debug__:
         raise RuntimeError("assertions are required")
+    if any(Path("dist").glob("window-*.png")):
+        raise RuntimeError("use a fresh evidence directory")
     name = "Octact-desktop-" + os.environ["GOOS"] + "-" + os.environ["GOARCH"]
     package = Path("dist") / (name + (".zip" if os.name == "nt" else ".tar.gz"))
     print(name, os.environ["GITHUB_SHA"], hashlib.sha256(package.read_bytes()).hexdigest(), flush=True)
@@ -216,4 +372,10 @@ if __name__ == "__main__":
     options = {} if os.name == "nt" else {"dir": Path.home()}
     with tempfile.TemporaryDirectory(prefix="Oc 中文 #&", **options) as directory:
         (windows if os.name == "nt" else unix)(Path(directory))
-    print("desktop package smoke PASS", flush=True)
+    print("desktop launch and service smoke PASS", flush=True)
+    if all(Path("dist/window-" + phase + ".png").is_file() for phase in ("ready", "paused")):
+        print("window evidence PASS")
+    else:
+        print("window evidence NOT VERIFIED")
+        if sys.platform != "darwin":
+            sys.exit(1)

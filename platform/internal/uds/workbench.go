@@ -72,18 +72,26 @@ func (s *Surface) Run(ctx context.Context, html []byte, receive func(string)) er
 	if e != nil {
 		return e
 	}
-	defer p.Wait()
 	defer r.Close()
 	defer w.Close()
 	s.stdin = w
 	s.lifetime = ctx
 	if e = send(w, html); e != nil {
+		p.Kill()
+		p.Wait()
 		return e
 	}
 	scan := bufio.NewScanner(r)
 	scan.Buffer(nil, 96<<10)
 	for scan.Scan() {
 		if scan.Text() == "closed" {
+			// A close notification precedes native teardown. Keep stdin open
+			// until exit and never accept a crash as an orderly shutdown.
+			timer := time.AfterFunc(5*time.Second, func() { p.Kill() })
+			state, err := p.Wait()
+			if !timer.Stop() || err != nil || !state.Success() {
+				return errors.New("ERR_UNAVAILABLE · WebKit shutdown")
+			}
 			return nil
 		}
 		b, e := base64.StdEncoding.DecodeString(scan.Text())
@@ -93,6 +101,7 @@ func (s *Surface) Run(ctx context.Context, html []byte, receive func(string)) er
 		receive(string(b))
 	}
 	p.Kill()
+	p.Wait()
 	return errors.New("ERR_UNAVAILABLE · WebKit")
 }
 
