@@ -25,6 +25,37 @@ import { Inbound, Policy } from "./management.tsx";
 import { Audit } from "./audit.tsx";
 import "./styles.css";
 
+function WindowButtons() {
+  if (
+    !["windows", "linux"].includes(document.documentElement.dataset.shell ?? "")
+  )
+    return null;
+  return (
+    <div className="caption-buttons" role="group" aria-label="窗口控制">
+      <button data-window="minimize" title="最小化" aria-label="最小化">
+        <svg viewBox="0 0 16 16" aria-hidden="true">
+          <path d="M2 8h12" />
+        </svg>
+      </button>
+      <button data-window="maximize" title="最大化" aria-label="最大化">
+        <svg viewBox="0 0 16 16" aria-hidden="true">
+          <path d="M2.5 2.5h11v11h-11z" />
+        </svg>
+      </button>
+      <button data-window="restore" title="还原" aria-label="还原">
+        <svg viewBox="0 0 16 16" aria-hidden="true">
+          <path d="M2.5 5.5h8v8h-8zM5.5 5V2.5h8v8H11" />
+        </svg>
+      </button>
+      <button data-window="close" title="关闭窗口" aria-label="关闭窗口">
+        <svg viewBox="0 0 16 16" aria-hidden="true">
+          <path d="m3 3 10 10M13 3 3 13" />
+        </svg>
+      </button>
+    </div>
+  );
+}
+
 const pages = {
   nodes: "远端节点",
   inbound: "入站授权",
@@ -375,6 +406,7 @@ function App({
               }}
             />
           </div>
+          <WindowButtons />
         </header>
         <main ref={main} tabIndex={-1}>
           {page === "nodes" ? (

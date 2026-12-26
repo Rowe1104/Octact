@@ -430,6 +430,94 @@ aside .link code {
   border-bottom: 1px solid var(--line);
   gap: 8px;
 }
+/* Native areas are limited to the main header. Dialog bars never drag. */
+[data-shell] .brand,
+[data-shell] header.bar {
+  user-select: none;
+}
+[data-shell="windows"] .brand,
+[data-shell="windows"] header.bar {
+  -webkit-app-region: drag;
+}
+[data-shell="windows"] header .tools,
+[data-shell="windows"] header button,
+[data-shell="windows"] header .safety,
+[data-shell="windows"] .caption-buttons {
+  -webkit-app-region: no-drag;
+}
+[data-shell="darwin"] .brand {
+  padding-left: 78px;
+}
+[data-shell="darwin"] .brand .chip {
+  display: none;
+}
+[data-shell="linux"] header.bar,
+[data-shell="windows"] header.bar {
+  padding-right: 144px;
+  position: relative;
+}
+.caption-buttons {
+  position: absolute;
+  top: 0;
+  right: 0;
+  display: flex;
+  height: 42px;
+  border-left: 1px solid var(--line);
+}
+[data-shell="linux"] .caption-buttons {
+  top: 5px;
+  right: 5px;
+}
+.caption-buttons button {
+  width: 44px;
+  height: 42px;
+  color: var(--secondary);
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+.caption-buttons svg {
+  width: 14px;
+  height: 14px;
+  stroke: currentColor;
+  stroke-width: 1.2;
+  fill: none;
+  pointer-events: none;
+}
+.caption-buttons button:focus-visible {
+  outline-offset: -3px;
+}
+.caption-buttons button:hover {
+  background: var(--raised);
+}
+.caption-buttons [data-window="close"]:hover {
+  background: #c42b1c;
+  color: white;
+}
+:root:not([data-maximized="true"]) [data-window="restore"],
+[data-maximized="true"] [data-window="maximize"] {
+  display: none;
+}
+@media (max-width: 900px) {
+  :root[data-shell="darwin"] {
+    --side: 86px;
+  }
+  [data-shell="darwin"] .brand .tile {
+    display: none;
+  }
+}
+@media (max-width: 640px) {
+  [data-shell] header.bar {
+    min-height: 48px;
+  }
+  [data-shell] .caption-buttons button {
+    width: 34px;
+  }
+  [data-shell="linux"] header.bar,
+  [data-shell="windows"] header.bar {
+    padding-right: 106px;
+  }
+}
 .preview {
   font-size: 12px;
   color: var(--accent);

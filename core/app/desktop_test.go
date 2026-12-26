@@ -14,11 +14,31 @@ import (
 )
 
 type testSurface struct {
+	commands []string
 	Surface
 	replies []string
 }
 
 func (s *testSurface) Deliver(value string) { s.replies = append(s.replies, value) }
+
+func (s *testSurface) Window(action string) { s.commands = append(s.commands, action) }
+func TestWindowCommandsAreBounded(t *testing.T) {
+	s := new(testSurface)
+	d := document{nonce: "test"}
+	for _, msg := range []string{
+		`W{"v":1,"nonce":"wrong","id":"1","action":"maximize"}`,
+		`W{"v":1,"nonce":"test","id":"1","action":"maximize","target":"other"}`,
+		`W{"v":1,"nonce":"test","id":"1","action":"maximize"}`,
+		`W{"v":1,"nonce":"test","id":"1","action":"close"}`,
+		`W{"v":1,"nonce":"test","id":"2","action":"execute"}`,
+		`W{"v":1,"nonce":"test","id":"3","action":"restore"}`,
+	} {
+		d.receive(t.Context(), s, msg)
+	}
+	if strings.Join(s.commands, ",") != "maximize,restore" || d.last != 0 || len(s.replies) != 0 {
+		t.Fatal("window command escaped its channel")
+	}
+}
 
 func TestDocumentRejectsUntrustedMessages(t *testing.T) {
 	s := new(testSurface)

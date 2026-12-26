@@ -96,6 +96,7 @@ func (s *Surface) Run(ctx context.Context, html []byte, receive func(string)) er
 	return errors.New("ERR_UNAVAILABLE · WebKit")
 }
 
+func (s *Surface) Window(action string) { _ = send(s.stdin, []byte("window:"+action)) }
 func (s *Surface) Deliver(value string) { _ = send(s.stdin, []byte(value)) }
 func (s *Surface) Prompt(ctx context.Context, kind, label string) (string, bool) {
 	lifetime := ctx

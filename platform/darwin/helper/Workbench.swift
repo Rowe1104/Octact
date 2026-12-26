@@ -36,6 +36,27 @@ func sessionSafe() -> Bool {
     return session["CGSSessionScreenIsLocked"] as? Bool != true
 }
 
+// The native title buttons remain in AppKit's titlebar view above this
+// transparent strip. Restrict dragging to branding and the static heading.
+final class DragStrip: NSView {
+    override var acceptsFirstResponder: Bool { false }
+    override func mouseDown(with event: NSEvent) {
+        guard let window = self.window, !window.styleMask.contains(.fullScreen) else { return }
+        if event.clickCount == 2 {
+            window.performZoom(nil)
+        } else {
+            window.performDrag(with: event)
+        }
+    }
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard let window = self.window else { return nil }
+        let local = convert(point, from: superview)
+        let right: CGFloat = window.frame.width > 900 ? 320 : 140
+        guard local.x >= 78, local.x < right, local.y > 0, local.y < 44 else { return nil }
+        return self
+    }
+}
+
 final class Controller: NSObject, NSWindowDelegate, WKNavigationDelegate,
                         WKUIDelegate, WKScriptMessageHandler, NSApplicationDelegate {
     var initial = true
@@ -88,6 +109,13 @@ final class Controller: NSObject, NSWindowDelegate, WKNavigationDelegate,
     }
 
     func view() {
+        window.styleMask.insert(.fullSizeContentView)
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.titlebarSeparatorStyle = .none
+        window.isMovableByWindowBackground = false
+        window.collectionBehavior.insert(.fullScreenPrimary)
+        window.contentMinSize = NSSize(width: 720, height: 460)
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
         config.preferences.javaScriptCanOpenWindowsAutomatically = false
@@ -97,7 +125,14 @@ final class Controller: NSObject, NSWindowDelegate, WKNavigationDelegate,
         web.uiDelegate = self
         web.allowsLinkPreview = false
         web.allowsBackForwardNavigationGestures = false
-        window.contentView = web
+        let content = window.contentView!
+        web.autoresizingMask = [.width, .height]
+        content.addSubview(web)
+        let strip = DragStrip(frame: NSRect(x: 0, y: content.bounds.height - 48,
+                                           width: 320, height: 44))
+        strip.autoresizingMask = [.minYMargin]
+        strip.setAccessibilityElement(false)
+        content.addSubview(strip, positioned: .above, relativeTo: web)
         window.title = "Octact · 私网工作台"
         window.center()
         window.makeKeyAndOrderFront(nil)

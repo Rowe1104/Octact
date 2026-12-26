@@ -20,6 +20,21 @@ const init = `(()=>{
  if(window!==top||location.origin!==origin)throw Error("ERR_AUTH_FAILED");
  const channel=window.chrome?.webview??window.octactFrame??window.webkit?.messageHandlers?.octact;
  if(!channel)throw Error("ERR_UNAVAILABLE");
+ const shell=window.chrome?.webview?"windows":window.octactFrame?"linux":"darwin";
+ document.documentElement.dataset.shell=shell;
+ let seq=0;
+ const command=action=>channel.postMessage("W"+JSON.stringify({v:1,nonce:"OCTACT_DOCUMENT_TOKEN",id:String(++seq),action}));
+ if(shell!=="darwin"){
+  document.addEventListener("click",e=>{
+   const button=e.target.closest("button[data-window]");
+   if(e.isTrusted&&button)command(button.dataset.window);
+  });
+  window.addEventListener("message",e=>{
+   if(e.source!==window||e.origin!==origin||!["window:normal","window:maximized"].includes(e.data))return;
+   document.documentElement.dataset.maximized=String(e.data==="window:maximized");
+  });
+  if(shell==="windows")new MutationObserver(()=>command(document.documentElement.classList.contains("light")?"light":"dark")).observe(document.documentElement,{attributes:true,attributeFilter:["class"]});
+ }
  const port=kind=>Object.freeze({postMessage:data=>channel.postMessage(kind+data)});
  Object.defineProperty(window,"octact",{value:Object.freeze({origin,nonce:"OCTACT_DOCUMENT_TOKEN",api:port("A"),stop:port("S")})});
  window.chrome?.webview?.addEventListener("message",event=>window.postMessage(event.data,origin));

@@ -66,12 +66,13 @@ func (n nativePanels) Update(ctx context.Context) error {
 }
 
 type document struct {
-	nonce string
-	last  uint64
-	busy  chan struct{}
-	panel sync.Mutex
-	stop  sync.Mutex
-	work  *node.Workbench
+	nonce      string
+	last       uint64
+	windowLast uint64
+	busy       chan struct{}
+	panel      sync.Mutex
+	stop       sync.Mutex
+	work       *node.Workbench
 }
 
 var auditSubject = regexp.MustCompile("^sub_[a-f0-9]{16}$")
@@ -191,6 +192,17 @@ func (d *document) receive(ctx context.Context, s Surface, line string) {
 	m, e := p.ParseStrictJSON([]byte(line[1:]), 65536)
 	id, _ := m["id"].(string)
 	n, _ := strconv.ParseUint(id, 10, 53)
+	if line[0] == 'W' {
+		if e != nil || len(m) != 4 || m["nonce"] != d.nonce || m["v"] != json.Number("1") || !decimalID.MatchString(id) || n <= d.windowLast || n > 9007199254740991 {
+			return
+		}
+		d.windowLast = n
+		action, _ := m["action"].(string)
+		if host, ok := s.(interface{ Window(string) }); ok && slices.Contains([]string{"minimize", "maximize", "restore", "close", "light", "dark"}, action) {
+			host.Window(action)
+		}
+		return
+	}
 	if e != nil || len(m) != 5 || m["nonce"] != d.nonce || m["v"] != json.Number("1") || !decimalID.MatchString(id) || n <= d.last || n > 9007199254740991 {
 		return
 	}

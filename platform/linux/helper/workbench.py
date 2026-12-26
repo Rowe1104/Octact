@@ -88,6 +88,76 @@ def panel(kind, label):
         GLib.timeout_add(150, shown)
 
 
+def frameless(web):
+    # Use the compositor's current device, event serial and surface coordinates.
+    # Absolute pointer polling and positioning would break on Wayland.
+    window.set_decorated(False)
+    window.set_resizable(True)
+    window.set_size_request(720, 460)
+    edges = {
+        (-1, -1): Gdk.SurfaceEdge.NORTH_WEST, (0, -1): Gdk.SurfaceEdge.NORTH,
+        (1, -1): Gdk.SurfaceEdge.NORTH_EAST, (-1, 0): Gdk.SurfaceEdge.WEST,
+        (1, 0): Gdk.SurfaceEdge.EAST, (-1, 1): Gdk.SurfaceEdge.SOUTH_WEST,
+        (0, 1): Gdk.SurfaceEdge.SOUTH, (1, 1): Gdk.SurfaceEdge.SOUTH_EAST,
+    }
+    cursors = {(-1, -1): "nw", (0, -1): "n", (1, -1): "ne", (-1, 0): "w",
+               (1, 0): "e", (-1, 1): "sw", (0, 1): "s", (1, 1): "se"}
+
+    def edge(x, y):
+        if window.is_maximized() or window.is_fullscreen():
+            return (0, 0)
+        def axis(pos, length):
+            return -1 if pos < 5 else 1 if pos >= length - 5 else 0
+        return axis(x, window.get_width()), axis(y, window.get_height())
+
+    def press(gesture, count, x, y):
+        surface = window.get_surface()
+        device = gesture.get_current_event_device()
+        stamp = gesture.get_current_event_time()
+        button = gesture.get_current_button()
+        if not device or window.is_fullscreen():
+            return
+        zone = edge(x, y)
+        # Only the static brand and heading precede the status and actions.
+        # The guarded width contracts with the CSS rail below 900 px.
+        if zone in edges and button == 1:
+            gesture.set_state(Gtk.EventSequenceState.CLAIMED)
+            surface.begin_resize(edges[zone], device, button, x, y, stamp)
+        elif y < 48 and x < (320 if window.get_width() > 900 else 110):
+            gesture.set_state(Gtk.EventSequenceState.CLAIMED)
+            if button == 3:
+                surface.show_window_menu(gesture.get_current_event())
+            elif button == 1 and count == 2:
+                window.unmaximize() if window.is_maximized() else window.maximize()
+            elif button == 1:
+                surface.begin_move(device, button, x, y, stamp)
+
+    click = Gtk.GestureClick()
+    click.set_button(0)
+    click.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+    click.connect("pressed", press)
+    window.add_controller(click)
+    motion = Gtk.EventControllerMotion()
+    motion.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+    def pointer(_, x, y):
+        direction = cursors.get(edge(x, y))
+        web.set_cursor_from_name(direction + "-resize" if direction else None)
+    motion.connect("motion", pointer)
+    window.add_controller(motion)
+    keys = Gtk.EventControllerKey()
+    keys.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+    def key(_, keyval, code, state):
+        if keyval == Gdk.KEY_F11:
+            window.unfullscreen() if window.is_fullscreen() else window.fullscreen()
+        elif keyval == Gdk.KEY_F4 and state & Gdk.ModifierType.ALT_MASK:
+            window.close()
+        else:
+            return False
+        return True
+    keys.connect("key-pressed", key)
+    window.add_controller(keys)
+
+
 def view():
     try:
         gi.require_version("WebKit", "6.0")
@@ -140,7 +210,7 @@ def view():
         if not text.startswith(token):
             return
         text = text[len(token):]
-        if len(text.encode()) <= 65537 and text[:1] in ("A", "S"):
+        if len(text.encode()) <= 65537 and text[:1] in ("A", "S", "W"):
             emit(encode(text))
 
     # Only this in-memory document receives the random capability. No
@@ -149,18 +219,35 @@ def view():
     manager.connect("script-message-received::octact", posted)
     if not manager.register_script_message_handler("octact", None):
         sys.exit("ERR_UNAVAILABLE")
+    frameless(web)
     window.set_default_size(1180, 780)
     window.set_title("Octact · 私网工作台")
     window.set_child(web)
     web.load_bytes(GLib.Bytes.new(line().encode()), "text/html", "UTF-8", URL)
     window.present()
 
-    def reply(text):
+    def post(text):
         if web.get_uri() == URL:
             script = 'window.postMessage(' + json.dumps(text) + ',"https://octact.invalid")'
             web.evaluate_javascript(script, -1, None, None, None, None, None)
         return False
 
+    def reply(text):
+        controls = {"window:minimize": window.minimize,
+                    "window:maximize": window.maximize,
+                    "window:restore": window.unfullscreen if window.is_fullscreen() else window.unmaximize,
+                    "window:close": window.close}
+        if text in controls:
+            controls[text]()
+        else:
+            post(text)
+        return False
+
+    def resized(*_):
+        post("window:maximized" if window.is_maximized() or window.is_fullscreen() else "window:normal")
+
+    window.connect("notify::maximized", resized)
+    window.connect("notify::fullscreened", resized)
     listen(reply)
 
 

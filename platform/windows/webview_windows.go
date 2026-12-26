@@ -70,6 +70,8 @@ type webSurface struct {
 	answers               chan string
 	failure               error
 	received              bool
+	light                 bool
+	lastState             string
 }
 
 func (s *webSurface) callback(f func(uintptr, *webCOM)) uintptr {
@@ -97,6 +99,9 @@ func (s *webSurface) resize() {
 	}
 	var rect winRect
 	win("GetClientRect", s.hwnd, uintptr(unsafe.Pointer(&rect)))
+	edge := s.edge()
+	rect.l, rect.t = edge, edge
+	rect.r, rect.b = max(edge, rect.r-edge), max(edge, rect.b-edge)
 	if runtime.GOARCH == "arm64" {
 		pair := *(*[2]uintptr)(unsafe.Pointer(&rect))
 		s.controller.call(6, pair[0], pair[1])
@@ -123,6 +128,9 @@ func (s *webSurface) configure(html []byte, receive func(string)) bool {
 		return false
 	}
 	defer settings.call(2)
+	if !enableCaption(settings) {
+		return false
+	}
 	// Script dialogs, status bar, devtools, context menus, host objects, error pages.
 	for _, slot := range []int{8, 10, 12, 14, 16, 20} {
 		if settings.call(slot, 0) != 0 {
@@ -181,7 +189,10 @@ func (s *webSurface) configure(html []byte, receive func(string)) bool {
 		v.call(57, uintptr(unsafe.Pointer(wideText("*"))), 0) == 0 && s.on(v, 55, resource) &&
 		s.on(v, 34, func(a *webCOM) {
 			if served && a.text(3) == documentURL && v.text(4) == documentURL {
-				s.received = true
+				if !s.received {
+					s.received = true
+					s.captionState()
+				}
 				receive(a.text(5))
 			}
 		}) && v.call(5, uintptr(unsafe.Pointer(wideText(documentURL)))) == 0
@@ -221,10 +232,13 @@ func (s *webSurface) Run(ctx context.Context, html []byte, receive func(string))
 		win("SendMessageW", s.hwnd, 0x80, 1, icon)
 		win("SendMessageW", s.hwnd, 0x80, 0, icon)
 	}
-	restore := subclass(s.hwnd, func(m nativeMessage) bool {
+	restore := s.installFrame(func(m nativeMessage) bool {
 		switch m.kind {
 		case 5:
 			s.resize()
+			if s.received && m.wp != 1 {
+				s.captionState()
+			}
 		case 7:
 			if s.controller != nil {
 				s.controller.call(12, 0)
@@ -253,6 +267,7 @@ func (s *webSurface) Run(ctx context.Context, html []byte, receive func(string))
 		return os.ErrPermission
 	}
 	defer restore()
+	win("SetWindowPos", s.hwnd, 0, 0, 0, 0, 0, 0x37)
 	win("ShowWindow", s.hwnd, 5)
 	onController := s.callback(func(hr uintptr, c *webCOM) {
 		if hr != 0 || c == nil {

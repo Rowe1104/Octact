@@ -32,6 +32,12 @@ python -B packaging/desktop.py darwin arm64 dist --sha <full-commit>
 
 `packaging/test_desktop.py` 在原生 CI 中解包检查 Windows 启动和 stop、Unix 原生内核发出的真实初始消息、Linux 静态 ELF 和无显示错误。实机登录、授权、合成器、读屏、锁屏和不同 DPI 另行验收。当前开发包独立于既有便携更新包，不修改发布工作流。
 
+## 无边框窗口
+
+Windows 保留系统窗口样式与系统命令，重算非客户区，WebView2 Settings9 映射 CSS 拖动区，需支持该接口的运行时。macOS 使用 AppKit 全尺寸内容区与透明标题栏，原生红黄绿按钮和限定拖动区。Linux GTK4 用 Gdk.Toplevel 当前输入事件请求窗口管理器移动和缩放。三端均保留系统窗口标题给任务切换器及辅助技术。
+
+Windows 和 Linux 主文档的 W 消息使用独立递增序号，逐条验证来源、主框架、随机 nonce、v1 及封闭动作。窗口控制仅作用于当前主窗口，允许最小化、最大化、还原、请求关闭及匹配亮暗底色，不进入业务 IPC。系统状态回传决定最大化图标。急停仍走独立 stop。
+
 ## 宿主接入约定
 
 [ADR-001](../docs/architecture/adr-001.md) 规定操作与信任边界。以下为本前端选定的具体映射。类型和运行时 Schema 同源，见 [schema.ts](src/bridge/schema.ts) 和 [native.ts](src/bridge/native.ts)。

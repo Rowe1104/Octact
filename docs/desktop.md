@@ -8,6 +8,10 @@
 | macOS 13+ | 双击 Octact.app | AppKit、系统 WKWebView，当前用户拥有图形会话。开发构建未公证 |
 | Linux | 双击 Octact.desktop，在文件管理器中按需允许启动 | Python 3、PyGObject、GTK 4、WebKitGTK 6。Ubuntu 24.04 对应 python3-gi、gir1.2-gtk-4.0、gir1.2-webkit-6.0。入站另需可验证的 X11 会话、libX11、systemd-logind |
 
+### 无边框主窗口
+
+拖动顶部品牌或标题区域移动窗口，拖动边角调整大小。Windows 使用顶栏右侧按钮、双击标题、Alt+Space 和系统吸附。macOS 保留左侧系统按钮与全屏，Command+Q 退出。Linux 使用右侧窗口按钮和桌面合成器的移动与缩放，F11 切换全屏。急停、主题和其他操作不属于拖动区。独立急停条不随主窗口最小化。
+
 ### 从两台设备开始
 
 1. 两台机器分别打开工作台。在被控端的“入站授权”中选择“开启入站”。在本机窗口填写实际私网 IP 和端口。127.0.0.1 仅限本机测试。确认独立提示条可用。
