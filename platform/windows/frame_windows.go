@@ -5,6 +5,34 @@ import (
 	"unsafe"
 )
 
+// Register a real top-level class so the default static-control renderer
+// cannot paint a second copy of the title when a modal disables its owner.
+func workbenchWindow() uintptr {
+	module, _, _ := kernel.NewProc("GetModuleHandleW").Call()
+	name := wideText("Octact.Workbench")
+	var class struct {
+		size, style                        uint32
+		proc                               uintptr
+		classExtra, windowExtra            int32
+		instance, icon, cursor, background uintptr
+		menu, name                         *uint16
+		smallIcon                          uintptr
+	}
+	class.size = uint32(unsafe.Sizeof(class))
+	class.style = 8 // CS_DBLCLKS
+	class.proc = user.NewProc("DefWindowProcW").Addr()
+	class.instance = module
+	class.name = name
+	class.cursor = win("LoadCursorW", 0, 32512)
+	class.icon = win("LoadIconW", module, 1)
+	class.smallIcon = class.icon
+	if win("RegisterClassExW", uintptr(unsafe.Pointer(&class))) == 0 {
+		return 0
+	}
+	title := wideText("Octact · 私网工作台")
+	return win("CreateWindowExW", 0, uintptr(unsafe.Pointer(name)), uintptr(unsafe.Pointer(title)), 0x02cf0000, 0x80000000, 0, 1200, 820, 0, 0, module, 0)
+}
+
 // ICoreWebView2Settings9 makes the compositor translate CSS app-region
 // into native caption hits, including double click, drag and system menu.
 func enableCaption(settings *webCOM) bool {
@@ -139,7 +167,10 @@ func (s *webSurface) installFrame(handle func(nativeMessage) bool) func() {
 			return 0
 		case 0x14:
 			return 1
-		case 0xf: // WM_PAINT. Never paint the STATIC control's title as client text.
+		case 0x318: // WM_PRINTCLIENT
+			s.background(wp)
+			return 0
+		case 0xf: // WM_PAINT
 			var paint [16]uintptr
 			dc := win("BeginPaint", h, uintptr(unsafe.Pointer(&paint[0])))
 			if dc != 0 {

@@ -151,6 +151,7 @@ func runIndicator() error {
 	tick := time.NewTicker(5 * time.Millisecond)
 	defer tick.Stop()
 	controlled := false
+	var nextPulse time.Time
 	for {
 		select {
 		case <-urgent:
@@ -184,6 +185,7 @@ func runIndicator() error {
 				return os.ErrPermission
 			}
 			if msg["state"] == "controlled" {
+				nextPulse = time.Now().Add(500 * time.Millisecond)
 				if !pulse(bar) {
 					return os.ErrPermission
 				}
@@ -204,8 +206,14 @@ func runIndicator() error {
 				win("TranslateMessage", uintptr(unsafe.Pointer(&msg)))
 				win("DispatchMessageW", uintptr(unsafe.Pointer(&msg)))
 			}
-			if !visible(bar) || controlled && !pulse(bar) {
+			if !visible(bar) {
 				return os.ErrPermission
+			}
+			if controlled && time.Now().After(nextPulse) {
+				if !pulse(bar) {
+					return os.ErrPermission
+				}
+				nextPulse = time.Now().Add(500 * time.Millisecond)
 			}
 		}
 	}

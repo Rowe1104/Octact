@@ -28,7 +28,11 @@ func (w *Workbench) managePanel(ctx context.Context, op string, a object) (any, 
 		}
 		return closed, nil
 	case "requestUpdate":
-		return closed, w.Update(ctx)
+		e := w.Update(ctx)
+		if e == p.Code("ERR_CANCELLED") {
+			return cancelled, nil
+		}
+		return closed, e
 	case "requestResume":
 		verb = "resume"
 		r, e := w.admin(ctx, "inspect", object{})

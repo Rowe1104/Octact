@@ -221,17 +221,11 @@ func (s *webSurface) Run(ctx context.Context, html []byte, receive func(string))
 		return errors.New("ERR_UNAVAILABLE · COM")
 	}
 	defer ole32.NewProc("CoUninitialize").Call()
-	s.hwnd = nativeWindow("STATIC", "Octact · 私网工作台", 0x02cf0000, 0x80000000, 0, 1200, 820, 0, 0)
+	s.hwnd = workbenchWindow()
 	if s.hwnd == 0 {
 		return os.ErrPermission
 	}
 	defer win("DestroyWindow", s.hwnd)
-	module, _, _ := kernel.NewProc("GetModuleHandleW").Call(0)
-	icon := win("LoadIconW", module, 1)
-	if icon != 0 {
-		win("SendMessageW", s.hwnd, 0x80, 1, icon)
-		win("SendMessageW", s.hwnd, 0x80, 0, icon)
-	}
 	restore := s.installFrame(func(m nativeMessage) bool {
 		switch m.kind {
 		case 5:
