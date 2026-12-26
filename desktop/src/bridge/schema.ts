@@ -232,6 +232,7 @@ export const operations = {
   requestForget: [byTarget, panel],
   requestPolicy: [object({ action: v.picklist(["check", "apply"]) }), panel],
   requestResume: [empty, panel],
+  requestUpdate: [empty, panel],
   pause: [empty, object({ paused: v.literal(true) })],
 } as const;
 export type Op = keyof typeof operations;

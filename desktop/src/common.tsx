@@ -13,6 +13,7 @@ import {
 } from "./bridge/schema.ts";
 
 const paths = {
+  updates: "M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5",
   refresh: "M20 10a8 8 0 1 0 0 5 M20 4v6h-6",
   moon: "M20 15A9 9 0 0 1 9 4a9 9 0 1 0 11 11Z",
   nodes: "M3 4h18v12H3z M8 20h8 M12 16v4",

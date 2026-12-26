@@ -4,6 +4,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"os/signal"
@@ -16,6 +17,7 @@ import (
 	"octact/core/internal/mcp"
 	"octact/core/internal/protocol"
 	node "octact/core/internal/runtime"
+	"octact/core/internal/update"
 	"runtime"
 	"runtime/debug"
 
@@ -23,7 +25,8 @@ import (
 	"octact/core/ports"
 )
 
-const Version = "0.1.0-dev"
+// Version is a canonical release tag only in a verified distribution.
+var Version = "dev"
 
 // Set by a clean, reproducible build when Go cannot identify the worktree.
 var revision, modified = "unknown", "unknown"
@@ -51,6 +54,19 @@ func Run(p ports.Platform, args []string, stdout, stderr io.Writer) int {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
+	if h, ok := host.(update.Host); ok {
+		if len(args) != 0 && args[0] == "update" {
+			return update.Run(ctx, h, Version, args[1:], stdout, stderr)
+		}
+		lock, err := update.Guard(h)
+		if err != nil {
+			fmt.Fprintln(stderr, err)
+			return 50
+		}
+		if lock != nil {
+			defer lock.Close()
+		}
+	}
 	return Execute(ctx, host, args, os.Stdin, stdout, stderr)
 }
 

@@ -13,6 +13,8 @@ import {
   Icon,
   Tool,
   Mark,
+  Heading,
+  Rows,
   ConsoleContext,
   useRead,
   type ModalData,
@@ -28,6 +30,7 @@ const pages = {
   inbound: "入站授权",
   policy: "安全策略",
   audit: "审计日志",
+  updates: "本机更新",
 };
 type Page = keyof typeof pages;
 function App({
@@ -380,6 +383,36 @@ function App({
                 <Inbound />
               ) : page === "policy" ? (
                 <Policy />
+              ) : page === "updates" ? (
+                <section className="card">
+                  <Heading title="Octact 便携版">
+                    <button
+                      className="primary"
+                      disabled={!!preview || busy || !self || controlled}
+                      onClick={() =>
+                        void submit({ op: "requestUpdate", args: {} })
+                      }
+                    >
+                      检查更新
+                    </button>
+                  </Heading>
+                  <Rows
+                    rows={[
+                      ["正式版来源", "GitHub · Rowe1104/Octact"],
+                      ["安装方式", "本机确认后下载并校验"],
+                      ["检查版本", <code>octact update check</code>],
+                      ["安装新版", <code>octact update apply</code>],
+                    ]}
+                  />
+                  {preview && (
+                    <p className="note warn">
+                      离线原型无法更新。请在本机终端运行上方命令。
+                    </p>
+                  )}
+                  {controlled && (
+                    <p className="note warn">受控中，请先暂停远控。</p>
+                  )}
+                </section>
               ) : (
                 <Audit />
               )}
