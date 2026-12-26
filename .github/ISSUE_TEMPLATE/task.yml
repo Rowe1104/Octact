@@ -1,0 +1,41 @@
+name: 功能或文档建议 / Feature or documentation request
+description: 说明目标、范围与验收条件。Describe the use case, scope and acceptance criteria.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        此表单公开可见。请通过 [GitHub 私密入口](https://github.com/Rowe1104/Octact/security/advisories/new) 报告漏洞。
+        This form is public. Report vulnerabilities privately using the link above.
+  - type: textarea
+    id: problem
+    attributes:
+      label: 使用场景与问题 / Use case and problem
+      description: 哪些用户、系统和场景受到影响？Who is affected and on which platforms?
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: 建议与边界 / Proposal and scope
+      description: 预期行为、替代方案、权限影响和非目标。Include alternatives and permission changes.
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: 验收条件 / Acceptance criteria
+      description: 列出成功、拒绝和恢复场景。How can we verify success, refusal and recovery?
+    validations:
+      required: true
+  - type: textarea
+    id: delivery
+    attributes:
+      label: 交付与分工 / Delivery
+      description: 如已明确，列出依赖、接口、负责人、实机条件和授权限制。List known dependencies and constraints.
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: 公开前检查 / Before posting
+      options:
+        - label: 已移除凭据、邀请、私网地址、原始日志和客户数据。I removed all sensitive data.
+          required: true

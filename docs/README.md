@@ -1,6 +1,19 @@
 # Octact 文档中心
 
-先读 [AGENTS](../AGENTS.md) 和[项目简介](../README.md)。统一构建提供[用户态运行与验证入口](development/runtime.md)、[工程构建与契约测试](development/build.md)和[六目标 CI](../.github/workflows/ci.yml)。运行结果以对应提交的 CI 记录为准。桌面原型仅演示交互。
+[简体中文](../README.md) · [English](../README.en.md) · [安装与首次运行 / Install and run](install.md) · [官方发布 / Releases](https://github.com/Rowe1104/Octact/releases)
+
+## 使用与验证
+
+- [本机实例与运行限制](development/runtime.md) · [配对与吊销](architecture/local-admin.md) · [CLI 示例](cli/SKILL.md) · [MCP 工具和错误码](architecture/interfaces.md) · [排障](install.md#troubleshooting)
+- [工程构建与契约测试](development/build.md) · [六目标 CI](../.github/workflows/ci.yml) · [桌面工作台](../desktop/README.md)。运行结果以对应提交的 CI 记录为准，离线工作台仅演示交互。
+
+<a id="maintenance"></a>
+
+## 更新与发布 · Updates and releases
+
+仅使用 [Rowe1104/Octact Releases](https://github.com/Rowe1104/Octact/releases)。先确认当前版本、可写安装目录和独立实例，保留密钥、审计与原安装。三平台的本机升级与回滚及 Windows 原生交互见[更新指南](development/updates.md)。维护者参阅[发布指南](development/releasing.md)。
+
+Use only official releases. Keep keys, audit records and instance data separate from the writable installation directory. Retain the previous installation and follow the [update and rollback guide](development/updates.md).
 
 ## 产品与技术
 
@@ -16,4 +29,4 @@
 
 - [品牌规范](design/brand-and-ui.md) · [品牌资产](../assets/brand/) · [工作台 UI 规范](design/ui-style.md) · [离线原型](design/ui-prototype.html)
 - [UI 验收](design/ui-style.md#验收清单) · [贡献与评审](../CONTRIBUTING.md) · [工程开发与发布](development/guidelines.md) · [安全报告](../SECURITY.md)
-- [任务模板](../.github/ISSUE_TEMPLATE/task.md) · [PR 模板](../.github/pull_request_template.md) · [协调助手设定稿](bot/SOUL.md)
+- [协作入口](../AGENTS.md) · [行为准则](../CODE_OF_CONDUCT.md) · [缺陷反馈](../.github/ISSUE_TEMPLATE/bug.yml) · [功能与文档建议](../.github/ISSUE_TEMPLATE/task.yml) · [PR 模板](../.github/pull_request_template.md) · [协调助手设定稿](bot/SOUL.md)

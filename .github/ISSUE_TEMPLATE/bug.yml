@@ -1,0 +1,43 @@
+name: 缺陷反馈 / Bug report
+description: 提交可复现的非安全问题。Report a reproducible, non-security bug.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        此表单公开可见。请通过 [GitHub 私密入口](https://github.com/Rowe1104/Octact/security/advisories/new) 报告漏洞。
+        This form is public. Report vulnerabilities privately using the link above.
+  - type: input
+    id: version
+    attributes:
+      label: 版本或提交 / Version or commit
+      description: 从 octact version 提取版本和修订号。Include version and revision only.
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: 系统、架构与入口 / OS, architecture and client
+      placeholder: Windows 11 amd64, CLI
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: 复现步骤 / Steps to reproduce
+      description: 说明前置条件、授权方向和最小步骤。Use synthetic examples only.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: 预期与实际结果 / Expected and actual behavior
+      description: 可附机器错误码、退出码及影响范围。Include error and exit codes if available.
+    validations:
+      required: true
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: 公开前检查 / Before posting
+      options:
+        - label: 已移除凭据、邀请、私网地址、原始日志和客户数据。I removed all sensitive data.
+          required: true
