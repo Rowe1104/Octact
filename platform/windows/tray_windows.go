@@ -41,6 +41,7 @@ func subclass(h uintptr, handle func(nativeMessage) bool) func() {
 
 const trayEvent = 0x8001
 
+// NOTIFYICONDATAW uses natural 8-byte alignment on Windows x64 and ARM64.
 type trayIcon struct {
 	Size                uint32
 	HWND                uintptr
@@ -49,17 +50,41 @@ type trayIcon struct {
 	Tip                 [128]uint16
 	State, Mask         uint32
 	Info                [256]uint16
-	Timeout             uint32
+	Version             uint32
 	Title               [64]uint16
 	InfoFlags           uint32
 	GUID                [16]byte
 	Balloon             uintptr
 }
 
+const (
+	nimAdd        = 0
+	nimModify     = 1
+	nimDelete     = 2
+	nimSetVersion = 4
+	trayID        = 1
+)
+
 var notifyIcon = syscall.NewLazyDLL("shell32.dll").NewProc("Shell_NotifyIconW")
 
-func (t *trayIcon) show(h uintptr, controlled bool) bool {
-	var alpha [32]byte
+type iconInfo struct {
+	Icon, X, Y  uint32
+	Mask, Color uintptr
+}
+
+func (i iconInfo) release() {
+	if i.Mask != 0 {
+		gdiCall("DeleteObject", i.Mask)
+	}
+	if i.Color != 0 {
+		gdiCall("DeleteObject", i.Color)
+	}
+}
+
+// Supply explicit monochrome and color bitmaps rather than asking CreateIcon
+// to interpret raw XOR bits in the current display's device format.
+func trayImage(controlled bool) (uintptr, indicatorExit) {
+	var mask [32]byte
 	var color [16 * 16]uint32
 	rgb := uint32(0xff0d9488)
 	if controlled {
@@ -70,36 +95,98 @@ func (t *trayIcon) show(h uintptr, controlled bool) bool {
 		if x*x+y*y < 215 {
 			color[n] = rgb
 		} else {
-			alpha[n/8] |= 128 >> (n % 8)
+			mask[n/8] |= 128 >> (n % 8)
 		}
 	}
-	icon := win("CreateIcon", 0, 16, 16, 1, 32, uintptr(unsafe.Pointer(&alpha)), uintptr(unsafe.Pointer(&color)))
+	source := iconInfo{Icon: 1,
+		Mask:  gdiCall("CreateBitmap", 16, 16, 1, 1, uintptr(unsafe.Pointer(&mask))),
+		Color: gdiCall("CreateBitmap", 16, 16, 1, 32, uintptr(unsafe.Pointer(&color))),
+	}
+	defer source.release()
+	if source.Mask == 0 || source.Color == 0 {
+		return 0, indicatorBitmap
+	}
+	icon := win("CreateIconIndirect", uintptr(unsafe.Pointer(&source)))
 	if icon == 0 {
-		return false
+		return 0, indicatorIcon
 	}
-	defer win("DestroyIcon", icon)
-	op := uintptr(0)
-	if t.HWND != 0 {
-		op = 1
+	var check iconInfo
+	ok := win("GetIconInfo", icon, uintptr(unsafe.Pointer(&check)))
+	defer check.release()
+	if ok == 0 || check.Icon == 0 || check.Mask == 0 || check.Color == 0 {
+		win("DestroyIcon", icon)
+		return 0, indicatorIconInfo
 	}
-	t.Size = uint32(unsafe.Sizeof(*t))
-	t.HWND = h
-	t.ID = 1
-	t.Flags = 7
-	t.Icon = icon
-	t.Callback = trayEvent
+	return icon, 0
+}
+
+func (t *trayIcon) notify(op uintptr) (bool, error) {
+	ok, _, hint := notifyIcon.Call(op, uintptr(unsafe.Pointer(t)))
+	// Only BOOL is authoritative. LastError is not guaranteed by the Shell.
+	return int32(ok) != 0, hint
+}
+
+func (t *trayIcon) show(h uintptr, controlled bool) indicatorExit {
+	if h == 0 || win("IsWindow", h) == 0 || t.HWND != 0 && t.HWND != h {
+		return indicatorTrayWindow
+	}
+	icon, failure := trayImage(controlled)
+	if failure != 0 {
+		return failure
+	}
+	// NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP
+	data := trayIcon{Size: uint32(unsafe.Sizeof(*t)), HWND: h, ID: trayID, Flags: 0x87,
+		Icon: icon, Callback: trayEvent, Version: 4}
 	label := "Octact · 暂停远控"
 	if controlled {
 		label = "Octact · 受控中 · 点击暂停"
 	}
 	text, _ := syscall.UTF16FromString(label)
-	copy(t.Tip[:], text)
-	ok, _, _ := notifyIcon.Call(op, uintptr(unsafe.Pointer(t)))
-	return ok != 0
+	copy(data.Tip[:], text)
+	if t.HWND == 0 {
+		if ok, hint := data.notify(nimAdd); !ok {
+			win("DestroyIcon", icon)
+			if win("FindWindowW", uintptr(unsafe.Pointer(wideText("Shell_TrayWnd"))), 0) == 0 {
+				return indicatorNoTaskbar
+			}
+			switch hint {
+			case syscall.ERROR_ACCESS_DENIED:
+				return indicatorTrayDenied
+			case syscall.Errno(1460): // ERROR_TIMEOUT
+				return indicatorTrayTimeout
+			}
+			return indicatorTray
+		}
+		if ok, _ := data.notify(nimSetVersion); !ok {
+			data.remove()
+			return indicatorVersion
+		}
+	} else {
+		if ok, _ := data.notify(nimModify); !ok {
+			win("DestroyIcon", icon)
+			return indicatorModify
+		}
+		win("DestroyIcon", t.Icon)
+	}
+	*t = data
+	return 0
 }
-func (t *trayIcon) remove() { notifyIcon.Call(2, uintptr(unsafe.Pointer(t))) }
+
+func (t *trayIcon) remove() {
+	if t.HWND != 0 {
+		t.notify(nimDelete)
+		win("DestroyIcon", t.Icon)
+		*t = trayIcon{}
+	}
+}
+
 func stopEvent(msg nativeMessage) bool {
-	return msg.kind == trayEvent && msg.wp == 1 && msg.lp == 0x201 || msg.kind == 0x201 || msg.kind == 0x10 || msg.kind == 0x12 || msg.kind == 0x100 && (msg.wp == 32 || msg.wp == 13)
+	if msg.kind == trayEvent {
+		// NOTIFYICON_VERSION_4 packs the ID and event in lParam.
+		event := uint16(msg.lp)
+		return uint16(msg.lp>>16) == trayID && (event == 0x201 || event == 0x400 || event == 0x401)
+	}
+	return msg.kind == 0x201 || msg.kind == 0x10 || msg.kind == 0x12 || msg.kind == 0x100 && (msg.wp == 32 || msg.wp == 13)
 }
 func stopNow(ctx context.Context, stop *app.LocalLink) error {
 	deadline, end := context.WithTimeout(ctx, time.Second)

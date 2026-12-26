@@ -29,6 +29,17 @@ const (
 	indicatorVisible
 	indicatorTray
 	indicatorWatch
+	indicatorTrayCOM
+	indicatorBitmap
+	indicatorIcon
+	indicatorIconInfo
+	indicatorTrayWindow
+	indicatorNoTaskbar
+	indicatorTrayTimeout
+	indicatorTrayDenied
+	indicatorVersion
+	indicatorModify
+	indicatorTaskbarEvent
 )
 
 func (s indicatorExit) Error() string {
@@ -42,9 +53,31 @@ func (s indicatorExit) Error() string {
 	case indicatorVisible:
 		return "bar-not-visible"
 	case indicatorTray:
-		return "bar-tray"
+		return "tray-add"
 	case indicatorWatch:
 		return "bar-watch"
+	case indicatorTrayCOM:
+		return "tray-com"
+	case indicatorBitmap:
+		return "tray-bitmap"
+	case indicatorIcon:
+		return "tray-icon"
+	case indicatorIconInfo:
+		return "tray-icon-info"
+	case indicatorTrayWindow:
+		return "tray-window"
+	case indicatorNoTaskbar:
+		return "tray-no-taskbar"
+	case indicatorTrayTimeout:
+		return "tray-add-timeout"
+	case indicatorTrayDenied:
+		return "tray-add-denied"
+	case indicatorVersion:
+		return "tray-version"
+	case indicatorModify:
+		return "tray-modify"
+	case indicatorTaskbarEvent:
+		return "tray-taskbar-event"
 	default:
 		return "bar-exit"
 	}
@@ -137,6 +170,13 @@ func runIndicator() (err error) {
 		return e
 	}
 	defer stop.Close()
+	// The notification area is a Shell client on this locked UI thread.
+	phase = indicatorTrayCOM
+	hr, _, _ := ole32.NewProc("CoInitializeEx").Call(0, 2|4)
+	if hr > 1 {
+		return os.ErrPermission
+	}
+	defer ole32.NewProc("CoUninitialize").Call()
 	phase = indicatorWindow
 	bar, e := createBar()
 	if e != nil {
@@ -150,8 +190,22 @@ func runIndicator() (err error) {
 	if !visible(bar) {
 		return os.ErrPermission
 	}
+	phase = indicatorTaskbarEvent
+	taskbar := win("RegisterWindowMessageW", uintptr(unsafe.Pointer(wideText("TaskbarCreated"))))
+	if taskbar == 0 {
+		return os.ErrPermission
+	}
+	phase = indicatorWindow
+	recheck := make(chan struct{}, 1)
 	urgent := make(chan struct{}, 1)
 	restore := subclass(bar, func(msg nativeMessage) bool {
+		if msg.kind == uint32(taskbar) {
+			select {
+			case recheck <- struct{}{}:
+			default:
+			}
+			return true
+		}
 		if !stopEvent(msg) {
 			return false
 		}
@@ -165,18 +219,21 @@ func runIndicator() (err error) {
 		return os.ErrPermission
 	}
 	defer restore()
-	phase = indicatorTray
 	var tray trayIcon
 	// Explorer can still be registering the notification area at login.
 	// Registration must succeed before subscribing or allowing any dispatch.
 	for attempt := 0; ; attempt++ {
-		if tray.show(bar, false) {
+		phase = tray.show(bar, false)
+		if phase == 0 {
 			break
 		}
-		if attempt >= 9 || !visible(bar) {
+		if !visible(bar) {
+			phase = indicatorVisible
 			return os.ErrPermission
 		}
-		tray = trayIcon{}
+		if attempt >= 9 || (phase != indicatorTray && phase != indicatorNoTaskbar && phase != indicatorTrayTimeout) {
+			return os.ErrPermission
+		}
 		time.Sleep(100 * time.Millisecond)
 	}
 	defer tray.remove()
@@ -222,6 +279,12 @@ func runIndicator() (err error) {
 		select {
 		case <-urgent:
 			return stopNow(ctx, stop)
+		case <-recheck:
+			// A restarted Explorer loses registrations. Never acknowledge a
+			// controlled interval with a missing notification icon.
+			if failure := tray.show(bar, controlled); failure != 0 {
+				return failure
+			}
 		case <-link.Done():
 			return nil
 		case <-stop.Done():
@@ -232,8 +295,10 @@ func runIndicator() (err error) {
 			}
 			label := "Octact   |   点击急停"
 			next := msg["state"] == "controlled"
-			if next != controlled && !tray.show(bar, next) {
-				return os.ErrPermission
+			if next || controlled {
+				if failure := tray.show(bar, next); failure != 0 {
+					return failure
+				}
 			}
 			controlled = next
 			if controlled {

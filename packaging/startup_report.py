@@ -6,7 +6,9 @@ STAGES = frozenset("""
     service-initialize listen-stop listen-api listen-admin indicator-register indicator-watch
     policy-activate service-ready admin-authenticated loader com window-create window-frame
     webview-environment webview-controller webview-configure webview-bridge mac-start
-    instance-prepared indicator-launch bar-parent bar-stop bar-window bar-tray bar-watch bar-exit
+    instance-prepared indicator-launch bar-parent bar-stop bar-window tray-add bar-watch bar-exit
+    tray-com tray-bitmap tray-icon tray-icon-info tray-window
+    tray-no-taskbar tray-add-timeout tray-add-denied tray-version tray-modify tray-taskbar-event
     bar-presented bar-visible bar-session-denied
     bar-not-visible window-presented navigation-complete web-process-lost bridge-request
     bridge-delivery-failed bridge-delivered view-not-visible webview-runtime

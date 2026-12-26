@@ -121,8 +121,9 @@ def launched(exe, instance, wait_for):
         session = w.DWORD()
         if not kernel.ProcessIdToSessionId(pid, c.byref(session)):
             raise RuntimeError("ERR_SESSION_UNAVAILABLE: session query")
-        print("owned child session_nonzero=%d shell=%d" %
-              (session.value != 0, bool(user.GetShellWindow())), flush=True)
+        print("owned child session_nonzero=%d shell=%d taskbar=%d" %
+              (session.value != 0, bool(user.GetShellWindow()),
+               bool(user.FindWindowW("Shell_TrayWnd", None))), flush=True)
 
         def alive():
             if _winapi.WaitForSingleObject(child, 0) != _winapi.WAIT_TIMEOUT:

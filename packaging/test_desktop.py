@@ -107,6 +107,46 @@ def linux_capture(xid):
     return Image.frombytes("RGB", (width, height), pixels, "raw", "BGRX", fields[12], 1)
 
 
+class MacCaptures:
+    """A failed screenshot must fail CI, but never prevent the stop test."""
+
+    def __init__(self):
+        self.failure = None
+
+    def collect(self, tool, helper, title, shot, still_owned):
+        try:
+            from PIL import Image
+
+            result = subprocess.run([tool, helper, title, shot], timeout=20,
+                                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                    stderr=subprocess.DEVNULL)
+            if result.returncode == 77:
+                print("::warning::CAPTURE_UNAVAILABLE: macOS 14+ and previously authorized screen capture required",
+                      flush=True)
+                return
+            if result.returncode:
+                self.failed(title, f"exit={result.returncode}")
+                return
+            if not still_owned():
+                self.failed(title, "window changed")
+                return
+            with Image.open(shot) as image:
+                save_window(image.convert("RGB"), title.endswith("已急停"))
+        except Exception as error:
+            # Never print an exception containing arguments or temporary paths.
+            self.failed(title, type(error).__name__)
+
+    def failed(self, title, reason):
+        message = f"macOS capture failed for {title} ({reason})"
+        print(message, flush=True)
+        if self.failure is None:
+            self.failure = RuntimeError(message)
+
+    def verify(self):
+        if self.failure:
+            raise self.failure
+
+
 def verify_unix_entry(stage, exe):
     """Use LaunchServices or GIO, not a direct invocation of the Go binary."""
     import fcntl
@@ -122,6 +162,7 @@ def verify_unix_entry(stage, exe):
     view_log = stage / "view.log"
     service_log = stage / "service.log"
     observed = set()
+    captures = MacCaptures()
     if mac:
         with (app / "Contents/Info.plist").open("rb") as f:
             plist = plistlib.load(f)
@@ -239,17 +280,12 @@ def verify_unix_entry(stage, exe):
         xid = wait_for(title, check)
         time.sleep(.8)
         if mac:
-            from PIL import Image
             helper = mac_view()
             shot = stage / ("paused.png" if title.endswith("已急停") else "ready.png")
-            result = subprocess.run([capture_tool, helper, title, shot], timeout=20)
-            if result.returncode == 77:
-                print("::warning::CAPTURE_UNAVAILABLE: macOS 14+ and previously authorized screen capture required")
-            else:
-                result.check_returncode()
-                assert mac_view() == helper and check()
-                with Image.open(shot) as image:
-                    save_window(image.convert("RGB"), title.endswith("已急停"))
+            assert check()
+            captures.collect(capture_tool, helper, title, shot,
+                             lambda: mac_view() == helper and check())
+            assert mac_view() == helper and check()
         else:
             # A WebKit title event can precede presentation of the next
             # compositor frame. Allow painting, never accept a blank frame.
@@ -308,6 +344,7 @@ def verify_unix_entry(stage, exe):
         state = inspect("inspect")
         assert state["policy_valid"] and state["audit_ready"] and not state["paused"]
         assert state["indicator_ready"] is mac and not state["enabled"]
+        print("authenticated ready, policy and audit valid, inbound disabled, indicator_ready=%d" % mac, flush=True)
         if not mac:
             inspect("serve", "--listen", "127.0.0.1:37681", denied=True)
             assert not inspect("inspect")["enabled"]
@@ -319,7 +356,9 @@ def verify_unix_entry(stage, exe):
         else:
             inspect("pause")
         paused = window("Octact · 已急停")
-        assert inspect("inspect")["paused"]
+        state = inspect("inspect")
+        assert state["paused"] and not state["enabled"] and state["audit_ready"] and state["policy_valid"]
+        print("authenticated paused, policy and audit valid, inbound disabled", flush=True)
         if not mac:
             inspect("resume", denied=True)
             assert inspect("inspect")["paused"]
@@ -330,20 +369,32 @@ def verify_unix_entry(stage, exe):
             wait_for("keyboard exit", lambda: find_owner() is None, timeout=15)
             print("keyboard Alt+F4 closed the owned window", flush=True)
         print("authenticated service and live pause round trip OK", flush=True)
-    except Exception:
+        captures.verify()
+    except Exception as error:
         if mac:
-            report_mac()
-            print("macOS failure", instance_state(instance),
-                  "admin_endpoint=%d owner=%d launch_exit=%s service_stream=%d native_stream=%d" %
-                  (any(instance.glob("run/*/admin.sock")), bool(find_owner()), launcher.poll(),
-                   service_log.stat().st_size > 0, view_log.stat().st_size > 0), flush=True)
+            try:
+                report_mac()
+                print("macOS failure", instance_state(instance),
+                      "admin_endpoint=%d owner=%d launch_exit=%s service_stream=%d native_stream=%d" %
+                      (any(instance.glob("run/*/admin.sock")), bool(find_owner()), launcher.poll(),
+                       service_log.stat().st_size > 0, view_log.stat().st_size > 0), flush=True)
+            except Exception:
+                print("secondary macOS diagnostics failure", flush=True)
+            if captures.failure and error is not captures.failure:
+                raise captures.failure from error
         raise
     finally:
         # Only a process executing this exact freshly unpacked entry can match.
-        owner = find_owner()
-        if owner:
-            os.kill(owner, signal.SIGTERM)
-        launcher.wait(10)
+        failed = sys.exc_info()[0] is not None
+        try:
+            owner = find_owner()
+            if owner:
+                os.kill(owner, signal.SIGTERM)
+            launcher.wait(10)
+        except Exception:
+            if not failed:
+                raise
+            print("secondary owned launcher cleanup failure", flush=True)
 
 
 def unix(stage):
