@@ -41,7 +41,7 @@ type Config struct {
 }
 
 type Guard struct {
-	staging ports.Handle
+	staging             ports.Handle
 	readRoots, patterns []string
 	fs                  ports.FileSystem
 	roots               map[string]*root
@@ -312,7 +312,7 @@ func (g *Guard) lookup(h ports.Handle, name string, private, absent, readable bo
 }
 
 type Pin struct {
-	rootOnly  bool
+	rootOnly         bool
 	g                *Guard
 	base, rel        string
 	absent, readable bool

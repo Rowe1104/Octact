@@ -18,22 +18,22 @@ import (
 )
 
 var (
-	kernel         = syscall.NewLazyDLL("kernel32.dll")
-	advapi         = syscall.NewLazyDLL("advapi32.dll")
-	createPipe     = kernel.NewProc("CreateNamedPipeW")
-	connectPipe    = kernel.NewProc("ConnectNamedPipe")
-	disconnectPipe = kernel.NewProc("DisconnectNamedPipe")
-	createEvent    = kernel.NewProc("CreateEventW")
-	getResult      = kernel.NewProc("GetOverlappedResult")
-	createMutex    = kernel.NewProc("CreateMutexW")
-	clientPID      = kernel.NewProc("GetNamedPipeClientProcessId")
-	serverPID      = kernel.NewProc("GetNamedPipeServerProcessId")
-	imageName      = kernel.NewProc("QueryFullProcessImageNameW")
-	convertSD      = advapi.NewProc("ConvertStringSecurityDescriptorToSecurityDescriptorW")
-	setSecurity    = advapi.NewProc("SetKernelObjectSecurity")
-	impersonate    = advapi.NewProc("ImpersonateNamedPipeClient")
-	threadToken    = advapi.NewProc("OpenThreadToken")
-	revert         = advapi.NewProc("RevertToSelf")
+	ipcKernel      = syscall.NewLazyDLL("kernel32.dll")
+	ipcAdvapi      = syscall.NewLazyDLL("advapi32.dll")
+	createPipe     = ipcKernel.NewProc("CreateNamedPipeW")
+	connectPipe    = ipcKernel.NewProc("ConnectNamedPipe")
+	disconnectPipe = ipcKernel.NewProc("DisconnectNamedPipe")
+	createEvent    = ipcKernel.NewProc("CreateEventW")
+	getResult      = ipcKernel.NewProc("GetOverlappedResult")
+	createMutex    = ipcKernel.NewProc("CreateMutexW")
+	clientPID      = ipcKernel.NewProc("GetNamedPipeClientProcessId")
+	serverPID      = ipcKernel.NewProc("GetNamedPipeServerProcessId")
+	ipcImagename   = ipcKernel.NewProc("QueryFullProcessImageNameW")
+	ipcConvertsd   = ipcAdvapi.NewProc("ConvertStringSecurityDescriptorToSecurityDescriptorW")
+	ipcSetsecurity = ipcAdvapi.NewProc("SetKernelObjectSecurity")
+	impersonate    = ipcAdvapi.NewProc("ImpersonateNamedPipeClient")
+	threadToken    = ipcAdvapi.NewProc("OpenThreadToken")
+	revert         = ipcAdvapi.NewProc("RevertToSelf")
 )
 
 const (
@@ -74,7 +74,7 @@ func identity(pid uint32) (ports.PeerIdentity, string, error) {
 	}
 	buf := make([]uint16, 32768)
 	size = uint32(len(buf))
-	if ok, _, e := imageName.Call(uintptr(h), 0, uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(&size))); ok == 0 {
+	if ok, _, e := ipcImagename.Call(uintptr(h), 0, uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(&size))); ok == 0 {
 		return zero, "", e
 	}
 	if state, err := syscall.WaitForSingleObject(h, 0); err != nil || state != syscall.WAIT_TIMEOUT {
@@ -122,15 +122,15 @@ func (v nativeIndicator) VerifyIndicatorPeer(peer ports.PeerIdentity, c ports.In
 	return nil
 }
 
-// Retain the descriptor until the kernel has copied it.
-func descriptor(sid, mask string) (*syscall.SecurityAttributes, error) {
+// Retain the ipcDescriptor until the ipcKernel has copied it.
+func ipcDescriptor(sid, mask string) (*syscall.SecurityAttributes, error) {
 	s, err := syscall.UTF16PtrFromString("D:P(A;;" + mask + ";;;" + sid + ")")
 	if err != nil {
 		return nil, err
 	}
 	var sa syscall.SecurityAttributes
 	sa.Length = uint32(unsafe.Sizeof(sa))
-	if ok, _, e := convertSD.Call(uintptr(unsafe.Pointer(s)), 1, uintptr(unsafe.Pointer(&sa.SecurityDescriptor)), 0); ok == 0 {
+	if ok, _, e := ipcConvertsd.Call(uintptr(unsafe.Pointer(s)), 1, uintptr(unsafe.Pointer(&sa.SecurityDescriptor)), 0); ok == 0 {
 		return nil, e
 	}
 	return &sa, nil
@@ -157,7 +157,7 @@ func (l localIPC) AcquireLock(id string) (ports.InstanceLock, bool, error) {
 	if err != nil {
 		return nil, false, err
 	}
-	sa, err := descriptor(p.AccountID, "GA")
+	sa, err := ipcDescriptor(p.AccountID, "GA")
 	if err != nil {
 		return nil, false, err
 	}
@@ -228,12 +228,12 @@ func (l localIPC) Listen(id string, ep ports.IPCEndpoint) (ports.IPCListener, er
 	const slots = 8
 	// Only the owner can bootstrap the fixed pool. Additional server handles
 	// need FILE_CREATE_PIPE_INSTANCE and WRITE_DAC until all slots are reserved.
-	sa, err := descriptor(p.AccountID, "0x16019f")
+	sa, err := ipcDescriptor(p.AccountID, "0x16019f")
 	if err != nil {
 		return nil, err
 	}
 	defer freeDescriptor(sa)
-	sealed, err := descriptor(p.AccountID, "0x12019b")
+	sealed, err := ipcDescriptor(p.AccountID, "0x12019b")
 	if err != nil {
 		return nil, err
 	}
@@ -256,7 +256,7 @@ func (l localIPC) Listen(id string, ep ports.IPCEndpoint) (ports.IPCListener, er
 		handles = append(handles, h)
 	}
 	for _, h := range handles {
-		if ok, _, e := setSecurity.Call(h, 4, sealed.SecurityDescriptor); ok == 0 {
+		if ok, _, e := ipcSetsecurity.Call(h, 4, sealed.SecurityDescriptor); ok == 0 {
 			s.Close()
 			return nil, e
 		}

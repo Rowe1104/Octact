@@ -129,7 +129,7 @@ func TestForbiddenImports(t *testing.T) {
 	if err := forbidden(pkg{ImportPath: "octact/core/internal/mcp", Imports: []string{"github.com/modelcontextprotocol/go-sdk/mcp"}}); err != nil {
 		t.Error(err)
 	}
-		for _, dep := range []string{"octact/core/internal/cli", "octact/core/internal/mcp", "octact/core/cmd/octact", "octact/platform/windows", "octact/core/internal/requests", "os/exec", "net", "go.yaml.in/yaml/v4", "golang.org/x/sys/unix"} {
+	for _, dep := range []string{"octact/core/internal/cli", "octact/core/internal/mcp", "octact/core/cmd/octact", "octact/platform/windows", "octact/core/internal/requests", "os/exec", "net", "go.yaml.in/yaml/v4", "golang.org/x/sys/unix"} {
 		if forbidden(pkg{ImportPath: "octact/core/internal/providers/syncprov", Imports: []string{dep}}) == nil {
 			t.Error(dep)
 		}

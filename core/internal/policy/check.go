@@ -75,7 +75,9 @@ func (s *Store) FileRules() (generation uint64, read, write, globs []string) {
 // ProviderSnapshot checks the executing side's scopes in the same generation
 // as the returned limits. It does not enable dispatch via Precheck.
 func (s *Store) ProviderSnapshot(a Authority, method string) (*Snapshot, error) {
-	if method != "exec.run" && method != "log.tail" {return nil,ErrScope}
+	if method != "exec.run" && method != "log.tail" {
+		return nil, ErrScope
+	}
 	st := s.current.Load()
 	if err := st.precheck(a, Call{Method: method}, true); err != nil {
 		return nil, err
