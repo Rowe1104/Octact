@@ -670,6 +670,9 @@ func (h *bench) follow(t *testing.T, payload obj) func() {
 	}
 }
 func TestRuntimeShortTemp(t *testing.T) {
+	// Go 1.27 also uses GOTMPDIR for t.TempDir. Exercise the user's
+	// actual temporary volume independently of the test binary's location.
+	t.Setenv("GOTMPDIR", os.TempDir())
 	root := fixtureRoot(t)
 	p, err := syscall.UTF16PtrFromString(root)
 	if err != nil {
@@ -681,16 +684,15 @@ func TestRuntimeShortTemp(t *testing.T) {
 		t.Fatal("short path", n, err)
 	}
 	short := syscall.UTF16ToString(buf[:n])
-	if strings.EqualFold(short, root) {
-		t.Skip("volume has no distinct 8.3 alias")
-	}
-	t.Setenv("TMP", short)
-	t.Setenv("TEMP", short)
+	t.Setenv("GOTMPDIR", short)
 	t.Run("canonical", func(t *testing.T) {
 		h := &bench{dir: filepath.Join(fixtureRoot(t), "clean")}
 		h.start(t)
 	})
 	t.Run("alias", func(t *testing.T) {
+		if strings.EqualFold(short, root) {
+			t.Skip("volume has no distinct 8.3 alias")
+		}
 		h := &bench{dir: filepath.Join(short, "alias")}
 		h.launch(t)
 		r := h.ok(t, "inspect")
