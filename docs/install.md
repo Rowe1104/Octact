@@ -6,15 +6,31 @@
 
 Get one archive and `SHA256SUMS` from the same official release. Replace the example tag `v0.1.0` with the published tag. If no asset is available, [build from source](development/build.md).
 
-| 系统 / OS | x86-64 (amd64) | ARM64 |
-| --- | --- | --- |
-| Windows | `octact_v0.1.0_windows_amd64.zip` | `octact_v0.1.0_windows_arm64.zip` |
-| Linux | `octact_v0.1.0_linux_amd64.tar.gz` | `octact_v0.1.0_linux_arm64.tar.gz` |
-| macOS | `octact_v0.1.0_darwin_amd64.tar.gz` | `octact_v0.1.0_darwin_arm64.tar.gz` |
+**x86-64 · amd64**
 
-在用户独占的可写目录校验、完整解压。摘要能检测损坏，仍须核对发布来源。程序须与 `LICENSE`、`THIRD_PARTY_NOTICES.txt`、`SBOM.json`、`OCTACT-MANIFEST.sha256` 和 `desktop/` 一起保留。便携包不安装系统服务，静态桌面资源仅供预览。
+```text
+octact_v0.1.0_windows_amd64.zip
+octact_v0.1.0_linux_amd64.tar.gz
+octact_v0.1.0_darwin_amd64.tar.gz
+```
 
-Verify and extract in a private writable directory. A checksum detects corruption, so also check the source. Keep the executable, license, notices, SBOM, manifest and `desktop/` together. The package installs no service. The static desktop files are a preview.
+**ARM64 · arm64**
+
+```text
+octact_v0.1.0_windows_arm64.zip
+octact_v0.1.0_linux_arm64.tar.gz
+octact_v0.1.0_darwin_arm64.tar.gz
+```
+
+macOS 请选 `darwin`。For macOS, choose `darwin`.
+
+在私人下载目录中操作，核对官方仓库、不可变发布标记和版本。以下脚本在用户主目录中新建独立安装目录。先确认只有本人能写入该位置，不要用共享、同步或临时目录。校验失败或目标已存在时停止，切勿覆盖旧安装。解压中断时不要运行残留程序。
+
+Run the examples from a private download directory. Check the official repository, immutable release marker and tag. The scripts create a new installation under your home directory. Make sure only you can write there. Avoid shared, synced or temporary locations. Stop on a checksum mismatch or an existing destination. Never run a partial extraction.
+
+完整保留程序、`LICENSE`、`THIRD_PARTY_NOTICES.txt`、`SBOM.json`、`OCTACT-MANIFEST.sha256` 和 `desktop/`。便携包不安装系统服务，静态工作台只供预览。
+
+Keep the executable, license, notices, SBOM, manifest and `desktop/` together. No system service is installed. The static workbench is a preview.
 
 ## Windows · PowerShell
 
@@ -26,13 +42,14 @@ Verify and extract in a private writable directory. A checksum detects corruptio
     $tag = 'v0.1.0'
     $arch = 'amd64'
     $file = "octact_${tag}_windows_${arch}.zip"
-    $dest = "octact-$tag"
+    $dest = Join-Path $HOME "octact-$tag"
     $lines = @(Get-Content -LiteralPath SHA256SUMS | Where-Object { $_.EndsWith("  $file") })
     $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash.ToLowerInvariant()
     if ($lines.Count -ne 1 -or $lines[0] -cne "$hash  $file") { throw 'SHA256SUMS mismatch' }
-    if (Test-Path -LiteralPath $dest) { throw 'Choose a new directory' }
+    New-Item -ItemType Directory -Path $dest | Out-Null
     Expand-Archive -LiteralPath $file -DestinationPath $dest
-    & ".\$dest\octact.exe" version
+    & (Join-Path $dest 'octact.exe') version
+    if ($LASTEXITCODE -ne 0) { throw 'Version check failed' }
 }
 ```
 
@@ -50,7 +67,7 @@ Set `os` to `linux` or `darwin` and select `arch`. If macOS blocks launch, stop 
     os=linux
     arch=amd64
     file="octact_${tag}_${os}_${arch}.tar.gz"
-    dest="octact-$tag"
+    dest="$HOME/octact-$tag"
     case "$os" in
         linux) sum=$(sha256sum "$file") ;;
         darwin) sum=$(shasum -a 256 "$file") ;;
@@ -60,7 +77,7 @@ Set `os` to `linux` or `darwin` and select `arch`. If macOS blocks launch, stop 
     [ "$line" = "${sum%% *}  $file" ] || { echo "SHA256SUMS mismatch" >&2; exit 1; }
     mkdir "$dest"
     tar -xzf "$file" -C "$dest"
-    "./$dest/octact" version
+    "$dest/octact" version
 )
 ```
 
@@ -68,9 +85,9 @@ Set `os` to `linux` or `darwin` and select `arch`. If macOS blocks launch, stop 
 
 ## 本机只读体验 · Local check
 
-切到解压目录，程序、实例、数据根和密钥目录彼此独立。Windows 使用当前用户的 DPAPI，按[首页示例](../README.md#快速体验)操作。
+在两个终端分别运行 `cd "$HOME/octact-v0.1.0"`，按实际标签调整。程序、实例、数据根和密钥目录彼此独立。Windows 使用当前用户的 DPAPI，按[首页示例](../README.md#快速体验)操作。
 
-Open the extracted directory. Keep the installation, instance, data roots and keys separate. Windows uses per-user DPAPI. Follow the [Windows example](../README.en.md#quick-start).
+Run `cd "$HOME/octact-v0.1.0"` in both terminals, adjusting the tag as needed. Keep the installation, instance, data roots and keys separate. Windows uses per-user DPAPI. Follow the [Windows example](../README.en.md#quick-start).
 
 Linux 和 macOS 需要 32 字节二进制随机密钥，文件归运行用户所有，权限为 0600。以下仅供首次创建，目录已存在时停止。后续启动须沿用原密钥。
 
@@ -82,6 +99,7 @@ On Linux and macOS, provision a 32-byte random binary key owned by the runtime u
     umask 077
     mkdir "$HOME/.octact-lab-keys"
     head -c 32 /dev/urandom > "$HOME/.octact-lab-keys/master"
+    [ "$(wc -c < "$HOME/.octact-lab-keys/master")" -eq 32 ] || exit 1
     chmod 600 "$HOME/.octact-lab-keys/master"
 )
 ```

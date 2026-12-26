@@ -1,41 +1,61 @@
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/brand/octact-wordmark-dark.svg">
-  <img src="assets/brand/octact-wordmark-light.svg" alt="Octact" width="324">
-</picture>
+# <img src="assets/brand/octact-icon.svg" alt="" width="40" height="40"> Octact
 
 [![Octact CI](https://github.com/Rowe1104/Octact/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Rowe1104/Octact/actions/workflows/ci.yml)
 [![Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-0891B2)](LICENSE)
 
-简体中文 · [English](README.en.md) · [下载](https://github.com/Rowe1104/Octact/releases) · [安装与校验](docs/install.md) · [文档](docs/README.md)
+[English](README.en.md) · [下载](https://github.com/Rowe1104/Octact/releases) · [安装与校验](docs/install.md) · [变更记录](CHANGELOG.md) · [文档](docs/README.md)
 
-# Octact
+在已有私网上，用 CLI 或 stdio MCP 查询 Windows、Linux 和 macOS 节点，读取获准的日志、同步目录。每台机器运行同一个程序，入站默认关闭，目标机逐台授权。
 
-**Borderless reach. Explicit trust.** 在已有私网上，用同一个程序连接 Windows、Linux 和 macOS。开发者可以从 CLI 查询节点状态、读取获准的日志、同步目录，也可以让 AI 客户端通过 stdio MCP 访问同一批节点。入站默认关闭，每台目标机独立授权。
+**首个便携版仍处于早期阶段。** 工作台仅供离线预览，跨系统实机与原生桌面仍待验收。使用前请核对[能力与限制](#能力与限制)。
 
 ## 快速体验
 
-下载与你的系统和处理器匹配的[便携包](https://github.com/Rowe1104/Octact/releases)和同版 `SHA256SUMS`，[校验并完整解压](docs/install.md)。若尚无对应资产，可按[构建指南](docs/development/build.md)从源码运行。在解压目录执行以下一条命令，无需配对，也不会启动服务。
+从[官方发布页](https://github.com/Rowe1104/Octact/releases)下载适用的包和同版 `SHA256SUMS`。[校验并完整解压](docs/install.md)后，在安装目录查看版本和架构。此命令无需配对，不启动服务。
 
-| 系统 | 查看版本 | 源码替代命令（仓库根目录） |
-| --- | --- | --- |
-| Windows PowerShell | `.\octact.exe version` | `go run ./platform/windows version` |
-| Linux | `./octact version` | `go run ./platform/linux version` |
-| macOS | `./octact version` | `go run ./platform/darwin version` |
+**Windows · PowerShell**
 
-输出包含版本、系统与架构、协议和已接入的方法。要查询第一台节点，可以在 Windows 上打开两个 PowerShell 窗口，切到同一解压目录。首次试用请为实例选择全新的私有路径。
+```powershell
+.\octact.exe version
+```
+
+**Linux / macOS**
+
+```sh
+./octact version
+```
+
+<details>
+<summary>没有对应安装包？从源码查看版本</summary>
+
+按[构建指南](docs/development/build.md)准备 Go，在仓库根目录只运行当前系统对应的一行。
+
+```sh
+go run ./platform/windows version
+go run ./platform/linux version
+go run ./platform/darwin version
+```
+
+</details>
+
+### 查询本机
+
+Windows 在同一安装目录打开两个 PowerShell 窗口。首次试用请选择全新的实例路径。Linux 和 macOS 请先[创建独立密钥并启动实例](docs/install.md#local)。
 
 ```powershell
 # 窗口 1，保持前台运行
-.\octact.exe daemon --instance-dir "$HOME\OctactLab" --name lab
+$lab = "$HOME\OctactLab"
+.\octact.exe daemon --instance-dir $lab
 ```
 
 ```powershell
 # 窗口 2
-.\octact.exe inspect --instance-dir "$HOME\OctactLab" --json
-.\octact.exe status --instance-dir "$HOME\OctactLab" --target local --json
+$lab = "$HOME\OctactLab"
+.\octact.exe inspect --instance-dir $lab --json
+.\octact.exe status --instance-dir $lab --target local --json
 ```
 
-新实例应返回 `ok: true`，`inspect` 显示 `enabled: false`，`status` 显示 `listening: false`、`scopes: ["readonly"]`。试用后在窗口 1 按 Ctrl+C。Linux 和 macOS 须先准备独立密钥，见[三平台实例与排障](docs/install.md#local)。
+两次应都返回 `ok: true`。新实例的 `enabled` 和 `listening` 都为 `false`，`scopes` 只有 `readonly`。试用结束后在窗口 1 按 Ctrl+C。
 
 ![工作台的远端节点页，箭头表示从本机到目标的单向授权](assets/screenshots/nodes.png)
 
@@ -75,7 +95,24 @@ octact doctor --target bench-b --json
 
 - **边界**　节点直连使用双向 TLS，无云账号、穿透、中继或实时视频远控。被控端执行[权限与路径策略](docs/architecture/policy.md)，本机请求也受限。不要向公网开放端口。
 - **中断**　紧急时在目标机执行 `octact pause`。写入断线后保留原 `request_id`，先回查状态，切勿盲目重试。见[排障](docs/install.md#troubleshooting)。
-- **更新**　只从[官方 Releases](https://github.com/Rowe1104/Octact/releases)获取版本，先看变更与限制。保留独立状态、密钥和旧安装，按[更新与回滚说明](docs/README.md#maintenance)操作。
+
+## 检查更新
+
+在便携版安装目录运行对应命令，联网查询官方 GitHub 正式版。检查不会安装更新。尚无正式版或仓库不可访问时，可能返回 `ERR_UPDATE_NOT_FOUND`。
+
+Windows · PowerShell
+
+```powershell
+.\octact.exe update check
+```
+
+Linux / macOS
+
+```sh
+./octact update check
+```
+
+先读[变更记录](CHANGELOG.md)。安装前暂停并停止相关进程，备份实例和密钥，再按[更新与回滚指南](docs/development/updates.md)操作。Windows 另有独立原生窗口 `.\octact.exe update dialog`。离线工作台不能安装更新。
 
 ## 参与项目
 

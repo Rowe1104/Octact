@@ -11,7 +11,7 @@
 
 ## 更新与发布 · Updates and releases
 
-仅使用 [Rowe1104/Octact Releases](https://github.com/Rowe1104/Octact/releases)。先确认当前版本、可写安装目录和独立实例，保留密钥、审计与原安装。三平台的本机升级与回滚及 Windows 原生交互见[更新指南](development/updates.md)。维护者参阅[发布指南](development/releasing.md)。
+仅使用 [Rowe1104/Octact Releases](https://github.com/Rowe1104/Octact/releases)。先[检查更新](../README.md#检查更新)，核对[变更记录](../CHANGELOG.md)，保留密钥、审计与原安装。三平台的本机升级与回滚及 Windows 原生交互见[更新指南](development/updates.md)。维护者参阅[发布指南](development/releasing.md)。
 
 Use only official releases. Keep keys, audit records and instance data separate from the writable installation directory. Retain the previous installation and follow the [update and rollback guide](development/updates.md).
 

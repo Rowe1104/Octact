@@ -1,41 +1,61 @@
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/brand/octact-wordmark-dark.svg">
-  <img src="assets/brand/octact-wordmark-light.svg" alt="Octact" width="324">
-</picture>
+# <img src="assets/brand/octact-icon.svg" alt="" width="40" height="40"> Octact
 
 [![Octact CI](https://github.com/Rowe1104/Octact/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Rowe1104/Octact/actions/workflows/ci.yml)
 [![Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-0891B2)](LICENSE)
 
-[简体中文](README.md) · English · [Download](https://github.com/Rowe1104/Octact/releases) · [Install and verify](docs/install.md) · [Documentation](docs/README.md)
+[中文](README.md) · [Download](https://github.com/Rowe1104/Octact/releases) · [Install](docs/install.md) · [Changelog](CHANGELOG.md) · [Docs](docs/README.md)
 
-# Octact
+Check Windows, Linux and macOS nodes, read approved logs and sync directories over your existing private network. The same program serves CLI and stdio MCP clients. Each target grants access separately, with inbound connections off by default.
 
-**Borderless reach. Explicit trust.** Use the same program on Windows, Linux and macOS to check a build machine, read an approved log or sync a directory over your existing private network. Developers use the CLI. AI clients reach the same nodes through stdio MCP. Each target grants access separately, with inbound connections off by default.
+**Early portable release.** The workbench is an offline preview. Cross-OS and native desktop validation is pending. Review [support and limitations](#support-and-limitations) before use.
 
 ## Quick start
 
-Get the [portable archive](https://github.com/Rowe1104/Octact/releases) for your OS and CPU and the matching `SHA256SUMS`. [Verify and extract the entire archive](docs/install.md). If no asset is available yet, follow the [source build guide](docs/development/build.md). The version command needs no pairing and starts no service.
+Get your archive and the matching `SHA256SUMS` from [official releases](https://github.com/Rowe1104/Octact/releases). [Verify and extract the entire package](docs/install.md). Check the version and architecture from the installation directory. This command needs no pairing and starts no service.
 
-| Platform | From the extracted directory | From the repository root |
-| --- | --- | --- |
-| Windows PowerShell | `.\octact.exe version` | `go run ./platform/windows version` |
-| Linux | `./octact version` | `go run ./platform/linux version` |
-| macOS | `./octact version` | `go run ./platform/darwin version` |
+**Windows · PowerShell**
 
-Look for the version, platform, protocol and registered methods. To query your first node on Windows, open two PowerShell windows in the extracted directory. Choose a fresh private path for this instance.
+```powershell
+.\octact.exe version
+```
+
+**Linux / macOS**
+
+```sh
+./octact version
+```
+
+<details>
+<summary>No matching archive? Check the version from source</summary>
+
+Follow the [Go setup guide](docs/development/build.md), then run only the line for your OS from the repository root.
+
+```sh
+go run ./platform/windows version
+go run ./platform/linux version
+go run ./platform/darwin version
+```
+
+</details>
+
+### Query your machine
+
+On Windows, open two PowerShell windows in the same installation directory. Choose a fresh instance path. On Linux and macOS, [provision a separate key and start the instance](docs/install.md#local).
 
 ```powershell
 # Terminal 1, keep this running
-.\octact.exe daemon --instance-dir "$HOME\OctactLab" --name lab
+$lab = "$HOME\OctactLab"
+.\octact.exe daemon --instance-dir $lab
 ```
 
 ```powershell
 # Terminal 2
-.\octact.exe inspect --instance-dir "$HOME\OctactLab" --json
-.\octact.exe status --instance-dir "$HOME\OctactLab" --target local --json
+$lab = "$HOME\OctactLab"
+.\octact.exe inspect --instance-dir $lab --json
+.\octact.exe status --instance-dir $lab --target local --json
 ```
 
-On a fresh instance, expect `ok: true` in both responses, `enabled: false` from `inspect` and `listening: false` with `scopes: ["readonly"]` from `status`. Press Ctrl+C in terminal 1 when finished. Linux and macOS require a separate key first. See [local setup and troubleshooting](docs/install.md#local).
+Expect `ok: true` twice. On a fresh instance, `enabled` and `listening` are both `false` and `scopes` contains only `readonly`. Press Ctrl+C in terminal 1 to stop.
 
 ![The offline workbench shows the direction of access from this machine to a selected node](assets/screenshots/nodes.png)
 
@@ -75,7 +95,24 @@ See [CI](https://github.com/Rowe1104/Octact/actions/workflows/ci.yml) for six bu
 
 - **Trust boundaries** · Peers use mutual TLS over your private network. There are no cloud accounts, NAT traversal, relays or live video streams. The target enforces [permissions and path rules](docs/architecture/policy.md). Local requests have their own policy. Keep ports off the public internet.
 - **Interruptions** · Run `octact pause` on the target in an emergency. If a write loses its connection, keep the original `request_id` and check its status before taking further action. Never blindly retry. See [troubleshooting](docs/install.md#troubleshooting).
-- **Updates** · Use only [official releases](https://github.com/Rowe1104/Octact/releases). Review the release notes, retain the previous installation and keep state and keys separate. See [updates and rollback](docs/README.md#maintenance).
+
+## Check for updates
+
+Run the command for your platform from the portable installation directory. It queries the official GitHub release without installing anything. If there is no published release or the repository is inaccessible, you may see `ERR_UPDATE_NOT_FOUND`.
+
+Windows · PowerShell
+
+```powershell
+.\octact.exe update check
+```
+
+Linux / macOS
+
+```sh
+./octact update check
+```
+
+Read the [changelog](CHANGELOG.md). Before installation, pause access, stop related processes and back up state and keys. Follow the [update and rollback guide](docs/development/updates.md). Windows also offers a separate native window via `.\octact.exe update dialog`. The offline workbench cannot install updates.
 
 ## Community
 
