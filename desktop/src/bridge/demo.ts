@@ -217,6 +217,8 @@ export function demo() {
         break;
       case "requestPolicy":
         break;
+      case "requestUpdate":
+        throw Error("ERR_UNAVAILABLE");
     }
     return { panel: "closed" };
   }

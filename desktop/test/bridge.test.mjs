@@ -98,10 +98,10 @@ test("nonce/version/source/id, closed envelope, byte bound, duplicate and stale 
   await assert.rejects(failure, /^Error: ERR_REQUEST_CONFLICT$/);
   bridge.dispose();
 });
-test("19 operations, reject foreign methods, extra fields, forged grants, arbitrary endpoints and paths", async () => {
+test("20 operations, reject foreign methods, extra fields, forged grants, arbitrary endpoints and paths", async () => {
   const { win, binding, sent } = fixture();
   const b = connect(win, binding);
-  assert.equal(Object.keys(operations).length, 19);
+  assert.equal(Object.keys(operations).length, 20);
   for (const op of [
     ...Object.keys(operations),
     "__proto__",
@@ -119,6 +119,7 @@ test("19 operations, reject foreign methods, extra fields, forged grants, arbitr
     ["listPeers", { direction: "outbound" }],
     ["readAudit", { ...period(), subject: "alice" }],
     ["requestPair", null],
+    ["requestUpdate", { version: "v1.0.0" }],
     ["listNodes", []],
   ])
     assert.throws(() => validate({ op, args }));
@@ -127,6 +128,16 @@ test("19 operations, reject foreign methods, extra fields, forged grants, arbitr
   });
   await assert.rejects(b.call("listNodes", huge), /ERR_LIMIT/);
   assert.equal(sent.length, 0);
+  b.dispose();
+});
+test("update only opens a native panel, never simulates success", async () => {
+  await assert.rejects(demo().call("requestUpdate", {}), /ERR_UNAVAILABLE/);
+  const { win, binding, emit, sent } = fixture();
+  const b = connect(win, binding);
+  const result = b.call("requestUpdate", {});
+  assert.equal(sent[0].op, "requestUpdate");
+  emit({ result: { installed: true } });
+  await assert.rejects(result, /ERR_INVALID_REQUEST/);
   b.dispose();
 });
 test("8 outstanding, independent stop preempts read, pagehide cancels and unsubscribes", async () => {

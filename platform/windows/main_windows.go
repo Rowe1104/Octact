@@ -13,17 +13,28 @@ func (platform) Target() (string, string) { return runtime.GOOS, runtime.GOARCH 
 
 func main() {
 	perMonitor()
+	os.Exit(runMain())
+}
+
+func runMain() int {
+	if len(os.Args) == 2 && (os.Args[1] == "gui-helper" || os.Args[1] == "indicator-host") {
+		lock, e := app.GuardHelper(platform{})
+		if e != nil {
+			return 50
+		}
+		defer lock.Close()
+	}
 	if len(os.Args) == 2 && os.Args[1] == "gui-helper" {
 		if runGUI() != nil {
-			os.Exit(30)
+			return 30
 		}
-		return
+		return 0
 	}
 	if len(os.Args) == 2 && os.Args[1] == "indicator-host" {
 		if runIndicator() != nil {
-			os.Exit(30)
+			return 30
 		}
-		return
+		return 0
 	}
-	os.Exit(app.Run(platform{}, os.Args[1:], os.Stdout, os.Stderr))
+	return app.Run(platform{}, os.Args[1:], os.Stdout, os.Stderr)
 }

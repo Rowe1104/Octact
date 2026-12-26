@@ -131,6 +131,50 @@ func TestPressureCancellation(t *testing.T) {
 	t.Log("window full | second control result | cancel | terminal | worker released")
 }
 
+// Model a parent whose deadline has passed before the timer goroutine
+// publishes cancellation. WithDeadline inherits this earlier deadline.
+type delayedDeadline struct {
+	context.Context
+	until time.Time
+}
+
+func (d delayedDeadline) Deadline() (time.Time, bool) { return d.until, true }
+
+func TestControlDeadlineBeforeNotification(t *testing.T) {
+	release := make(chan struct{})
+	_, a, b := synthetic(t, func(ctx context.Context, req p.Object, _ *DataStream) (p.Object, error) {
+		switch req["id"] {
+		case "late-success":
+			<-release
+		case "late-timeout":
+			<-ctx.Done()
+			return nil, canceled
+		case "early-timeout":
+			return nil, timeout
+		}
+		return emptyLog(), nil
+	})
+	for _, id := range []string{"late-success", "late-timeout"} {
+		ctx := delayedDeadline{t.Context(), time.Now().Add(60 * time.Millisecond)}
+		if id == "late-success" {
+			time.AfterFunc(time.Until(ctx.until), func() { close(release) })
+		}
+		response, err := a.Call(ctx, logRequest(id, 120, ""), nil)
+		if err != timeout || response != nil || time.Now().Before(ctx.until) || ctx.Err() != nil {
+			t.Errorf("%s: response=%v err=%v", id, response, err)
+		}
+	}
+	// A peer may fail before our budget expires. Keep its validated envelope.
+	response, err := a.Call(t.Context(), logRequest("early-timeout", 3000, ""), nil)
+	failure, _ := response["error"].(p.Object)
+	if code, ok := p.ErrorCode(failure); err != nil || !ok || code != timeout {
+		t.Fatalf("early failure: response=%v err=%v", response, err)
+	}
+	if response, err := a.Call(t.Context(), logRequest("after", 3000, ""), nil); err != nil || response["result"] == nil || !b.valid() {
+		t.Fatal("subsequent call", err)
+	}
+}
+
 func TestControlLimitAndDisconnect(t *testing.T) {
 	entered := make(chan struct{}, 16)
 	var finished atomic.Int32
@@ -140,13 +184,19 @@ func TestControlLimitAndDisconnect(t *testing.T) {
 		<-ctx.Done()
 		return nil, canceled
 	})
-	if _, err := a.Call(t.Context(), logRequest("budget", 120, ""), nil); err != timeout {
-		t.Fatalf("deadline %v", err)
+	if response, err := a.Call(t.Context(), logRequest("budget", 120, ""), nil); err != timeout || response != nil {
+		t.Fatalf("deadline: response=%v err=%v", response, err)
 	}
-	<-entered
+	receive(t, entered)
+	// The server queues its reply before its deferred slot removal.
+	waitFor(t, func() bool { return b.lookup("budget") == nil })
 	var clients sync.WaitGroup
 	for range 16 {
-		clients.Go(func() { a.Call(t.Context(), logRequest(randomID(), 8000, ""), nil) })
+		clients.Go(func() {
+			if response, err := a.Call(t.Context(), logRequest(randomID(), 8000, ""), nil); err != p.ErrStream || response != nil {
+				t.Errorf("disconnect: response=%v err=%v", response, err)
+			}
+		})
 	}
 	for range 16 {
 		select {

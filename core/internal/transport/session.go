@@ -505,6 +505,11 @@ func (s *Session) Call(ctx context.Context, request p.Object, transfer func(cont
 			if response["error"] == nil && receipt != nil && kind(req) == "capture" && !receipt.matches(response["result"].(p.Object)) {
 				return nil, p.Code("ERR_HASH_MISMATCH")
 			}
+			// A terminal frame can beat the timer callback even after the
+			// caller's deadline. Enforce the effective budget at delivery.
+			if deadline, ok := ctx.Deadline(); ok && !time.Now().Before(deadline) {
+				return nil, timeout
+			}
 			return response, nil
 		}
 	}
