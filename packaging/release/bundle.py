@@ -20,6 +20,7 @@ MANIFEST = "OCTACT-MANIFEST.sha256"
 METADATA = {"LICENSE.txt", "THIRD-PARTY.txt", "dist-manifest.json", "SHA256SUMS.txt"}
 FIXED = {"index.html", "octact-mark.svg"}
 ASSET = re.compile(r"assets/[a-zA-Z0-9_.-]+\.(js|css)")
+DEVICE = re.compile(r"(con|prn|aux|nul|com[1-9]|lpt[1-9])\.", re.I)
 
 
 def filename(tag, system, arch):
@@ -138,8 +139,12 @@ def inventory(binary, tag, sha, system, arch, notices):
 
 
 def validate_payload(files, exe):
+    # Keep the producer within core/internal/update/archive.go on every OS.
     require(len(files) <= 65 and sum(map(len, files.values())) <= 160 * 1024 * 1024,
             "package exceeds updater file count or size limit")
+    limits = {exe: 96 * 1024 * 1024, MANIFEST: 32 * 1024}
+    for name, content in files.items():
+        require(len(content) <= limits.get(name, 16 * 1024 * 1024), "oversized member " + name)
     required = {exe, "LICENSE", "THIRD_PARTY_NOTICES.txt", "SBOM.json", MANIFEST}
     required.update("desktop/" + name for name in FIXED)
     require(exe in ("octact", "octact.exe") and required <= files.keys() and
@@ -148,7 +153,8 @@ def validate_payload(files, exe):
     extensions = set()
     for name in files.keys() - required:
         match = ASSET.fullmatch(name.removeprefix("desktop/"))
-        require(name.startswith("desktop/") and match, "unexpected payload " + name)
+        require(name.startswith("desktop/") and match and len(name) <= 160
+                and not DEVICE.match(name.rsplit("/", 1)[1]), "unexpected payload " + name)
         extensions.add(match[1])
     require(extensions == {"js", "css"}, "missing desktop bundle")
     require(files[MANIFEST] == sums({k: v for k, v in files.items() if k != MANIFEST}),

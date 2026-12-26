@@ -39,4 +39,4 @@
 
 依[贡献流程](../../CONTRIBUTING.md)和 [PR 模板](../../.github/pull_request_template.md)核对完整改动。评审记录固定 commit、文件与行号、复现条件、影响、预期和复验证据。权限扩大、数据损坏、假成功、不可恢复、契约漂移或缺少必要验证阻断合入。实现人自查，协调者实质复核并跟踪返修，按最新 head 重验，未决讨论不得视作通过。
 
-发布另获授权后从干净已验提交构建。Windows MSI、macOS Universal DMG、公证与 Linux DEB/RPM 分包分别记录签名、依赖、安装升级卸载与回滚结果。输出版本、Tag、完整 SHA、工具链、SBOM、许可、变更与已知限制、SHA256SUMS.txt。将交付物归档到 `<deliveries-dir>/Octact/<topic>-<short8>/`，先解包复测与核验哈希，再清本次临时目录并复核归档。密钥只由受控签名环境持有，不写日志。发布失败保留证据，撤回与替换另行授权。
+发布另获授权后从干净已验提交构建。按[发布指南](releasing.md)交付六个便携包与 `SHA256SUMS`，记录版本、Tag、完整 SHA、工具链、SBOM、许可、变更与已知限制。Windows MSI、macOS Universal DMG、公证与 Linux DEB/RPM 分包分别记录签名、依赖、安装升级卸载与回滚结果。将交付物归档到 `<deliveries-dir>/Octact/<topic>-<short8>/`，先解包复测与核验哈希，再清本次临时目录并复核归档。密钥只由受控签名环境持有，不写日志。发布失败保留证据，撤回与替换另行授权。

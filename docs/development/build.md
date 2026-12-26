@@ -1,6 +1,6 @@
 # 工程构建、离线契约与回环验证
 
-根目录为单一 Go 模块 `octact`。Go 1.26.12 为最低受测补丁，Go 1.27.5 为首选构建器。`go.mod` 的 `toolchain` 指令只表达首选版本。复验时设置 `GOTOOLCHAIN=local`，核对 `go version`，使用指定版本的完整安装目录，禁止自动换版。产品开发版本 `0.1.0-dev`、线协议 `1.0`、JSON-RPC `2.0` 和MCP 日期独立管理。
+根目录为单一 Go 模块 `octact`。Go 1.26.12 为最低受测补丁，Go 1.27.5 为首选构建器。`go.mod` 的 `toolchain` 指令只表达首选版本。复验时设置 `GOTOOLCHAIN=local`，核对 `go version`，使用指定版本的完整安装目录，禁止自动换版。产品开发版本 `dev`、线协议 `1.0`、JSON-RPC `2.0` 和 MCP 日期独立管理。
 
 ## 准备与运行
 
@@ -47,7 +47,7 @@ go run ./platform/windows version
 
 ## 六目标复验
 
-使用干净提交，显式写入完整 SHA，避免独立工作树缺失自动 VCS 信息。下例沿用上面的 PowerShell 会话与隔离变量。
+使用干净提交，显式写入完整 SHA，避免独立工作树缺失自动 VCS 信息。下例沿用上面的 PowerShell 会话与隔离变量，保留开发版标识。构建带正式版本号的完整便携包请按[发布指南](releasing.md)执行。
 
 ```powershell
 if (git status --porcelain) { throw '需要干净工作树' }

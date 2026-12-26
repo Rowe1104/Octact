@@ -103,9 +103,15 @@ class Packaging(Scratch):
                  "desktop/assets/a.js", "desktop/assets/a.css", "LICENSE", "THIRD_PARTY_NOTICES.txt",
                  "SBOM.json"]}
         files[bundle.MANIFEST] = bundle.sums(files)
-        for name in ["../license", "desktop/assets/A.js", "desktop/.env", "desktop/assets/x/c.js"]:
+        for name in ["../license", "desktop/assets/A.js", "desktop/.env", "desktop/assets/x/c.js",
+                     "desktop/assets/con.js", "desktop/assets/LpT9.x.css", "desktop/assets/" + "x"*150 + ".js"]:
+            invalid = {**files, name: b"bad"}
+            invalid.pop(bundle.MANIFEST)
+            invalid[bundle.MANIFEST] = bundle.sums(invalid)
             with self.assertRaises(ValueError):
-                bundle.validate_payload({**files, name: b"bad"}, "octact")
+                bundle.validate_payload(invalid, "octact")
+        with self.assertRaisesRegex(ValueError, "oversized member"):
+            bundle.validate_payload({**files, "LICENSE": bytes(16 * 1024 * 1024 + 1)}, "octact")
         for ext in (".zip", ".tar.gz"):
             path = Path("a" + ext)
             bundle.archive(path, files, "octact")
