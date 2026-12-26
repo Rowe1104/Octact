@@ -163,14 +163,14 @@ func runIndicator() error {
 			if !ok {
 				return nil
 			}
-			label := "Octact   |   Pause remote access"
+			label := "Octact   |   点击急停"
 			next := msg["state"] == "controlled"
 			if next != controlled && !tray.show(bar, next) {
 				return os.ErrPermission
 			}
 			controlled = next
 			if controlled {
-				label = fmt.Sprintf("Octact   %s   %s   |   PAUSE", msg["source"], msg["method"])
+				label = fmt.Sprintf("受控中   %s   %s   |   急停", msg["source"], msg["method"])
 			}
 			if msg["state"] == "paused" {
 				return nil
@@ -215,8 +215,8 @@ var user = syscall.NewLazyDLL("user32.dll")
 
 func createBar() (uintptr, error) {
 	class, _ := syscall.UTF16PtrFromString("BUTTON")
-	label, _ := syscall.UTF16PtrFromString("Octact   |   Pause remote access")
-	h, _, e := user.NewProc("CreateWindowExW").Call(0x88, uintptr(unsafe.Pointer(class)), uintptr(unsafe.Pointer(label)), 0x90010000, 12, 12, 470, 48, 0, 0, 0, 0)
+	label, _ := syscall.UTF16PtrFromString("Octact   |   点击急停")
+	h, _, e := user.NewProc("CreateWindowExW").Call(0x88, uintptr(unsafe.Pointer(class)), uintptr(unsafe.Pointer(label)), 0x90010000, 12, 12, 550, 48, 0, 0, 0, 0)
 	if h == 0 {
 		return 0, e
 	}

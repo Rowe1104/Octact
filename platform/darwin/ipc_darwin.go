@@ -25,5 +25,14 @@ func peerIdentity(fd int) (uint32, int, error) {
 	if size != uint32(unsafe.Sizeof(cred)) || cred.Version != 0 {
 		return 0, 0, syscall.EACCES
 	}
-	return cred.UID, 0, nil
+	// LOCAL_PEERPID must agree with the private indicator launch handle.
+	var pid int32
+	size = 4
+	_, _, errno = syscall.Syscall6(syscall.SYS_GETSOCKOPT, uintptr(fd), 0, 2, uintptr(unsafe.Pointer(&pid)), uintptr(unsafe.Pointer(&size)), 0)
+	if errno != 0 || size != 4 || pid <= 0 {
+		// Preserve credential-only UDS clients (e.g. socketpairs). PID 0 can
+		// never authenticate the launch-bound indicator or its parent.
+		return cred.UID, 0, nil
+	}
+	return cred.UID, int(pid), nil
 }

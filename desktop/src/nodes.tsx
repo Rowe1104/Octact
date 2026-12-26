@@ -5,6 +5,7 @@ import {
   Chips,
   ErrorNote,
   Icon,
+  Mark,
   Rows,
   Tool,
   useConsole,
@@ -40,7 +41,9 @@ export function Nodes({
   items,
   error,
   pick,
+  inbound,
 }: {
+  inbound: () => void;
   items?: Machine[];
   error?: string;
   pick: string;
@@ -63,6 +66,13 @@ export function Nodes({
     select(
       list.find((n) => n.name === current?.name)?.name ?? list[0]?.name ?? "",
     );
+  }
+  function addPeer() {
+    open({
+      title: "配对远端 · 仅出站",
+      body: "在原生面板输入邀请并核对完整指纹。配对后仍需单独放行出站目标。",
+      request: { op: "requestPair", args: {} },
+    });
   }
   return (
     <div className="split">
@@ -94,13 +104,7 @@ export function Nodes({
             id="plus"
             title="配对远端"
             disabled={locked || busy}
-            onClick={() =>
-              open({
-                title: "配对远端 · 仅出站",
-                body: "在原生面板输入邀请并核对完整指纹。配对后仍需单独放行出站目标。",
-                request: { op: "requestPair", args: {} },
-              })
-            }
+            onClick={addPeer}
           />
         </div>
         <div className="caption">已配对　/　仅出站（{found.length}）</div>
@@ -143,10 +147,30 @@ export function Nodes({
           <ErrorNote message={error} />
         ) : (
           !current && (
-            <p className="empty">{items ? "无匹配节点" : "正在读取"}</p>
+            <p className="empty">
+              {items ? (items.length ? "无匹配节点" : "尚未配对") : "正在读取"}
+            </p>
           )
         )}
       </div>
+      {!error && items?.length === 0 && (
+        <section className="first-run">
+          <Mark />
+          <h2>连接第一台设备</h2>
+          <p className="meta">从对端获取一次性邀请，核对指纹后单独放行。</p>
+          <div className="flex">
+            <button
+              className="primary"
+              disabled={locked || busy}
+              onClick={addPeer}
+            >
+              <Icon id="plus" />
+              配对远端
+            </button>
+            <button onClick={inbound}>管理入站授权</button>
+          </div>
+        </section>
+      )}
       {current && <Detail key={current.name + ":" + revision} node={current} />}
     </div>
   );
@@ -174,7 +198,7 @@ function Detail({ node: n }: { node: Machine }) {
       "ERR_AUTH_FAILED",
       "ERR_NODE_UNREACHABLE",
     ].includes(state);
-  const live = enabled && !status.error && n.latency !== null && !!status.data;
+  const live = enabled && !status.error && !!status.data;
   const history = status.data?.history;
   async function doctor() {
     setChecking(true);
@@ -227,6 +251,24 @@ function Detail({ node: n }: { node: Machine }) {
             <Icon id="check" />
             {checking ? "体检中" : "体检"}
           </button>
+          {self?.indicator !== undefined && (
+            <button
+              className="flat"
+              disabled={busy || locked}
+              onClick={() =>
+                open({
+                  title: n.allowed ? "取消出站放行" : "放行出站目标",
+                  body: n.name + " · 仅改变本机出站策略，不授予入站权限。",
+                  request: {
+                    op: "requestRoute",
+                    args: { ...args, enabled: !n.allowed },
+                  },
+                })
+              }
+            >
+              {n.allowed ? "取消放行" : "放行"}
+            </button>
+          )}
           <button
             className="flat"
             disabled={busy}
@@ -298,7 +340,7 @@ function Detail({ node: n }: { node: Machine }) {
                 live ? (
                   <>
                     <span className="dot ok" /> <strong>在线</strong>　
-                    {n.latency} ms
+                    {history?.at(-1) ?? n.latency} ms
                   </>
                 ) : locked ? (
                   "已阻止"

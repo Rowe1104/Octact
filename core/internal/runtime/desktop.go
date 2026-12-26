@@ -1,0 +1,264 @@
+package runtime
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"octact/core/internal/cli"
+	"octact/core/internal/policy"
+	p "octact/core/internal/protocol"
+)
+
+func (d *daemon) workbench() (object, error) {
+	system, _ := d.Host.Target()
+	out := object{"name": d.Name, "os": system, "status": d.inspect(), "active": nil, "policy": nil, "routes": []object{}}
+	d.activity.mu.Lock()
+	if d.activity.count > 0 && !d.paused() {
+		out["active"] = object{"source": d.activity.source, "action": d.activity.method}
+	}
+	d.activity.mu.Unlock()
+	v := d.view.Load()
+	if v == nil || !d.ready() {
+		return out, nil
+	}
+	pol, e := policy.Parse(v.raw)
+	if e != nil {
+		return nil, e
+	}
+	summary := pol.Summary()
+	summary["generation"] = v.generation
+	summary["path"] = d.path("policy.yaml")
+	out["policy"] = summary
+	peers := d.node.Peers(false)
+	routes := []object{}
+	for _, key := range slices.Sorted(maps.Keys(peers)) {
+		peer := peers[key]
+		routes = append(routes, object{"name": key, "endpoint": strings.Join(peer.Endpoints, ", "), "scopes": peer.Scopes, "enabled": v.pins[key].FP == peer.FP, "subject": d.log.Subject("local/" + d.owner.AccountID + "/" + key)})
+	}
+	out["routes"] = routes
+	return out, nil
+}
+
+// Panel is a native, user-present surface. The renderer cannot answer it.
+type Panel interface {
+	Prompt(context.Context, string, string) (string, bool)
+	Update(context.Context) error
+}
+
+type Workbench struct {
+	*Client
+	Panel
+	mu         sync.Mutex
+	authorized map[string]bool
+	history    map[string][]int64
+	revision   uint64
+}
+
+func (w *Workbench) admin(ctx context.Context, verb string, a object) (object, error) {
+	id, e := p.NewUUIDv7(time.Now)
+	if e != nil {
+		return nil, e
+	}
+	r := cli.AdminRequest{Verb: verb, Args: a, RequestID: id}
+	if verb == "invite" {
+		r.OnReveal = func(ctx context.Context, event cli.RevealEvent) error {
+			if _, ok := w.Prompt(ctx, "reveal", string(event.URI)); !ok {
+				return unavailable
+			}
+			return event.Shown(ctx, event.RequestID)
+		}
+	}
+	reply, e := w.Admin(ctx, r)
+	return reply.Result, e
+}
+
+func rows(r object, key string) []object {
+	out := []object{}
+	list, _ := r[key].([]any)
+	for _, v := range list {
+		out = append(out, v.(object))
+	}
+	return out
+}
+
+func (w *Workbench) nodes(ctx context.Context, version uint64) (any, error) {
+	r, e := w.admin(ctx, "workbench", object{})
+	if e != nil {
+		return nil, e
+	}
+	status := r["status"].(object)
+	if status["policy_valid"] != true || status["audit_ready"] != true {
+		return nil, unavailable
+	}
+	cached := map[string]p.HostInfo{}
+	if status["paused"] != true {
+		hosts, e := w.Hosts(ctx)
+		if e != nil {
+			return nil, e
+		}
+		for _, host := range hosts {
+			cached[host.Alias] = host
+		}
+	}
+	allowed := map[string]bool{}
+	list := rows(r, "routes")
+	for _, n := range list {
+		name := text(n, "name")
+		h, ok := cached[name]
+		n["allowed"] = n["enabled"]
+		delete(n, "enabled")
+		n["state"], n["os"], n["latency"] = "ERR_TARGET_DENIED", "未知", nil
+		if n["allowed"] == true {
+			n["state"] = "ERR_REMOTE_PAUSED"
+			if ok {
+				allowed[name] = true
+				n["state"] = "ERR_SESSION_UNAVAILABLE"
+				if h.OS != nil {
+					n["os"] = *h.OS
+				}
+				if h.Online != nil && *h.Online {
+					n["state"], n["latency"] = "OK", h.LatencyMS
+				}
+			}
+		}
+	}
+	w.mu.Lock()
+	if version == w.revision {
+		w.authorized = allowed
+	}
+	w.mu.Unlock()
+	return list, nil
+}
+
+func (w *Workbench) probeNode(ctx context.Context, target string, doctor bool) (any, error) {
+	w.mu.Lock()
+	ok := w.authorized[target]
+	w.mu.Unlock()
+	if !ok {
+		return nil, p.Code("ERR_TARGET_DENIED")
+	}
+	start := time.Now()
+	call := func(method string) (object, error) {
+		r, e := w.Call(ctx, p.Invocation{Target: target, Method: method, Payload: object{}, TimeoutMS: 10000})
+		return r.Result, e
+	}
+	status, e := call("node.status")
+	if e != nil {
+		return nil, e
+	}
+	state := status["gui_unavailable_reason"]
+	if state == nil {
+		state = "OK"
+	}
+	if doctor {
+		report, e := call("node.doctor")
+		if e != nil {
+			return nil, e
+		}
+		mib, e := report["disk_free_mib"].(json.Number).Int64()
+		if e != nil {
+			return nil, e
+		}
+		return object{"state": state, "tcp": report["tcp"], "freeGiB": mib / 1024}, nil
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.history == nil {
+		w.history = map[string][]int64{}
+	}
+	history := append(w.history[target], time.Since(start).Milliseconds())
+	history = history[max(0, len(history)-30):]
+	w.history[target] = history
+	return object{"state": state, "history": slices.Clone(history)}, nil
+}
+
+func opaque(fp string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(fp)))[:32] }
+
+func (w *Workbench) Execute(ctx context.Context, op string, a object) (any, error) {
+	w.mu.Lock()
+	switch op {
+	case "listNodes", "pause", "requestPolicy", "requestForget", "requestRoute":
+		w.revision++
+		w.authorized = nil
+	}
+	version := w.revision
+	w.mu.Unlock()
+	switch op {
+	case "pause":
+		_, e := w.Pause(ctx, cli.PauseRequest{})
+		return object{"paused": true}, e
+	case "listNodes":
+		return w.nodes(ctx, version)
+	case "readStatus", "runDoctor":
+		return w.probeNode(ctx, text(a, "target"), op == "runDoctor")
+	case "previewPolicy", "readIdentity":
+		r, e := w.admin(ctx, "workbench", object{})
+		if e != nil {
+			return nil, e
+		}
+		s := r["status"].(object)
+		if op == "previewPolicy" {
+			if r["policy"] == nil {
+				return nil, unavailable
+			}
+			return r["policy"], nil
+		}
+		return object{"name": r["name"], "os": r["os"], "active": r["active"], "listen": s["listen"], "paused": s["paused"], "enabled": s["enabled"], "indicator": s["indicator_ready"], "valid": s["policy_valid"], "audit": s["audit_ready"]}, nil
+	case "listPending", "listPeers":
+		verb := "pending"
+		if op == "listPeers" {
+			verb = "peers"
+		}
+		r, e := w.admin(ctx, verb, a)
+		if e != nil {
+			return nil, e
+		}
+		items := rows(r, "items")
+		for _, n := range items {
+			if verb == "peers" {
+				fp := text(n, "fp")
+				if !p.ValidFingerprint(fp) {
+					return nil, auth
+				}
+				n["id"], n["fingerprint"] = opaque(fp), fp[:16]
+			}
+			delete(n, "fp")
+			delete(n, "os")
+			delete(n, "enabled")
+		}
+		return items, nil
+	case "readAudit":
+		if a["export"] == true {
+			break
+		}
+		a["action"] = "search"
+		r, e := w.admin(ctx, "audit", a)
+		if e != nil {
+			return nil, e
+		}
+		list := []object{}
+		for _, n := range rows(r, "items") {
+			value, ok := n["ts"].(json.Number)
+			if !ok {
+				return nil, p.ErrRequest
+			}
+			ts, e := value.Int64()
+			if e != nil {
+				return nil, e
+			}
+			list = append(list, object{"utc": timestamp(time.UnixMilli(ts)), "seq": n["seq"], "method": n["method"], "direction": n["direction"], "subject": n["subject"], "request_id": n["request_id"], "result": n["result_code"], "duration": n["duration_ms"]})
+		}
+		if r["next_cursor"] == "" {
+			r["next_cursor"] = nil
+		}
+		return object{"items": list, "next_cursor": r["next_cursor"]}, nil
+	}
+	return w.managePanel(ctx, op, a)
+}

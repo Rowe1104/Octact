@@ -119,7 +119,10 @@ func validArgs(verb string, a Object) bool {
 	fp := ValidNonce(str(a, "fp"))
 	name := str(a, "name")
 	switch verb {
-	case "identity", "inspect", "pending", "resume":
+	case "route":
+		_, enabled := a["enabled"].(bool)
+		return exact(a, "name", "fp", "enabled") && name != "local" && protocol.ValidAlias(name) && fp && enabled
+	case "workbench", "identity", "inspect", "pending", "resume":
 		return len(a) == 0
 	case "peers":
 		return exact(a, "direction") && (a["direction"] == "inbound" || a["direction"] == "outbound")
@@ -136,9 +139,9 @@ func validArgs(verb string, a Object) bool {
 	case "grant":
 		return exact(a, "generation", "scopes", "fp") && fp && number(a, "generation") > 0 && scopes(a["scopes"])
 	case "revoke":
-		return exact(a, "fp") && fp
+		return (exact(a, "fp") || exact(a, "fp", "generation") && number(a, "generation") > 0) && fp
 	case "forget":
-		return exact(a, "name") && name != "local" && ValidTarget(name)
+		return (exact(a, "name") || exact(a, "name", "fp") && fp) && name != "local" && ValidTarget(name)
 	case "policy":
 		return exact(a, "action") && (a["action"] == "check" || a["action"] == "apply")
 	case "audit":
@@ -157,6 +160,31 @@ func validArgs(verb string, a Object) bool {
 
 func validResult(verb string, r Object) bool {
 	switch verb {
+	case "workbench":
+		st, ok := r["status"].(Object)
+		routes, list := r["routes"].([]any)
+		if !ok || !list || len(routes) > 64 || !validResult("inspect", st) || !exact(r, "status", "name", "os", "active", "policy", "routes") {
+			return false
+		}
+		if active := r["active"]; active != nil {
+			row, ok := active.(Object)
+			if !ok || !exact(row, "source", "action") || !protocol.ValidAlias(str(row, "source")) || !slices.Contains(protocol.RuntimeMethods(), str(row, "action")) {
+				return false
+			}
+		}
+		if summary := r["policy"]; summary != nil {
+			row, ok := summary.(Object)
+			if !ok || !exact(row, "targets", "maximum", "read", "write", "protected", "programs", "generation", "path") || number(row, "generation") == 0 {
+				return false
+			}
+		}
+		for _, v := range routes {
+			row, ok := v.(Object)
+			if !ok || !exact(row, "name", "scopes", "endpoint", "enabled", "subject") {
+				return false
+			}
+		}
+		return true
 	case "identity":
 		return exact(r, "instance", "name", "os", "fp") && ports.ValidInstanceID(str(r, "instance")) && str(r, "name") != "" && str(r, "os") != "" && ValidNonce(str(r, "fp"))
 	case "inspect":

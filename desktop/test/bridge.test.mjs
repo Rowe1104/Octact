@@ -98,10 +98,10 @@ test("nonce/version/source/id, closed envelope, byte bound, duplicate and stale 
   await assert.rejects(failure, /^Error: ERR_REQUEST_CONFLICT$/);
   bridge.dispose();
 });
-test("20 operations, reject foreign methods, extra fields, forged grants, arbitrary endpoints and paths", async () => {
+test("22 operations, reject foreign methods, extra fields, forged grants, arbitrary endpoints and paths", async () => {
   const { win, binding, sent } = fixture();
   const b = connect(win, binding);
-  assert.equal(Object.keys(operations).length, 20);
+  assert.equal(Object.keys(operations).length, 22);
   for (const op of [
     ...Object.keys(operations),
     "__proto__",

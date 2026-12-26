@@ -66,6 +66,7 @@ function App({
         const next = await client.call("readIdentity", {});
         if (live && current === epoch.current) {
           setSelf(next);
+          notify((s) => (s.endsWith("安全状态未知") ? "" : s));
           if (next.paused) {
             setStop("confirmed");
           } else setStop((s) => (s === "confirmed" ? null : s));
@@ -334,13 +335,19 @@ function App({
               </button>
             ))}
           </div>
-          <div className="me flex">
+          <button
+            className="me flex"
+            aria-label="查看本机指纹"
+            title="查看本机指纹"
+            disabled={!!preview || busy || !self}
+            onClick={() => void submit({ op: "requestFingerprint", args: {} })}
+          >
             <Icon id="nodes" />
-            <div className="text">
+            <span className="text">
               {self?.name ?? "未知"}
               <small>本机 · {self?.os}</small>
-            </div>
-          </div>
+            </span>
+          </button>
         </aside>
         <header className="bar">
           <span className="meta crumb">工作台　/</span>
@@ -376,6 +383,7 @@ function App({
               items={nodes.data}
               error={nodes.error}
               pick={pick}
+              inbound={() => navigate("inbound")}
             />
           ) : (
             <div className="sheet">
@@ -385,7 +393,9 @@ function App({
                 <Policy />
               ) : page === "updates" ? (
                 <section className="card">
-                  <Heading title="Octact 便携版">
+                  <Heading
+                    title={preview ? "Octact 便携版" : "Octact 桌面开发版"}
+                  >
                     <button
                       className="primary"
                       disabled={!!preview || busy || !self || controlled}
@@ -399,9 +409,14 @@ function App({
                   <Rows
                     rows={[
                       ["正式版来源", "GitHub · Rowe1104/Octact"],
-                      ["安装方式", "本机确认后下载并校验"],
+                      [
+                        "安装方式",
+                        preview
+                          ? "本机确认后下载并校验"
+                          : "开发版仅检查，另行解压新版",
+                      ],
                       ["检查版本", <code>octact update check</code>],
-                      ["安装新版", <code>octact update apply</code>],
+                      ["便携版更新", <code>octact update apply</code>],
                     ]}
                   />
                   {preview && (
@@ -422,7 +437,14 @@ function App({
         <footer>
           <span className="accent">{self?.name ?? "本机"}</span>
           <span id="feedback" role="status">
-            {message || "工作台就绪"}
+            {self?.valid === false
+              ? "ERR_REMOTE_PAUSED · 请检查策略"
+              : self?.audit === false
+                ? "ERR_AUDIT · 审计不可用"
+                : message ||
+                  (self?.indicator === false && !stopped
+                    ? "ERR_UNAVAILABLE · 独立提示不可用，禁止入站"
+                    : "工作台就绪")}
           </span>
           <span className="right extra">
             {preview ? "仅本页内存" : "本机控制台"}　/　Alt + Shift + S　急停
@@ -485,6 +507,7 @@ const root = createRoot(document.getElementById("root")!);
 try {
   const host = native(window);
   if (host) root.render(<App client={host} />);
+  else if (import.meta.env.MODE === "native") throw Error("ERR_AUTH_FAILED");
   else {
     const preview = demo();
     root.render(<App client={preview} preview={preview} />);

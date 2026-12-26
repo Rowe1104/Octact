@@ -93,6 +93,7 @@ export function connect(win: Window, binding: Binding, timeout = 30000) {
       op === "listNodes" ||
       op === "pause" ||
       op === "requestPolicy" ||
+      op === "requestRoute" ||
       op === "requestForget"
     ) {
       version++;

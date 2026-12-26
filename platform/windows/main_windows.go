@@ -36,5 +36,9 @@ func runMain() int {
 		}
 		return 0
 	}
+	if app.DesktopHash != "" && len(os.Args) > 1 && os.Args[1] == "desktop" {
+		os.Args = append(os.Args[:1], os.Args[2:]...)
+		return launchWorkbench()
+	}
 	return app.Run(platform{}, os.Args[1:], os.Stdout, os.Stderr)
 }

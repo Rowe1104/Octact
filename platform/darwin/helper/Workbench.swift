@@ -1,0 +1,207 @@
+import AppKit
+import WebKit
+
+let document = URL(string: "https://octact.invalid/index.html")!
+let mode = CommandLine.arguments.last!
+let app = NSApplication.shared
+let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1180, height: 780),
+                      styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                      backing: .buffered, defer: false)
+window.isReleasedWhenClosed = false
+
+func emit(_ text: String) {
+    FileHandle.standardOutput.write(Data((text + "\n").utf8))
+}
+
+func input() -> String {
+    guard let line = readLine(), line.utf8.count < 2 << 20,
+          let data = Data(base64Encoded: line),
+          let value = String(data: data, encoding: .utf8) else { exit(1) }
+    return value
+}
+
+func listen(_ receive: @escaping (String) -> Void) {
+    DispatchQueue.global().async {
+        while true {
+            let value = input()
+            DispatchQueue.main.async { receive(value) }
+        }
+    }
+}
+
+func sessionSafe() -> Bool {
+    guard let session = CGSessionCopyCurrentDictionary() as? [String: Any],
+          session["kCGSSessionOnConsoleKey"] as? Bool == true,
+          session["kCGSSessionLoginDoneKey"] as? Bool == true else { return false }
+    return session["CGSSessionScreenIsLocked"] as? Bool != true
+}
+
+final class Controller: NSObject, NSWindowDelegate, WKNavigationDelegate,
+                        WKUIDelegate, WKScriptMessageHandler, NSApplicationDelegate {
+    var initial = true
+    var controlled = false
+    let stop = NSButton(title: "Octact · 点击急停", target: nil, action: nil)
+
+    func windowWillClose(_ notification: Notification) {
+        if mode == "view" { emit("closed") }
+        exit(0)
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if mode == "view" { emit("closed") }
+        return .terminateNow
+    }
+
+    func webView(_ view: WKWebView, decidePolicyFor action: WKNavigationAction,
+                 decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        guard initial, action.targetFrame?.isMainFrame == true,
+              action.request.url == document, !action.shouldPerformDownload else {
+            decisionHandler(.cancel)
+            return
+        }
+        initial = false
+        decisionHandler(.allow)
+    }
+
+    func webView(_ view: WKWebView, decidePolicyFor response: WKNavigationResponse,
+                 decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
+        decisionHandler(response.isForMainFrame && response.canShowMIMEType &&
+                        response.response.url == document ? .allow : .cancel)
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { exit(1) }
+
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        let origin = message.frameInfo.securityOrigin
+        guard message.frameInfo.isMainFrame, message.webView?.url == document,
+              origin.protocol == "https", origin.host == "octact.invalid",
+              origin.port == 0 || origin.port == 443,
+              let value = message.body as? String, value.utf8.count <= 65537,
+              value.hasPrefix("A") || value.hasPrefix("S") else { return }
+        emit(Data(value.utf8).base64EncodedString())
+    }
+
+    func webView(_ webView: WKWebView, requestMediaCapturePermissionFor origin: WKSecurityOrigin,
+                 initiatedByFrame frame: WKFrameInfo, type: WKMediaCaptureType,
+                 decisionHandler: @escaping (WKPermissionDecision) -> Void) {
+        decisionHandler(.deny)
+    }
+
+    func view() {
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        config.preferences.javaScriptCanOpenWindowsAutomatically = false
+        config.userContentController.add(self, name: "octact")
+        let web = WKWebView(frame: window.contentView!.bounds, configuration: config)
+        web.navigationDelegate = self
+        web.uiDelegate = self
+        web.allowsLinkPreview = false
+        web.allowsBackForwardNavigationGestures = false
+        window.contentView = web
+        window.title = "Octact · 私网工作台"
+        window.center()
+        window.makeKeyAndOrderFront(nil)
+        web.loadHTMLString(input(), baseURL: document)
+        listen { value in
+            guard web.url == document else { return }
+            web.callAsyncJavaScript("window.postMessage(reply,'https://octact.invalid')",
+                                    arguments: ["reply": value], in: nil, in: .page,
+                                    completionHandler: nil)
+        }
+    }
+
+    @objc func pause() { emit("stop") }
+
+    func ensureVisible() {
+        guard sessionSafe(), window.isVisible, window.occlusionState.contains(.visible),
+              !window.isMiniaturized, window.isOnActiveSpace, window.screen != nil else { exit(1) }
+    }
+
+    func bar() {
+        window.styleMask = [.borderless]
+        window.level = .statusBar
+        window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
+        window.setContentSize(NSSize(width: 510, height: 48))
+        guard let frame = NSScreen.main?.visibleFrame else { exit(1) }
+        window.setFrameTopLeftPoint(NSPoint(x: frame.minX + 12, y: frame.maxY - 12))
+        stop.target = self
+        stop.action = #selector(pause)
+        stop.bezelStyle = .regularSquare
+        window.contentView = stop
+        window.orderFrontRegardless()
+        var first = true
+        Timer.scheduledTimer(withTimeInterval: 0.4, repeats: true) { _ in
+            self.ensureVisible()
+            emit(first ? "ready" : "live")
+            first = false
+            if self.controlled && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+                self.stop.alphaValue = self.stop.alphaValue == 1 ? 0.88 : 1
+            }
+        }
+        listen { value in
+            self.controlled = value != "idle"
+            self.stop.title = self.controlled ? "受控中 · " + value + " · 急停" : "Octact · 点击急停"
+            self.stop.bezelColor = self.controlled ? NSColor(srgbRed: 244/255, green: 63/255, blue: 94/255, alpha: 1) : nil
+            window.display()
+            self.ensureVisible()
+            if self.controlled { emit("visible") }
+        }
+    }
+}
+
+func panel() {
+    let alert = NSAlert()
+    let content = input()
+    let reveal = mode == "reveal"
+    alert.messageText = "Octact · 本机确认"
+    alert.informativeText = reveal ? "一次性邀请 · 仅通过可信渠道传递" : content
+    alert.addButton(withTitle: "关闭")
+    if !reveal { alert.addButton(withTitle: "确认") }
+    let field: NSTextField = mode == "secret" ? NSSecureTextField() : NSTextField()
+    if reveal || mode == "secret" || mode == "input" {
+        field.frame = NSRect(x: 0, y: 0, width: 480, height: 28)
+        field.isEditable = !reveal
+        field.isSelectable = true
+        if reveal { field.stringValue = content }
+        alert.accessoryView = field
+    }
+    if reveal {
+        alert.window.sharingType = .none
+        alert.window.makeKeyAndOrderFront(nil)
+        alert.window.display()
+        guard alert.window.isVisible, sessionSafe() else { exit(1) }
+        emit("shown")
+    }
+    if alert.runModal() == .alertSecondButtonReturn && sessionSafe() {
+        emit("ok:" + Data(field.stringValue.utf8).base64EncodedString())
+    }
+    exit(0)
+}
+
+let controller = Controller()
+app.delegate = controller
+window.delegate = controller
+app.setActivationPolicy(mode == "view" ? .regular : .accessory)
+if mode != "bar" {
+    let menu = NSMenu()
+    let application = NSMenu()
+    application.addItem(withTitle: "退出 Octact", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+    let appMenu = NSMenuItem()
+    menu.addItem(appMenu)
+    appMenu.submenu = application
+    let edit = NSMenu(title: "编辑")
+    edit.addItem(withTitle: "拷贝", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+    edit.addItem(withTitle: "粘贴", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+    edit.addItem(withTitle: "全选", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+    let editMenu = NSMenuItem()
+    menu.addItem(editMenu)
+    editMenu.submenu = edit
+    app.mainMenu = menu
+    app.activate(ignoringOtherApps: true)
+}
+switch mode {
+case "view": controller.view()
+case "bar": controller.bar()
+default: panel()
+}
+app.run()

@@ -55,7 +55,7 @@ func (d *daemon) inspect() object {
 	return object{"enabled": st.Enabled, "listen": st.Listen, "paused": d.paused(), "policy_valid": st.Valid && d.view.Load() != nil, "audit_ready": d.ready(), "indicator_ready": d.indicatorReady(), "residual_count": left}
 }
 func (d *daemon) permitted(verb string, a object) error {
-	if verb == "inspect" || verb == "policy" {
+	if verb == "workbench" || verb == "inspect" || verb == "policy" {
 		return nil
 	}
 	if d.view.Load() == nil {
@@ -95,6 +95,9 @@ func (d *daemon) manage(ctx context.Context, ch *ipc.Channel) (result object, er
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
+	if verb == "workbench" {
+		return d.workbench()
+	}
 	if verb == "inspect" {
 		return d.inspect(), nil
 	}
@@ -114,7 +117,11 @@ func (d *daemon) manage(ctx context.Context, ch *ipc.Channel) (result object, er
 			return nil, ioError
 		}
 	}
-	entry := audit.Entry{Direction: audit.DirectionLocal, Method: "admin." + verb, Subject: d.owner.AccountID, RequestID: id, PolicyGeneration: d.pol.Inspect().Generation}
+	auditVerb := verb
+	if verb == "route" {
+		auditVerb = "policy"
+	}
+	entry := audit.Entry{Direction: audit.DirectionLocal, Method: "admin." + auditVerb, Subject: d.owner.AccountID, RequestID: id, PolicyGeneration: d.pol.Inspect().Generation}
 	if d.ready() {
 		if e := d.record(entry, audit.StageAdmit, nil); e != nil {
 			return nil, e
@@ -228,8 +235,14 @@ func (d *daemon) manage(ctx context.Context, ch *ipc.Channel) (result object, er
 		next, e := d.node.Grant(fp, gen, list, false)
 		return object{"generation": next, "scopes": list}, e
 	case "revoke":
+		if gen, ok := a["generation"].(json.Number); ok && gen.String() != strconv.FormatUint(d.node.Peers(true)[fp].Generation, 10) {
+			return nil, conflict
+		}
 		return okay(), d.node.Revoke(fp)
 	case "forget":
+		if fp != "" && d.node.Peers(false)[name].FP != fp {
+			return nil, conflict
+		}
 		raw, e := policy.Edit(v.raw, nil, name)
 		if e != nil {
 			return nil, e
@@ -238,6 +251,18 @@ func (d *daemon) manage(ctx context.Context, ch *ipc.Channel) (result object, er
 			return nil, e
 		}
 		d.cache.drop(name)
+		return okay(), d.load(raw, true)
+	case "route":
+		if v == nil || d.node.Peers(false)[name].FP != fp {
+			return nil, conflict
+		}
+		raw, e := policy.SetTarget(v.raw, name, a["enabled"] == true)
+		if e != nil {
+			return nil, e
+		}
+		if !d.Host.Review(ctx, "outbound", fmt.Sprintf("%s  %s  enabled=%v", name, fp, a["enabled"])) {
+			return nil, auth
+		}
 		return okay(), d.load(raw, true)
 	case "policy":
 		raw, e := d.readPolicy()

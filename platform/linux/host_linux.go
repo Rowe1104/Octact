@@ -104,6 +104,10 @@ func (h platform) ReadSecretLine(ctx context.Context, prompt string) ([]byte, er
 	return nil, ctx.Err()
 }
 func (h platform) Review(ctx context.Context, action, detail string) bool {
+	if desktop != nil {
+		_, ok := desktop.Prompt(ctx, "confirm", "本机复核 · "+action+"\n"+detail)
+		return ok && ctx.Err() == nil
+	}
 	b, e := h.ReadSecretLine(ctx, "Verify and type the full value for "+action+"\n"+detail)
 	defer clear(b)
 	return e == nil && strings.TrimSpace(string(b)) == detail

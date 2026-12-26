@@ -197,6 +197,9 @@ export function demo() {
         } else peers = peers.filter((item) => item !== p);
         break;
       }
+      case "requestFingerprint":
+      case "requestRoute":
+        throw Error("ERR_UNAVAILABLE");
       case "requestForget": {
         const i = nodes.findIndex((n) => n.name === r.args.target);
         if (i < 0) throw Error("ERR_TARGET_DENIED");

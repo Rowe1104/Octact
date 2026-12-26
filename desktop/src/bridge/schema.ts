@@ -134,6 +134,9 @@ const identity = v.pipe(
     paused: bool,
     listen: v.nullable(text),
     active: v.nullable(activity),
+    indicator: v.optional(bool),
+    valid: v.optional(bool),
+    audit: v.optional(bool),
   }),
   v.check((s) => !s.active || (s.enabled && !s.paused)),
 );
@@ -230,6 +233,8 @@ export const operations = {
   requestGrant: [object({ id: token, generation, scopes }), panel],
   requestRevoke: [byPeer, panel],
   requestForget: [byTarget, panel],
+  requestFingerprint: [empty, panel],
+  requestRoute: [object({ target, enabled: bool }), panel],
   requestPolicy: [object({ action: v.picklist(["check", "apply"]) }), panel],
   requestResume: [empty, panel],
   requestUpdate: [empty, panel],

@@ -28,6 +28,8 @@ macOS 请选 `darwin`。For macOS, choose `darwin`.
 
 Run the examples from a private download directory. Check the official repository, immutable release marker and tag. The scripts create a new installation under your home directory. Make sure only you can write there. Avoid shared, synced or temporary locations. Stop on a checksum mismatch or an existing destination. Never run a partial extraction.
 
+[桌面开发包](desktop.md)提供独立图形入口。以下是便携核心包的说明。
+
 完整保留程序、`LICENSE`、`THIRD_PARTY_NOTICES.txt`、`SBOM.json`、`OCTACT-MANIFEST.sha256` 和 `desktop/`。便携包不安装系统服务，静态工作台只供预览。
 
 Keep the executable, license, notices, SBOM, manifest and `desktop/` together. No system service is installed. The static workbench is a preview.

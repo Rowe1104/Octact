@@ -92,6 +92,35 @@ jobs:
           printf '%s\n' "$result"
           [[ "$result" == "Octact "*"$GOOS/$GOARCH go1.27.5 revision=$GITHUB_SHA modified=false protocol=1.0 methods=[\"node.status\",\"node.doctor\",\"node.request_status\",\"exec.run\",\"sync.manifest\",\"sync.apply\",\"log.tail\",\"process.list\",\"process.launch\",\"process.kill\",\"pty.open\",\"pty.write\",\"pty.read\",\"pty.resize\",\"pty.close\",\"tunnel.open\",\"tunnel.list\",\"tunnel.close\",\"gui.windows\",\"gui.snapshot\",\"gui.capture\",\"gui.ocr\",\"gui.wait\",\"gui.act\"]" ]]
           [[ "$("$bin" --version)" == "$result" ]]
+      - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238 # v6.2.0
+        with:
+          node-version: '24.18.0'
+          package-manager-cache: false
+      - name: Build native desktop resources
+        working-directory: desktop
+        run: |
+          corepack pnpm install --frozen-lockfile --ignore-scripts
+          corepack pnpm check
+          corepack pnpm test
+          corepack pnpm native
+      - name: Package desktop and smoke test native views
+        run: |
+          python3 -m venv .desktop-env
+          if [[ "$GOOS" == windows ]]; then
+            py=.desktop-env/Scripts/python.exe
+            curl -fsSLo webview.nupkg https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/1.0.3537.50/microsoft.web.webview2.1.0.3537.50.nupkg
+          else
+            py=.desktop-env/bin/python
+          fi
+          "$py" -m pip install --only-binary=:all: Pillow==11.0.0
+          "$py" -B packaging/desktop.py "$GOOS" "$GOARCH" dist --sha "$GITHUB_SHA" --sdk webview.nupkg
+          if [[ "$GOOS" == linux ]]; then
+            sudo apt-get update
+            sudo apt-get install -y xvfb xauth python3-gi gir1.2-gtk-4.0 gir1.2-webkit-6.0
+            xvfb-run -a "$py" -B packaging/test_desktop.py
+          else
+            "$py" -B packaging/test_desktop.py
+          fi
       - name: Require static ELF
         if: matrix.os == 'linux'
         run: |

@@ -15,9 +15,15 @@ export function Inbound() {
     () => client.call("listPeers", { direction: "inbound" }),
     String(revision),
   );
+  const [tick, poll] = useState(0);
+  useEffect(() => {
+    if (!self?.enabled || self.paused || busy || simulate) return;
+    const timer = setInterval(() => poll((x) => x + 1), 3000);
+    return () => clearInterval(timer);
+  }, [self?.enabled, self?.paused, busy, simulate]);
   const pending = useRead(
     () => client.call("listPending", {}),
-    String(revision),
+    revision + ":" + tick,
   );
   const policy = useRead(
     () => client.call("previewPolicy", {}),
@@ -40,7 +46,11 @@ export function Inbound() {
         <Heading title="允许远端访问本机">
           <button
             className={enabled ? "bad" : "primary"}
-            disabled={busy || !self || (!enabled && locked)}
+            disabled={
+              busy ||
+              !self ||
+              (!enabled && (locked || self.indicator === false))
+            }
             onClick={() =>
               open({
                 title: toggle,
@@ -85,6 +95,9 @@ export function Inbound() {
           <p className="note warn">
             {self?.paused ? "ERR_REMOTE_PAUSED · 本机已急停" : "安全状态待确认"}
           </p>
+        )}
+        {self?.indicator === false && !self.paused && (
+          <ErrorNote message="ERR_UNAVAILABLE · 缺少独立急停条，不能开启入站" />
         )}
         {policy.error && <ErrorNote message={policy.error} />}
       </section>

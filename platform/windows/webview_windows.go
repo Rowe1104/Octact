@@ -1,0 +1,317 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"runtime"
+	"syscall"
+	"time"
+	"unsafe"
+
+	"octact/core/app"
+)
+
+// Slots are from the stable COM interfaces in WebView2 1.0.3537.50.
+// Go's Windows syscall backend implements both AMD64 and ARM64 ABIs.
+type webCOM struct{ table *[80]uintptr }
+
+//go:uintptrescapes
+func (p *webCOM) call(index int, args ...uintptr) uintptr {
+	r, _, _ := syscall.SyscallN(p.table[index], append([]uintptr{uintptr(unsafe.Pointer(p))}, args...)...)
+	return r
+}
+
+func (p *webCOM) get(index int) *webCOM {
+	var v *webCOM
+	if p.call(index, uintptr(unsafe.Pointer(&v))) != 0 {
+		return nil
+	}
+	return v
+}
+
+var ole32 = syscall.NewLazyDLL("ole32.dll")
+
+func (p *webCOM) text(index int) string {
+	var v *uint16
+	if p.call(index, uintptr(unsafe.Pointer(&v))) != 0 || v == nil {
+		return ""
+	}
+	defer ole32.NewProc("CoTaskMemFree").Call(uintptr(unsafe.Pointer(v)))
+	var n int
+	for ; n <= 65537; n++ {
+		if *(*uint16)(unsafe.Add(unsafe.Pointer(v), n*2)) == 0 {
+			return syscall.UTF16ToString(unsafe.Slice(v, n))
+		}
+	}
+	return ""
+}
+
+// Callback objects are held by the STA until the controller shuts down.
+type webHandler struct {
+	table  *[4]uintptr
+	invoke func(uintptr, *webCOM)
+}
+
+var webCallbacks = [4]uintptr{
+	syscall.NewCallback(func(self *webHandler, iid uintptr, out **webHandler) uintptr { *out = self; return 0 }),
+	syscall.NewCallback(func(self *webHandler) uintptr { return 2 }),
+	syscall.NewCallback(func(self *webHandler) uintptr { return 1 }),
+	syscall.NewCallback(func(self *webHandler, first uintptr, args *webCOM) uintptr { self.invoke(first, args); return 0 }),
+}
+
+type webSurface struct {
+	profile               string
+	ctx                   context.Context
+	hwnd                  uintptr
+	env, controller, view *webCOM
+	callbacks             []*webHandler
+	answers               chan string
+	failure               error
+	received              bool
+}
+
+func (s *webSurface) callback(f func(uintptr, *webCOM)) uintptr {
+	h := &webHandler{&webCallbacks, f}
+	s.callbacks = append(s.callbacks, h)
+	return uintptr(unsafe.Pointer(h))
+}
+
+func (s *webSurface) on(p *webCOM, index int, f func(*webCOM)) bool {
+	var token int64
+	return p.call(index, s.callback(func(_ uintptr, args *webCOM) { f(args) }), uintptr(unsafe.Pointer(&token))) == 0
+}
+
+func (s *webSurface) Deliver(message string) {
+	select {
+	case s.answers <- message:
+		win("PostMessageW", s.hwnd, 0x8051, 0, 0)
+	case <-s.ctx.Done():
+	}
+}
+
+func (s *webSurface) resize() {
+	if s.controller == nil {
+		return
+	}
+	var rect winRect
+	win("GetClientRect", s.hwnd, uintptr(unsafe.Pointer(&rect)))
+	if runtime.GOARCH == "arm64" {
+		pair := *(*[2]uintptr)(unsafe.Pointer(&rect))
+		s.controller.call(6, pair[0], pair[1])
+	} else {
+		s.controller.call(6, uintptr(unsafe.Pointer(&rect)))
+	}
+}
+
+const documentURL = "https://octact.invalid/index.html"
+
+func (s *webSurface) fail() {
+	s.failure = errors.New("ERR_UNAVAILABLE · WebView2")
+	win("PostQuitMessage", 1)
+}
+
+func (s *webSurface) configure(html []byte, receive func(string)) bool {
+	v := s.controller.get(25)
+	if v == nil {
+		return false
+	}
+	s.view = v
+	settings := v.get(3)
+	if settings == nil {
+		return false
+	}
+	defer settings.call(2)
+	// Script dialogs, status bar, devtools, context menus, host objects, error pages.
+	for _, slot := range []int{8, 10, 12, 14, 16, 20} {
+		if settings.call(slot, 0) != 0 {
+			return false
+		}
+	}
+	iid := syscall.GUID{Data1: 0x20d02d59, Data2: 0x6df2, Data3: 0x42dc, Data4: [8]byte{0xbd, 6, 0xf9, 0x8a, 0x69, 0x4b, 0x13, 2}}
+	var v4 *webCOM
+	if v.call(0, uintptr(unsafe.Pointer(&iid)), uintptr(unsafe.Pointer(&v4))) != 0 || v4 == nil {
+		return false
+	}
+	defer v4.call(2)
+	navigation, served := false, false
+	guard := func(args *webCOM) {
+		if navigation || args.text(3) != documentURL {
+			args.call(8, 1)
+			return
+		}
+		navigation = true
+	}
+	resource := func(args *webCOM) {
+		req := args.get(3)
+		if req == nil {
+			s.fail()
+			return
+		}
+		defer req.call(2)
+		var stream uintptr
+		status, reason := uintptr(403), "Denied"
+		if !served && req.text(3) == documentURL {
+			served = true
+			stream, _, _ = syscall.NewLazyDLL("shlwapi.dll").NewProc("SHCreateMemStream").Call(uintptr(unsafe.Pointer(&html[0])), uintptr(len(html)))
+			if stream == 0 {
+				s.fail()
+				return
+			}
+			status, reason = 200, "OK"
+		}
+		var response *webCOM
+		headers := "Content-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: frame-ancestors 'none'"
+		if s.env.call(4, stream, status, uintptr(unsafe.Pointer(wideText(reason))), uintptr(unsafe.Pointer(wideText(headers))), uintptr(unsafe.Pointer(&response))) != 0 || response == nil {
+			s.fail()
+			return
+		}
+		defer response.call(2)
+		if args.call(5, uintptr(unsafe.Pointer(response))) != 0 {
+			s.fail()
+		}
+	}
+	// ICoreWebView2.WebMessageReceived only receives main document posts.
+	// No CoreWebView2Frame message receiver is registered.
+	return s.on(v4, 75, func(a *webCOM) { a.call(5, 1) }) &&
+		s.on(v, 7, guard) && s.on(v, 17, func(a *webCOM) { a.call(8, 1) }) &&
+		s.on(v, 44, func(a *webCOM) { a.call(6, 1) }) && s.on(v, 23, func(a *webCOM) { a.call(7, 2) }) &&
+		s.on(v, 25, func(*webCOM) { s.fail() }) &&
+		v.call(57, uintptr(unsafe.Pointer(wideText("*"))), 0) == 0 && s.on(v, 55, resource) &&
+		s.on(v, 34, func(a *webCOM) {
+			if served && a.text(3) == documentURL && v.text(4) == documentURL {
+				s.received = true
+				receive(a.text(5))
+			}
+		}) && v.call(5, uintptr(unsafe.Pointer(wideText(documentURL)))) == 0
+}
+
+func (s *webSurface) Run(ctx context.Context, html []byte, receive func(string)) error {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	s.ctx = ctx
+	exe, _ := os.Executable()
+	dll := filepath.Join(filepath.Dir(exe), "WebView2Loader.dll")
+	if _, e := app.VerifiedResource(dll, app.NativeHash); e != nil {
+		return e
+	}
+	loader, e := syscall.LoadDLL(dll)
+	if e != nil {
+		return errors.New("ERR_UNAVAILABLE · WebView2Loader")
+	}
+	defer loader.Release()
+	create, e := loader.FindProc("CreateCoreWebView2EnvironmentWithOptions")
+	if e != nil {
+		return e
+	}
+	hr, _, _ := ole32.NewProc("CoInitializeEx").Call(0, 2)
+	if hr > 1 {
+		return errors.New("ERR_UNAVAILABLE · COM")
+	}
+	defer ole32.NewProc("CoUninitialize").Call()
+	s.hwnd = nativeWindow("STATIC", "Octact · 私网工作台", 0x02cf0000, 0x80000000, 0, 1200, 820, 0, 0)
+	if s.hwnd == 0 {
+		return os.ErrPermission
+	}
+	defer win("DestroyWindow", s.hwnd)
+	module, _, _ := kernel.NewProc("GetModuleHandleW").Call(0)
+	icon := win("LoadIconW", module, 1)
+	if icon != 0 {
+		win("SendMessageW", s.hwnd, 0x80, 1, icon)
+		win("SendMessageW", s.hwnd, 0x80, 0, icon)
+	}
+	restore := subclass(s.hwnd, func(m nativeMessage) bool {
+		switch m.kind {
+		case 5:
+			s.resize()
+		case 7:
+			if s.controller != nil {
+				s.controller.call(12, 0)
+			}
+		case 0x8051:
+			select {
+			case reply := <-s.answers:
+				if s.view.call(33, uintptr(unsafe.Pointer(wideText(reply)))) != 0 {
+					s.fail()
+				}
+			default:
+			}
+			return true
+		case 0x10:
+			result := box(s.hwnd, "退出工作台并停止由它启动的服务？\n选择“否”最小化，独立急停仍可用。", 0x123)
+			if result == 6 {
+				win("PostQuitMessage", 0)
+			} else if result == 7 {
+				win("ShowWindow", s.hwnd, 6)
+			}
+			return true
+		}
+		return false
+	})
+	if restore == nil {
+		return os.ErrPermission
+	}
+	defer restore()
+	win("ShowWindow", s.hwnd, 5)
+	onController := s.callback(func(hr uintptr, c *webCOM) {
+		if hr != 0 || c == nil {
+			s.fail()
+			return
+		}
+		c.call(1)
+		s.controller = c
+		if !s.configure(html, receive) {
+			s.fail()
+			return
+		}
+		s.resize()
+		c.call(4, 1)
+	})
+	onEnvironment := s.callback(func(hr uintptr, env *webCOM) {
+		if hr != 0 || env == nil {
+			s.fail()
+			return
+		}
+		env.call(1)
+		s.env = env
+		if env.call(3, s.hwnd, onController) != 0 {
+			s.fail()
+		}
+	})
+	hr, _, _ = create.Call(0, uintptr(unsafe.Pointer(wideText(s.profile))), 0, onEnvironment)
+	if hr != 0 {
+		return errors.New("ERR_UNAVAILABLE · WebView2 Runtime")
+	}
+	deadline := time.AfterFunc(30*time.Second, func() { win("PostMessageW", s.hwnd, 0x8052, 0, 0) })
+	defer deadline.Stop()
+	var msg nativeMessage
+	for {
+		r := win("GetMessageW", uintptr(unsafe.Pointer(&msg)), 0, 0, 0)
+		if int32(r) < 0 {
+			s.failure = errors.New("ERR_UNAVAILABLE · Windows")
+			break
+		}
+		if r == 0 {
+			break
+		}
+		if msg.kind == 0x8052 && !s.received {
+			s.fail()
+			break
+		}
+		win("TranslateMessage", uintptr(unsafe.Pointer(&msg)))
+		win("DispatchMessageW", uintptr(unsafe.Pointer(&msg)))
+	}
+	if s.controller != nil {
+		s.controller.call(24)
+		s.controller.call(2)
+	}
+	if s.view != nil {
+		s.view.call(2)
+	}
+	if s.env != nil {
+		s.env.call(2)
+	}
+	runtime.KeepAlive(s.callbacks)
+	return s.failure
+}

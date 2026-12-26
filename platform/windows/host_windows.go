@@ -182,7 +182,7 @@ func (platform) Review(ctx context.Context, action, detail string) bool {
 		return false
 	}
 	title, _ := syscall.UTF16PtrFromString("Octact · " + action)
-	body, _ := syscall.UTF16PtrFromString("Verify the full fingerprint, permissions and local state before authorizing.\n" + detail)
+	body, _ := syscall.UTF16PtrFromString("授权前请核对完整指纹、权限及本机状态。\n" + detail)
 	result, _, _ := syscall.NewLazyDLL("user32.dll").NewProc("MessageBoxW").Call(0, uintptr(unsafe.Pointer(body)), uintptr(unsafe.Pointer(title)), 0x134)
 	return result == 6 && ctx.Err() == nil
 }

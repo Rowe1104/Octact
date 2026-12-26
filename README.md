@@ -61,7 +61,9 @@ $lab = "$HOME\OctactLab"
 
 ![工作台的远端节点页，箭头表示从本机到目标的单向授权](assets/screenshots/nodes.png)
 
-[桌面工作台](desktop/README.md)浏览器实拍，节点和地址均为内置模拟数据。[查看急停后的界面](assets/screenshots/paused.png)。离线页面不会控制设备，实际操作使用 CLI 或 MCP。
+[桌面应用](docs/desktop.md)支持 Windows 图形入口、macOS 应用包和 Linux 桌面入口。构建及验证边界见[桌面开发说明](desktop/README.md)。
+
+下图是静态预览的浏览器实拍，节点和地址均为内置模拟数据。[查看急停后的界面](assets/screenshots/paused.png)。静态预览不会控制设备。真实操作使用桌面应用、CLI 或 MCP。
 
 ## 访问另一台机器
 

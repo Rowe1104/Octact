@@ -85,6 +85,12 @@ type config struct {
 	}
 }
 
+// Summary returns only the local workbench's read-only projections.
+func (s *Snapshot) Summary() map[string]any {
+	c := s.config
+	return map[string]any{"targets": c.Targets, "maximum": c.Inbound, "read": c.FS.Read, "write": c.FS.Write, "protected": c.FS.Globs, "programs": c.Exec.Programs}
+}
+
 // ResourceDigest excludes unrelated route and audit settings.
 func (s *Snapshot) ResourceDigest() [32]byte {
 	b, _ := json.Marshal([]any{s.config.FS, s.config.Exec, s.config.Tunnel})
