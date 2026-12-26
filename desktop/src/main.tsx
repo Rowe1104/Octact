@@ -1,0 +1,409 @@
+import { createRoot } from "react-dom/client";
+import { useState, useEffect, useRef, useCallback } from "react";
+import { native } from "./bridge/native.ts";
+import { demo } from "./bridge/demo.ts";
+import {
+  errorText,
+  panelError,
+  type Client,
+  type Management,
+  type Result,
+} from "./bridge/schema.ts";
+import {
+  Icon,
+  Tool,
+  Rows,
+  ConsoleContext,
+  useRead,
+  type ModalData,
+} from "./common.tsx";
+import { Modal } from "./modal.tsx";
+import { Nodes } from "./nodes.tsx";
+import { Inbound, Policy } from "./management.tsx";
+import { Audit } from "./audit.tsx";
+import "./styles.css";
+
+const pages = {
+  nodes: "远端节点",
+  inbound: "入站授权",
+  policy: "安全策略",
+  audit: "审计日志",
+};
+type Page = keyof typeof pages;
+function App({
+  client,
+  preview,
+}: {
+  client: Client;
+  preview?: ReturnType<typeof demo>;
+}) {
+  const [page, setPage] = useState<Page>("nodes");
+  const [light, setLight] = useState(false);
+  const [revision, bump] = useState(0);
+  const [self, setSelf] = useState<Result<"readIdentity"> | null>(null);
+  const [modal, open] = useState<ModalData | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [stop, setStop] = useState<"pending" | "unknown" | "confirmed" | null>(
+    null,
+  );
+  const [message, notify] = useState("");
+  const [pick, setPick] = useState("");
+  const [visit, setVisit] = useState(0);
+  const epoch = useRef(0);
+  const main = useRef<HTMLElement>(null);
+  const refresh = useCallback(() => bump((n) => n + 1), []);
+  const locked = !!stop || !self || self.paused;
+  const nodes = useRead(() => client.call("listNodes", {}), String(revision));
+  useEffect(() => {
+    let live = true;
+    let timer: number;
+    async function inspect() {
+      const current = epoch.current;
+      try {
+        const next = await client.call("readIdentity", {});
+        if (live && current === epoch.current) {
+          setSelf(next);
+          if (next.paused) {
+            setStop("confirmed");
+          } else setStop((s) => (s === "confirmed" ? null : s));
+        }
+      } catch (e) {
+        if (live && current === epoch.current) {
+          setSelf(null);
+          notify(errorText(e) + " · 安全状态未知");
+        }
+      }
+      if (live && !preview) timer = window.setTimeout(inspect, 2000);
+    }
+    void inspect();
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
+  }, [revision, client, preview]);
+  const pause = useCallback(async () => {
+    if (stop === "pending" || stop === "confirmed") return;
+    ++epoch.current;
+    open(null);
+    setStop("pending");
+    setBusy(false);
+    notify("正在急停 · 等待回执");
+    try {
+      await client.call("pause", {});
+      setStop("confirmed");
+      setSelf((s) => s && { ...s, active: null, paused: true });
+      notify("已急停 · 旧会话已切断");
+    } catch (e) {
+      setStop("unknown");
+      notify(errorText(e) + " · 急停未确认，请使用原生急停并回查");
+    }
+    refresh();
+  }, [client, refresh, stop]);
+  useEffect(() => {
+    function key(e: KeyboardEvent) {
+      if (e.isComposing || e.keyCode === 229 || e.repeat) return;
+      if (e.altKey && e.shiftKey && e.code === "KeyS") {
+        e.preventDefault();
+        void pause();
+      }
+      if (
+        !modal &&
+        e.key === "/" &&
+        !e.ctrlKey &&
+        !e.altKey &&
+        !e.metaKey &&
+        !(
+          e.target instanceof Element &&
+          e.target.closest("input,select,textarea,[contenteditable]")
+        )
+      ) {
+        const search = document.getElementById("search");
+        if (search) {
+          e.preventDefault();
+          search.focus();
+        }
+      }
+    }
+    document.addEventListener("keydown", key);
+    return () => document.removeEventListener("keydown", key);
+  }, [modal, pause]);
+  async function submit(request: Management) {
+    if (busy) return;
+    const current = epoch.current;
+    if (
+      locked &&
+      ((request.op === "requestServe" && request.args.enabled) ||
+        [
+          "requestPair",
+          "requestInvite",
+          "requestApprove",
+          "requestGrant",
+        ].includes(request.op))
+    ) {
+      open(null);
+      notify("ERR_REMOTE_PAUSED · 已阻止申请");
+      return;
+    }
+    open(null);
+    setBusy(true);
+    notify(preview ? "模拟申请中" : "等待原生确认");
+    try {
+      const reply = await client.call(request.op, request.args);
+      if (current !== epoch.current) return;
+      if (reply.panel === "closed" && request.op === "requestResume") {
+        const snapshot = await client.call("readIdentity", {});
+        if (current !== epoch.current) return;
+        if (snapshot.paused) throw Error("ERR_REMOTE_PAUSED");
+        setSelf(snapshot);
+        setStop(null);
+      }
+      notify(
+        reply.panel === "cancelled"
+          ? "已取消"
+          : preview
+            ? "模拟确认完成 · 仅本页有效"
+            : "原生面板已关闭 · 请回查结果",
+      );
+    } catch (e) {
+      if (current !== epoch.current) return;
+      notify(panelError(e));
+    } finally {
+      if (current === epoch.current) {
+        setBusy(false);
+        refresh();
+      }
+    }
+  }
+  function navigate(p: Page, name = "") {
+    setPage(p);
+    setPick(name);
+    setVisit((i) => i + 1);
+    main.current?.scrollTo(0, 0);
+  }
+  const active = self?.active;
+  const stopped = stop === "confirmed" || self?.paused;
+  const status =
+    stop === "pending"
+      ? "急停中"
+      : stop === "unknown"
+        ? "急停未确认"
+        : stopped
+          ? "已急停"
+          : !self
+            ? "状态未知"
+            : active
+              ? "受控中 · " + active.source + " / " + active.action
+              : self.enabled
+                ? "入站已开启"
+                : "入站关闭";
+  const safety = (inside = false) => (
+    <>
+      <span
+        role="status"
+        className={"safety flex " + (locked ? "warn" : active ? "bad" : "meta")}
+      >
+        <span
+          className={
+            "dot " +
+            (active && !stopped
+              ? "pulse"
+              : self?.enabled && !locked
+                ? "ok"
+                : "")
+          }
+        />
+        {status}
+      </span>
+      {stopped ? (
+        !inside && (
+          <button
+            disabled={!self || busy}
+            onClick={() =>
+              open({
+                title: "本机恢复",
+                body: (
+                  <>
+                    <p>当前已急停。请核对策略、审计和残留任务。</p>
+                    <p className="note warn">
+                      恢复后{self?.enabled ? "重新开放入站" : "保持入站关闭"}
+                      ，不会续接旧会话、任务或邀请。
+                    </p>
+                  </>
+                ),
+                request: { op: "requestResume", args: {} },
+                action: "申请恢复",
+              })
+            }
+          >
+            本机恢复
+          </button>
+        )
+      ) : (
+        <button className="stop" disabled={stop === "pending"} onClick={pause}>
+          <Icon id="stop" />
+          急停
+        </button>
+      )}
+    </>
+  );
+  return (
+    <ConsoleContext.Provider
+      value={{
+        client,
+        self,
+        revision,
+        locked,
+        busy,
+        open,
+        notify,
+        refresh,
+        simulate: preview?.simulate,
+      }}
+    >
+      <aside>
+        <div className="brand flex">
+          <img src="./octact-mark.svg" alt="" />
+          <strong className="text">Octact</strong>
+        </div>
+        <nav aria-label="工作台">
+          {(Object.keys(pages) as Page[]).map((p) => (
+            <div key={p}>
+              {p === "nodes" || p === "policy" ? (
+                <div className="caption">{p === "nodes" ? "连接" : "管理"}</div>
+              ) : null}
+              <button
+                className="flat"
+                aria-label={pages[p]}
+                title={pages[p]}
+                aria-current={p === page ? "page" : undefined}
+                onClick={() => navigate(p)}
+              >
+                <Icon id={p} />
+                <span className="text">{pages[p]}</span>
+                {p === "nodes" && (
+                  <small className="right">{nodes.data?.length}</small>
+                )}
+              </button>
+            </div>
+          ))}
+        </nav>
+        <div id="recent">
+          <div className="caption">常用节点</div>
+          {nodes.data?.slice(0, 3).map((n) => (
+            <button
+              key={n.name}
+              className="link flat"
+              onClick={() => navigate("nodes", n.name)}
+            >
+              <span className={"dot " + (n.latency !== null ? "ok" : "meta")} />
+              {n.name}
+            </button>
+          ))}
+        </div>
+        <div className="me flex">
+          <Icon id="nodes" />
+          <div className="text">
+            {self?.name ?? "未知"}
+            <small>本机 · {self?.os}</small>
+          </div>
+        </div>
+      </aside>
+      <header className="bar">
+        <span className="meta crumb">工作台　/</span>
+        <h1>{pages[page]}</h1>
+        {preview && <span className="preview">离线预览 · 模拟数据</span>}
+        <div className="grow" />
+        {safety()}
+        <div className="flex tools">
+          <Tool id="refresh" title="回查状态" onClick={refresh} />
+          <Tool
+            id="tray"
+            title="安全概览"
+            onClick={() =>
+              open({
+                title: "本机安全概览",
+                body: (
+                  <Rows
+                    rows={[
+                      ["本机", self?.name],
+                      ["入站", status],
+                      [
+                        "常用节点",
+                        nodes.data
+                          ?.slice(0, 3)
+                          .map((n) => n.name)
+                          .join(" · "),
+                      ],
+                    ]}
+                  />
+                ),
+              })
+            }
+          />
+          <Tool
+            id={light ? "moon" : "sun"}
+            title="切换主题"
+            pressed={light}
+            onClick={() => {
+              document.documentElement.classList.toggle("light", !light);
+              setLight(!light);
+            }}
+          />
+        </div>
+      </header>
+      <main ref={main} tabIndex={-1}>
+        {page === "nodes" ? (
+          <Nodes
+            key={visit}
+            items={nodes.data}
+            error={nodes.error}
+            pick={pick}
+          />
+        ) : (
+          <div className="sheet">
+            {page === "inbound" ? (
+              <Inbound />
+            ) : page === "policy" ? (
+              <Policy />
+            ) : (
+              <Audit />
+            )}
+          </div>
+        )}
+      </main>
+      <footer>
+        <span className="accent">{self?.name ?? "本机"}</span>
+        <span id="feedback" role="status">
+          {message || "工作台就绪"}
+        </span>
+        <span className="right extra">
+          {preview ? "仅本页内存" : "本机控制台"}　/　Alt + Shift + S　急停
+        </span>
+      </footer>
+      {modal && (
+        <Modal
+          spec={modal}
+          safety={safety(true)}
+          close={() => open(null)}
+          submit={submit}
+        />
+      )}
+    </ConsoleContext.Provider>
+  );
+}
+const root = createRoot(document.getElementById("root")!);
+try {
+  const host = native(window);
+  if (host) root.render(<App client={host} />);
+  else {
+    const preview = demo();
+    root.render(<App client={preview} preview={preview} />);
+  }
+} catch (e) {
+  root.render(
+    <p role="alert" className="note bad">
+      {errorText(e)} · 原生桥不可用，请使用原生急停。
+    </p>,
+  );
+}
+window.addEventListener("pagehide", () => root.unmount(), { once: true });

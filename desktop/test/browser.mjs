@@ -1,0 +1,364 @@
+import { chromium } from "playwright-core";
+import { createServer } from "node:http";
+import { once } from "node:events";
+import { writeFileSync, readFileSync, mkdirSync, mkdtempSync } from "node:fs";
+import { join, extname } from "node:path";
+import assert from "node:assert/strict";
+
+const out = process.env.OCTACT_EVIDENCE;
+assert.ok(
+  out,
+  "Set OCTACT_EVIDENCE to a temporary directory outside the repository",
+);
+const screenshots = join(out, "screenshots");
+mkdirSync(screenshots, { recursive: true });
+const profile = mkdtempSync(join(process.env.TEMP, "octact-chrome-"));
+const files = JSON.parse(readFileSync("dist/dist-manifest.json", "utf8")).files;
+const server = createServer((req, res) => {
+  const key = req.url === "/" ? "index.html" : req.url.slice(1);
+  if (!Object.hasOwn(files, key)) {
+    res.writeHead(404).end();
+    return;
+  }
+  res.setHeader(
+    "Content-Type",
+    {
+      ".js": "text/javascript",
+      ".html": "text/html",
+      ".css": "text/css",
+      ".svg": "image/svg+xml",
+    }[extname(key)] ?? "text/plain",
+  );
+  res.end(readFileSync(join("dist", key)));
+});
+server.listen(0, "127.0.0.1");
+await once(server, "listening");
+const url = "http://127.0.0.1:" + server.address().port;
+let context;
+const errors = [],
+  external = [],
+  pageerrors = [];
+try {
+  context = await chromium.launchPersistentContext(profile, {
+    executablePath:
+      process.env.CHROME_PATH ??
+      "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+    headless: true,
+    args: [
+      "--disable-background-networking",
+      "--disable-component-update",
+      "--disable-sync",
+      "--no-first-run",
+      "--disable-crash-reporter",
+    ],
+    viewport: { width: 1280, height: 800 },
+  });
+  console.log(context.browser()?.version(), url, profile);
+  await context.route("**/*", (route) => {
+    const href = route.request().url();
+    if (new URL(href).origin !== url) {
+      external.push(href);
+      return route.abort();
+    }
+    return route.continue();
+  });
+  const page = context.pages()[0];
+  page.setDefaultTimeout(10000);
+  page.setDefaultNavigationTimeout(30000);
+  page.on("console", (msg) => {
+    if (msg.type() === "error") errors.push(msg.text());
+  });
+  page.on("pageerror", (err) => pageerrors.push(err.message));
+  const cdp = await context.newCDPSession(page);
+  const $ = (s) => page.locator(s);
+  const button = (name, scope = page) =>
+    scope.getByRole("button", { name, exact: true }).first();
+  const click = (name) => button(name).click();
+  const dialog = $("dialog");
+  const waitText = (selector, text) =>
+    $(selector).filter({ hasText: text }).first().waitFor();
+  const key = (k) => page.keyboard.press(k);
+  const confirm = async () => button("申请确认", dialog).click();
+  const navigate = async (name) => {
+    await click(name);
+    await $("nav [aria-current=page][title='" + name + "']").waitFor();
+  };
+  const clean = () => {
+    assert.deepEqual(errors, []);
+    assert.deepEqual(pageerrors, []);
+    assert.deepEqual(external, []);
+  };
+  const load = async () => {
+    await page.goto(url);
+    await waitText("header", "离线预览 · 模拟数据");
+    await waitText("header", "入站关闭");
+    await $(".chart").waitFor();
+  };
+  let expected;
+  async function check(label, shot) {
+    await page.evaluate(() => document.fonts.ready);
+    const metrics = await page.evaluate(() => {
+      const bar = document.querySelector("header").getBoundingClientRect();
+      const mismatch = [
+        ...document.querySelectorAll(
+          "html,body,#root,main,header,.sheet,.list,.row,.mono,dialog,.audit,.actions,.filters,footer,.bar,.tabs,.safety",
+        ),
+      ]
+        .filter((e) => e.clientWidth && e.scrollWidth > e.clientWidth)
+        .map((e) => [e.tagName, e.className, e.scrollWidth, e.clientWidth]);
+      return {
+        mismatch,
+        width: innerWidth,
+        height: innerHeight,
+        dpr: devicePixelRatio,
+        bar: [bar.top, bar.bottom],
+        font: getComputedStyle(document.body).fontFamily,
+        hasChinese: document.body.innerText.includes("离线预览"),
+        stop: [...document.querySelectorAll("header button")].some(
+          (b) =>
+            ["急停", "本机恢复"].includes(b.innerText.trim()) &&
+            b.getBoundingClientRect().bottom <= innerHeight,
+        ),
+      };
+    });
+    assert.deepEqual(metrics.mismatch, [], label + JSON.stringify(metrics));
+    assert.ok(
+      metrics.hasChinese &&
+        metrics.stop &&
+        metrics.font.includes("Microsoft YaHei") &&
+        metrics.bar[0] === 0 &&
+        metrics.bar[1] < metrics.height,
+    );
+    clean();
+    assert.deepEqual([metrics.width, metrics.height, metrics.dpr], expected);
+    if (shot) {
+      await page.evaluate(() =>
+        Promise.all(
+          document
+            .getAnimations()
+            .filter((a) => a instanceof CSSTransition)
+            .map((a) => a.finished.catch(() => {})),
+        ),
+      );
+      const png = Buffer.from(
+        (
+          await cdp.send("Page.captureScreenshot", {
+            format: "png",
+            fromSurface: true,
+          })
+        ).data,
+        "base64",
+      );
+      assert.ok(
+        Math.abs(png.readUInt32BE(16) - metrics.width * metrics.dpr) <= 1 &&
+          Math.abs(png.readUInt32BE(20) - metrics.height * metrics.dpr) <= 1,
+      );
+      writeFileSync(join(screenshots, label + ".png"), png);
+    }
+    console.log("PASS", label, JSON.stringify(metrics));
+  }
+  await load();
+  await cdp.send("DOM.enable");
+  await cdp.send("CSS.enable");
+  const { root } = await cdp.send("DOM.getDocument");
+  const { nodeId } = await cdp.send("DOM.querySelector", {
+    nodeId: root.nodeId,
+    selector: "header h1",
+  });
+  const { fonts } = await cdp.send("CSS.getPlatformFontsForNode", { nodeId });
+  console.log("Chinese fonts", fonts);
+  assert.ok(fonts.some((f) => f.glyphCount >= 4 && !f.isCustomFont));
+  await page.evaluate(() =>
+    document.dispatchEvent(
+      new KeyboardEvent("keydown", {
+        isComposing: true,
+        key: "/",
+        bubbles: true,
+      }),
+    ),
+  );
+  assert.equal(
+    await $("#search").evaluate((e) => e === document.activeElement),
+    false,
+  );
+  await key("/");
+  assert.equal(
+    await $("#search").evaluate((e) => e === document.activeElement),
+    true,
+  );
+  await $(".machine").nth(1).click();
+  const search = $("#search");
+  await search.fill("Linux");
+  await waitText("#detail h2", "edge-arm");
+  await search.evaluate((e) => {
+    e.dispatchEvent(
+      new CompositionEvent("compositionstart", { bubbles: true }),
+    );
+    e.value = "qa-win";
+    e.dispatchEvent(
+      new InputEvent("input", { isComposing: true, bubbles: true }),
+    );
+  });
+  assert.equal(await $("#detail h2").innerText(), "edge-arm");
+  await search.evaluate((e) =>
+    e.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true })),
+  );
+  await waitText("#detail", "ERR_DESKTOP_LOCKED");
+  await search.fill("missing");
+  assert.equal(await $("#detail").count(), 0);
+  await search.fill("bench-b");
+  assert.ok(await button("体检").isDisabled());
+  assert.ok(await button("命令与接入").isDisabled());
+  await search.fill("");
+  await $(".machine").first().click();
+  await click("命令与接入");
+  await waitText("pre", "--target build-win");
+  await click("近期事件");
+  await $("#detail .row").first().waitFor();
+  const outbound = await $(".machine").allTextContents();
+  await navigate("入站授权");
+  await click("编辑授权");
+  assert.ok(
+    await button("关闭", dialog).evaluate((e) => e === document.activeElement),
+  );
+  await key("Shift+Tab");
+  await key("Shift+Tab");
+  assert.ok(
+    await button("申请确认", dialog).evaluate(
+      (e) => e === document.activeElement,
+    ),
+  );
+  await key("Tab");
+  assert.ok(
+    await button("急停", dialog).evaluate((e) => e === document.activeElement),
+  );
+  await key("Escape");
+  assert.ok(
+    await button("编辑授权").evaluate((e) => e === document.activeElement),
+  );
+  await click("编辑授权");
+  await dialog.getByLabel("sync").check();
+  await confirm();
+  await waitText(".peer", "世代 4");
+  assert.ok((await $(".peer").first().innerText()).includes("sync"));
+  await navigate("远端节点");
+  assert.deepEqual(await $(".machine").allTextContents(), outbound);
+  await navigate("审计日志");
+  await click("申请脱敏导出");
+  await waitText("footer", "未写入文件");
+  await click("下一页");
+  await waitText("main", "第 2 页");
+  await click("上一页");
+  await $("select[name=result]").selectOption("ERR_PATH_PROTECTED");
+  await click("检索");
+  await waitText("main", "48 条");
+  await $("input[name=subject]").fill("alice");
+  await click("检索");
+  await $("main [role=alert]").waitFor();
+  assert.equal(
+    await $("input[name=subject]").evaluate(
+      (e) => e === document.activeElement,
+    ),
+    true,
+  );
+  console.log(
+    "PASS preview, IME composition, filter selection, empty state, target denial, commands, events, inbound isolation, modal focus/Esc, audit paging and validation",
+  );
+  for (const [width, height] of [
+    [1280, 800],
+    [960, 640],
+  ])
+    for (const zoom of [1, 1.25, 1.5, 2])
+      for (const theme of ["dark", "light"]) {
+        expected = [Math.floor(width / zoom), Math.floor(height / zoom), zoom];
+        await cdp.send("Emulation.setDeviceMetricsOverride", {
+          width: Math.floor(width / zoom),
+          height: Math.floor(height / zoom),
+          deviceScaleFactor: zoom,
+          mobile: false,
+        });
+        await load();
+        if (theme === "light") await click("切换主题");
+        const capture = async (name) =>
+          check(
+            theme + "-" + width + "x" + height + "-" + zoom * 100 + "-" + name,
+            true,
+          );
+        await capture("nodes");
+        await $(".machine").nth(3).click();
+        await waitText("#detail", "ERR_DESKTOP_LOCKED");
+        await key("/");
+        await capture("error-focus");
+        await navigate("安全策略");
+        await waitText("main", "policy.yaml");
+        await capture("policy");
+        await navigate("审计日志");
+        await $("button.audit").first().waitFor();
+        await capture("audit");
+        await navigate("入站授权");
+        await $(".peer").first().waitFor();
+        await capture("inbound");
+        await click("开启入站");
+        await confirm();
+        await waitText("header", "入站已开启");
+        await click("申请邀请");
+        await confirm();
+        await waitText("main", "guest-11");
+        assert.ok(
+          await $(".pending small").evaluate(
+            (e) => Number(e.innerText.match(/\d+/)?.[0]) <= 300,
+          ),
+        );
+        await capture("pending");
+        await click("编辑授权");
+        await key("Tab");
+        await capture("grant");
+        await key("Escape");
+        await click("模拟受控");
+        await waitText("header", "review-mac");
+        await navigate("远端节点");
+        await $(".chart").waitFor();
+        await capture("controlled");
+        assert.equal(
+          await $(".pulse")
+            .first()
+            .evaluate((e) => getComputedStyle(e).width),
+          "7px",
+        );
+        await click("安全概览");
+        await capture("stop-dialog");
+        await button("急停", dialog).click();
+        await waitText("header", "已急停");
+        assert.equal(await dialog.count(), 0);
+        await capture("paused");
+        await click("本机恢复");
+        await waitText("dialog", "不会续接旧会话");
+        await key("Tab");
+        await capture("resume");
+        await key("Escape");
+        await waitText("header", "已急停");
+        await click("本机恢复");
+        await click("申请恢复");
+        await waitText("header", "入站已开启");
+        assert.equal(await $(".pulse").count(), 0);
+      }
+  await page.emulateMedia({ forcedColors: "active", reducedMotion: "reduce" });
+  await navigate("入站授权");
+  await click("模拟受控");
+  await $(".pulse").waitFor();
+  assert.equal(
+    await $(".pulse").evaluate((e) => getComputedStyle(e).animationName),
+    "none",
+  );
+  await check("contrast-reduced-motion", true);
+  await key("Alt+Shift+s");
+  await waitText("header", "已急停");
+  clean();
+  console.log("PASS console errors=0 pageerrors=0 external requests=0");
+} finally {
+  console.log({ errors, pageerrors, external });
+  await context?.close();
+  server.close();
+  await once(server, "close");
+  console.log("browser and loopback server closed");
+}
