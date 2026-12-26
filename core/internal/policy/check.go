@@ -46,7 +46,10 @@ type Call struct {
 // idempotency, target authorization and OS checks remain mandatory. Recheck
 // with the original generation before every action.
 func (s *Store) Precheck(a Authority, call Call) error {
-	st := s.current.Load()
+	return check(s.current.Load(), a, call, false)
+}
+
+func check(st *state, a Authority, call Call, session bool) error {
 	if st == nil || st.paused || !st.valid {
 		return ErrPaused
 	}
@@ -102,8 +105,12 @@ func (s *Store) Precheck(a Authority, call Call) error {
 			return ErrTarget
 		}
 	}
-	// No ownership/history check for request_status yet, nor any provider
-	// checks for files, isolated processes, PTY, GUI, handles or tunnels.
+	if session {
+		switch call.Method {
+		case "process.list", "process.launch", "process.kill", "pty.open", "pty.write", "pty.read", "pty.resize", "pty.close", "tunnel.list", "tunnel.close", "tunnel.open":
+			return nil
+		}
+	}
 	return ErrUnavailable
 }
 

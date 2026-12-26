@@ -43,6 +43,7 @@ type Latch struct {
 	hooks    Hooks
 	auditing atomic.Bool
 	pauseErr error
+	stop     chan struct{}
 }
 
 // Open accepts only a clean shutdown of a running instance as unpaused.
@@ -55,7 +56,7 @@ func Open(fs ports.StateFS, path string, h Hooks) (*Latch, error) {
 	if err != nil {
 		return nil, unavailable
 	}
-	l := &Latch{fs: fs, path: path, hooks: h, lock: lock}
+	l := &Latch{fs: fs, path: path, hooks: h, lock: lock, stop: make(chan struct{})}
 	l.state.Store(1)
 	st, err := os.Lstat(path)
 	if err == nil {
@@ -95,6 +96,16 @@ func (l *Latch) Admit(generation uint64) error {
 	return nil
 }
 
+// Watch returns the cancellation edge for this ticket, including orderly shutdown.
+func (l *Latch) Watch(generation uint64) (<-chan struct{}, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if err := l.Admit(generation); err != nil {
+		return nil, err
+	}
+	return l.stop, nil
+}
+
 func (l *Latch) Pause() error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -106,6 +117,7 @@ func (l *Latch) Pause() error {
 		return l.pauseErr
 	}
 	l.state.Store(g + 1)
+	close(l.stop)
 	l.hooks.Cancel()
 	l.hooks.ClearQueues()
 	err := ports.SaveState(l.fs, l.path, []byte("paused\n"))
@@ -130,6 +142,7 @@ func (l *Latch) Resume(generation uint64, c Checks) error {
 		return failure
 	}
 	l.pauseErr = nil
+	l.stop = make(chan struct{})
 	l.state.Store(generation + 1)
 	return nil
 }
@@ -146,6 +159,7 @@ func (l *Latch) Close() error {
 	var err error
 	if g&1 == 0 {
 		l.state.Store(g + 1)
+		close(l.stop)
 		if ports.SaveState(l.fs, l.path, []byte("clean\n")) != nil {
 			err = failure
 		}

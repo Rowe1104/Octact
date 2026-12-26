@@ -16,6 +16,7 @@ type state struct {
 	snapshot      *Snapshot
 	generation    uint64
 	valid, paused bool
+	changed       chan struct{}
 }
 
 // Status exposes diagnostic values only. Enabled and Listen reflect the last
@@ -61,6 +62,7 @@ func (s *Store) publish(snap *Snapshot, invalid bool) {
 			next = *old
 		}
 		next.generation++
+		next.changed = make(chan struct{})
 		if snap != nil {
 			next.snapshot = snap
 			next.valid = true
@@ -71,6 +73,9 @@ func (s *Store) publish(snap *Snapshot, invalid bool) {
 			}
 		}
 		if s.current.CompareAndSwap(old, &next) {
+			if old != nil {
+				close(old.changed)
+			}
 			return
 		}
 	}

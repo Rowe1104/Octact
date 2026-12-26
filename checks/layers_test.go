@@ -4,16 +4,49 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"go/parser"
+	"go/token"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
 
 type pkg struct {
-	ImportPath              string
+	ImportPath, Dir         string
+	GoFiles                 []string
 	Standard                bool
 	Imports, Deps, CgoFiles []string
+}
+
+// Only the OS-specific network port may import net. Darwin's untyped
+// TIOCPTYGNAME is the sole additional unsafe call site.
+func fileImport(p pkg, dep, allowed string) bool {
+	if p.Dir == "" {
+		return false
+	}
+	found := false
+	for _, name := range p.GoFiles {
+		file, err := parser.ParseFile(token.NewFileSet(), filepath.Join(p.Dir, name), nil, parser.ImportsOnly)
+		if err != nil {
+			return false
+		}
+		for _, spec := range file.Imports {
+			path, err := strconv.Unquote(spec.Path.Value)
+			if err != nil {
+				return false
+			}
+			if dep == path {
+				if name != allowed {
+					return false
+				}
+				found = true
+			}
+		}
+	}
+	return found
 }
 
 func forbidden(p pkg) error {
@@ -26,6 +59,12 @@ func forbidden(p pkg) error {
 	native := p.ImportPath == "octact/platform/windows" || p.ImportPath == "octact/platform/linux" || p.ImportPath == "octact/platform/darwin"
 	unix := p.ImportPath == "octact/platform/linux" || p.ImportPath == "octact/platform/darwin"
 	for _, dep := range p.Imports {
+		if native && dep == "net" && fileImport(p, dep, "tunnel_"+filepath.Base(p.ImportPath)+".go") {
+			continue
+		}
+		if p.ImportPath == "octact/platform/darwin" && dep == "unsafe" && fileImport(p, dep, "pty_darwin.go") {
+			continue
+		}
 		if native && dep == "syscall" || p.ImportPath == "octact/platform/windows" && dep == "unsafe" {
 			continue
 		}
@@ -38,6 +77,9 @@ func forbidden(p pkg) error {
 				return fmt.Errorf("%s imports %s", p.ImportPath, dep)
 			}
 		}
+		if strings.HasPrefix(p.ImportPath, "octact/core/internal/providers/") && strings.Contains(strings.Split(dep, "/")[0], ".") {
+			return fmt.Errorf("external provider import %s -> %s", p.ImportPath, dep)
+		}
 		if !strings.HasPrefix(dep, "octact/") {
 			continue
 		}
@@ -46,6 +88,8 @@ func forbidden(p pkg) error {
 		switch p.ImportPath {
 		case "octact/platform/windows", "octact/platform/linux", "octact/platform/darwin":
 			allowed = dep == "octact/core/app" || dep == "octact/core/ports"
+		case "octact/core/internal/providers/procprov", "octact/core/internal/providers/ptyprov", "octact/core/internal/providers/tunnelprov":
+			allowed = dep == "octact/core/internal/protocol" || dep == "octact/core/internal/policy" || dep == "octact/core/internal/latch" || dep == "octact/core/internal/pathguard" || dep == "octact/core/ports"
 		case "octact/core/app":
 			allowed = dep == "octact/core/cmd/octact" || dep == "octact/core/ports"
 		case "octact/core/internal/requests", "octact/core/internal/latch", "octact/core/internal/pathguard":
@@ -62,7 +106,7 @@ func forbidden(p pkg) error {
 		}
 	}
 	for _, dep := range p.Deps {
-		if strings.HasPrefix(dep, "octact/platform/") || (strings.HasPrefix(dep, "golang.org/x/sys/") && !(unix && dep == "golang.org/x/sys/unix")) || dep == "runtime/cgo" || dep == "net" || dep == "os/exec" {
+		if strings.HasPrefix(dep, "octact/platform/") || (strings.HasPrefix(dep, "golang.org/x/sys/") && !(unix && dep == "golang.org/x/sys/unix")) || dep == "runtime/cgo" || (dep == "net" && !native) || dep == "os/exec" {
 			return fmt.Errorf("%s depends on %s", p.ImportPath, dep)
 		}
 	}
@@ -70,7 +114,16 @@ func forbidden(p pkg) error {
 }
 
 func TestForbiddenImports(t *testing.T) {
+	for _, provider := range []string{"procprov", "ptyprov", "tunnelprov"} {
+		for _, dep := range []string{"net", "os/exec", "unsafe", "syscall", "octact/core/app", "octact/platform/windows", "octact/core/internal/providers/procprov", "example.org/external", "octact/core/internal/requests", "octact/core/internal/audit"} {
+			if forbidden(pkg{ImportPath: "octact/core/internal/providers/" + provider, Imports: []string{dep}}) == nil {
+				t.Error(provider, dep)
+			}
+		}
+	}
 	for _, bad := range []pkg{
+		{ImportPath: "octact/platform/darwin", Imports: []string{"unsafe"}},
+		{ImportPath: "octact/platform/linux", Imports: []string{"net"}},
 		{ImportPath: "octact/core/internal/pathguard", Imports: []string{"syscall"}},
 		{ImportPath: "octact/core/internal/pathguard", Imports: []string{"unsafe"}},
 		{ImportPath: "octact/core/internal/pathguard", Deps: []string{"golang.org/x/sys/unix"}},
@@ -104,7 +157,7 @@ func TestLayers(t *testing.T) {
 		for _, arch := range []string{"amd64", "arm64"} {
 			t.Run(osName+"-"+arch, func(t *testing.T) {
 				target := "octact/platform/" + osName
-				cmd := exec.CommandContext(t.Context(), "go", "list", "-mod=readonly", "-deps", "-json=ImportPath,Standard,Imports,Deps,CgoFiles", "./core/...", target)
+				cmd := exec.CommandContext(t.Context(), "go", "list", "-mod=readonly", "-deps", "-json=ImportPath,Dir,GoFiles,Standard,Imports,Deps,CgoFiles", "./core/...", target)
 				cmd.Dir = ".."
 				cmd.Env = append(os.Environ(), "GOOS="+osName, "GOARCH="+arch, "CGO_ENABLED=0", "GOPROXY=off")
 				output, err := cmd.CombinedOutput()
@@ -129,6 +182,20 @@ func TestLayers(t *testing.T) {
 					t.Fatal("missing launcher")
 				}
 			})
+		}
+	}
+}
+
+func TestNetworkFileBoundary(t *testing.T) {
+	dir := t.TempDir()
+	p := pkg{ImportPath: "octact/platform/linux", Dir: dir, Imports: []string{"net"}}
+	for _, name := range []string{"tunnel_linux.go", "process_linux.go"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("package main\nimport \"net\"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		p.GoFiles = append(p.GoFiles, name)
+		if (forbidden(p) == nil) != (name == "tunnel_linux.go") {
+			t.Fatal(name)
 		}
 	}
 }
