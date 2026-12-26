@@ -31,6 +31,21 @@ type bench struct {
 	secret         []byte
 	count          atomic.Int32
 	pin            string
+	ready          chan struct{}
+}
+
+type benchIPC struct {
+	ports.LocalIPC
+	ready chan struct{}
+}
+
+func (h *bench) IPC(dir string) ports.LocalIPC { return benchIPC{h.platform.IPC(dir), h.ready} }
+func (b benchIPC) Listen(id string, ep ports.IPCEndpoint) (ports.IPCListener, error) {
+	l, err := b.LocalIPC.Listen(id, ep)
+	if err == nil && ep == ports.EndpointAdmin {
+		close(b.ready)
+	}
+	return l, err
 }
 
 func (*bench) Desktop() string      { return "headless" }
@@ -107,6 +122,7 @@ func (h *bench) want(t *testing.T, want string, args ...string) obj {
 func (h *bench) ok(t *testing.T, args ...string) obj { t.Helper(); return h.want(t, "OK", args...) }
 func (h *bench) start(t *testing.T) func() {
 	ctx, cancel := context.WithCancel(t.Context())
+	h.ready = make(chan struct{})
 	done := make(chan int, 1)
 	go func() {
 		done <- app.Execute(ctx, h, []string{"daemon", "--headless", "--name", filepath.Base(h.dir), "--instance-dir", h.dir}, os.Stdin, io.Discard, io.Discard)
@@ -126,18 +142,15 @@ func (h *bench) start(t *testing.T) func() {
 		})
 	}
 	t.Cleanup(stop)
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		if _, e := os.Stat(filepath.Join(h.dir, "installed")); e == nil {
-			if mark, _ := os.ReadFile(filepath.Join(h.dir, "stop")); string(mark) == "dirty\n" {
-				time.Sleep(150 * time.Millisecond)
-				break
-			}
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("instance initialization failed")
-		}
-		time.Sleep(10 * time.Millisecond)
+	// Explicit daemon startup includes durable installation. Wait for
+	// endpoint publication, not a possibly stale marker from another process.
+	select {
+	case <-h.ready:
+	case exit := <-done:
+		done <- exit
+		t.Fatal("daemon initialization exit", exit)
+	case <-time.After(30 * time.Second):
+		t.Fatal("admin endpoint never published")
 	}
 	r := h.ok(t, "inspect")
 	if r["paused"] == true && h.pin != "" {
