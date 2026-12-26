@@ -1,9 +1,14 @@
 package runtime
 
 import (
+	"context"
+	"strings"
 	"testing"
+	"time"
 
+	"octact/core/internal/ipc"
 	"octact/core/internal/policy"
+	"octact/core/ports"
 )
 
 func TestRestrictedDesktopCannotAttachOrManageInbound(t *testing.T) {
@@ -50,6 +55,52 @@ func TestRestrictedDesktopCannotAttachOrManageInbound(t *testing.T) {
 		t.Fatal("armed without bar")
 	}
 }
+
+type earlyIndicator struct {
+	ports.Host
+	started, release chan struct{}
+}
+
+func (h earlyIndicator) StartIndicator(ctx context.Context, id string) (ports.IndicatorCreds, ports.NativeIndicatorVerifier, <-chan struct{}, error) {
+	close(h.started)
+	select {
+	case <-h.release:
+	case <-ctx.Done():
+		return ports.IndicatorCreds{}, nil, nil, ctx.Err()
+	}
+	return ports.IndicatorCreds{Instance: id, PID: 42, ExpectedBinary: "test",
+		Generation: 1, LaunchNonce: strings.Repeat("A", 43)}, h, ctx.Done(), nil
+}
+
+func (earlyIndicator) VerifyIndicatorPeer(ports.PeerIdentity, ports.IndicatorCreds) error {
+	return ipc.ErrAuth
+}
+
+func TestEarlyIndicatorWaitsForRegistration(t *testing.T) {
+	h := earlyIndicator{started: make(chan struct{}), release: make(chan struct{})}
+	d := &daemon{ctx: t.Context(), instance: instance{
+		id: strings.Repeat("a", 32), Config: Config{Host: h, ShowIndicator: true},
+	}}
+	go d.register()
+	<-h.started
+	result := make(chan *ipc.Gate, 1)
+	go func() { result <- d.indicatorFor(42) }()
+	select {
+	case <-result:
+		t.Fatal("early API peer classified before publication")
+	case <-time.After(25 * time.Millisecond):
+	}
+	close(h.release)
+	select {
+	case gate := <-result:
+		if gate == nil || gate != d.gate.Load() || gate.Ready() || d.indicatorFor(43) != nil || d.Indicator != nil {
+			t.Fatal("incorrect gate, peer or premature readiness")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("registration did not release API peer")
+	}
+}
+
 func TestIncomingAliasIsLocalAndDistinct(t *testing.T) {
 	a, b := "first-private-fingerprint", "second-private-fingerprint"
 	if incomingName(a, nil) == incomingName(b, nil) || incomingName(a, nil) == a || incomingName(a, map[string]string{a: "mine"}) != "mine" {

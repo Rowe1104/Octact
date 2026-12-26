@@ -151,7 +151,8 @@ type daemon struct {
 	loading      atomic.Bool
 	listener     atomic.Pointer[transport.Listener]
 	gate         atomic.Pointer[ipc.Gate]
-	indicatorPID atomic.Int64
+	indicatorMu  sync.RWMutex
+	indicatorPID int
 	admin        sync.Mutex
 	work         sync.RWMutex
 	syncer       *syncprov.Engine
@@ -295,8 +296,14 @@ func (d *daemon) register() {
 	if d.OutboundOnly {
 		return
 	}
+	// An inherited launch handle can wake the child before StartIndicator
+	// returns. Publish the PID and gate as a pair before classifying API
+	// connections, including on resume. Stop connections never take this lock.
+	d.indicatorMu.Lock()
+	defer d.indicatorMu.Unlock()
+	// The instance config is also read by other acceptors. Keep it immutable.
+	indicator := d.Indicator
 	if d.ShowIndicator {
-		d.Indicator = nil
 		launcher, ok := d.Host.(ports.IndicatorLauncher)
 		if !ok {
 			return
@@ -305,11 +312,11 @@ func (d *daemon) register() {
 		if err != nil {
 			return
 		}
-		d.Indicator = &ipc.Registration{Credentials: credentials, Verifier: verifier, SessionDone: done}
+		indicator = &ipc.Registration{Credentials: credentials, Verifier: verifier, SessionDone: done}
 	}
 	r := ipc.Registration{Credentials: ports.IndicatorCreds{Generation: 1, Instance: d.id}, SessionDone: d.ctx.Done(), AdminHeadless: d.Headless, NoGraphicalSession: func() bool { return d.Host.Desktop() == "headless" }}
-	if d.Indicator != nil && !d.Headless {
-		r = *d.Indicator
+	if indicator != nil && !d.Headless {
+		r = *indicator
 		r.Credentials.Instance = d.id
 	} else if !d.Headless || !r.NoGraphicalSession() {
 		return
@@ -322,9 +329,19 @@ func (d *daemon) register() {
 	}
 	if g, err := ipc.NewGate(r); err == nil {
 		d.gate.Store(g)
-		d.indicatorPID.Store(int64(r.Credentials.PID))
+		d.indicatorPID = r.Credentials.PID
 	}
 }
+
+func (d *daemon) indicatorFor(pid int) *ipc.Gate {
+	d.indicatorMu.RLock()
+	defer d.indicatorMu.RUnlock()
+	if pid <= 0 || pid != d.indicatorPID {
+		return nil
+	}
+	return d.gate.Load()
+}
+
 func (d *daemon) indicatorReady() bool {
 	g := d.gate.Load()
 	return !d.OutboundOnly && g != nil && g.Ready()

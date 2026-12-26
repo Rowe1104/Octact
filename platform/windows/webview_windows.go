@@ -66,6 +66,7 @@ func (s *webSurface) StartupStage(value string) { s.stage.Store(value) }
 
 type webSurface struct {
 	barFailure            atomic.Value
+	barProgress           atomic.Value
 	stage                 atomic.Value
 	profile               string
 	ctx                   context.Context

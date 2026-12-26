@@ -1,5 +1,6 @@
 """Build the desktop edition. Portable updater archives use release/bundle.py."""
 import argparse
+from contextlib import contextmanager
 import gzip
 import hashlib
 from io import BytesIO
@@ -64,6 +65,32 @@ def windows_resource(where, image, arch):
     (where / "icon.syso").write_bytes(header + section + data + fixups + symbol)
 
 
+@contextmanager
+def windows_source(icon, env):
+    """Give each build its own module, including the linker's physical .syso inputs."""
+    # Ask Go for just this target's source closure, including embedded schemas.
+    # Never copy an entire checkout (which can contain local state and output).
+    template = ('{{if and .Module .Module.Main}}'
+                '{{range .GoFiles}}{{$.Dir}}/{{.}}{{"\\n"}}{{end}}'
+                '{{range .EmbedFiles}}{{$.Dir}}/{{.}}{{"\\n"}}{{end}}{{end}}')
+    files = subprocess.check_output(
+        ["go", "list", "-deps", "-mod=readonly", "-buildvcs=false", "-f", template,
+         "./platform/windows", "./platform/windows/launcher"], env=env, encoding="utf-8")
+    with tempfile.TemporaryDirectory(prefix="octact-build-") as folder:
+        module = Path(folder)
+        checkout = Path.cwd().resolve()
+        for name in ["go.mod", "go.sum", *files.splitlines()]:
+            if not name:
+                continue
+            source = Path(name).resolve(strict=True)
+            target = module / source.relative_to(checkout)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source, target)
+        for package in ("platform/windows", "platform/windows/launcher"):
+            shutil.copyfile(icon, module / package / ("desktop_windows_" + env["GOARCH"] + ".syso"))
+        yield module
+
+
 def build(args, root):
     system, arch = args.system, args.arch
     mac, win = system == "darwin", system == "windows"
@@ -105,24 +132,20 @@ def build(args, root):
              " -X octact/core/app.modified=false -X octact/core/app.DesktopHash=" +
              digest(html) + " -X octact/core/app.NativeHash=" + digest(native))
 
-    def compile_go(package, path, link):
+    env = {**os.environ, "GOARCH": arch, "GOOS": system, "CGO_ENABLED": "0"}
+
+    def compile_go(package, path, link, cwd=None):
         subprocess.run(["go", "build", "-mod=readonly", "-buildvcs=false", "-trimpath",
                         "-ldflags", link, "-o", path, package], check=True,
-                       env={**os.environ, "GOARCH": arch, "GOOS": system, "CGO_ENABLED": "0"})
+                       env=env, cwd=cwd)
 
     if win:
         windows_resource(root, icon, arch)
-        def with_icon(package, path, link):
-            resource = Path(package) / ("desktop_windows_" + arch + ".syso")
-            with resource.open("xb") as out:
-                out.write((root / "icon.syso").read_bytes())
-            try:
-                compile_go(package, path, link)
-            finally:
-                resource.unlink()
-        with_icon("./platform/windows", binary, flags)
-        with_icon("./platform/windows/launcher", directory / "OctactDesktop.exe",
-                  "-s -w -H windowsgui -X main.digest=" + digest(binary))
+        env["GOWORK"] = "off"
+        with windows_source(root / "icon.syso", env) as module:
+            compile_go("./platform/windows", binary, flags, module)
+            compile_go("./platform/windows/launcher", directory / "OctactDesktop.exe",
+                       "-s -w -H windowsgui -X main.digest=" + digest(binary), module)
     else:
         compile_go("./platform/" + system, binary, flags)
     for name, data in inventory(binary, "dev", args.sha, system, arch,

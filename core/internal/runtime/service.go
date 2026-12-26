@@ -55,6 +55,11 @@ func Serve(ctx context.Context, c Config) error {
 			c.stage("indicator-register")
 			d.register()
 			if c.ShowIndicator {
+				if d.gate.Load() == nil {
+					c.stage("indicator-registration-failed")
+					d.pause()
+					return unavailable
+				}
 				c.stage("indicator-watch")
 				until := time.Now().Add(5 * time.Second)
 				for !d.indicatorReady() && time.Now().Before(until) && ctx.Err() == nil {
@@ -64,6 +69,7 @@ func Serve(ctx context.Context, c Config) error {
 					d.pause()
 					return unavailable
 				}
+				c.stage("indicator-ready")
 			}
 			c.stage("policy-activate")
 			raw, _ := i.readPolicy()
@@ -111,9 +117,11 @@ func (d *daemon) accept(l ports.IPCListener) {
 			cfg.AcceptMCP = c.Endpoint() == ports.EndpointAPI
 			cfg.Pause = d.pause
 			cfg.Invitations = &d.invites
-			if c.Endpoint() == ports.EndpointAPI && d.indicatorPID.Load() > 0 && d.indicatorPID.Load() == int64(c.Peer().PID) {
-				cfg.Peer = ipc.RoleDesktop
-				cfg.Indicator = d.gate.Load()
+			if c.Endpoint() == ports.EndpointAPI {
+				if gate := d.indicatorFor(c.Peer().PID); gate != nil {
+					cfg.Peer = ipc.RoleDesktop
+					cfg.Indicator = gate
+				}
 			}
 			if c.Endpoint() != ports.EndpointStop && cfg.Indicator == nil {
 				select {

@@ -42,6 +42,8 @@ const (
 	indicatorTaskbarEvent
 	indicatorTrayReceiver
 	indicatorTrayConfigure
+	indicatorSubscribe
+	indicatorReceipt
 )
 
 func (s indicatorExit) Error() string {
@@ -58,6 +60,10 @@ func (s indicatorExit) Error() string {
 		return "tray-add"
 	case indicatorWatch:
 		return "bar-watch"
+	case indicatorSubscribe:
+		return "bar-subscribe"
+	case indicatorReceipt:
+		return "bar-await-notice"
 	case indicatorTrayCOM:
 		return "tray-com"
 	case indicatorBitmap:
@@ -92,13 +98,37 @@ func (s indicatorExit) Error() string {
 type registration struct {
 	ID, Nonce string
 	Parent    int
+	Progress  bool
+}
+
+// The child emits only fixed phase numbers on a private inherited pipe.
+// Progress helps diagnose watchdog expiry. It never authorizes a dispatch.
+func (s *webSurface) readBarProgress(r *os.File) {
+	defer r.Close()
+	var step [1]byte
+	for range 16 {
+		if _, err := io.ReadFull(r, step[:]); err != nil {
+			return
+		}
+		phase := indicatorExit(step[0])
+		s.barProgress.Store(phase.Error())
+		if phase == indicatorReceipt {
+			return
+		}
+	}
 }
 
 func (h platform) StartIndicator(ctx context.Context, id string) (ports.IndicatorCreds, ports.NativeIndicatorVerifier, <-chan struct{}, error) {
 	var c ports.IndicatorCreds
+	if h.startup != nil {
+		h.startup.barProgress.Store("bar-session")
+	}
 	self, e := h.IPC("").CurrentIdentity()
 	if e != nil || self.SessionID == 0 || h.Desktop() != "windows" {
 		return c, nil, nil, os.ErrPermission
+	}
+	if h.startup != nil {
+		h.startup.barProgress.Store("bar-image")
 	}
 	path, e := os.Executable()
 	if e != nil {
@@ -108,6 +138,7 @@ func (h platform) StartIndicator(ctx context.Context, id string) (ports.Indicato
 	if e != nil {
 		return c, nil, nil, e
 	}
+	digest := sha256.Sum256(image)
 	input, send, e := os.Pipe()
 	if e != nil {
 		return c, nil, nil, e
@@ -119,9 +150,23 @@ func (h platform) StartIndicator(ctx context.Context, id string) (ports.Indicato
 		return c, nil, nil, e
 	}
 	defer null.Close()
-	proc, e := os.StartProcess(path, []string{path, "indicator-host"}, &os.ProcAttr{Files: []*os.File{input, null, null}, Sys: &syscall.SysProcAttr{CreationFlags: 0x08000000}})
+	output := null
+	if h.startup != nil {
+		h.startup.barProgress.Store("bar-spawn")
+		reader, writer, err := os.Pipe()
+		if err != nil {
+			return c, nil, nil, err
+		}
+		defer writer.Close()
+		output = writer
+		go h.startup.readBarProgress(reader)
+	}
+	proc, e := os.StartProcess(path, []string{path, "indicator-host"}, &os.ProcAttr{Files: []*os.File{input, output, null}, Sys: &syscall.SysProcAttr{CreationFlags: 0x08000000}})
 	if e != nil {
 		return c, nil, nil, e
+	}
+	if h.startup != nil {
+		h.startup.barProgress.Store("bar-bootstrap")
 	}
 	done := make(chan struct{})
 	kill := context.AfterFunc(ctx, func() { _ = proc.Kill() })
@@ -136,11 +181,11 @@ func (h platform) StartIndicator(ctx context.Context, id string) (ports.Indicato
 	var token [32]byte
 	rand.Read(token[:])
 	c = ports.IndicatorCreds{PID: proc.Pid, SessionID: self.SessionID, Generation: 1, ExpectedBinary: path, Instance: id, LaunchNonce: base64.RawURLEncoding.EncodeToString(token[:])}
-	if e = json.NewEncoder(send).Encode(registration{id, c.LaunchNonce, os.Getpid()}); e != nil {
+	if e = json.NewEncoder(send).Encode(registration{ID: id, Nonce: c.LaunchNonce, Parent: os.Getpid(), Progress: h.startup != nil}); e != nil {
 		proc.Kill()
 		return c, nil, nil, e
 	}
-	return c, nativeIndicator{sha256.Sum256(image), 1}, done, nil
+	return c, nativeIndicator{digest, 1}, done, nil
 }
 
 func runIndicator() (err error) {
@@ -155,6 +200,11 @@ func runIndicator() (err error) {
 	var r registration
 	if e := json.NewDecoder(io.LimitReader(os.Stdin, 1024)).Decode(&r); e != nil || r.Parent != os.Getppid() {
 		return os.ErrPermission
+	}
+	progress := func(step indicatorExit) {
+		if r.Progress {
+			_, _ = os.Stdout.Write([]byte{byte(step)})
+		}
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -171,6 +221,7 @@ func runIndicator() (err error) {
 		return app.ConnectLocal(ctx, c, cfg)
 	}
 	phase = indicatorStop
+	progress(phase)
 	stop, e := connect(ports.EndpointStop)
 	if e != nil {
 		return e
@@ -178,12 +229,14 @@ func runIndicator() (err error) {
 	defer stop.Close()
 	// The notification area is a Shell client on this locked UI thread.
 	phase = indicatorTrayCOM
+	progress(phase)
 	hr, _, _ := ole32.NewProc("CoInitializeEx").Call(0, 2|4)
 	if hr > 1 {
 		return os.ErrPermission
 	}
 	defer ole32.NewProc("CoUninitialize").Call()
 	phase = indicatorWindow
+	progress(phase)
 	bar, e := createBar()
 	if e != nil {
 		return e
@@ -231,6 +284,7 @@ func runIndicator() (err error) {
 	// callback window. A hidden top-level window on this same STA receives
 	// both tray input and TaskbarCreated broadcasts through our message pump.
 	phase = indicatorTrayReceiver
+	progress(phase)
 	receiver := trayReceiver()
 	if receiver == 0 {
 		return os.ErrPermission
@@ -242,6 +296,7 @@ func runIndicator() (err error) {
 	}
 	defer unhook()
 	var tray trayIcon
+	progress(indicatorTray)
 	// Explorer can still be registering the notification area at login.
 	// Registration must succeed before subscribing or allowing any dispatch.
 	for attempt := 0; ; attempt++ {
@@ -259,8 +314,8 @@ func runIndicator() (err error) {
 		time.Sleep(100 * time.Millisecond)
 	}
 	defer tray.remove()
-	// The parent publishes the PID and verifier immediately after spawn.
 	phase = indicatorWatch
+	progress(phase)
 	var link *app.LocalLink
 	for range 40 {
 		link, e = connect(ports.EndpointAPI)
@@ -273,11 +328,14 @@ func runIndicator() (err error) {
 		return e
 	}
 	defer link.Close()
+	phase = indicatorSubscribe
+	progress(phase)
 	sub, e := link.Call(map[string]any{"op": "watch", "id": "bar"})
 	if e != nil {
 		return e
 	}
 	phase = 0
+	progress(indicatorReceipt)
 	events := make(chan map[string]any)
 	go func() {
 		defer close(events)

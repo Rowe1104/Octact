@@ -4,6 +4,8 @@ import re
 STAGES = frozenset("""
     session environment resources loader-verify client-config service-config service-lock
     service-initialize listen-stop listen-api listen-admin indicator-register indicator-watch
+    indicator-registration-failed indicator-ready bar-session bar-image bar-spawn bar-bootstrap
+    bar-subscribe bar-await-notice
     policy-activate service-ready admin-authenticated loader com window-create window-frame
     webview-environment webview-controller webview-configure webview-bridge mac-start
     instance-prepared indicator-launch bar-parent bar-stop bar-window tray-add bar-watch bar-exit

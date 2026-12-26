@@ -27,8 +27,9 @@ import (
 // These overrides live exclusively in the test executable. Only a fixed
 // child entry point can run, with native image pins and a real Job Object.
 type bench struct {
-	recorded chan [2]time.Time
-	desktop  ports.Desktop
+	recorded                 chan [2]time.Time
+	receiptStart, receiptEnd time.Time
+	desktop                  ports.Desktop
 	platform
 	dir, exe, work string
 	secret         []byte

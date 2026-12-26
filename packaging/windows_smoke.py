@@ -3,6 +3,7 @@ import ctypes as c
 from ctypes import wintypes as w
 import _winapi
 from contextlib import contextmanager
+from io import BytesIO
 import json
 import os
 import struct
@@ -152,6 +153,43 @@ def launched(exe, instance, wait_for):
                     _winapi.CloseHandle(handle)
 
 
+def check_icons(exe):
+    # Inspect resources without loading executable code. Check the group
+    # references as well as the actual PNG payloads in both shipped images.
+    kernel.LoadLibraryExW.restype = w.HMODULE
+    kernel.FindResourceW.restype = w.HANDLE
+    kernel.LoadResource.restype = w.HANDLE
+    kernel.LockResource.restype = c.c_void_p
+    module = w.HMODULE(kernel.LoadLibraryExW(str(exe), None, 0x22))  # data file, image resource
+    if not module:
+        raise RuntimeError("cannot read packaged PE resources")
+
+    def resource(number, kind):
+        item = w.HANDLE(kernel.FindResourceW(module, number, kind))
+        size = kernel.SizeofResource(module, item)
+        if not item or not 0 < size <= 1024 * 1024:
+            raise RuntimeError("missing or oversized icon resource")
+        data = kernel.LockResource(w.HANDLE(kernel.LoadResource(module, item)))
+        if not data:
+            raise RuntimeError("unreadable icon resource")
+        return c.string_at(data, size)
+
+    try:
+        sizes = (16, 32, 48, 64, 128, 256)
+        group = resource(1, 14)  # RT_GROUP_ICON
+        assert struct.unpack_from("<HHH", group) == (0, 1, len(sizes))
+        for index, pixels in enumerate(sizes):
+            width, height, length, icon = struct.unpack_from("<BB6xIH", group, 6 + 14 * index)
+            assert width == height == pixels % 256
+            png = resource(icon, 3)  # RT_ICON
+            assert len(png) == length
+            with Image.open(BytesIO(png)) as image:
+                assert image.format == "PNG" and image.size == (pixels, pixels)
+                image.verify()
+    finally:
+        kernel.FreeLibrary(module)
+
+
 def check_images(exe):
     machine = {"arm64": 0xaa64, "amd64": 0x8664}[os.environ["GOARCH"]]
     for name in ("OctactDesktop.exe", "octact.exe", "WebView2Loader.dll"):
@@ -162,7 +200,9 @@ def check_images(exe):
             signature, actual = struct.unpack("<4sH", stream.read(6))
             if signature != b"PE\0\0" or actual != machine:
                 raise RuntimeError("ERR_VERSION: incorrect architecture for " + name)
-    print("windows PE launcher, child and WebView2Loader match target", flush=True)
+    for name in ("OctactDesktop.exe", "octact.exe"):
+        check_icons(exe.with_name(name))
+    print("windows PE target and both six-size icon groups verified", flush=True)
 
 
 def startup_dialog(pid, hwnd):

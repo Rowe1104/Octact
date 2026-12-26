@@ -51,8 +51,12 @@ func launchWorkbench() int {
 		e = app.Desktop(platform{startup: s}, s, dir, filepath.Dir(exe))
 	}
 	if e != nil {
-		if failure := s.barFailure.Load(); failure != nil && s.stage.Load() == "indicator-watch" {
-			s.stage.Store(failure)
+		if stage := s.stage.Load(); stage == "indicator-watch" || stage == "indicator-registration-failed" {
+			if failure := s.barFailure.Load(); failure != nil {
+				s.stage.Store(failure)
+			} else if progress := s.barProgress.Load(); progress != nil {
+				s.stage.Store(progress)
+			}
 		}
 		box(0, fmt.Sprintf("工作台启动失败 · %s\nOctactStage %s\n检查 WebView2、实例权限和独立急停组件。", e, s.stage.Load()), 0x10)
 		return 50

@@ -122,6 +122,9 @@ jobs:
           fi
           "$py" -m pip install --only-binary=:all: Pillow==11.0.0
           "$py" -B packaging/test_startup_report.py
+          if [[ "$GOOS" == windows ]]; then
+            GOTMPDIR="$RUNNER_TEMP" "$py" -B packaging/test_windows_source.py
+          fi
           "$py" -B packaging/desktop.py "$GOOS" "$GOARCH" dist --sha "$GITHUB_SHA" --sdk webview.nupkg
           if [[ "$GOOS" == linux ]]; then
             sudo apt-get update
