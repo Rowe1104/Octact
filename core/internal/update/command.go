@@ -39,26 +39,29 @@ func lockImage(n Native, image string, exclusive bool) (*os.File, error) {
 		return nil, errBusy
 	}
 	now, e := lock.Stat()
-	if e != nil || !os.SameFile(st, now) {
+	published, statErr := os.Lstat(image)
+	if e != nil || statErr != nil || !os.SameFile(st, now) || !os.SameFile(now, published) {
 		lock.Close()
 		return nil, errConflict
 	}
 	return lock, nil
 }
 
-// Guard is held for the full lifetime of a portable daemon or client.
-// Development trees and system packages need no writable lock file.
+// Guard pins the running image without creating a writable lock file.
 func Guard(n Native) (io.Closer, error) {
 	image, e := os.Executable()
 	if e != nil {
 		return nil, errConflict
 	}
+	return GuardImage(n, image)
+}
+
+// GuardImage takes the shared lock before inspecting any transaction state.
+// The manifest can temporarily disappear and is never evidence of inactivity.
+func GuardImage(n Native, image string) (io.Closer, error) {
 	dir := filepath.Dir(image)
-	if _, e := os.Lstat(filepath.Join(dir, pending)); !os.IsNotExist(e) {
+	if transactionDir(dir) {
 		return nil, errInterrupted
-	}
-	if _, e := os.Lstat(filepath.Join(dir, manifest)); os.IsNotExist(e) {
-		return nil, nil
 	}
 	f, err := lockImage(n, image, false)
 	if err != nil {
@@ -71,6 +74,11 @@ func Guard(n Native) (io.Closer, error) {
 	return f, nil
 }
 
+func transactionDir(dir string) bool {
+	parent := filepath.Base(filepath.Dir(dir))
+	return (filepath.Base(dir) == "old" || filepath.Base(dir) == "next") && strings.HasPrefix(parent, ".octact-") && idPattern.MatchString(strings.TrimPrefix(parent, ".octact-"))
+}
+
 func Run(ctx context.Context, h Host, current string, args []string, out, diag io.Writer) int {
 	if len(args) == 0 {
 		return usage(diag)
@@ -79,13 +87,30 @@ func Run(ctx context.Context, h Host, current string, args []string, out, diag i
 	if e != nil {
 		return 50
 	}
+	client := github()
+	defer client.CloseIdleConnections()
+	return Installation{h, image, current}.Run(ctx, client, args, out, diag)
+}
+
+// Installation binds the local process identity to its platform. Neither
+// the executable path nor the HTTP client is selected by command arguments.
+type Installation struct {
+	Host
+	Image, Version string
+}
+
+func (l Installation) Run(ctx context.Context, client *http.Client, args []string, out, diag io.Writer) int {
+	if len(args) == 0 {
+		return usage(diag)
+	}
+	h, image, current := l.Host, l.Image, l.Version
 	system, arch := h.Target()
-	c := command{Host: h, client: github(), current: current, system: system, arch: arch, image: image}
+	c := command{Host: h, client: client, current: current, system: system, arch: arch, image: image}
+	var e error
 	c.started, e = os.Lstat(image)
 	if e != nil {
 		return 50
 	}
-	defer c.client.CloseIdleConnections()
 	c.show = func(text string) { fmt.Fprintln(out, text) }
 	c.confirm = func(text, tag string) bool {
 		b, e := h.ReadSecretLine(ctx, text+"\n输入 "+tag+" 确认（不回显），直接回车取消")
@@ -171,13 +196,16 @@ func (c command) execute(ctx context.Context, op, id string) error {
 	dir := filepath.Dir(c.image)
 	// In the narrow window between moving the old executable and publishing
 	// the new one, the user can explicitly invoke the saved image to recover.
-	if filepath.Base(dir) == "old" && strings.HasPrefix(filepath.Base(filepath.Dir(dir)), ".octact-") {
-		if op != "recover" {
+	if transactionDir(dir) {
+		if op != "recover" || filepath.Base(dir) != "old" {
 			return errConflict
 		}
 		dir = filepath.Dir(filepath.Dir(dir))
 	}
-	if real, e := filepath.EvalSymlinks(dir); e != nil || !strings.EqualFold(real, dir) {
+	if resolver, ok := c.Host.(interface{ UpdateDirectory(string) string }); ok {
+		dir = resolver.UpdateDirectory(dir)
+	}
+	if real, e := filepath.EvalSymlinks(dir); e != nil || real != dir {
 		return errConflict
 	}
 	root, e := os.OpenRoot(dir)
@@ -187,34 +215,18 @@ func (c command) execute(ctx context.Context, op, id string) error {
 	defer root.Close()
 	s := store{root, c.Host, program(c.system)}
 	if op == "recover" {
-		mark, e := lockImage(c.Host, filepath.Join(dir, pending), true)
-		if e != nil {
-			return e
-		}
-		defer mark.Close()
 		rec, e := s.record(pending)
-		if e != nil || c.current != rec.from && c.current != rec.to {
+		if e != nil || c.current != rec.from && c.current != rec.to || transactionDir(filepath.Dir(c.image)) && filepath.Base(filepath.Dir(filepath.Dir(c.image))) != ".octact-"+rec.id {
 			return errConflict
 		}
 		if !c.confirm("恢复未完成的安装至 "+rec.from+"？", rec.from) {
 			return errCancelled
 		}
-		if e = s.restore(rec); e != nil {
+		if e = s.recover(ctx, rec); e != nil {
 			return e
 		}
 		c.show("已恢复 " + rec.from)
 		return nil
-	}
-	lock, e := lockImage(c.Host, c.image, true)
-	if e != nil {
-		return e
-	}
-	defer lock.Close()
-	// A parallel installation may have finished during the network request
-	// or while the user was reading the release notes.
-	now, e := lock.Stat()
-	if e != nil || !os.SameFile(c.started, now) {
-		return errConflict
 	}
 	if _, e = s.Lstat(pending); !os.IsNotExist(e) {
 		return errInterrupted
@@ -242,23 +254,53 @@ func (c command) execute(ctx context.Context, op, id string) error {
 	if !target(next[s.exe], c.system, c.arch) {
 		return errInvalid
 	}
-	rec, e := s.prepare(c.current, tag, next)
+	backup, e := c.install(ctx, s, tag, id, next)
 	if e != nil {
-		return e
-	}
-	staged := filepath.Join(dir, rec.prefix(), "next", s.exe)
-	if !c.probeStaged(ctx, s, rec, staged, tag) {
-		return errInvalid
-	}
-	if e = s.commit(ctx, rec); e != nil {
 		return e
 	}
 	message := "已安装 " + tag + " · 请复查后手动启动"
 	if op == "apply" {
-		message += "\n回滚命令  octact update rollback " + rec.id
+		message += "\n回滚命令  octact update rollback " + backup
 	}
 	c.show(message)
 	return nil
+}
+
+// No network access, prompts or result dialogs while holding an exclusive
+// image lock. Recheck identity and the local manifest after the wait.
+func (c command) install(ctx context.Context, s store, tag, id string, next files) (string, error) {
+	if ctx.Err() != nil {
+		return "", errTimedOut
+	}
+	lock, e := lockImage(c.Host, filepath.Join(s.Name(), s.exe), true)
+	if e != nil {
+		return "", e
+	}
+	defer lock.Close()
+	now, e := lock.Stat()
+	if e != nil || !os.SameFile(c.started, now) {
+		return "", errConflict
+	}
+	if id != "" {
+		r, e := s.record(".octact-backup-" + id)
+		if e != nil || r.id != id || r.to != c.current || r.from != tag || s.verify("", r.after, nil) != nil {
+			return "", errConflict
+		}
+	}
+	rec, e := s.prepare(c.current, tag, next)
+	if e != nil {
+		return "", e
+	}
+	staged := filepath.Join(s.Name(), rec.prefix(), "next", s.exe)
+	if !c.probeStaged(ctx, s, rec, staged, tag) {
+		return "", errInvalid
+	}
+	published, e := lockImage(c.Host, staged, true)
+	if e != nil {
+		return "", e
+	}
+	defer published.Close()
+	return rec.id, s.commit(ctx, rec)
 }
 
 func (c command) probeStaged(ctx context.Context, s store, r record, exe, tag string) bool {

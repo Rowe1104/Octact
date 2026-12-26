@@ -1,6 +1,6 @@
 # 工程构建、离线契约与回环验证
 
-根目录为单一 Go 模块 `octact`。Go 1.26.12 为最低受测补丁，Go 1.27.5 为首选构建器。`go.mod` 的 `toolchain` 指令只表达首选版本。复验时设置 `GOTOOLCHAIN=local`，核对 `go version`，使用指定版本的完整安装目录，禁止自动换版。产品开发版本 `dev`、线协议 `1.0`、JSON-RPC `2.0` 和 MCP 日期独立管理。
+根目录为单一 Go 模块 `octact`。Go 1.26.12 为最低受测补丁，Go 1.27.5 为首选构建器。`go.mod` 的 `toolchain` 指令只表达首选版本。复验时设置 `GOTOOLCHAIN=local`，核对 `go version`，使用指定版本的完整安装目录，禁止自动换版。产品开发版本 `dev`、线协议 `1.0`、JSON-RPC `2.0` 和 MCP 日期独立管理。正式构建另用 `-X octact/core/app.Version=<带 v 的正式标签>` 注入产品版本，并核对成品的 `version` 输出。开发构建只允许[检查更新](updates.md)。
 
 ## 准备与运行
 
@@ -88,7 +88,8 @@ Yamux 保持上游原样，打包时须保留模块许可、来源和相应源�
 
 ## 编解码边界
 
-- `platform/<os>` 启动器实现 `core/ports.Platform`，`core/app` 组装，`core/cmd/octact` 只负责命令。`checks` 的正式测试对六目标运行 `go list -deps`，检查实际导入、反向依赖和进程与原生依赖。仅 transport 可直接导入 net 与 Yamux，identity 通过 TLS/X.509 间接依赖 net。
+- `platform/<os>` 启动器实现 `core/ports.Platform`，`core/app` 组装，`core/cmd/octact` 负责版本命令。`checks` 对六目标运行 `go list -deps`，检查实际导入、反向依赖和原生依赖。核心层仅 `transport` 可直接导入 `net` 与 Yamux，`identity` 通过 TLS/X.509 间接依赖 `net`。各平台的隧道适配文件可直接使用 `net`。
+- `core/internal/update` 的 `github.go` 和 `command.go` 可直接导入 `net/http`，由本机更新命令使用。版本查询、启动节点和加载工作台不会触发发布查询。业务 RPC、管理 RPC 与 MCP 都没有更新入口。各平台测试用本地模拟响应和真实 Go 启动器验证升级、回滚与中断恢复。
 - `core/internal/protocol` 按 [v1.schema.json](../architecture/v1.schema.json) 校验。`docs/architecture/embed.go` 只嵌入这一个源文件。编译器不加载外部引用。`Decode` 与 `Encode` 验证请求、hello、attach、取消及独立错误。用 `Bind` 保存请求快照，再用 `Call.DecodeResponse` 或 `Call.EncodeResponse` 校验方法专属成功结果或同 id 的错误。独立错误允许 null id，不能用它完成调用。
 - `ReadControl`、`ReadAttach` 只切帧，随后按预期类型解码。写入前先编码。`CheckAttach` 核对关联字段，`ReadAcceptance` 和 `ReadChunk` 处理确认与数据帧，日志块再用 `DecodeLogLine` 验证。错误后由调用方终止相应流，禁止盲重放。编解码器不跟踪连接、先后顺序、证书、令牌时效、权限、文件摘要或流生命周期。
 - JSON 层拒绝重复键、孤立代理、非法编码、U+FFFD 与深度超过 32 的容器。对精确数值校验设置资源上限，单个数字最多 1024 字节，十进制指数绝对值最多 1024，拒绝浮点溢出。另检查私网地址、流标识、部分路径与区域约束、字节总数及 PTY 游标等。运行时另做文件系统、策略和会话裁决。

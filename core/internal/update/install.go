@@ -254,6 +254,44 @@ func (s store) match(name, want string) bool {
 	return want != "" && e == nil && digest(b) == want
 }
 
+// Reopen the exact transaction the user confirmed. The marker lock
+// excludes the original writer and other recovery attempts. Image locks
+// follow both binaries across renames, including the missing-image gap.
+func (s store) recover(ctx context.Context, approved record) error {
+	if ctx.Err() != nil {
+		return errTimedOut
+	}
+	mark, e := lockImage(s.Native, filepath.Join(s.Name(), pending), true)
+	if e != nil {
+		return e
+	}
+	defer mark.Close()
+	r, e := s.record(pending)
+	if e != nil || r.id != approved.id {
+		return errConflict
+	}
+	for _, prefix := range []string{"", r.prefix() + "old/", r.prefix() + "next/"} {
+		name := prefix + s.exe
+		parent, e := s.dir(path.Dir(name))
+		if e != nil {
+			return e
+		}
+		parent.Close()
+		if _, e = s.Lstat(name); os.IsNotExist(e) {
+			continue
+		}
+		f, e := lockImage(s.Native, filepath.Join(s.Name(), name), true)
+		if e != nil {
+			return e
+		}
+		defer f.Close()
+		if !s.UpdateSafe(f) {
+			return errConflict
+		}
+	}
+	return s.restore(r)
+}
+
 // Only move a file back when its digest and its location prove which
 // step ran. Repeating recovery after another interruption is safe.
 func (s store) restore(r record) error {
