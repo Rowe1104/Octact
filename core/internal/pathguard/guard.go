@@ -42,12 +42,13 @@ type Config struct {
 
 type Guard struct {
 	staging ports.Handle
-	fs      ports.FileSystem
-	roots   map[string]*root
-	private map[ports.Identity]bool
-	pins    []ports.Handle
-	blocked []string
-	globs   [][]string
+	readRoots, patterns []string
+	fs                  ports.FileSystem
+	roots               map[string]*root
+	private             map[ports.Identity]bool
+	pins                []ports.Handle
+	blocked             []string
+	globs               [][]string
 }
 type root struct {
 	access Access
@@ -151,7 +152,7 @@ func New(fs ports.FileSystem, c Config) (*Guard, error) {
 	if fs == nil || len(c.Globs) > 64 || len(c.Read) > 64 || len(c.Write) > 64 {
 		return nil, Denied
 	}
-	g := &Guard{fs: fs, roots: make(map[string]*root), private: make(map[ports.Identity]bool)}
+	g := &Guard{readRoots: slices.Clone(c.Read), patterns: slices.Clone(c.Globs), fs: fs, roots: make(map[string]*root), private: make(map[ports.Identity]bool)}
 	for _, p := range append([]string{"**/*.db", "**/*.db-wal", "**/*.db-shm", "**/*.sqlite", "**/*.sqlite3", "**/settings/**", "**/.env", "**/.env.*"}, c.Globs...) {
 		if validate(p, true) != nil {
 			return nil, Denied
@@ -251,10 +252,10 @@ func (g *Guard) walk(vol, s string, private bool) ([]ports.Handle, error) {
 }
 
 func (g *Guard) child(h ports.Handle, name string, private bool) (ports.Handle, error) {
-	return g.lookup(h, name, private, false)
+	return g.lookup(h, name, private, false, false)
 }
 
-func (g *Guard) lookup(h ports.Handle, name string, private, absent bool) (ports.Handle, error) {
+func (g *Guard) lookup(h ports.Handle, name string, private, absent, readable bool) (ports.Handle, error) {
 	if !h.ID().Directory {
 		return nil, Denied
 	}
@@ -273,7 +274,16 @@ func (g *Guard) lookup(h ports.Handle, name string, private, absent bool) (ports
 		}
 	}
 	// A name absent from enumeration may be an 8.3 alias. Never accept it.
-	next, err := h.Child(name)
+	var next ports.Handle
+	if readable {
+		parent, ok := h.(ports.ReadParent)
+		if !ok {
+			return nil, Denied
+		}
+		next, err = parent.ReadChild(name)
+	} else {
+		next, err = h.Child(name)
+	}
 	if errors.Is(err, ports.ErrLocked) {
 		return nil, protocol.Code("ERR_IO")
 	}
@@ -303,11 +313,11 @@ func (g *Guard) lookup(h ports.Handle, name string, private, absent bool) (ports
 
 type Pin struct {
 	rootOnly  bool
-	g         *Guard
-	base, rel string
-	absent    bool
-	access    Access
-	chain     []ports.Handle
+	g                *Guard
+	base, rel        string
+	absent, readable bool
+	access           Access
+	chain            []ports.Handle
 }
 
 func (p *Pin) Close() { release(p.chain); p.chain = nil }
@@ -347,13 +357,13 @@ func (g *Guard) CheckName(base, rel string) error {
 }
 
 func (g *Guard) Root(base string, a Access) (*Pin, error) {
-	return g.resolve(base, "", a, false, true)
+	return g.pin(base, "", a, false, false, true)
 }
 
 // Pin checks both the configured grant and the current volume-to-root
 // identity chain. Sync requires both grants on this root.
 func (g *Guard) Pin(base, rel string, a Access) (*Pin, error) {
-	return g.pin(base, rel, a, false)
+	return g.pin(base, rel, a, false, false, false)
 }
 
 // PinNew proves absence under an existing pinned parent. The actual
@@ -362,16 +372,12 @@ func (g *Guard) PinNew(base, rel string, a Access) (*Pin, error) {
 	if a&Write == 0 {
 		return nil, Denied
 	}
-	return g.pin(base, rel, a, true)
+	return g.pin(base, rel, a, true, false, false)
 }
 
-func (g *Guard) pin(base, rel string, a Access, absent bool) (*Pin, error) {
-	return g.resolve(base, rel, a, absent, false)
-}
-
-func (g *Guard) resolve(base, rel string, a Access, absent, rootOnly bool) (*Pin, error) {
+func (g *Guard) pin(base, rel string, a Access, absent, readable, rootOnly bool) (*Pin, error) {
 	v, s, err := absolute(base)
-	if err != nil || !rootOnly && validate(rel, false) != nil || a == 0 || a&^Sync != 0 {
+	if err != nil || (!rootOnly && validate(rel, false) != nil) || a == 0 || a&^Sync != 0 {
 		return nil, Denied
 	}
 	if err = g.protect(v, s, rel); err != nil {
@@ -400,14 +406,14 @@ func (g *Guard) resolve(base, rel string, a Access, absent, rootOnly bool) (*Pin
 			}
 		}
 	}
-	p := &Pin{g: g, base: base, rel: rel, access: a, chain: chain, absent: absent}
+	p := &Pin{g: g, base: base, rel: rel, access: a, chain: chain, absent: absent, readable: readable}
 	if rootOnly {
 		p.rootOnly = true
 		return p, nil
 	}
 	parts := strings.Split(rel, "/")
 	for i, part := range parts {
-		h, err := g.lookup(last(p.chain), part, false, absent && i == len(parts)-1)
+		h, err := g.lookup(last(p.chain), part, false, absent && i == len(parts)-1, readable && i == len(parts)-1)
 		if err != nil {
 			p.Close()
 			return nil, err
@@ -419,6 +425,62 @@ func (g *Guard) resolve(base, rel string, a Access, absent, rootOnly bool) (*Pin
 	return p, nil
 }
 
+// PinRead resolves an absolute name against exactly the read policy used
+// to provision this Guard. Select the most specific whole-component grant.
+// Files are opened for data access in the guarded walk, never by name later.
+func (g *Guard) PinRead(name string, roots, globs []string, directory bool) (*Pin, error) {
+	if g == nil || !slices.Equal(g.readRoots, roots) || !slices.Equal(g.patterns, globs) {
+		return nil, Denied
+	}
+	v, s, err := absolute(name)
+	if err != nil {
+		return nil, err
+	}
+	var base string
+	for candidate, r := range g.roots {
+		if r.access&Read != 0 && len(candidate) > len(base) && (v+s == candidate || strings.HasPrefix(v+s, candidate+"/")) {
+			base = candidate
+		}
+	}
+	if base == "" {
+		// Report an ambiguous root spelling without granting access by fold.
+		normalized := fold(v + s)
+		for candidate, r := range g.roots {
+			if r.access&Read != 0 && (normalized == fold(candidate) || strings.HasPrefix(normalized, fold(candidate)+"/")) {
+				return nil, Conflict
+			}
+		}
+		return nil, Denied
+	}
+	rel := strings.TrimPrefix(strings.TrimPrefix(v+s, base), "/")
+	if !directory && rel == "" {
+		return nil, Denied
+	}
+	p, err := g.pin(base, rel, Read, false, !directory, rel == "")
+	if err != nil {
+		return nil, err
+	}
+	if p.ID().Directory != directory {
+		p.Close()
+		return nil, Denied
+	}
+	return p, nil
+}
+
+func (p *Pin) ID() ports.Identity { return last(p.chain).ID() }
+
+// Reader borrows the pinned file. Only Pin.Close releases it.
+func (p *Pin) Reader() (ports.ReadFile, error) {
+	if !p.readable || len(p.chain) == 0 {
+		return nil, Denied
+	}
+	f, ok := last(p.chain).(ports.ReadFile)
+	if !ok {
+		return nil, Denied
+	}
+	return f, nil
+}
+
 // Recheck rejects replacement of any ancestor, the target or its aliases.
 // Consumers must still exclude concurrent mutations and operate relative
 // to the held handles. There is no path-based commit fallback.
@@ -426,7 +488,7 @@ func (p *Pin) Recheck() error {
 	if len(p.chain) == 0 {
 		return Denied
 	}
-	fresh, err := p.g.resolve(p.base, p.rel, p.access, p.absent, p.rootOnly)
+	fresh, err := p.g.pin(p.base, p.rel, p.access, p.absent, p.readable, p.rootOnly)
 	if err != nil {
 		return err
 	}

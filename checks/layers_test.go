@@ -50,6 +50,8 @@ func forbidden(p pkg) error {
 		switch p.ImportPath {
 		case "octact/platform/windows", "octact/platform/linux", "octact/platform/darwin":
 			allowed = dep == "octact/core/app" || dep == "octact/core/ports"
+		case "octact/core/internal/providers/execprov", "octact/core/internal/providers/logprov":
+			allowed = dep == "octact/core/internal/protocol" || dep == "octact/core/internal/policy" || dep == "octact/core/internal/latch" || dep == "octact/core/internal/pathguard" || dep == "octact/core/ports"
 		case "octact/core/app":
 			allowed = dep == "octact/core/cmd/octact" || dep == "octact/core/ports"
 		case "octact/core/internal/providers/syncprov":
@@ -76,6 +78,17 @@ func forbidden(p pkg) error {
 		}
 	}
 	return nil
+}
+
+func TestProviderLayers(t *testing.T) {
+	for _, p := range []string{"execprov", "logprov"} {
+		name := "octact/core/internal/providers/" + p
+		for _, dep := range []string{"octact/core/internal/cli", "octact/core/internal/mcp", "octact/core/cmd/octact", "octact/platform/windows", "octact/core/internal/providers/other", "octact/core/internal/requests", "os/exec", "syscall", "net", "net/http", "golang.org/x/sys/unix"} {
+			if forbidden(pkg{ImportPath: name, Imports: []string{dep}}) == nil {
+				t.Error(name, dep)
+			}
+		}
+	}
 }
 
 func TestForbiddenImports(t *testing.T) {

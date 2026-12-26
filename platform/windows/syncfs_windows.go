@@ -237,7 +237,7 @@ func (platform) Publish(from, to ports.Entry, backup string) error {
 	// ReplaceFile can merge inherited ACEs from the staging directory.
 	// Restore the exact original DACL on the verified replacement handle.
 	const writeDAC = 0x40000
-	published, err := to.Dir.(*handle).openChild(to.Name, syscall.GENERIC_READ|writeDAC)
+	published, err := to.Dir.(*handle).openChild(to.Name, syscall.GENERIC_READ|writeDAC, share)
 	if err != nil {
 		return err
 	}

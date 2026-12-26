@@ -1,12 +1,35 @@
 package policy
 
-import "regexp"
+import (
+	"regexp"
+	"slices"
+)
 
-// Snapshot has no exported mutable data or authorization methods. A retained
+// Snapshot exposes immutable configuration and command matching only. A retained
 // snapshot can be inspected after failure but cannot be used to bypass a lock.
 type Snapshot struct {
 	config config
 	denied []*regexp.Regexp
+}
+
+// ReadPaths returns detached copies for provisioning a matching path guard.
+func (s *Snapshot) ReadPaths() (roots, globs []string) {
+	return slices.Clone(s.config.FS.Read), slices.Clone(s.config.FS.Globs)
+}
+
+// Execution returns the configured limits and the command policy decision.
+// Runtime must separately verify isolation and the native file identity.
+func (s *Snapshot) Execution(program, text string, shell bool) (seconds, bytes int, allowed bool) {
+	c := s.config.Exec
+	if !slices.Contains(c.Programs, program) || shell && !c.Shell {
+		return
+	}
+	for _, re := range s.denied {
+		if re.MatchString(text) {
+			return
+		}
+	}
+	return c.Timeout, c.Output, true
 }
 
 type config struct {

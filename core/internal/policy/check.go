@@ -46,7 +46,7 @@ type Call struct {
 // idempotency, target authorization and OS checks remain mandatory. Recheck
 // with the original generation before every action.
 func (s *Store) Precheck(a Authority, call Call) error {
-	return s.check(a, call, false)
+	return s.current.Load().precheck(a, call, false)
 }
 
 // CheckSync checks the provider scope only. The provider must independently
@@ -59,7 +59,7 @@ func (s *Store) CheckSync(a Authority, write bool) error {
 	if write {
 		method = "sync.apply"
 	}
-	return s.check(a, Call{Method: method}, true)
+	return s.current.Load().precheck(a, Call{Method: method}, true)
 }
 
 // FileRules returns detached configuration for building a guard, not authority.
@@ -72,8 +72,18 @@ func (s *Store) FileRules() (generation uint64, read, write, globs []string) {
 	return st.generation, slices.Clone(f.Read), slices.Clone(f.Write), slices.Clone(f.Globs)
 }
 
-func (s *Store) check(a Authority, call Call, syncProvider bool) error {
+// ProviderSnapshot checks the executing side's scopes in the same generation
+// as the returned limits. It does not enable dispatch via Precheck.
+func (s *Store) ProviderSnapshot(a Authority, method string) (*Snapshot, error) {
+	if method != "exec.run" && method != "log.tail" {return nil,ErrScope}
 	st := s.current.Load()
+	if err := st.precheck(a, Call{Method: method}, true); err != nil {
+		return nil, err
+	}
+	return st.snapshot, nil
+}
+
+func (st *state) precheck(a Authority, call Call, provider bool) error {
 	if st == nil || st.paused || !st.valid {
 		return ErrPaused
 	}
@@ -116,9 +126,15 @@ func (s *Store) check(a Authority, call Call, syncProvider bool) error {
 	if call.Endpoint != "" && call.Method != "node.doctor" && call.Method != "tunnel.open" {
 		return protocol.ErrParams
 	}
+	if provider && call.Method != "sync.manifest" && call.Method != "sync.apply" {
+		if a.Direction == Outbound || (call.Method != "exec.run" && call.Method != "log.tail") {
+			return ErrScope
+		}
+		return nil
+	}
 	switch call.Method {
 	case "sync.manifest", "sync.apply":
-		if syncProvider {
+		if provider {
 			return nil
 		}
 	case "node.status":
