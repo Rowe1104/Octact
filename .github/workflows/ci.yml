@@ -130,6 +130,13 @@ jobs:
           else
             "$py" -u -B packaging/test_desktop.py | tee dist/smoke.log
           fi
+      - name: Independent Windows SDK notification area control
+        if: ${{ !cancelled() && matrix.os == 'windows' }}
+        timeout-minutes: 5
+        run: |
+          set -eo pipefail
+          mkdir -p dist
+          python -u -B packaging/windows_tray_probe.py | tee dist/tray-control.log
       - name: Preserve desktop package and verification record
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
@@ -140,6 +147,7 @@ jobs:
           path: |
             dist/Octact-desktop-*
             dist/smoke.log
+            dist/tray-control.log
             dist/window-ready.png
             dist/window-paused.png
       - name: Windows x64 desktop race gate

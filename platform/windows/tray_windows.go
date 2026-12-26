@@ -120,6 +120,12 @@ func trayImage(controlled bool) (uintptr, indicatorExit) {
 	return icon, 0
 }
 
+func trayReceiver() uintptr {
+	return win("CreateWindowExW", 0, uintptr(unsafe.Pointer(wideText("STATIC"))),
+		uintptr(unsafe.Pointer(wideText("Octact"))), 0x80000000, // WS_POPUP, not visible
+		0, 0, 0, 0, 0, 0, 0, 0)
+}
+
 func (t *trayIcon) notify(op uintptr) (bool, error) {
 	ok, _, hint := notifyIcon.Call(op, uintptr(unsafe.Pointer(t)))
 	// Only BOOL is authoritative. LastError is not guaranteed by the Shell.
@@ -144,7 +150,12 @@ func (t *trayIcon) show(h uintptr, controlled bool) indicatorExit {
 	text, _ := syscall.UTF16FromString(label)
 	copy(data.Tip[:], text)
 	if t.HWND == 0 {
-		if ok, hint := data.notify(nimAdd); !ok {
+		// Add only the icon and callback using the original Shell contract.
+		// Negotiate version 4 before setting its tooltip flags. Each stage
+		// must succeed before the indicator may subscribe to the service.
+		initial := trayIcon{Size: data.Size, HWND: h, ID: trayID,
+			Flags: 3, Icon: icon, Callback: trayEvent}
+		if ok, hint := initial.notify(nimAdd); !ok {
 			win("DestroyIcon", icon)
 			if win("FindWindowW", uintptr(unsafe.Pointer(wideText("Shell_TrayWnd"))), 0) == 0 {
 				return indicatorNoTaskbar
@@ -157,9 +168,14 @@ func (t *trayIcon) show(h uintptr, controlled bool) indicatorExit {
 			}
 			return indicatorTray
 		}
-		if ok, _ := data.notify(nimSetVersion); !ok {
+		initial.Flags, initial.Version = 0, data.Version
+		if ok, _ := initial.notify(nimSetVersion); !ok {
 			data.remove()
 			return indicatorVersion
+		}
+		if ok, _ := data.notify(nimModify); !ok {
+			data.remove()
+			return indicatorTrayConfigure
 		}
 	} else {
 		if ok, _ := data.notify(nimModify); !ok {

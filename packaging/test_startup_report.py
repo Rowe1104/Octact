@@ -27,6 +27,18 @@ class DiagnosticTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "工作台就绪 .*exit=-6"):
             shots.verify()
 
+    @patch("test_desktop.print")
+    @patch("test_desktop.subprocess.run")
+    def test_only_permission_denial_can_be_unverified(self, run, output):
+        for code in (2, 3, 4, 5, 6, 10, 11, 12, 13, 14, 15):
+            run.return_value = subprocess.CompletedProcess([], code, stdout=b"policy=prohibited\nprivate\n")
+            shots = MacCaptures()
+            shots.collect("capture", "123", "Octact · 工作台就绪", "ready.png", lambda: True)
+            with self.assertRaisesRegex(RuntimeError, f"exit={code} stage="):
+                shots.verify()
+        self.assertNotIn("private", str(output.call_args_list))
+        self.assertNotIn("CAPTURE_UNAVAILABLE", str(output.call_args_list))
+
     @patch("test_desktop.print", new=lambda *args, **kwargs: None)
     @patch("test_desktop.save_window")
     @patch("test_desktop.subprocess.run")

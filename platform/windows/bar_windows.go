@@ -40,6 +40,8 @@ const (
 	indicatorVersion
 	indicatorModify
 	indicatorTaskbarEvent
+	indicatorTrayReceiver
+	indicatorTrayConfigure
 )
 
 func (s indicatorExit) Error() string {
@@ -76,6 +78,10 @@ func (s indicatorExit) Error() string {
 		return "tray-version"
 	case indicatorModify:
 		return "tray-modify"
+	case indicatorTrayReceiver:
+		return "tray-receiver"
+	case indicatorTrayConfigure:
+		return "tray-configure"
 	case indicatorTaskbarEvent:
 		return "tray-taskbar-event"
 	default:
@@ -198,7 +204,7 @@ func runIndicator() (err error) {
 	phase = indicatorWindow
 	recheck := make(chan struct{}, 1)
 	urgent := make(chan struct{}, 1)
-	restore := subclass(bar, func(msg nativeMessage) bool {
+	handle := func(msg nativeMessage) bool {
 		if msg.kind == uint32(taskbar) {
 			select {
 			case recheck <- struct{}{}:
@@ -214,16 +220,32 @@ func runIndicator() (err error) {
 		default:
 		}
 		return true
-	})
+	}
+	restore := subclass(bar, handle)
 	if restore == nil {
 		return os.ErrPermission
 	}
 	defer restore()
+
+	// Keep the interactive, topmost BUTTON independent of the Shell's
+	// callback window. A hidden top-level window on this same STA receives
+	// both tray input and TaskbarCreated broadcasts through our message pump.
+	phase = indicatorTrayReceiver
+	receiver := trayReceiver()
+	if receiver == 0 {
+		return os.ErrPermission
+	}
+	defer win("DestroyWindow", receiver)
+	unhook := subclass(receiver, handle)
+	if unhook == nil {
+		return os.ErrPermission
+	}
+	defer unhook()
 	var tray trayIcon
 	// Explorer can still be registering the notification area at login.
 	// Registration must succeed before subscribing or allowing any dispatch.
 	for attempt := 0; ; attempt++ {
-		phase = tray.show(bar, false)
+		phase = tray.show(receiver, false)
 		if phase == 0 {
 			break
 		}
@@ -282,7 +304,7 @@ func runIndicator() (err error) {
 		case <-recheck:
 			// A restarted Explorer loses registrations. Never acknowledge a
 			// controlled interval with a missing notification icon.
-			if failure := tray.show(bar, controlled); failure != 0 {
+			if failure := tray.show(receiver, controlled); failure != 0 {
 				return failure
 			}
 		case <-link.Done():
@@ -296,7 +318,7 @@ func runIndicator() (err error) {
 			label := "Octact   |   点击急停"
 			next := msg["state"] == "controlled"
 			if next || controlled {
-				if failure := tray.show(bar, next); failure != 0 {
+				if failure := tray.show(receiver, next); failure != 0 {
 					return failure
 				}
 			}

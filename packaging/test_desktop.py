@@ -118,14 +118,22 @@ class MacCaptures:
             from PIL import Image
 
             result = subprocess.run([tool, helper, title, shot], timeout=20,
-                                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                     stderr=subprocess.DEVNULL)
+            for line in (result.stdout or b"").splitlines():
+                if line in (b"policy=regular", b"policy=accessory", b"policy=prohibited", b"policy=unknown"):
+                    print("macOS capture", line.decode("ascii"), flush=True)
             if result.returncode == 77:
-                print("::warning::CAPTURE_UNAVAILABLE: macOS 14+ and previously authorized screen capture required",
+                print("::warning::CAPTURE_UNAVAILABLE: screen capture access not preauthorized",
                       flush=True)
                 return
             if result.returncode:
-                self.failed(title, f"exit={result.returncode}")
+                stage = {
+                    2: "arguments", 3: "window-match", 4: "png", 5: "write",
+                    10: "launch-thread", 11: "unsupported-os", 12: "no-display",
+                    13: "shareable-content", 14: "capture-image", 15: "event-loop-ended",
+                }.get(result.returncode, "process")
+                self.failed(title, f"exit={result.returncode} stage={stage}")
                 return
             if not still_owned():
                 self.failed(title, "window changed")

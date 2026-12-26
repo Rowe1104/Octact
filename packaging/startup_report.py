@@ -8,7 +8,7 @@ STAGES = frozenset("""
     webview-environment webview-controller webview-configure webview-bridge mac-start
     instance-prepared indicator-launch bar-parent bar-stop bar-window tray-add bar-watch bar-exit
     tray-com tray-bitmap tray-icon tray-icon-info tray-window
-    tray-no-taskbar tray-add-timeout tray-add-denied tray-version tray-modify tray-taskbar-event
+    tray-no-taskbar tray-add-timeout tray-add-denied tray-version tray-modify tray-taskbar-event tray-receiver tray-configure
     bar-presented bar-visible bar-session-denied
     bar-not-visible window-presented navigation-complete web-process-lost bridge-request
     bridge-delivery-failed bridge-delivered view-not-visible webview-runtime

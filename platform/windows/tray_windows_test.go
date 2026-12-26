@@ -1,6 +1,7 @@
 package main
 
 import (
+	"runtime"
 	"testing"
 	"unsafe"
 )
@@ -21,6 +22,20 @@ func TestTrayLayout(t *testing.T) {
 	var info iconInfo
 	if unsafe.Sizeof(info) != 32 || unsafe.Offsetof(info.Mask) != 16 || unsafe.Offsetof(info.Color) != 24 {
 		t.Fatal("ICONINFO layout")
+	}
+}
+
+func TestTrayReceiver(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	h := trayReceiver()
+	if h == 0 {
+		t.Fatal("tray callback window")
+	}
+	defer win("DestroyWindow", h)
+	tid, _, _ := kernel.NewProc("GetCurrentThreadId").Call()
+	if win("GetWindowThreadProcessId", h, 0) != tid || win("IsWindowVisible", h) != 0 || win("GetParent", h) != 0 {
+		t.Fatal("expected a hidden top-level callback on the indicator thread")
 	}
 }
 
