@@ -55,7 +55,9 @@ $lab = "$HOME\OctactLab"
 .\octact.exe status --instance-dir $lab --target local --json
 ```
 
-两次应都返回 `ok: true`。新实例的 `enabled` 和 `listening` 都为 `false`，`scopes` 只有 `readonly`。试用结束后在窗口 1 按 Ctrl+C。
+两次应都返回 `ok: true`。新实例的 `enabled` 和 `listening` 都为 `false`，`scopes` 只有 `readonly`。试用结束后在窗口 1 按 Ctrl+C，等提示符返回，立即检查 `$LASTEXITCODE` 为 0。若没有退出，按[停止指南](docs/development/runtime.md#stop-daemon)核对实例，勿按进程名强杀。
+
+**Windows 开启入站前**，将实例目录与解压目录分开，优先为实例选用低延迟的独立存储。在实际实例卷上按[急停验收步骤](docs/development/runtime.md#stop-storage)分别测试空闲与并发负载。急停确认、拒绝后续请求、审计回执落盘三项都须小于 100 ms。收到确认时审计可能仍未写完，任一次超时应保持入站关闭。
 
 ![工作台的远端节点页，箭头表示从本机到目标的单向授权](assets/screenshots/nodes.png)
 

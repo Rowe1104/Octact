@@ -55,7 +55,9 @@ $lab = "$HOME\OctactLab"
 .\octact.exe status --instance-dir $lab --target local --json
 ```
 
-Expect `ok: true` twice. On a fresh instance, `enabled` and `listening` are both `false` and `scopes` contains only `readonly`. Press Ctrl+C in terminal 1 to stop.
+Expect `ok: true` twice. On a fresh instance, `enabled` and `listening` are both `false` and `scopes` contains only `readonly`. Press Ctrl+C in terminal 1, wait for the prompt and immediately check that `$LASTEXITCODE` is 0. If the daemon is still running, [identify the instance](docs/development/runtime.md#stop-daemon). Never kill processes by name.
+
+**Before enabling inbound access on Windows**, keep the instance directory separate from the extracted application. Prefer dedicated low-latency storage for the instance. [Test its volume](docs/development/runtime.md#stop-storage) both at idle and under concurrent load. Stop acknowledgement, rejection of further requests and durable audit receipt must each take less than 100 ms. The acknowledgement can arrive before the write completes. Keep inbound access off if any sample times out.
 
 ![The offline workbench shows the direction of access from this machine to a selected node](assets/screenshots/nodes.png)
 
