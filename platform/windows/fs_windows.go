@@ -120,6 +120,10 @@ type attributes struct {
 }
 
 func (h *handle) Child(name string) (ports.Handle, error) {
+	return h.openChild(name, share)
+}
+
+func (h *handle) openChild(name string, sharing uintptr) (ports.Handle, error) {
 	if !h.id.Directory || name == "" || name == "." || name == ".." || strings.ContainsAny(name, "\\/:") {
 		return nil, os.ErrInvalid
 	}
@@ -135,7 +139,7 @@ func (h *handle) Child(name string) (ports.Handle, error) {
 	const open = 1
 	const options = 0x00200000 | 0x20 // FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT
 	code, _, _ := ntCreate.Call(uintptr(unsafe.Pointer(&fd)), syscall.GENERIC_READ|syscall.SYNCHRONIZE,
-		uintptr(unsafe.Pointer(&a)), uintptr(unsafe.Pointer(&status)), 0, 0, share, open, options, 0, 0)
+		uintptr(unsafe.Pointer(&a)), uintptr(unsafe.Pointer(&status)), 0, 0, sharing, open, options, 0, 0)
 	runtime.KeepAlive(h)
 	if uint32(code) == 0xc0000034 {
 		return nil, os.ErrNotExist

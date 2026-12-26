@@ -54,6 +54,18 @@ type Handle interface {
 	Child(name string) (Handle, error)
 }
 
+// ReadParent opens regular children for reading relative to this handle.
+// Unlike mutation pins these handles may allow log rotation.
+type ReadParent interface {
+	ReadChild(name string) (Handle, error)
+}
+type ReadFile interface {
+	Handle
+	io.ReaderAt
+	// Revalidate the live handle, link count and original access metadata.
+	ReadSize() (int64, error)
+}
+
 // FileSystem anchors walks on a local volume ("/" or "X:/").
 type FileSystem interface {
 	Volume(root string) (Handle, error)

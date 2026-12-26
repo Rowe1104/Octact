@@ -46,7 +46,20 @@ type Call struct {
 // idempotency, target authorization and OS checks remain mandatory. Recheck
 // with the original generation before every action.
 func (s *Store) Precheck(a Authority, call Call) error {
+	return s.current.Load().precheck(a, call, false)
+}
+
+// ProviderSnapshot checks the executing side's scopes in the same generation
+// as the returned limits. It does not enable dispatch via Precheck.
+func (s *Store) ProviderSnapshot(a Authority, method string) (*Snapshot, error) {
 	st := s.current.Load()
+	if err := st.precheck(a, Call{Method: method}, true); err != nil {
+		return nil, err
+	}
+	return st.snapshot, nil
+}
+
+func (st *state) precheck(a Authority, call Call, provider bool) error {
 	if st == nil || st.paused || !st.valid {
 		return ErrPaused
 	}
@@ -88,6 +101,12 @@ func (s *Store) Precheck(a Authority, call Call) error {
 	}
 	if call.Endpoint != "" && call.Method != "node.doctor" && call.Method != "tunnel.open" {
 		return protocol.ErrParams
+	}
+	if provider {
+		if a.Direction == Outbound || (call.Method != "exec.run" && call.Method != "log.tail") {
+			return ErrScope
+		}
+		return nil
 	}
 	switch call.Method {
 	case "node.status":
