@@ -169,99 +169,225 @@ class Packaging(Scratch):
             bundle.desktop(dist)
 
 
-class Gates(unittest.TestCase):
+class Client(unittest.TestCase):
+    def test_gh_targets_and_payload_use_only_official_hosts(self):
+        # Never execute a real gh process in tests.
+        with patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, b"{}")) as run:
+            publish.api("/user")
+            self.assertEqual(run.call_args.args[0][:7],
+                             ["gh", "api", "--hostname", "github.com", "--method", "GET",
+                              "https://api.github.com/user"])
+            publish.api("/releases/7/assets?name=SHA256SUMS", "POST", b"data")
+            command = run.call_args.args[0]
+            self.assertEqual(command[6], "https://uploads.github.com/repos/Rowe1104/Octact/releases/7/assets?name=SHA256SUMS")
+            self.assertIn("Content-Length: 4", command)
+            self.assertEqual(run.call_args.kwargs["input"], b"data")
+            run.return_value = subprocess.CompletedProcess([], 1, b"private", b"private")
+            with self.assertRaises(ValueError) as error:
+                publish.api("/user")
+            self.assertNotIn("private", str(error.exception))
+
+
+class Gates(Scratch):
     sha = "a" * 40
     tag = "v0.1.0"
 
-    def test_authority(self):
-        env = dict(GITHUB_REPOSITORY=version.REPO, GITHUB_REF="refs/heads/main",
-                   GITHUB_EVENT_NAME="workflow_dispatch", GITHUB_REF_PROTECTED="true",
-                   EXPECTED_SHA=self.sha, GITHUB_SHA=self.sha, TAG=self.tag, MODE="publish",
-                   GITHUB_ACTOR_ID="1", RELEASE_ACTOR_ID="1", GITHUB_ACTOR="owner",
-                   GITHUB_TRIGGERING_ACTOR="owner", CONFIRM=f"publish {self.tag}@{self.sha}")
-        publish.authorize(env)
-        for key in env:
-            with self.subTest(key=key), self.assertRaises(ValueError):
-                publish.authorize({**env, key: "untrusted"})
+    def setUp(self):
+        super().setUp()
+        self.user = {"login": publish.OWNER, "id": publish.OWNER_ID}
+        repo = {"id": publish.REPO_ID, "full_name": version.REPO}
+        self.repo = dict(repo, permissions={"admin": True}, owner=self.user, default_branch="main")
+        self.branch = dict(protected=True, commit={"sha": self.sha})
+        self.ci = dict(id=1, head_sha=self.sha, head_branch="main", event="push", path=".github/workflows/ci.yml",
+                       head_repository=repo, repository=repo, status="completed", conclusion="success")
+        self.jobs = [dict(name=name, conclusion="success", head_sha=self.sha) for name in publish.CHECKS]
+        self.run = dict(self.ci, id=5, workflow_id=42, run_attempt=1, actor=self.user,
+                        triggering_actor=self.user, event="workflow_dispatch", path=publish.WORKFLOW)
+        self.assets = {bundle.filename(self.tag, *target): b"demo" for target in bundle.TARGETS}
+        self.assets["SHA256SUMS"] = bundle.sums(self.assets)
+        self.candidate = publish.Candidate(self.tag, self.sha, 5, 1, bundle.digest(self.assets["SHA256SUMS"]))
+        self.item = dict(name=self.candidate.name, expired=False, id=6,
+                         workflow_run=dict(id=5, head_sha=self.sha, head_branch="main",
+                                           repository_id=repo["id"], head_repository_id=repo["id"]))
+        self.make_zip(self.assets)
+        self.remote = []
+        self.drafts = []
+        self.writes = []
+        self.reads = []
+        self.refs = []
+        self.immutable = True
+        fake = patch.object(publish, "api", side_effect=self.fake)
+        fake.start()
+        self.addCleanup(fake.stop)
 
-    def test_main_ci(self):
-        branch = dict(protected=True, commit={"sha": self.sha})
-        run = dict(id=1, head_sha=self.sha, head_branch="main", event="push", path=".github/workflows/ci.yml",
-                   head_repository={"full_name": version.REPO}, status="completed", conclusion="success")
-        jobs = [dict(name=name, conclusion="success", head_sha=self.sha) for name in publish.CHECKS]
+    def make_zip(self, files):
+        with zipfile.ZipFile("candidate.zip", "w") as archive:
+            for name, data in files.items():
+                archive.writestr(name, data)
+        self.data = Path("candidate.zip").read_bytes()
+        self.item.update(size_in_bytes=len(self.data), digest="sha256:" + bundle.digest(self.data))
 
-        def check(enabled):
-            answers = [branch, {"workflow_runs": [run]}, {"total_count": len(jobs), "jobs": jobs},
-                       {"enabled": enabled}, None, None]
-            with patch.object(publish, "api", side_effect=answers):
-                publish.gate(self.sha, self.tag, True)
+    def fake(self, path, method="GET", payload=None, *, binary=False):
+        if method == "GET":
+            self.reads.append(path)
+            if path.startswith("/actions/workflows/ci.yml/runs?"):
+                return {"workflow_runs": [self.ci]}
+            if path.startswith("/actions/runs/5/artifacts?"):
+                return {"total_count": 1, "artifacts": [self.item]}
+            if path.startswith("/actions/runs/1/jobs?"):
+                return {"total_count": len(self.jobs), "jobs": self.jobs}
+            if path.startswith("/releases?"):
+                return self.drafts
+            if path.startswith("/releases/7/assets?"):
+                return self.remote
+            if path == "/releases/7":
+                return self.drafts[0]
+            if path == "/actions/artifacts/6/zip":
+                self.assertTrue(binary)
+                return self.data
+            return {
+                "/user": self.user, "": self.repo, "/branches/main": self.branch,
+                "/immutable-releases": {"enabled": self.immutable},
+                "/git/matching-refs/tags/v": self.refs,
+                "/actions/workflows/release.yml": {"id": 42, "path": publish.WORKFLOW, "state": "active"},
+                "/actions/runs/5": self.run,
+                "/git/ref/tags/" + self.tag: {"object": {"sha": self.sha, "type": "commit"}},
+            }[path]
+        for required in ["/user", "/branches/main", "/actions/runs/5", "/immutable-releases",
+                         "/git/matching-refs/tags/v", "/releases?per_page=100&page=1"]:
+            self.assertIn(required, self.reads)
+        self.assertTrue(any(p.startswith("/actions/runs/1/jobs?") for p in self.reads))
+        self.reads.clear()
+        self.writes.append((method, path))
+        if path == "/releases":
+            self.drafts.append(dict(payload, id=7, author=self.user))
+            return self.drafts[0]
+        if method == "PATCH":
+            self.assertEqual(path, "/releases/7")
+            self.assertEqual(len(self.remote), 7)
+            self.drafts[0].update(draft=False, immutable=True)
+        else:
+            self.remote.append(dict(name=path.split("=")[1], state="uploaded", size=len(payload),
+                                    digest="sha256:" + bundle.digest(payload)))
 
-        check(True)
+    def execute(self, mode, rid=None):
+        publish.release(mode, self.candidate, "notes", None, rid)
+
+    def test_read_only_preview_and_ci(self):
+        self.execute("preview")
+        env = dict(GITHUB_REPOSITORY=version.REPO, GITHUB_REF="refs/heads/main", GITHUB_ACTIONS="true",
+                   GITHUB_EVENT_NAME="workflow_dispatch", GITHUB_REF_PROTECTED="true", GITHUB_OUTPUT="out",
+                   EXPECTED_SHA=self.sha, GITHUB_SHA=self.sha, GITHUB_ACTOR_ID=str(publish.OWNER_ID),
+                   GITHUB_TRIGGERING_ACTOR=publish.OWNER,
+                   GITHUB_WORKFLOW_REF=f"{version.REPO}/{publish.WORKFLOW}@refs/heads/main")
+        with patch.object(publish, "plan", return_value=(None, self.tag, [])), patch.object(publish, "checked_notes"):
+            publish.ci(env)
+            self.assertEqual(Path("out").read_text(), f"tag={self.tag}\n")
+            for key in env.keys() - {"GITHUB_OUTPUT"}:
+                with self.subTest(key=key), self.assertRaises(ValueError):
+                    publish.ci({**env, key: "untrusted"})
+        self.assertFalse(self.writes)
+
+    def test_local_authority(self):
+        with patch.object(publish, "git", return_value="https://github.com/" + version.REPO + ".git"):
+            publish.local_only({})
+            for var in ("GH_HOST", "GITHUB_ACTIONS", "GH_DEBUG", "GH_TOKEN", "GITHUB_TOKEN"):
+                with self.assertRaises(ValueError):
+                    publish.local_only({var: "untrusted"})
+        with patch.object(publish, "git", return_value="git@other:account/project"):
+            with self.assertRaises(ValueError):
+                publish.local_only({})
+        self.user["id"] += 1
         with self.assertRaises(ValueError):
-            check(False)
-        jobs[0]["conclusion"] = "skipped"
+            self.execute("draft")
+        self.assertFalse(self.writes)
+
+    def test_reject_wrong_run_and_artifact(self):
+        for obj, changes in [
+            (self.run, dict(head_branch="other", head_sha="stale", path="bad.yml", event="pull_request",
+                            workflow_id=12, run_attempt=2, id=77, conclusion="failure",
+                            actor=dict(id=12), triggering_actor=dict(id=77))),
+            (self.item, dict(name="other", digest="sha256:" + "0" * 64, expired=True, size_in_bytes=0)),
+            (self.item["workflow_run"], dict(id=33, repository_id=55, head_sha="x", head_branch="fork")),
+            (self.ci, dict(event="pull_request", head_sha="stale", path="wrong.yml")),
+            (self.branch, dict(protected=False, commit={"sha": "stale"})),
+            (self.jobs[0], dict(conclusion="skipped", head_sha="stale")),
+        ]:
+            for key, value in changes.items():
+                with self.subTest(key=key), patch.dict(obj, {key: value}), self.assertRaises(ValueError):
+                    self.execute("draft")
+        self.jobs.pop()
         with self.assertRaises(ValueError):
-            check(True)
-        jobs.pop()
+            self.execute("draft")
+        self.assertFalse(self.writes)
+
+    def test_reject_changed_zip_even_with_fresh_api_digest(self):
+        self.data += b"x"
         with self.assertRaises(ValueError):
-            check(True)
-        branch["commit"]["sha"] = "stale"
-        with self.assertRaises(ValueError):
-            check(True)
+            self.execute("draft")
+        for change in [{"../bad": b"x"}, {next(iter(self.assets)): b"changed"}, {"SHA256SUMS": b"changed"}]:
+            self.make_zip({**self.assets, **change})
+            with self.assertRaises(ValueError):
+                self.execute("draft")
+        self.assertFalse(self.writes)
 
     def test_draft_retry_and_explicit_publication(self):
-        assets = {"a": b"abc", "b": b"xyz"}
-        remote = []
-        draft = {}
-        writes = []
+        with self.assertRaises(ValueError):
+            self.execute("publish", 7)
+        self.execute("draft")
+        self.execute("preview")
+        self.execute("draft")
+        self.assertEqual(len(self.writes), 8)
+        self.remote.pop()
+        with self.assertRaises(ValueError):
+            self.execute("publish", 7)
+        self.execute("draft")
+        self.assertEqual(len(self.writes), 9)
+        with self.assertRaises(ValueError):
+            self.execute("publish", 9)
+        for change in [{"name": "extra"}, {"digest": "bad"}, {"state": "starter"}, {"size": 1}]:
+            with patch.dict(self.remote[0], change), self.assertRaises(ValueError):
+                self.execute("draft")
+        for change in [{"body": "other candidate"}, {"target_commitish": "other"}, {"draft": False}]:
+            with patch.dict(self.drafts[0], change), self.assertRaises(ValueError):
+                self.execute("publish", 7)
+        self.assertEqual(len(self.writes), 9)
+        self.execute("publish", 7)
+        self.assertEqual(self.writes[-1], ("PATCH", "/releases/7"))
+        with self.assertRaises(ValueError):
+            self.execute("publish", 7)
 
-        def fake(path, method="GET", payload=None):
-            if method == "GET":
-                if path.startswith("/releases?"):
-                    return [draft] if draft else []
-                if "/assets?" in path:
-                    return remote
-                if path.startswith("/git/ref"):
-                    return {"object": {"sha": self.sha, "type": "commit"}}
-                self.assertEqual(path, "/releases/7")
-                return draft
-            writes.append((method, path))
-            if path == "/releases":
-                draft.update(payload, id=7, author={"login": "github-actions[bot]"}, html_url="test")
-                return draft
+    def test_stop_if_state_changes_during_upload(self):
+        original = self.fake
+
+        def interrupt(path, method="GET", *args, **kwargs):
+            result = original(path, method, *args, **kwargs)
+            if method == "POST" and "/assets?" in path:
+                self.immutable = False
+            return result
+
+        with patch.object(publish, "api", side_effect=interrupt), self.assertRaises(ValueError):
+            self.execute("draft")
+        self.assertEqual(len(self.writes), 2)
+        self.immutable = True
+        self.refs = [{"ref": "refs/tags/" + self.tag}]
+        with self.assertRaises(ValueError):
+            self.execute("draft")
+        self.assertEqual(len(self.writes), 2)
+
+    def test_bad_post_publication_state_is_not_success(self):
+        self.execute("draft")
+        original = self.fake
+
+        def mutable(path, method="GET", *args, **kwargs):
+            result = original(path, method, *args, **kwargs)
             if method == "PATCH":
-                draft.update(draft=False, immutable=True)
-            else:
-                remote.append(dict(name=path.split("=")[1], state="uploaded", size=len(payload),
-                                   digest="sha256:" + bundle.digest(payload)))
+                self.drafts[0]["immutable"] = False
+            return result
 
-        def run(mode, rid=""):
-            publish.release(mode, self.tag, self.sha, "notes", assets, rid)
-
-        with patch.object(publish, "gate"), patch.object(publish, "api", side_effect=fake):
-            with self.assertRaises(ValueError):
-                run("publish", "7")
-            run("draft")
-            run("draft")
-            self.assertEqual(len(writes), 3)
-            remote.pop()
-            with self.assertRaises(ValueError):
-                run("publish", "7")
-            run("draft")
-            self.assertEqual(len(writes), 4)
-            with self.assertRaises(ValueError):
-                run("publish", "wrong")
-            for change in [{"name": "extra"}, {"digest": "bad"}, {"state": "starter"}, {"size": 1}]:
-                item = remote[0]
-                remote[0] = {**item, **change}
-                with self.assertRaises(ValueError):
-                    run("draft")
-                remote[0] = item
-            self.assertEqual(len(writes), 4)
-            run("publish", "7")
-            self.assertEqual(writes[-1], ("PATCH", "/releases/7"))
-            with self.assertRaises(ValueError):
-                run("publish", "7")
+        with patch.object(publish, "api", side_effect=mutable), self.assertRaises(ValueError):
+            self.execute("publish", 7)
+        self.assertEqual(self.writes.count(("PATCH", "/releases/7")), 1)
 
 
 if __name__ == "__main__":

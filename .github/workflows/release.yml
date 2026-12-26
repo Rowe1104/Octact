@@ -1,41 +1,18 @@
-name: Octact portable release
+name: Octact portable candidate
 
 on:
   workflow_dispatch:
     inputs:
-      mode:
-        type: choice
-        options: [preview, draft, publish]
-        default: preview
-        required: true
-        description: Select one operation
       sha:
         type: string
         required: true
         description: Full approved main commit
-      tag:
-        type: string
-        required: true
-        description: Expected stable tag
-      confirm:
-        type: string
-        description: For writes enter mode followed by a space and tag@sha
-      draft_id:
-        type: string
-        description: Required numeric release ID for publish
 
-permissions: {}
-concurrency:
-  group: octact-portable-release
-  cancel-in-progress: false
+permissions:
+  contents: read
+  actions: read
 
 env:
-  MODE: ${{ inputs.mode }}
-  EXPECTED_SHA: ${{ inputs.sha }}
-  TAG: ${{ inputs.tag }}
-  CONFIRM: ${{ inputs.confirm }}
-  DRAFT_ID: ${{ inputs.draft_id }}
-  RELEASE_ACTOR_ID: ${{ vars.RELEASE_ACTOR_ID }}
   GOTOOLCHAIN: local
   CGO_ENABLED: '0'
   PYTHONDONTWRITEBYTECODE: '1'
@@ -44,25 +21,21 @@ jobs:
   build:
     if: >-
       github.repository == 'Rowe1104/Octact' && github.ref == 'refs/heads/main' &&
-      github.ref_protected && inputs.sha == github.sha
+      github.ref_protected && inputs.sha == github.sha &&
+      github.actor == github.repository_owner && github.triggering_actor == github.actor
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    permissions:
-      contents: read
-      actions: read
-    outputs:
-      sums: ${{ steps.build.outputs.sums }}
-      artifact: ${{ steps.upload.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Check release plan and main CI
+      - id: plan
+        name: Calculate release version and verify protected main CI
         env:
           GH_TOKEN: ${{ github.token }}
-          PHASE: check
-        run: python3 packaging/release/publish.py
+          EXPECTED_SHA: ${{ inputs.sha }}
+        run: python3 packaging/release/publish.py ci
       - uses: actions/setup-go@4dc6199c7b1a012772edbd06daecab0f50c9053c # v6.1.0
         with:
           go-version: '1.27.5'
@@ -79,47 +52,19 @@ jobs:
           corepack pnpm install --frozen-lockfile --ignore-scripts
           corepack pnpm test
           corepack pnpm build
-      - id: build
+      - id: package
+        env:
+          TAG: ${{ steps.plan.outputs.tag }}
         run: |
           go mod download
           python3 packaging/release/bundle.py "$RUNNER_TEMP/portable" "$TAG" "$GITHUB_SHA"
-          echo "sums=$(sha256sum "$RUNNER_TEMP/portable/SHA256SUMS" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
-      - id: upload
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+          sums=$(sha256sum "$RUNNER_TEMP/portable/SHA256SUMS" | cut -d' ' -f1)
+          echo "sums=$sums" >> "$GITHUB_OUTPUT"
+          echo "Candidate $TAG at $GITHUB_SHA, run $GITHUB_RUN_ID attempt $GITHUB_RUN_ATTEMPT, SHA256SUMS digest $sums" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
-          name: portable-${{ github.run_attempt }}
+          name: portable-${{ github.run_id }}-${{ github.run_attempt }}-${{ steps.plan.outputs.tag }}-${{ github.sha }}-${{ steps.package.outputs.sums }}
           path: ${{ runner.temp }}/portable
           compression-level: 0
           if-no-files-found: error
-          retention-days: 1
-
-  release:
-    needs: build
-    if: >-
-      github.repository == 'Rowe1104/Octact' && github.ref == 'refs/heads/main' &&
-      github.ref_protected && github.actor_id == vars.RELEASE_ACTOR_ID &&
-      github.actor == github.triggering_actor && inputs.sha == github.sha &&
-      (inputs.mode == 'draft' || inputs.mode == 'publish')
-    environment: octact-release
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    permissions:
-      actions: read
-      contents: write
-    steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
-        with:
-          artifact-ids: ${{ needs.build.outputs.artifact }}
-          merge-multiple: true
-          path: ${{ runner.temp }}/portable
-      - name: Verify immutable release policy and perform approved operation
-        env:
-          PHASE: release
-          GH_TOKEN: ${{ github.token }}
-          IMMUTABILITY_READER: ${{ secrets.IMMUTABILITY_READER }}
-          EXPECTED_SUMS: ${{ needs.build.outputs.sums }}
-        run: python3 packaging/release/publish.py
+          retention-days: 7

@@ -61,23 +61,52 @@ Windows 使用 `octact_<tag>_windows_<arch>.zip`，其他使用 `octact_<tag>_<g
 
 原始 dist 的两份清单要通过实物全量核验。桌面许可证必须与根 LICENSE 相同，第三方声明并入根声明。若新增运行资源、源清单有未覆盖文件或前端依赖将被排除的元数据，先协调升级端白名单，再改打包工具。内外两份摘要均按 ASCII 文件名升序，UTF-8 无 BOM，每行小写 SHA-256、两个空格、正斜杠相对路径和 LF，外部仅六个资产 basename。工具写完后回读压缩包，对照原始字节、名称、权限与摘要。保留运行日志、SHA、摘要和验收证据至仓库外。
 
-## GitHub 设置与边界
+## 维护者与 GitHub 设置
 
-1. 保护 main，限制工作流和发版权限，仅允许经评审的提交进入主线。保护 `v*` 标签的创建、修改和删除，核实批准的发布身份能在公开草稿时创建目标标签。保持 PR 工作流只读，不启用向 fork 发送写令牌或机密的选项。审查具有工作流写权限的账号，防止其他工作流改写发布资产。
-2. 由所有者事先[启用不可变发布](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases)。创建 GitHub Environment `octact-release`，部署分支只允许 main，并设置获授权的审批人。禁用绕过，条件允许时禁止自批。不要依赖自动创建的空环境。
-3. 设置仓库变量 `RELEASE_ACTOR_ID` 为获授权发版人的 GitHub 数字 ID。环境 Secret `IMMUTABILITY_READER` 仅供读取官方仓库的[不可变发布设置](https://docs.github.com/en/rest/repos/repos#check-if-immutable-releases-are-enabled-for-a-repository)，使用限本仓、限期、Administration 只读的 fine-grained token。该接口需要管理读取权限，普通工作流令牌无法授予此项。缺少凭据、权限不足、设置关闭或接口异常均阻断写入。不得将个人写令牌作为替代。
-4. 只读构建使用隔离 runner，依赖安装、构建和测试均无发版权限。写作业只取同一次运行的指定 artifact ID，核对构建作业传出的清单摘要和每个文件，使用自带的 `GITHUB_TOKEN` 的 contents 写、actions 读权限操作[发布 API](https://docs.github.com/en/rest/releases/releases)。构建不依赖 PR 产物或缓存。使用现有 GitHub 托管运行器和一天的临时工件保留期，先核对现有额度，禁止擅自开通付费服务。
+- 维护者使用本人电脑已有的 GitHub CLI 登录。脚本固定访问 github.com 的 [Rowe1104/Octact](https://github.com/Rowe1104/Octact)，核实 origin、官方仓库 ID、所有者 ID、当前登录身份和管理权限。转移仓库或变更所有者时需先评审发布工具。不要导出令牌、设置令牌环境变量、启用调试输出，或向 Actions 上传个人凭据。
+- main 必须保持受保护，工作流变更需评审。所有者须事先[启用不可变发布](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases)，在本机有权读取[不可变设置](https://docs.github.com/en/rest/repos/repos#check-if-immutable-releases-are-enabled-for-a-repository)、下载工件并创建正式发布及对应标签。任何一步权限不足都停止。限制其他账号、自动化和令牌修改工作流、草稿及标签。
+- 工作流仅用 GitHub 自带的只读权限检查 main、读取 Actions 并构建工件。所有发布写入都使用本机 `gh api`，不需要另建令牌、环境、机密或服务。先核对现有运行与存储额度，禁止擅自开通付费服务。
 
-## 手动发布
+## 构建与复核候选包
 
-在 Actions 选择 **Octact portable release**，固定分支 main。每一步都填相同的完整小写 `sha` 和带 v 的 `tag`。只有受保护的当前 main 和这个 SHA 的 push 事件 Octact CI 成功才可继续，核对 `checks` 与六个 `native` 任务，任何缺失、跳过或失败都要先解决。分支不符会跳过作业，跳过不算预演通过。PR、推送和标签事件不会触发发布。
+1. 完成合并后，在官方仓库 Actions 选择 **Octact portable candidate**，分支选 main。由所有者手动运行，输入已审核的完整小写 40 位 SHA。不得用 PR 工件、分支构建或其他工作流代替。PR、推送和标签不会触发此工作流。
+2. 作业只接受受保护 main 的当前提交，要求该 SHA 的 push 事件 Octact CI 最新运行成功，`checks` 和六个 `native` 任务必须齐全且成功。按完整历史自动计算标签，校验变更记录并构建六包。跳过作业、无可发版本或无候选工件均不得继续。
+3. 记录运行页面的 run ID、运行次数 attempt、版本、SHA 和摘要。下载候选 ZIP 至仓库外，解压到空目录。临时工件保留七天，过期须重建并重新审核。检查六包和唯一的 `SHA256SUMS`，在该目录运行以下命令。第一行计算的 64 位小写值须与工作流摘要一致，作为后续 `--sums` 参数。不要填写外层 ZIP 摘要。
 
-1. 选择 `preview`，其余输入留空。下载运行工件，复查六包、清单、SBOM、许可和生成的说明。按目标机分别解压，验证摘要后运行 `octact version`，核对版本、平台、提交与 `modified=false`。验证真实旧版到新版升级、失败回退、数据保留和目标平台限制，并记录未测项。首发无正式旧版时在隔离副本验证开发版迁移。此步不会创建标签或 Release。
-2. 取得草稿授权后选择 `draft`，`confirm` 填 `draft <tag>@<sha>`，实际输入不含尖括号。核对审批页面、工件和摘要。作业只创建或续传当前提交唯一且元数据完全匹配的 Actions 草稿，逐个检查 GitHub 返回的名称、状态、大小和 `digest`。记录日志中的 `Verified draft` 数字 ID，人工核对草稿及全部七个附件。
-3. 单独取得创建标签与公开授权后选择 `publish`，`draft_id` 填上一步数字，`confirm` 填 `publish <tag>@<sha>`。审批前确保没有其他人编辑草稿、标签或仓库设置。作业重新构建并比对所有摘要，紧邻公开前再检查主线、CI、设置、标签和草稿，仅对已完整的草稿提交一次公开请求。完成后核实返回 `immutable=true`、标签指向批准 SHA，复核公开页面与附件。不可变发布的自动证明可用 `gh release verify <tag> --repo Rowe1104/Octact` 与 `gh release verify-asset <tag> <file> --repo Rowe1104/Octact` 独立核验。
+```sh
+sha256sum SHA256SUMS
+sha256sum -c SHA256SUMS
+```
+
+4. 在隔离目录检查各包的清单、许可、SBOM、版本、平台与源码提交。目标机运行 `octact version`，确认 `modified=false`。复测升级、失败回退、数据保留与平台限制，记录未测项。首发无旧正式版时使用隔离副本验证开发版迁移。候选包仅用于验收。
+
+## 在维护者本机分阶段发布
+
+使用官方仓库的干净完整检出，HEAD 必须与批准提交一致。先核实 origin 并执行 `git fetch origin main --tags`。下面的 Bash 参数只填写一次，来自同一份已复核候选。未授权写入时只运行第一段。
+
+```bash
+candidate=(--sha '<完整提交>' --tag '<v版本>' --run '<数字运行ID>' --attempt '<数字运行次数>' --sums '<SHA256SUMS文件摘要>')
+python3 -B packaging/release/publish.py preview "${candidate[@]}"
+```
+
+`preview` 只读，不创建草稿、标签或 Release。脚本核对[工作流运行](https://docs.github.com/en/rest/actions/workflow-runs)、执行者、事件、分支、SHA、工作流文件及 ID，按当前次数锁定唯一的[工件](https://docs.github.com/en/rest/actions/artifacts)。每次独立从 GitHub 下载，核验 API 的 ZIP 大小和 SHA-256，再在内存中核对七个文件、人工复核的清单摘要和全部包摘要。脚本不接受本地替代包。发现同名草稿时复核元数据和已上传资产。
+
+获得创建或续传草稿的授权后执行第二段。
+
+```bash
+python3 -B packaging/release/publish.py draft "${candidate[@]}" --confirm
+```
+
+记录 `Verified draft` 后的数字 ID。人工核对草稿说明、提交和全部七项资产。说明末尾的隐藏注释绑定候选身份、工件 ID 和 ZIP 摘要，保留原文。草稿操作不公开版本。取得创建标签和公开发布的单独授权后，填入刚刚确认的草稿 ID，继续使用原候选参数。
+
+```bash
+python3 -B packaging/release/publish.py publish "${candidate[@]}" --draft-id '<数字草稿ID>' --confirm
+```
+
+创建草稿、逐一上传和公开前都会重新查询当前身份、候选、主线、CI、不可变设置、标签和草稿。已有资产须名称、状态、字节数和摘要全部匹配。公开操作只对指定且完整的草稿发出一次请求，随后核对标签提交、正式版不可变状态与七项资产。再从公开页面核验，可使用 `gh release verify <tag> --repo Rowe1104/Octact` 和 `gh release verify-asset <tag> <file> --repo Rowe1104/Octact` 独立复核。
 
 ### 故障恢复
 
-- 中断后先查询远端事实。保持主线 SHA 和授权不变时，重新执行 `draft` 仅补缺失附件，已上传且摘要相同的附件复用。公开操作不补传。新运行重建出的字节必须与已传附件一致。
-- 同名标签、已发布版本、多个草稿、不同作者或提交、额外附件、上传残留、摘要或说明差异均停止。记录证据，请维护者单独处置。工具不删除、不覆盖、不强推、不自动回滚。主线变动时重新评审并预演。
-- GitHub 对草稿检查和公开没有跨请求的原子锁。工作流串行只能协调本流程，审批期间须禁止并行人工或其他工作流写入。公开响应丢失、公开后复核失败时先检查远端标签、Release、不可变状态与摘要，切勿盲重试。发现错误暂停分发，按安全流程通报，使用新版本修正。
+- 中断或回执丢失后先查询[远端发布状态](https://docs.github.com/en/rest/releases/releases)，切勿盲重试。候选及授权未变且仍为草稿时，用原参数重新预演并执行 `draft`，只补缺失附件。公开操作不补传。
+- 任一工件被换、运行重跑、主线移动、草稿归属或内容不符、存在重复项、残留上传、标签冲突或发布后复核失败，立即停下并保留证据。脚本不覆盖、不删除、不强推。新候选须重新审核，旧草稿须由维护者另行处置。
+- 检查与写入之间没有跨请求原子锁。发布期间禁止并行运行脚本或人工编辑草稿、设置和标签。若已公开但核验异常，暂停分发，按安全流程通报并以新版本修正。

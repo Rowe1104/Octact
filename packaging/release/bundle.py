@@ -138,6 +138,8 @@ def inventory(binary, tag, sha, system, arch, notices):
 
 
 def validate_payload(files, exe):
+    require(len(files) <= 65 and sum(map(len, files.values())) <= 160 * 1024 * 1024,
+            "package exceeds updater file count or size limit")
     required = {exe, "LICENSE", "THIRD_PARTY_NOTICES.txt", "SBOM.json", MANIFEST}
     required.update("desktop/" + name for name in FIXED)
     require(exe in ("octact", "octact.exe") and required <= files.keys() and
@@ -171,6 +173,7 @@ def archive(path, files, exe):
                     info.mode = 0o755 if name == exe else 0o644
                     info.size = len(files[name])
                     out.addfile(info, BytesIO(files[name]))
+    require(path.stat().st_size <= 96 * 1024 * 1024, "archive exceeds updater size limit")
     verify(path, files, exe)
 
 

@@ -106,6 +106,7 @@ def checked_notes(tag, sha):
     clean(sha)
     base, target, changes = plan()
     require(target == tag and target, "version does not match release plan")
+    require(all(len(part) <= 18 for part in STABLE.fullmatch(tag).groups()), "version exceeds updater limit")
     return changelog(base, tag, changes) + f"\n\n[源码 {sha}](https://github.com/{REPO}/tree/{sha})"
 
 
