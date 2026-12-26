@@ -59,8 +59,8 @@ func TestLostOutboundCommitDoesNotCreateTrust(t *testing.T) {
 	if err := f.b.Decide(a, f.a.store.Fingerprint(), true); err != nil {
 		t.Fatal(err)
 	}
-	if (<-server).err != nil || <-done != storage {
-		t.Fatal("commit failure")
+	if serverErr, clientErr := receive(t, server).err, receive(t, done); serverErr != nil || clientErr != storage {
+		t.Fatal("commit failure", serverErr, clientErr)
 	}
 	f.ga.route.Store(true)
 	if _, err := f.a.Connect(t.Context(), "bench"); err != denied {

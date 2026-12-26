@@ -48,8 +48,8 @@ func TestPairLimitIndependence(t *testing.T) {
 				for range limit {
 					server := f.accept()
 					err = f.a.Pair(t.Context(), "another", strings.Replace(uri, tok, randomID(), 1))
-					if err != auth || receive(t, server).err != auth {
-						t.Fatal("unexpected pair result", err)
+					if serverErr := receive(t, server).err; err != auth || serverErr != auth {
+						t.Fatal("unexpected pair result", err, serverErr)
 					}
 				}
 			}
