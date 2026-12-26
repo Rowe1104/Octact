@@ -1,0 +1,125 @@
+name: Octact portable release
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        type: choice
+        options: [preview, draft, publish]
+        default: preview
+        required: true
+        description: Select one operation
+      sha:
+        type: string
+        required: true
+        description: Full approved main commit
+      tag:
+        type: string
+        required: true
+        description: Expected stable tag
+      confirm:
+        type: string
+        description: For writes enter mode followed by a space and tag@sha
+      draft_id:
+        type: string
+        description: Required numeric release ID for publish
+
+permissions: {}
+concurrency:
+  group: octact-portable-release
+  cancel-in-progress: false
+
+env:
+  MODE: ${{ inputs.mode }}
+  EXPECTED_SHA: ${{ inputs.sha }}
+  TAG: ${{ inputs.tag }}
+  CONFIRM: ${{ inputs.confirm }}
+  DRAFT_ID: ${{ inputs.draft_id }}
+  RELEASE_ACTOR_ID: ${{ vars.RELEASE_ACTOR_ID }}
+  GOTOOLCHAIN: local
+  CGO_ENABLED: '0'
+  PYTHONDONTWRITEBYTECODE: '1'
+
+jobs:
+  build:
+    if: >-
+      github.repository == 'Rowe1104/Octact' && github.ref == 'refs/heads/main' &&
+      github.ref_protected && inputs.sha == github.sha
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      sums: ${{ steps.build.outputs.sums }}
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check release plan and main CI
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PHASE: check
+        run: python3 packaging/release/publish.py
+      - uses: actions/setup-go@4dc6199c7b1a012772edbd06daecab0f50c9053c # v6.1.0
+        with:
+          go-version: '1.27.5'
+          cache: false
+      - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238 # v6.2.0
+        with:
+          node-version: '24.18.0'
+          package-manager-cache: false
+      - name: Build fresh desktop resources
+        working-directory: desktop
+        run: |
+          test ! -e dist
+          test "$(corepack pnpm --version)" = 12.26.0
+          corepack pnpm install --frozen-lockfile --ignore-scripts
+          corepack pnpm test
+          corepack pnpm build
+      - id: build
+        run: |
+          go mod download
+          python3 packaging/release/bundle.py "$RUNNER_TEMP/portable" "$TAG" "$GITHUB_SHA"
+          echo "sums=$(sha256sum "$RUNNER_TEMP/portable/SHA256SUMS" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - id: upload
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: portable-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/portable
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 1
+
+  release:
+    needs: build
+    if: >-
+      github.repository == 'Rowe1104/Octact' && github.ref == 'refs/heads/main' &&
+      github.ref_protected && github.actor_id == vars.RELEASE_ACTOR_ID &&
+      github.actor == github.triggering_actor && inputs.sha == github.sha &&
+      (inputs.mode == 'draft' || inputs.mode == 'publish')
+    environment: octact-release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/portable
+      - name: Verify immutable release policy and perform approved operation
+        env:
+          PHASE: release
+          GH_TOKEN: ${{ github.token }}
+          IMMUTABILITY_READER: ${{ secrets.IMMUTABILITY_READER }}
+          EXPECTED_SUMS: ${{ needs.build.outputs.sums }}
+        run: python3 packaging/release/publish.py
