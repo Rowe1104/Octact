@@ -371,24 +371,27 @@ func (s *Session) sendRequest(ctx context.Context, raw []byte) error {
 	}
 }
 
-func (s *Session) cancelSent(id string, c *invocation, call p.Call) {
+func (s *Session) cancelSent(id string, c *invocation, call p.Call) p.Object {
 	msg, err := p.Encode(p.Cancel, p.Object{"jsonrpc": "2.0", "method": "octact.cancel", "params": p.Object{"id": id}})
 	if err != nil || !s.enqueue(write{raw: msg, ctx: s.ctx}) {
-		return
+		return nil
 	}
 	select {
 	case raw := <-c.response:
-		if _, err := call.DecodeResponse(raw); err != nil {
+		response, err := call.DecodeResponse(raw)
+		if err != nil {
 			s.cancel()
+			return nil
 		}
+		return response
 	case <-s.ctx.Done():
 	case <-time.After(stall):
 		s.cancel()
 	}
+	return nil
 }
 
-// Call requires a common capability, a live
-// outbound lease and a valid bound request are all required.
+// Call requires a negotiated capability, a live lease and a bound request.
 func (s *Session) Call(ctx context.Context, request p.Object, transfer func(context.Context, *DataStream) error) (p.Object, error) {
 	start := time.Now()
 	s.mu.Lock()
@@ -479,7 +482,15 @@ func (s *Session) Call(ctx context.Context, request p.Object, transfer func(cont
 		}
 		if cause != nil {
 			if response == nil && s.ctx.Err() == nil {
-				s.cancelSent(id, c, call)
+				response = s.cancelSent(id, c, call)
+			}
+			// A refused attach can close before its control reply arrives.
+			// Only a validated failure may supersede the short-stream error.
+			// Never turn a failed local validation or cancellation into success.
+			if errors.Is(cause, p.ErrStream) && response["error"] != nil && s.valid() && ctx.Err() == nil {
+				if remote, ok := p.ErrorCode(response["error"].(p.Object)); ok && remote != canceled {
+					return response, nil
+				}
 			}
 			return nil, cause
 		}
