@@ -165,9 +165,15 @@ func (a *bench) tunnelTest(t *testing.T, ln *net.TCPListener, dest int) {
 	a.remote(t, "tunnel.close", obj{"tunnel_id": id})
 	t.Log("exclusive loopback, two Yamux streams, both TCP half-close orders")
 }
-func (b *bench) auditTest(t *testing.T, dest, fp string) {
+func (b *bench) auditTest(t *testing.T, a *bench, dest, fp string) {
 	file := filepath.Join(dest, "export.jsonl")
 	args := []string{"audit", "search", "--from", "2020-01-01T00:00:00Z", "--to", "2099-01-01T00:00:00Z", "--direction", "inbound"}
+	// The optional production MCP exercise may be absent. Generate enough
+	// real admission/completion pairs for pagination in either configuration.
+	first := b.ok(t, args...)
+	for n := len(first["items"].([]any)); n <= 100; n += 2 {
+		a.ok(t, "status", "--target", "bench-b")
+	}
 	b.want(t, "ERR_PATH_PROTECTED", append(args, "--export", file+".db")...)
 	result := b.ok(t, append(args, "--export", file)...)
 	data, e := os.ReadFile(file)
@@ -178,8 +184,17 @@ func (b *bench) auditTest(t *testing.T, dest, fp string) {
 	if len(result["items"].([]any)) != 100 || cursor == "" {
 		t.Fatal("missing next page")
 	}
-	next := b.ok(t, append(args, "--cursor", cursor)...)
-	if len(next["items"].([]any))+100 != bytes.Count(data, []byte("\n")) {
+	total := 100
+	for token := cursor; token != ""; {
+		next := b.ok(t, append(args, "--cursor", token)...)
+		count := len(next["items"].([]any))
+		if count < 1 || count > 100 || total > len(data) {
+			t.Fatal("pagination stalled")
+		}
+		total += count
+		token = next["next_cursor"].(string)
+	}
+	if total != bytes.Count(data, []byte("\n")) {
 		t.Fatal("export count")
 	}
 	b.want(t, "ERR_REQUEST_CONFLICT", append(args, "--cursor", cursor+"x")...)

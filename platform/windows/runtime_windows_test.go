@@ -453,7 +453,7 @@ func TestRuntimeLoopback(t *testing.T) {
 		t.Fatal("revived tunnel")
 	}
 	t.Log("control disconnect and reconnect: listener released and no lease revival")
-	b.auditTest(t, dest, fp)
+	b.auditTest(t, a, dest, fp)
 	release = a.openTunnel(t, destination)
 	waitStop := a.follow(t, tail)
 	start = time.Now()
