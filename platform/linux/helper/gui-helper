@@ -1,0 +1,266 @@
+#!/usr/bin/python3 -I
+"""Private Octact Linux desktop helper, installed root-owned at /usr/libexec/octact."""
+import ctypes as C
+import hashlib
+import json
+import os
+import socket
+import struct
+import sys
+import time
+import gi
+
+gi.require_version("Atspi", "2.0")
+from gi.repository import Gio, GLib, Atspi
+sys.path.insert(0, "/usr/libexec/octact")
+from PIL import Image
+from io import BytesIO
+
+
+class Refusal(Exception):
+    pass
+
+
+def require(ok, code="ERR_UNAVAILABLE"):
+    if not ok:
+        raise Refusal(code)
+
+
+def exact(n):
+    data = bytearray()
+    while len(data) < n:
+        part = sock.recv(n-len(data))
+        if not part:
+            raise EOFError
+        data.extend(part)
+    return bytes(data)
+
+
+def receive(channel):
+    length, kind, number = struct.unpack(">IBI", exact(9))
+    if kind != 1 or channel != number or not 0 < length <= 1048576:
+        raise EOFError
+    return json.loads(exact(length).decode("utf-8"))
+
+
+def send(channel, value, kind=1):
+    payload = json.dumps(value, ensure_ascii=False, allow_nan=False).encode() if kind == 1 else value
+    if len(payload) > 1048576:
+        raise EOFError
+    sock.sendall(struct.pack(">IBI", len(payload), kind, channel)+payload)
+
+
+def session():
+    path = system.call_sync("org.freedesktop.login1", "/org/freedesktop/login1",
+        "org.freedesktop.login1.Manager", "GetSession", GLib.Variant("(s)", (os.environ["XDG_SESSION_ID"],)),
+        None, Gio.DBusCallFlags.NONE, 1000, None).unpack()[0]
+    state = system.call_sync("org.freedesktop.login1", path, "org.freedesktop.DBus.Properties",
+        "GetAll", GLib.Variant("(s)", ("org.freedesktop.login1.Session",)), None,
+        Gio.DBusCallFlags.NONE, 1000, None).unpack()[0]
+    require(state["Active"] and state["User"][0] == os.geteuid() and
+            state["Type"] == backend and state["State"] == "active", "ERR_SESSION_UNAVAILABLE")
+    require(state.get("LockedHint") is False, "ERR_DESKTOP_LOCKED")
+    return state
+
+
+def rect(r):
+    return dict(x=r.x, y=r.y, width=r.width, height=r.height)
+
+
+def children(obj):
+    count = obj.get_child_count()
+    require(0 <= count <= 4096, "ERR_LIMIT")
+    for i in range(count):
+        item = obj.get_child_at_index(i)
+        require(item is not None)
+        yield item
+
+
+def windows():
+    for app in children(Atspi.get_desktop(0)):
+        for w in children(app):
+            states = w.get_state_set()
+            if not states.contains(Atspi.StateType.SHOWING):
+                continue
+            r = w.get_extents(Atspi.CoordType.SCREEN)
+            if r.width < 1 or r.height < 1:
+                continue
+            pid = w.get_process_id()
+            require(os.stat("/proc/%d" % pid).st_uid == os.getuid(), "ERR_OS_PERMISSION_REQUIRED")
+            require(w.path and pid > 0)
+            key = str(pid) + "-" + w.path
+            yield w, dict(Session=epoch, ID=key, PID=pid, Title=w.get_name() or "",
+                          Elevated=False, Minimized=False, Logical=rect(r), Physical=rect(r), Scale=1)
+
+
+def tree(parent, extent, prefix="", depth=0):
+    require(depth < 32, "ERR_LIMIT")
+    for node in children(parent):
+        states = node.get_state_set()
+        if not states.contains(Atspi.StateType.SHOWING) or states.contains(Atspi.StateType.DEFUNCT):
+            continue
+        role = node.get_role()
+        if role == Atspi.Role.PASSWORD_TEXT:
+            continue
+        r = node.get_extents(Atspi.CoordType.SCREEN)
+        def point(x, y):
+            return dict(x=min(1, max(0, (x-extent.x)/extent.width)),
+                        y=min(1, max(0, (y-extent.y)/extent.height)))
+        start, end = point(r.x, r.y), point(r.x+r.width, r.y+r.height)
+        if start["x"] >= end["x"] or start["y"] >= end["y"]:
+            continue
+        kind = {Atspi.Role.PUSH_BUTTON:"button", Atspi.Role.ENTRY:"input",
+                Atspi.Role.TEXT:"text", Atspi.Role.LABEL:"text",
+                Atspi.Role.CHECK_BOX:"checkbox"}.get(role, "unknown")
+        yield node, dict(ID=node.path, Parent=prefix, Role=kind, Name=node.get_name() or "",
+                         Enabled=states.contains(Atspi.StateType.ENABLED),
+                         Bounds=dict(start=start, end=end))
+        yield from tree(node, extent, node.path, depth+1)
+
+
+def portal_for(win, remote):
+    from portal import Portal
+    portal = Portal(remote=remote, remember=config.get("remember") is True)
+    portal.start()
+    # Portable portals do not promise a window identifier. Only a trusted
+    # compositor integration exposing the same mapping may authorize use.
+    mapping = win.get_attributes().get("octact-portal-mapping-id")
+    if not mapping or portal.meta.get("mapping_id") != mapping:
+        portal.close()
+        raise PermissionError
+    return portal
+
+
+def call(method, p):
+    state = session()
+    if method == "session":
+        from gi.repository import Gdk
+        display = Gdk.Display.get_default()
+        require(display, "ERR_HEADLESS_DISPLAY")
+        require(backend in type(display).__name__.lower(), "ERR_SESSION_UNAVAILABLE")
+        monitors = []
+        for i in range(display.get_n_monitors()):
+            m = display.get_monitor(i)
+            scale = m.get_scale_factor()
+            require(scale == 1)
+            r = rect(m.get_geometry())
+            monitors.append(dict(id=str(i), logical=r, physical=r, scale_factor=scale))
+        return dict(Generation=epoch, Primary="Ctrl", Displays=monitors)
+    require(p["session"] == epoch, "ERR_SESSION_UNAVAILABLE")
+    items = list(windows())
+    if method == "gui.windows":
+        return [w for _, w in items]
+    match = [(w, info) for w, info in items if info["ID"] == p["window"] and info["PID"] == p["pid"]]
+    require(len(match) == 1, "ERR_WINDOW_NOT_FOUND")
+    win, info = match[0]
+    bounds = win.get_extents(Atspi.CoordType.SCREEN)
+    if method == "gui.snapshot":
+        return [v for _, v in tree(win, bounds)]
+    require(method in ("gui.act", "gui.capture"))
+    if backend == "x11":
+        xid = int(win.get_attributes().get("window-id", "0"), 0)
+        require(xid and config.get("x11") is True, "ERR_OS_PERMISSION_REQUIRED")
+        lib = C.CDLL("/usr/libexec/octact/x11.so")
+        args = [C.c_ulong(xid), C.c_ulong(info["PID"]), bounds.width, bounds.height]
+    if method == "gui.capture":
+        if backend == "wayland":
+            portal = portal_for(win, False)
+            try:
+                return portal.frame()
+            finally:
+                portal.close()
+        require(0 < bounds.width*bounds.height <= 24*1024*1024, "ERR_LIMIT")
+        buf = C.create_string_buffer(bounds.width*bounds.height*3)
+        require(lib.capture(*args, buf), "ERR_CAPTURE_INVALID")
+        out = BytesIO()
+        Image.frombytes("RGB", (bounds.width, bounds.height), buf.raw).save(out, "PNG")
+        return out.getvalue()
+
+    def foreground():
+        require(win.get_state_set().contains(Atspi.StateType.ACTIVE), "ERR_ELEMENT_STALE")
+        st = session()
+        if p["block_ms"]:
+            require(st["IdleHint"] and time.monotonic()*1000-st["IdleSinceHintMonotonic"]/1000 >= p["block_ms"], "ERR_BUSY")
+    action = p["action"]
+    foreground()
+    if action["Target"]:
+        node = next((n for n, v in tree(win, bounds) if v == action["Target"] and v["Enabled"]), None)
+        require(node, "ERR_ELEMENT_STALE")
+        foreground()
+        if action["Action"] == "focus":
+            return node.grab_focus()
+        if action["Action"] == "set_value":
+            return node.set_text_contents(action["Text"])
+        require(action["Action"] == "click")
+        for i in range(node.get_n_actions()):
+            if node.get_action_name(i) in ("click", "press", "activate"):
+                return node.do_action(i)
+        raise Refusal("ERR_UNAVAILABLE")
+    require(action["Action"] in ("click", "right_click"))
+    x, y = [min(n-1, int(action["Point"][k]*n)) for k,n in zip(("x","y"),(bounds.width,bounds.height))]
+    right = action["Action"] == "right_click"
+    if backend == "wayland":
+        portal = portal_for(win, True)
+        try:
+            foreground()
+            portal.click(x, y, 273 if right else 272)
+            return True
+        finally:
+            portal.close()
+    foreground()
+    result = lib.click(*args, x, y, 3 if right else 1, p["block_ms"])
+    require(result != -1, "ERR_BUSY")
+    return result == 1
+
+
+with os.fdopen(4, "r", encoding="utf8") as f:
+    init = json.load(f)
+parent = os.getppid()
+require(parent == init["parent"] and os.geteuid() != 0)
+require(os.stat("/proc/%d" % parent).st_uid == os.geteuid())
+require(os.readlink("/proc/%d/exe" % parent) == "/usr/bin/octact")
+backend = init["backend"]
+require(backend in ("wayland", "x11"))
+config = {}
+if os.path.exists("/etc/octact/gui.json"):
+    with open("/etc/octact/gui.json", encoding="utf8") as f:
+        stat = os.fstat(f.fileno())
+        require(stat.st_uid == 0 and not stat.st_mode & 0o022)
+        config = json.load(f)
+require(backend != "x11" or config.get("x11") is True)
+os.environ["GDK_BACKEND"] = backend
+gi.require_version("Gdk", "3.0")
+sock = socket.socket(fileno=3)
+hello = dict(op="hello", v=1, instance=init["instance"], generation=init["generation"],
+             role="gui", nonce=init["nonce"])
+send(0, hello)
+hello["role"] = "daemon"
+require(receive(0) == hello)
+epoch = init["instance"]
+system = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
+Atspi.init()
+channel = 0
+while os.getppid() == parent:
+    channel += 1
+    try:
+        request = receive(channel)
+    except EOFError:
+        break
+    require(request["op"] == "call" and request["generation"] == hello["generation"])
+    try:
+        result = call(request["method"], request["payload"])
+        session()
+        if isinstance(result, bytes):
+            require(0 < len(result) <= 4194304, "ERR_LIMIT")
+            send(channel, dict(bytes=len(result), sha256=hashlib.sha256(result).hexdigest()))
+            for i in range(0, len(result), 65536):
+                send(channel, result[i:i+65536], 2)
+            send(channel, b"", 3)
+        else:
+            send(channel, dict(result=result))
+    except PermissionError:
+        send(channel, dict(error="ERR_OS_PERMISSION_REQUIRED"))
+    except Refusal as e:
+        send(channel, dict(error=str(e)))
+    except (KeyError, GLib.Error, OSError, ValueError, ImportError, AttributeError):
+        send(channel, dict(error="ERR_UNAVAILABLE"))

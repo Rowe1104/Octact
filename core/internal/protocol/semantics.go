@@ -179,6 +179,10 @@ func checkResult(method string, p, r Object) error {
 				return ErrLimit
 			}
 		}
+	case "gui.capture":
+		if number(r["bytes"]) > MaxJPEG {
+			return ErrLimit
+		}
 	case "gui.snapshot", "gui.ocr":
 		for _, item := range r["items"].([]any) {
 			if !ordered(item.(Object)["bounds"].(Object)) {

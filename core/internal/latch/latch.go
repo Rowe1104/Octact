@@ -26,6 +26,8 @@ type Hooks struct {
 	ClearQueues func()
 	// Receives the invalidated generation's successor. Never awaited.
 	AuditPause func(uint64)
+	// Receipt runs after fencing, on the persistence worker, ahead of other writes.
+	Receipt func(uint64)
 }
 
 type Checks struct {
@@ -130,12 +132,16 @@ func (l *Latch) tripLocked() bool {
 	l.hooks.Cancel()
 	l.hooks.ClearQueues()
 
-	if l.auditing.CompareAndSwap(false, true) {
-		go func() { defer l.auditing.Store(false); l.hooks.AuditPause(g + 1) }()
-	}
 	return true
 }
 func (l *Latch) persistLocked() {
+	g := l.Generation()
+	if l.hooks.Receipt != nil {
+		l.hooks.Receipt(g)
+	}
+	if l.auditing.CompareAndSwap(false, true) {
+		go func() { defer l.auditing.Store(false); l.hooks.AuditPause(g) }()
+	}
 	if ports.SaveState(l.fs, l.path, []byte("paused\n")) != nil {
 		l.pauseErr = failure
 	}

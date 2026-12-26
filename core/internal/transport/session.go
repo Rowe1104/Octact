@@ -323,7 +323,9 @@ func (s *Session) authorized(req p.Object) bool {
 		return slices.Contains(s.peer.Scopes, "readonly")
 	case "sync.apply":
 		return slices.Contains(s.peer.Scopes, "sync")
-	case "gui.capture":
+	case "gui.act":
+		return slices.Contains(s.peer.Scopes, "gui.input")
+	case "gui.windows", "gui.snapshot", "gui.ocr", "gui.wait", "gui.capture":
 		return slices.Contains(s.peer.Scopes, "gui.inspect")
 	default:
 		return false

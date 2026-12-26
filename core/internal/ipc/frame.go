@@ -22,10 +22,10 @@ const (
 const (
 	HeaderSize = 9 // len:u32be | kind:u8 | channel:u32be
 
-	MaxJSON        = 1 << 20   // 1 MiB
-	MaxBinary      = 64 << 10  // 64 KiB
-	MaxCaptureBlob = 4 << 20   // 4 MiB screenshot limit
-	MaxSyncBlob    = 512 << 20 // 512 MiB sync blob limit
+	MaxJSON        = 1 << 20          // 1 MiB
+	MaxBinary      = 64 << 10         // 64 KiB
+	MaxCaptureBlob = protocol.MaxJPEG // business cap also applies at the IPC boundary
+	MaxSyncBlob    = 512 << 20        // 512 MiB sync blob limit
 
 	MaxInFlight       = 16
 	StreamQueueChunks = 4

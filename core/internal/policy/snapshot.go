@@ -35,6 +35,11 @@ func (s *Snapshot) Execution(program, text string, shell bool) (seconds, bytes i
 	return c.Timeout, c.Output, true
 }
 
+func (s *Snapshot) GUI() (edge, quality, blockMS int) {
+	c := s.config.GUI
+	return min(1280, c.Edge), c.Quality, c.BlockMS
+}
+
 type config struct {
 	Version int
 	Server  struct {

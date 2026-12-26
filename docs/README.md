@@ -10,6 +10,7 @@
 4. [RPC、CLI、MCP 和错误映射](architecture/interfaces.md) · [JSON Schema](architecture/v1.schema.json) · [有效与无效向量](architecture/v1.vectors.json)
 5. [桌面入站门禁](architecture/overview.md#phase-1-安全提示) · [交互桌面启动](architecture/interfaces.md#交互桌面程序启动) · [客户端接入与撤回](architecture/interfaces.md#接入与撤回)
 6. [CLI 代理操作指引](cli/SKILL.md)
+7. [GUI Helper 与交互启动边界](architecture/gui-helper.md)
 
 ## 设计与协作
 

@@ -76,10 +76,10 @@ func forbidden(p pkg) error {
 			}
 		case "octact/core/internal/runtime":
 			switch dep {
-			case "octact/core/ports", "octact/core/internal/cli", "octact/core/internal/ipc", "octact/core/internal/identity", "octact/core/internal/transport", "octact/core/internal/audit", "octact/core/internal/latch", "octact/core/internal/pathguard", "octact/core/internal/policy", "octact/core/internal/requests", "octact/core/internal/protocol", "octact/core/internal/providers/execprov", "octact/core/internal/providers/logprov", "octact/core/internal/providers/syncprov":
+			case "octact/core/ports", "octact/core/internal/cli", "octact/core/internal/ipc", "octact/core/internal/identity", "octact/core/internal/transport", "octact/core/internal/audit", "octact/core/internal/latch", "octact/core/internal/pathguard", "octact/core/internal/policy", "octact/core/internal/requests", "octact/core/internal/protocol", "octact/core/internal/providers/execprov", "octact/core/internal/providers/logprov", "octact/core/internal/providers/guiprov", "octact/core/internal/providers/syncprov":
 				allowed = true
 			}
-		case "octact/core/internal/providers/execprov", "octact/core/internal/providers/logprov":
+		case "octact/core/internal/providers/guiprov", "octact/core/internal/providers/execprov", "octact/core/internal/providers/logprov":
 			allowed = dep == "octact/core/internal/protocol" || dep == "octact/core/internal/policy" || dep == "octact/core/internal/latch" || dep == "octact/core/internal/pathguard" || dep == "octact/core/ports"
 		case "octact/core/internal/providers/syncprov":
 			switch dep {
@@ -118,7 +118,7 @@ func forbidden(p pkg) error {
 }
 
 func TestProviderLayers(t *testing.T) {
-	for _, p := range []string{"execprov", "logprov"} {
+	for _, p := range []string{"execprov", "logprov", "guiprov"} {
 		name := "octact/core/internal/providers/" + p
 		for _, dep := range []string{"octact/core/internal/cli", "octact/core/internal/mcp", "octact/core/cmd/octact", "octact/platform/windows", "octact/core/internal/providers/other", "octact/core/internal/requests", "os/exec", "syscall", "net", "net/http", "golang.org/x/sys/unix"} {
 			if forbidden(pkg{ImportPath: name, Imports: []string{dep}}) == nil {

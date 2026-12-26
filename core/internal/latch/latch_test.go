@@ -111,7 +111,7 @@ func TestStopOrderResumeAndRestart(t *testing.T) {
 func TestCrashAndFailedPause(t *testing.T) {
 	fs := &storage{}
 	path := filepath.Join(t.TempDir(), "state")
-	hooks := Hooks{func() {}, func() {}, func(uint64) {}}
+	hooks := Hooks{Cancel: func() {}, ClearQueues: func() {}, AuditPause: func(uint64) {}}
 	for _, fail := range []bool{false, true} {
 		l, err := Open(fs, path, hooks)
 		if err != nil || l.Resume(l.Generation(), ready) != nil {

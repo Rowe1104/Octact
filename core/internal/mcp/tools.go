@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -34,6 +35,11 @@ var tools = []tool{
 	{"exec_run", "exec.run", "Run an approved command after human authorization."},
 	{"sync_delta", "sync.apply", "Compare manifests. Applying changes requires human authorization."},
 	{"log_tail", "log.tail", "Read a bounded tail of an approved log."},
+	{"ui_windows", "gui.windows", "List visible windows and short-lived handles."},
+	{"ui_snapshot", "gui.snapshot", "Inspect accessible controls. Refresh before acting."},
+	{"ui_ocr", "gui.ocr", "Explicitly recognize text in an authorized window."},
+	{"ui_act", "gui.act", "Wait for a condition or perform an explicitly approved action."},
+	{"ui_capture", "gui.capture", "Capture a JPEG only on explicit request."},
 }
 
 func lookup(name string) (tool, bool) {
@@ -67,6 +73,8 @@ func catalog() (object, error) {
 		switch t.name {
 		case "host_list":
 			schema = closed(object{})
+		case "ui_act", "ui_capture":
+			schema = defs[t.name+"Input"].(object)
 		case "log_tail":
 			schema = logInput
 		default:
@@ -107,6 +115,16 @@ func (t tool) parse(args object) (protocol.Invocation, error) {
 		}
 		return req, nil
 	}
+	if t.name == "ui_act" {
+		switch args["op"] {
+		case "wait":
+			req.Method = "gui.wait"
+		case "act":
+		default:
+			return req, protocol.ErrParams
+		}
+		args = withoutOp(args)
+	}
 	if !only(args, "host", "timeout_ms", "payload", "request_id") {
 		return req, protocol.ErrParams
 	}
@@ -129,8 +147,9 @@ func (t tool) parse(args object) (protocol.Invocation, error) {
 	if !ok {
 		return req, protocol.ErrParams
 	}
+	payload = maps.Clone(payload)
 	req.Payload = payload
-	write := t.name == "exec_run"
+	write := t.name == "exec_run" || req.Method == "gui.act"
 	if t.name == "sync_delta" {
 		source, _ := payload["source"].(string)
 		root, _ := payload["root"].(string)
@@ -143,7 +162,12 @@ func (t tool) parse(args object) (protocol.Invocation, error) {
 		if _, ok := payload["stream"]; ok {
 			return req, protocol.ErrParams
 		}
-		if err := protocol.ValidateMethodPayload(t.method, payload); err != nil {
+		if req.Method == "gui.capture" {
+			if err := protocol.CaptureStream(payload); err != nil {
+				return req, err
+			}
+		}
+		if err := protocol.ValidateMethodPayload(req.Method, payload); err != nil {
 			return req, err
 		}
 	}
@@ -198,7 +222,7 @@ func (t tool) invoke(ctx context.Context, b Session, args object) object {
 		err = ctx.Err()
 	}
 	env, _ := protocol.Outcome(req, reply, err)
-	return toolResult(env)
+	return withImage(toolResult(env), reply.Capture)
 }
 
 func toolError(err error, id string) object {

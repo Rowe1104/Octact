@@ -223,7 +223,7 @@ func TestToolCatalogAndInvocations(t *testing.T) {
 	p.ready()
 	got := p.rpc(1, "tools/list", nil)["result"].(object)["tools"].([]any)
 	names := []string{"host_list", "host_status", "host_doctor", "request_status", "exec_run", "sync_delta", "log_tail"}
-	if len(got) != len(names) {
+	if len(got) != len(names)+5 {
 		t.Fatal(len(got))
 	}
 	defs, err := protocol.Definitions()
@@ -231,7 +231,7 @@ func TestToolCatalogAndInvocations(t *testing.T) {
 		t.Fatal(err)
 	}
 	payloads := []object{nil, {}, {}, {"request_id": uuid}, {"argv": []string{"whoami"}}, {"source": "/src", "root": "D:\\app", "dry_run": true}, {"path": "/log", "lines": 10}}
-	for i, item := range got {
+	for i, item := range got[:len(names)] {
 		name := names[i]
 		spec := item.(object)
 		schema := spec["inputSchema"].(object)

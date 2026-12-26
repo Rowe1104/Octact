@@ -150,7 +150,12 @@ func hello(conn ports.IPCConn, c Config) error {
 	}
 	defer clear(f.Body)
 	h, err := DecodeHello(f.Body)
-	if err != nil || f.Channel != 0 || f.Kind != KindJSON || (h.Role != c.Peer && !(c.AcceptMCP && c.Link == LinkA && !first && c.Endpoint == ports.EndpointAPI && c.Peer == RoleCLI && h.Role == RoleMCP && c.Authorize(conn.Peer(), RoleMCP))) || h.Instance != c.Instance || h.Generation != c.Generation {
+	validRole := h.Role == c.Peer
+	if !validRole && c.Link == LinkA && !first && c.Peer == RoleCLI {
+		allowed := c.Endpoint == ports.EndpointStop && h.Role == RoleDesktop || c.AcceptMCP && c.Endpoint == ports.EndpointAPI && h.Role == RoleMCP
+		validRole = allowed && c.Authorize(conn.Peer(), h.Role)
+	}
+	if err != nil || f.Channel != 0 || f.Kind != KindJSON || !validRole || h.Instance != c.Instance || h.Generation != c.Generation {
 		return ErrAuth
 	}
 	if nonce != "" && subtle.ConstantTimeCompare([]byte(nonce), []byte(h.Nonce)) != 1 {

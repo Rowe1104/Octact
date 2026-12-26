@@ -238,7 +238,7 @@ func (d *DataStream) check(b []byte) error {
 			return err
 		}
 	case "capture":
-		if d.count > 4<<20 {
+		if d.count > p.MaxJPEG {
 			return p.ErrLimit
 		}
 	case "sync":
