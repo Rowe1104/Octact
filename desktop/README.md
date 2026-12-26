@@ -30,7 +30,7 @@ python -B packaging/desktop.py darwin arm64 dist --sha <full-commit>
 
 每端均可选 amd64 或 arm64。Windows 使用 [Microsoft.Web.WebView2 1.0.3537.50](https://www.nuget.org/packages/Microsoft.Web.WebView2/1.0.3537.50) 的架构匹配加载器，nupkg SHA-256 为 `5ea526bbd728adda0da4d31219267e96460494a427e4894c4e09d9f320f4b9aa`。包含 SDK 许可，Evergreen 由系统维护。禁止覆盖浏览器启动参数或启用调试。Windows 图形入口校验并无控制台启动同目录 octact.exe，保留命名管道的映像身份检查。Linux 使用系统 PyGObject 和 Gtk 4、WebKit 6 的 GI 元数据，X11 提示条动态加载 libX11，Go 仍可静态构建。macOS 仅在安装 Xcode 的 Mac 上编译 Swift，ad hoc 签名用于开发验证，不代替发布签名和公证。
 
-`packaging/test_desktop.py` 在原生 CI 中解包检查 Windows 启动和 stop、Unix 原生内核发出的真实初始消息、Linux 静态 ELF 和无显示错误。实机登录、授权、合成器、读屏、锁屏和不同 DPI 另行验收。当前开发包独立于既有便携更新包，不修改发布工作流。
+`packaging/test_desktop.py` 在原生 CI 中解包检查 Windows 启动和 stop、Unix 原生内核发出的真实初始消息、Linux 静态 ELF 和无显示错误。还会通过 LaunchServices 启动实际 .app，或在 Xvfb 下通过 GIO 启动 .desktop，核对服务所有者、策略、审计、受限模式及急停后窗口回读。CI 按平台、架构和提交保存开发包及 smoke.log，必须同时核对任务结论。Xvfb 仅验证受限路径，实机登录、授权、合成器、读屏、锁屏和不同 DPI 另行验收。当前开发包独立于既有便携更新包，不修改发布工作流。
 
 ## 无边框窗口
 

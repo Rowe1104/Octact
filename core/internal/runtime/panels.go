@@ -8,7 +8,31 @@ import (
 	p "octact/core/internal/protocol"
 )
 
+func needsIndicator(op string, a object) bool {
+	switch op {
+	case "requestServe":
+		return a["enabled"] == true
+	case "requestInvite", "requestGrant", "requestApprove", "requestResume":
+		return true
+	case "requestPolicy":
+		return a["action"] == "apply"
+	}
+	return false
+}
 func (w *Workbench) managePanel(ctx context.Context, op string, a object) (any, error) {
+	if needsIndicator(op, a) {
+		if w.OutboundOnly {
+			return nil, unavailable
+		}
+		r, e := w.admin(ctx, "workbench", object{})
+		if e != nil {
+			return nil, e
+		}
+		s := r["status"].(object)
+		if r["mode"] != "desktop" || op != "requestResume" && s["indicator_ready"] != true {
+			return nil, unavailable
+		}
+	}
 	closed, cancelled := object{"panel": "closed"}, object{"panel": "cancelled"}
 	confirm := func(body string) bool { _, ok := w.Prompt(ctx, "confirm", body); return ok && ctx.Err() == nil }
 	input := func(body string) (string, bool) {

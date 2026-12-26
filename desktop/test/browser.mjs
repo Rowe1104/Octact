@@ -62,6 +62,93 @@ try {
     }
     return route.continue();
   });
+  // Isolated renderer regression. Only the test page has this binding.
+  const probe = await context.newPage();
+  probe.setDefaultTimeout(7000);
+  await probe.route("https://octact.invalid/**", (route) => {
+    const name = new URL(route.request().url()).pathname.slice(1);
+    assert.ok(Object.hasOwn(files, name));
+    return route.fulfill({ path: join("dist", name) });
+  });
+  await probe.addInitScript(() => {
+    const nonce = "abcdefghij0123456789abcdefghij";
+    window.fixture = "loading";
+    const api = {
+      postMessage(raw) {
+        const { op, id } = JSON.parse(raw);
+        const send = (result) =>
+          window.postMessage(
+            JSON.stringify({ v: 1, id, nonce, result }),
+            location.origin,
+          );
+        if (op === "readIdentity") {
+          if (window.fixture === "lost") throw Error();
+          send({
+            name: "node-1234",
+            os: "windows",
+            enabled: false,
+            paused: false,
+            listen: null,
+            active: null,
+            indicator: true,
+          });
+        } else if (op === "listNodes") {
+          if (window.fixture === "loading") return;
+          send(
+            window.fixture === "empty"
+              ? []
+              : [
+                  {
+                    name: "bench-test",
+                    os: "windows",
+                    endpoint: "127.0.0.1:7680",
+                    allowed: true,
+                    latency: 2,
+                    state: "OK",
+                    subject: "sub_0000000000000000",
+                    scopes: ["readonly"],
+                  },
+                ],
+          );
+        } else if (op === "readStatus") send({ state: "OK", history: [433] });
+        else throw Error();
+      },
+    };
+    window.octact = {
+      nonce,
+      origin: location.origin,
+      api,
+      stop: {
+        postMessage() {
+          throw Error();
+        },
+      },
+    };
+  });
+  await probe.goto("https://octact.invalid/index.html");
+  await probe.getByText("正在读取", { exact: true }).waitFor();
+  assert.equal(await probe.getByText("连接第一台设备").count(), 0);
+  await probe.evaluate(() => (window.fixture = "ok"));
+  await probe.getByTitle("回查状态").click();
+  await probe.locator(".latency").filter({ hasText: "433 ms" }).waitFor();
+  assert.match(await probe.locator("#recent").innerText(), /433ms/);
+  assert.match(await probe.locator("#detail").innerText(), /433 ms/);
+  await probe.evaluate(() => (window.fixture = "lost"));
+  await probe.getByText("本机服务不可用", { exact: true }).waitFor();
+  assert.doesNotMatch(
+    await probe.locator("body").innerText(),
+    /尚未配对|连接第一台设备|bench-test|在线|433/,
+  );
+  assert.ok(
+    await probe.getByRole("button", { name: "急停", exact: true }).isEnabled(),
+  );
+  await probe.evaluate(() => (window.fixture = "empty"));
+  await probe.getByText("重新连接").click();
+  await probe.getByText("连接第一台设备").waitFor();
+  await probe.close();
+  console.log(
+    "PASS loading, unified RPC measurement, owner loss and fresh empty result",
+  );
   const page = context.pages()[0];
   page.setDefaultTimeout(10000);
   page.setDefaultNavigationTimeout(30000);

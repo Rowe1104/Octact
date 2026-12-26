@@ -164,7 +164,10 @@ func validResult(verb string, r Object) bool {
 		st, ok := r["status"].(Object)
 		routes, list := r["routes"].([]any)
 		pending, hasID := r["pending"].(string)
-		if !ok || !list || !hasID || (pending != "" && !ValidID(pending)) || len(routes) > 64 || !validResult("inspect", st) || !exact(r, "status", "pending", "name", "os", "active", "policy", "routes") {
+		if !ok || !list || !hasID || (pending != "" && !ValidID(pending)) || len(routes) > 64 || !validResult("inspect", st) || !exact(r, "mode", "listening", "status", "pending", "name", "os", "active", "policy", "routes") {
+			return false
+		}
+		if _, ok := r["listening"].(bool); !ok || r["mode"] != "restricted" && r["mode"] != "desktop" && r["mode"] != "unregistered" {
 			return false
 		}
 		if active := r["active"]; active != nil {

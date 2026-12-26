@@ -207,7 +207,7 @@ func (v verifier) VerifyIndicatorPeer(p ports.PeerIdentity, c ports.IndicatorCre
 
 func (s *Surface) StartIndicator(ctx context.Context, id string) (ports.IndicatorCreds, ports.NativeIndicatorVerifier, <-chan struct{}, error) {
 	var c ports.IndicatorCreds
-	if s == nil {
+	if s == nil || s.Restricted {
 		return c, nil, nil, os.ErrPermission
 	}
 	exe, e := os.Executable()

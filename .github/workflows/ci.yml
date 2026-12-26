@@ -105,6 +105,8 @@ jobs:
           corepack pnpm native
       - name: Package desktop and smoke test native views
         run: |
+          set -eo pipefail
+          if [[ "$GOOS" == darwin ]]; then xcrun swiftc --version; fi
           python3 -m venv .desktop-env
           if [[ "$GOOS" == windows ]]; then
             py=.desktop-env/Scripts/python.exe
@@ -116,11 +118,21 @@ jobs:
           "$py" -B packaging/desktop.py "$GOOS" "$GOARCH" dist --sha "$GITHUB_SHA" --sdk webview.nupkg
           if [[ "$GOOS" == linux ]]; then
             sudo apt-get update
-            sudo apt-get install -y xvfb xauth python3-gi gir1.2-gtk-4.0 gir1.2-webkit-6.0
-            xvfb-run -a "$py" -B packaging/test_desktop.py
+            sudo apt-get install -y xvfb xauth xdotool desktop-file-utils libglib2.0-bin python3-gi gir1.2-gtk-4.0 gir1.2-webkit-6.0
+            dbus-run-session -- xvfb-run -a "$py" -B packaging/test_desktop.py 2>&1 | tee dist/smoke.log
           else
-            "$py" -B packaging/test_desktop.py
+            "$py" -B packaging/test_desktop.py 2>&1 | tee dist/smoke.log
           fi
+      - name: Preserve desktop package and verification record
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: desktop-${{ matrix.os }}-${{ matrix.arch }}-${{ github.sha }}
+          if-no-files-found: error
+          retention-days: 7
+          path: |
+            dist/Octact-desktop-*
+            dist/smoke.log
       - name: Require static ELF
         if: matrix.os == 'linux'
         run: |

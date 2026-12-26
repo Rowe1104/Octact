@@ -290,7 +290,13 @@ func Desktop(h ports.Host, s Surface, dir, folder string) error {
 	defer lock.Close()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	cfg := node.Config{Host: h, Dir: dir, Name: "node", Version: Version, ShowIndicator: true}
+	// A local client needs a valid bootstrap alias but never starts a service.
+	// Bind the advertised name to the authenticated account and instance below.
+	cfg := node.Config{Host: h, Dir: dir, Name: "workbench", Version: Version, ShowIndicator: true}
+	if restricted, ok := s.(interface{ OutboundOnly() bool }); ok && restricted.OutboundOnly() {
+		cfg.OutboundOnly = true
+		cfg.ShowIndicator = false
+	}
 	c, e := node.NewClient(cfg, false)
 	if e != nil {
 		return e
@@ -300,12 +306,12 @@ func Desktop(h ports.Host, s Surface, dir, folder string) error {
 	end := make(chan error, 1)
 	// A compositor without a verifiable always-on-top surface cannot
 	// register an indicator. Explicitly keep this installation outbound only.
-	if restricted, ok := s.(interface{ OutboundOnly() bool }); ok && restricted.OutboundOnly() {
-		if _, ok := s.Prompt(ctx, "confirm", "ERR_UNAVAILABLE · 当前会话无法验证常驻急停条，禁止入站。继续仅使用出站工作台？"); !ok {
+	if cfg.OutboundOnly {
+		if _, ok := s.Prompt(ctx, "confirm", "ERR_UNAVAILABLE · 无法验证常驻急停条。仅以受限模式打开？不能在此开启入站或恢复服务，已有其他服务须另行检查。"); !ok {
 			return nil
 		}
-		cfg.ShowIndicator = false
 	}
+	cfg.Name = c.DesktopName()
 	go func(done chan<- error) { done <- node.Serve(ctx, cfg) }(end)
 	defer func() {
 		cancel()
@@ -326,7 +332,10 @@ func Desktop(h ports.Host, s Surface, dir, folder string) error {
 			return p.Code("ERR_UNAVAILABLE")
 		case <-time.After(75 * time.Millisecond):
 			id, _ := p.NewUUIDv7(time.Now)
-			if _, e := c.Admin(wait, cli.AdminRequest{RequestID: id, Verb: "inspect", Args: p.Object{}}); e == nil {
+			if snapshot, e := c.Admin(wait, cli.AdminRequest{RequestID: id, Verb: "workbench", Args: p.Object{}}); e == nil {
+				if !c.Compatible(snapshot.Result) {
+					return p.Code("ERR_SESSION_UNAVAILABLE")
+				}
 				goto ready
 			}
 		}

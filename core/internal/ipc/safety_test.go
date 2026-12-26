@@ -162,6 +162,35 @@ func TestVisibleRequiredEachTime(t *testing.T) {
 		t.Fatal("automatic resume")
 	}
 }
+func TestIndicatorLossAfterVisibleFencesControlledInterval(t *testing.T) {
+	var count atomic.Int32
+	r := registration(t, &count)
+	lost := make(chan struct{})
+	r.SessionDone = lost
+	g, watch := indicator(t, r)
+	done := make(chan error, 1)
+	go func() { done <- g.Enter(t.Context(), "peer-1", "node.status") }()
+	ev, e := watch.Receive(t.Context())
+	check(t, e)
+	check(t, watch.Send(Object{"op": "visible", "generation": ev.Message["generation"]}))
+	check(t, <-done)
+	if !g.Allowed() {
+		t.Fatal("not entered")
+	}
+	close(lost)
+	if g.Allowed() || g.Ready() {
+		t.Fatal("lost indicator still allowed")
+	}
+	select {
+	case <-g.stopped:
+	case <-time.After(time.Second):
+		t.Fatal("not latched")
+	}
+	if g.Enter(t.Context(), "peer-1", "node.status") == nil {
+		t.Fatal("reopened stale gate")
+	}
+}
+
 func TestGateFailures(t *testing.T) {
 	for _, reason := range []string{"missing", "probe", "timeout", "session", "headless", "wrong_nonce", "wrong_session"} {
 		t.Run(reason, func(t *testing.T) {

@@ -12,11 +12,11 @@ import (
 // A visible acknowledgement covers one continuous interval for one peer.
 // A second peer cannot hide the displayed source while handles are live.
 type controlledInterval struct {
-	mu                 sync.Mutex
-	gate               *ipc.Gate
-	fp, source, method string
-	count              int
-	changing           bool
+	mu         sync.Mutex
+	gate       *ipc.Gate
+	fp, method string
+	count      int
+	changing   bool
 }
 
 func (c *controlledInterval) enter(ctx context.Context, g *ipc.Gate, peer identity.Peer, method string) (context.Context, func(), error) {
@@ -36,7 +36,7 @@ func (c *controlledInterval) enter(ctx context.Context, g *ipc.Gate, peer identi
 			return ctx, nil, e
 		}
 		c.gate, c.fp = g, peer.FP
-		c.source, c.method = peer.Name, method
+		c.method = method
 	}
 	c.count++
 	c.mu.Unlock()

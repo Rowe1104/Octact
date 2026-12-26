@@ -223,6 +223,13 @@ def view():
     window.set_default_size(1180, 780)
     window.set_title("Octact · 私网工作台")
     window.set_child(web)
+    def title_changed(view, _):
+        title = view.get_title()
+        if (view.get_uri() == URL and window.get_mapped() and
+                title in ("Octact · 工作台就绪", "Octact · 仅出站", "Octact · 已急停", "Octact · 服务不可用")):
+            window.set_title(title)
+
+    web.connect("notify::title", title_changed)
     web.load_bytes(GLib.Bytes.new(line().encode()), "text/html", "UTF-8", URL)
     window.present()
 
@@ -336,12 +343,15 @@ def bar():
             button.remove_css_class("controlled")
             button.set_label("Octact · 点击急停")
         else:
+            generation, sep, text = text.partition("\t")
+            if not sep or not generation.isdecimal():
+                os._exit(1)
             button.add_css_class("controlled")
             button.set_label("受控中 · " + text + " · 急停")
             def acknowledge():
                 if not visible() or not session_safe():
                     os._exit(1)
-                emit("visible")
+                emit("visible:" + generation)
                 return False
             GLib.timeout_add(100, acknowledge)
         return False

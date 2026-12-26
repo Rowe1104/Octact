@@ -59,6 +59,7 @@ final class DragStrip: NSView {
 
 final class Controller: NSObject, NSWindowDelegate, WKNavigationDelegate,
                         WKUIDelegate, WKScriptMessageHandler, NSApplicationDelegate {
+    private var titleObservation: NSKeyValueObservation?
     var initial = true
     var controlled = false
     let stop = NSButton(title: "Octact · 点击急停", target: nil, action: nil)
@@ -136,6 +137,13 @@ final class Controller: NSObject, NSWindowDelegate, WKNavigationDelegate,
         window.title = "Octact · 私网工作台"
         window.center()
         window.makeKeyAndOrderFront(nil)
+        titleObservation = web.observe(\.title, options: [.new]) { view, _ in
+            guard view.url == document, let title = view.title,
+                  ["Octact · 工作台就绪", "Octact · 已急停", "Octact · 服务不可用"].contains(title),
+                  window.isVisible, window.isOnActiveSpace, !window.isMiniaturized else { return }
+            window.title = title
+            FileHandle.standardError.write(Data((title + "\n").utf8))
+        }
         web.loadHTMLString(input(), baseURL: document)
         listen { value in
             guard web.url == document else { return }
@@ -175,11 +183,13 @@ final class Controller: NSObject, NSWindowDelegate, WKNavigationDelegate,
         }
         listen { value in
             self.controlled = value != "idle"
-            self.stop.title = self.controlled ? "受控中 · " + value + " · 急停" : "Octact · 点击急停"
+            let parts = value.split(separator: "\t", maxSplits: 1)
+            if self.controlled && (parts.count != 2 || UInt64(parts[0]) == nil) { exit(1) }
+            self.stop.title = self.controlled ? "受控中 · " + String(parts[1]) + " · 急停" : "Octact · 点击急停"
             self.stop.bezelColor = self.controlled ? NSColor(srgbRed: 244/255, green: 63/255, blue: 94/255, alpha: 1) : nil
             window.display()
             self.ensureVisible()
-            if self.controlled { emit("visible") }
+            if self.controlled { emit("visible:" + String(parts[0])) }
         }
     }
 }

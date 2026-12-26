@@ -30,8 +30,8 @@ export function Inbound() {
     const id = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(id);
   }, [pending.data]);
-  const enabled = self?.enabled;
-  const blocked = locked || !enabled;
+  const enabled = self?.configured ?? self?.enabled;
+  const blocked = locked || !self?.enabled || self?.indicator === false;
   const toggle = enabled ? "关闭入站" : "开启入站";
   const maximum = policy.data?.maximum;
   return (
@@ -64,8 +64,8 @@ export function Inbound() {
             [
               "访问方向",
               <>
-                远端　<span className="accent">→</span>　{self?.name ?? "未知"}
-                　<span className="chip neutral">仅入站</span>
+                对端　<span className="accent">→</span>　本机 　
+                <span className="chip neutral">仅入站</span>
               </>,
             ],
             [
@@ -73,7 +73,7 @@ export function Inbound() {
               <code>
                 {!self
                   ? "未知"
-                  : self.paused || !enabled
+                  : self.paused || !self.enabled || self.indicator === false
                     ? "未监听"
                     : (self.listen ?? "未知")}
               </code>,
@@ -90,7 +90,7 @@ export function Inbound() {
             {self?.paused ? "ERR_REMOTE_PAUSED · 本机已急停" : "安全状态待确认"}
           </p>
         )}
-        {self?.indicator === false && !self.paused && (
+        {self?.indicator === false && (!self.paused || self.restricted) && (
           <ErrorNote message="ERR_UNAVAILABLE · 缺少独立急停条，不能开启入站" />
         )}
         {policy.error && <ErrorNote message={policy.error} />}
@@ -150,9 +150,7 @@ export function Inbound() {
               return (
                 <div key={p.id} className="row pending">
                   <div className="grow">
-                    <strong>
-                      {p.name} → {self?.name}
-                    </strong>
+                    <strong>对端 {p.name} → 本机</strong>
                     　<Chips items={p.scopes} />
                     <small>
                       {remaining
@@ -169,7 +167,7 @@ export function Inbound() {
                         body: (
                           <>
                             <p>
-                              {p.name} → {self?.name}　
+                              对端 {p.name} → 本机　
                               <Chips items={p.scopes} />
                             </p>
                             <p>
@@ -222,9 +220,7 @@ export function Inbound() {
                 }
               />
               <div className="grow">
-                <strong>
-                  {p.name} → {self?.name ?? "本机"}
-                </strong>
+                <strong>对端 {p.name} → 本机</strong>
                 {self?.active?.source === p.name && (
                   <span className="chip bad">受控中</span>
                 )}
@@ -249,14 +245,16 @@ export function Inbound() {
                   </button>
                 )}
                 <button
-                  disabled={busy || locked || !maximum}
+                  disabled={
+                    busy || locked || self?.indicator === false || !maximum
+                  }
                   onClick={() =>
                     open({
                       title: "编辑授权 · " + p.name,
                       body: (
                         <>
                           <p>
-                            {p.name} → {self?.name}　世代 {p.generation}
+                            对端 {p.name} → 本机　世代 {p.generation}
                           </p>
                           <p>
                             替换本设备的整组权限，旧会话将失效。请在原生面板核对完整指纹与差异。

@@ -41,6 +41,7 @@ type Config struct {
 	Host                    ports.Host
 	Dir, Name, Version      string
 	Headless, ShowIndicator bool
+	OutboundOnly            bool
 	Advertise               []string
 	Indicator               *ipc.Registration
 }
@@ -282,6 +283,9 @@ func (d *daemon) probe(ctx context.Context) error {
 	return ipc.ProbeStop(ctx, d.local, c)
 }
 func (d *daemon) register() {
+	if d.OutboundOnly {
+		return
+	}
 	if d.ShowIndicator {
 		d.Indicator = nil
 		launcher, ok := d.Host.(ports.IndicatorLauncher)
@@ -314,7 +318,7 @@ func (d *daemon) register() {
 }
 func (d *daemon) indicatorReady() bool {
 	g := d.gate.Load()
-	return g != nil && g.Ready()
+	return !d.OutboundOnly && g != nil && g.Ready()
 }
 func (d *daemon) activate() error {
 	v := d.view.Load()
@@ -446,8 +450,11 @@ func (d *daemon) Allow(action, name, fp string, scopes []string, epoch, generati
 		peer, ok := v.pins[name]
 		return ok && peer.FP == fp && peer.Generation == generation
 	case "listen":
-		return st.Enabled && st.Listen == name
+		return !d.OutboundOnly && st.Enabled && st.Listen == name
 	case "grant", "approve", "invite", "inbound":
+		if d.OutboundOnly {
+			return false
+		}
 		if !st.Enabled && action != "grant" {
 			return false
 		}

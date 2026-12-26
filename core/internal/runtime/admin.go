@@ -55,6 +55,9 @@ func (d *daemon) inspect() object {
 	return object{"enabled": st.Enabled, "listen": st.Listen, "paused": d.paused(), "policy_valid": st.Valid && d.view.Load() != nil, "audit_ready": d.ready(), "indicator_ready": d.indicatorReady(), "residual_count": left}
 }
 func (d *daemon) permitted(verb string, a object) error {
+	if d.OutboundOnly && (verb == "resume" || verb == "grant" || verb == "approve" || verb == "invite" || verb == "serve" && a["off"] != true) {
+		return unavailable
+	}
 	if verb == "workbench" || verb == "inspect" || verb == "policy" {
 		return nil
 	}

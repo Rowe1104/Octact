@@ -192,6 +192,7 @@ type ContextData = {
   client: Client;
   self: Result<"readIdentity"> | null;
   revision: number;
+  sample: (target: string, ms: number | null) => void;
   locked: boolean;
   busy: boolean;
   simulate?: (id: string) => void;

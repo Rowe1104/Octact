@@ -87,7 +87,57 @@ function App({
   const main = useRef<HTMLElement>(null);
   const refresh = useCallback(() => bump((n) => n + 1), []);
   const locked = !!stop || !self || self.paused;
-  const nodes = useRead(() => client.call("listNodes", {}), String(revision));
+  const [lost, setLost] = useState("");
+  const disconnected = useRef(false);
+  const [measurement, setMeasurement] = useState<{
+    revision: number;
+    target: string;
+    ms: number | null;
+  }>();
+  const sample = useCallback(
+    (target: string, ms: number | null) =>
+      setMeasurement({ revision, target, ms }),
+    [revision],
+  );
+  const snapshot = useRead(
+    () => client.call("listNodes", {}),
+    String(revision),
+  );
+  // Connection setup time is never an RPC measurement. Only the latest
+  // successful read in this revision is eligible for the native lists.
+  const nodes = {
+    error: snapshot.error,
+    data:
+      self && !lost
+        ? snapshot.data?.map((n) =>
+            preview
+              ? n
+              : {
+                  ...n,
+                  latency:
+                    !locked &&
+                    measurement?.revision === revision &&
+                    measurement.target === n.name
+                      ? measurement.ms
+                      : null,
+                },
+          )
+        : undefined,
+  };
+  // Native shells expose a fixed, non-sensitive accessibility title only
+  // after both authenticated reads reached the rendered document.
+  useEffect(() => {
+    if (preview) return;
+    document.title = lost
+      ? "Octact · 服务不可用"
+      : !self || !snapshot.data
+        ? "Octact · 正在读取"
+        : self.paused
+          ? "Octact · 已急停"
+          : self.restricted
+            ? "Octact · 仅出站"
+            : "Octact · 工作台就绪";
+  }, [preview, lost, self, snapshot.data]);
   useEffect(() => {
     let live = true;
     let timer: number;
@@ -96,6 +146,11 @@ function App({
       try {
         const next = await client.call("readIdentity", {});
         if (live && current === epoch.current) {
+          if (disconnected.current) {
+            disconnected.current = false;
+            refresh();
+          }
+          setLost("");
           setSelf(next);
           notify((s) => (s.endsWith("安全状态未知") ? "" : s));
           if (next.paused) {
@@ -104,6 +159,10 @@ function App({
         }
       } catch (e) {
         if (live && current === epoch.current) {
+          disconnected.current = true;
+          setLost(errorText(e));
+          setMeasurement(undefined);
+          open(null);
           setSelf(null);
           notify(errorText(e) + " · 安全状态未知");
         }
@@ -117,7 +176,7 @@ function App({
     };
   }, [revision, client, preview]);
   const pause = useCallback(async () => {
-    if (stop === "pending" || stop === "confirmed") return;
+    if (stop === "pending" || (stop === "confirmed" && self)) return;
     ++epoch.current;
     open(null);
     setStop("pending");
@@ -133,7 +192,7 @@ function App({
       notify(errorText(e) + " · 急停未确认，请使用原生急停并回查");
     }
     refresh();
-  }, [client, refresh, stop]);
+  }, [client, refresh, stop, self]);
   useEffect(() => {
     function key(e: KeyboardEvent) {
       if (e.isComposing || e.keyCode === 229 || e.repeat) return;
@@ -216,7 +275,7 @@ function App({
     main.current?.scrollTo(0, 0);
   }
   const active = self?.active;
-  const stopped = stop === "confirmed" || self?.paused;
+  const stopped = !!self && (stop === "confirmed" || self.paused);
   const status =
     stop === "pending"
       ? "急停中"
@@ -228,15 +287,19 @@ function App({
             ? "状态未知"
             : active
               ? "受控中 · " + active.source + " / " + active.action
-              : self.enabled
-                ? "入站已开启"
-                : "入站关闭";
+              : self.restricted
+                ? "仅出站 · 入站不可用"
+                : self.indicator === false
+                  ? "入站不可用"
+                  : self.enabled
+                    ? "入站已开启"
+                    : "入站关闭";
   const controlled = !!active && !stopped;
   const tone = locked
     ? "warn"
     : controlled
       ? "bad"
-      : self.enabled
+      : self.enabled && self.indicator !== false
         ? "ok"
         : "meta";
   const safety = (inside = false) => (
@@ -247,7 +310,7 @@ function App({
             "dot " +
             (active && !stopped
               ? "pulse"
-              : self?.enabled && !locked
+              : self?.enabled && self.indicator !== false && !locked
                 ? "ok"
                 : "")
           }
@@ -258,7 +321,7 @@ function App({
         (!inside || modal?.tray) && (
           <button
             className="primary"
-            disabled={!self || busy}
+            disabled={!self || busy || self.restricted}
             onClick={() =>
               open({
                 title: "本机恢复",
@@ -266,7 +329,10 @@ function App({
                   <>
                     <p>当前已急停。请核对策略、审计和残留任务。</p>
                     <p className="note warn">
-                      恢复后{self?.enabled ? "重新开放入站" : "保持入站关闭"}
+                      恢复后
+                      {(self?.configured ?? self?.enabled)
+                        ? "需先验证急停条再开放入站"
+                        : "保持入站关闭"}
                       ，不会续接旧会话、任务或邀请。
                     </p>
                   </>
@@ -293,6 +359,7 @@ function App({
         client,
         self,
         revision,
+        sample,
         locked,
         busy,
         open,
@@ -335,9 +402,11 @@ function App({
                         ? "停"
                         : locked
                           ? "?"
-                          : self.enabled
-                            ? "开"
-                            : "关"}
+                          : self.indicator === false
+                            ? "不可用"
+                            : self.enabled
+                              ? "开"
+                              : "关"}
                     </small>
                   )}
                   {p === "nodes" && (
@@ -376,7 +445,7 @@ function App({
             <Icon id="nodes" />
             <span className="text">
               {self?.name ?? "未知"}
-              <small>本机 · {self?.os}</small>
+              <small>{self ? "本机 · " + self.os : "本机"}</small>
             </span>
           </button>
         </aside>
@@ -409,7 +478,19 @@ function App({
           <WindowButtons />
         </header>
         <main ref={main} tabIndex={-1}>
-          {page === "nodes" ? (
+          {lost ? (
+            <section role="alert" className="first-run">
+              <h2>本机服务不可用</h2>
+              <p>{lost} · 请检查服务，或退出后重新打开工作台。</p>
+              <button className="primary" onClick={refresh}>
+                重新连接
+              </button>
+            </section>
+          ) : !self ? (
+            <p className="empty" role="status">
+              正在读取本机状态
+            </p>
+          ) : page === "nodes" ? (
             <Nodes
               key={visit}
               items={nodes.data}
@@ -469,14 +550,16 @@ function App({
         <footer>
           <span className="accent">{self?.name ?? "本机"}</span>
           <span id="feedback" role="status">
-            {self?.valid === false
-              ? "ERR_REMOTE_PAUSED · 请检查策略"
-              : self?.audit === false
-                ? "ERR_AUDIT · 审计不可用"
-                : message ||
-                  (self?.indicator === false && !stopped
-                    ? "ERR_UNAVAILABLE · 独立提示不可用，禁止入站"
-                    : "工作台就绪")}
+            {self?.restricted
+              ? "ERR_UNAVAILABLE · 此会话禁止入站与恢复，请在支持独立急停条的桌面重新启动"
+              : self?.valid === false
+                ? "ERR_REMOTE_PAUSED · 请检查策略"
+                : self?.audit === false
+                  ? "ERR_AUDIT · 审计不可用"
+                  : message ||
+                    (self?.indicator === false && !stopped
+                      ? "ERR_UNAVAILABLE · 独立提示不可用，禁止入站"
+                      : "工作台就绪")}
           </span>
           <span className="right extra">
             {preview ? "仅本页内存" : "本机控制台"}　/　Alt + Shift + S　急停

@@ -16,15 +16,53 @@ import (
 	p "octact/core/internal/protocol"
 )
 
+func (c *Client) DesktopName() string { return "node-" + opaque(c.id)[:8] }
+
+// Leave an incompatible existing service untouched, even if currently idle.
+func (c *Client) Compatible(r object) bool {
+	s, ok := r["status"].(object)
+	if !ok {
+		return false
+	}
+	switch r["mode"] {
+	case "restricted":
+		return r["listening"] == false && s["indicator_ready"] == false
+	case "desktop":
+		return !c.OutboundOnly
+	case "unregistered":
+		return !c.OutboundOnly && r["listening"] == false && s["indicator_ready"] == false
+	}
+	return false
+}
+
+func incomingName(fp string, aliases map[string]string) string {
+	if name := aliases[fp]; name != "" {
+		return name
+	}
+	return "peer-" + opaque(fp)[:10]
+}
+
 func (d *daemon) workbench() (object, error) {
 	system, _ := d.Host.Target()
-	out := object{"name": d.Name, "os": system, "status": d.inspect(), "pending": "", "active": nil, "policy": nil, "routes": []object{}}
+	mode := "unregistered"
+	if d.OutboundOnly {
+		mode = "restricted"
+	}
+	if d.ShowIndicator && !d.Headless && !d.OutboundOnly {
+		mode = "desktop"
+	}
+	out := object{"mode": mode, "listening": d.listener.Load() != nil, "name": "node-" + opaque(d.id)[:8], "os": system, "status": d.inspect(), "pending": "", "active": nil, "policy": nil, "routes": []object{}}
 	if pending, ok := d.node.Pending(); ok {
 		out["pending"] = pending.ID
 	}
+	peers := d.node.Peers(false)
+	aliases := map[string]string{}
+	for _, name := range slices.Sorted(maps.Keys(peers)) {
+		aliases[peers[name].FP] = name
+	}
 	d.activity.mu.Lock()
-	if d.activity.count > 0 && !d.paused() {
-		out["active"] = object{"source": d.activity.source, "action": d.activity.method}
+	if d.activity.count > 0 && mode == "desktop" && out["listening"] == true && !d.paused() && d.indicatorReady() {
+		out["active"] = object{"source": incomingName(d.activity.fp, aliases), "action": d.activity.method}
 	}
 	d.activity.mu.Unlock()
 	v := d.view.Load()
@@ -39,7 +77,6 @@ func (d *daemon) workbench() (object, error) {
 	summary["generation"] = v.generation
 	summary["path"] = d.path("policy.yaml")
 	out["policy"] = summary
-	peers := d.node.Peers(false)
 	routes := []object{}
 	for _, key := range slices.Sorted(maps.Keys(peers)) {
 		peer := peers[key]
@@ -79,6 +116,9 @@ func (w *Workbench) admin(ctx context.Context, verb string, a object) (object, e
 		}
 	}
 	reply, e := w.Admin(ctx, r)
+	if e == nil && verb == "workbench" && !w.Compatible(reply.Result) {
+		return nil, unavailable
+	}
 	return reply.Result, e
 }
 
@@ -126,8 +166,9 @@ func (w *Workbench) nodes(ctx context.Context, version uint64) (any, error) {
 				if h.OS != nil {
 					n["os"] = *h.OS
 				}
-				if h.Online != nil && *h.Online {
-					n["state"], n["latency"] = "OK", h.LatencyMS
+				// Hosts latency measures session establishment, not status RPC time.
+				if h.Online != nil && !*h.Online {
+					n["state"] = "ERR_NODE_UNREACHABLE"
 				}
 			}
 		}
@@ -190,6 +231,12 @@ func (w *Workbench) Execute(ctx context.Context, op string, a object) (any, erro
 	case "listNodes", "pause", "requestPolicy", "requestForget", "requestRoute":
 		w.revision++
 		w.authorized = nil
+		if op == "pause" {
+			w.history = nil
+		}
+		if op == "requestForget" || op == "requestRoute" {
+			delete(w.history, text(a, "target"))
+		}
 	}
 	version := w.revision
 	w.mu.Unlock()
@@ -213,7 +260,9 @@ func (w *Workbench) Execute(ctx context.Context, op string, a object) (any, erro
 			}
 			return r["policy"], nil
 		}
-		return object{"name": r["name"], "os": r["os"], "active": r["active"], "pending": r["pending"], "listen": s["listen"], "paused": s["paused"], "enabled": s["enabled"], "indicator": s["indicator_ready"], "valid": s["policy_valid"], "audit": s["audit_ready"]}, nil
+		restricted := r["mode"] != "desktop" || w.OutboundOnly
+		indicator := !restricted && s["indicator_ready"] == true
+		return object{"restricted": restricted, "configured": s["enabled"], "name": r["name"], "os": r["os"], "active": r["active"], "pending": r["pending"], "listen": s["listen"], "paused": s["paused"], "enabled": indicator && s["paused"] == false && r["listening"] == true && s["enabled"] == true, "indicator": indicator, "valid": s["policy_valid"], "audit": s["audit_ready"]}, nil
 	case "listPending", "listPeers":
 		verb := "pending"
 		if op == "listPeers" {
@@ -224,7 +273,18 @@ func (w *Workbench) Execute(ctx context.Context, op string, a object) (any, erro
 			return nil, e
 		}
 		items := rows(r, "items")
+		aliases := map[string]string{}
+		if len(items) > 0 {
+			out, err := w.admin(ctx, "peers", object{"direction": "outbound"})
+			if err != nil {
+				return nil, err
+			}
+			for _, peer := range rows(out, "items") {
+				aliases[text(peer, "fp")] = text(peer, "name")
+			}
+		}
 		for _, n := range items {
+			n["name"] = incomingName(text(n, "fp"), aliases)
 			if verb == "peers" {
 				fp := text(n, "fp")
 				if !p.ValidFingerprint(fp) {

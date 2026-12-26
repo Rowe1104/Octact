@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { period } from "./bridge/audit.ts";
 import { type Machine, errorText } from "./bridge/schema.ts";
 import {
@@ -18,6 +18,7 @@ const labels: Record<string, string> = {
   ERR_HEADLESS_DISPLAY: "无桌面",
   ERR_OS_PERMISSION_REQUIRED: "未授予系统权限",
   ERR_NODE_UNREACHABLE: "离线",
+  ERR_SESSION_UNAVAILABLE: "待检测",
   ERR_TARGET_DENIED: "未授权",
   ERR_REMOTE_PAUSED: "已暂停",
 };
@@ -176,7 +177,7 @@ export function Nodes({
   );
 }
 function Detail({ node: n }: { node: Machine }) {
-  const { self, client, locked, busy, open } = useConsole();
+  const { self, client, locked, busy, open, sample } = useConsole();
   const [tab, setTab] = useState(0);
   const [checking, setChecking] = useState(false);
   const mounted = useRef<HTMLDivElement>(null);
@@ -200,6 +201,10 @@ function Detail({ node: n }: { node: Machine }) {
     ].includes(state);
   const live = enabled && !status.error && !!status.data;
   const history = status.data?.history;
+  const latest = live ? (history?.at(-1) ?? null) : null;
+  useEffect(() => {
+    sample(n.name, latest);
+  }, [sample, n.name, latest]);
   async function doctor() {
     setChecking(true);
     try {
@@ -340,7 +345,7 @@ function Detail({ node: n }: { node: Machine }) {
                 live ? (
                   <>
                     <span className="dot ok" /> <strong>在线</strong>　
-                    {history?.at(-1) ?? n.latency} ms
+                    {latest === null ? "" : latest + " ms"}
                   </>
                 ) : locked ? (
                   "已阻止"
@@ -360,7 +365,7 @@ function Detail({ node: n }: { node: Machine }) {
           {enabled && history?.length ? (
             <div className="card">
               <h3 className="flex">
-                往返延迟轨迹{" "}
+                状态调用耗时{" "}
                 <span className="right meta">
                   最近 {history.length} 次 · ms
                 </span>
@@ -370,7 +375,7 @@ function Detail({ node: n }: { node: Machine }) {
                 viewBox={"0 0 " + history.length * 20 + " 44"}
                 preserveAspectRatio="none"
                 role="img"
-                aria-label="往返延迟"
+                aria-label="状态调用耗时"
               >
                 <title>{history.join(", ")} ms</title>
                 {history.map((t, i) => {
