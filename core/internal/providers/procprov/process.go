@@ -123,3 +123,5 @@ func (p *Provider) Run(ctx context.Context, s *policy.Session, raw []byte) (prot
 	}
 	return nil, protocol.ErrMethod
 }
+
+func (p *Provider) Wait() { p.jobs.Wait() }

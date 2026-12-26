@@ -172,7 +172,10 @@ func (p *Provider) Run(ctx context.Context, s *policy.Session, raw []byte) (prot
 					return nil, e
 				}
 				id, e := t.peer.Open(ctx, raw)
-				if e != nil || id == "" {
+				if e != nil {
+					return nil, e
+				}
+				if id == "" {
 					return nil, protocol.ErrStream
 				}
 				t.remoteID = id
@@ -318,3 +321,5 @@ func (t *tunnel) connect(ctx context.Context) (ports.Stream, error) {
 	}
 	return t.peer.Attach(ctx, raw)
 }
+
+func (p *Provider) Wait() { p.tunnels.Wait() }

@@ -146,6 +146,8 @@ type daemon struct {
 	workers      sync.WaitGroup
 	invites      ipc.Invitations
 	cache        pool
+	longSessions
+	activity controlledInterval
 }
 
 func (d *daemon) initialize() error {
@@ -184,6 +186,7 @@ func (d *daemon) initialize() error {
 		return err
 	}
 	d.node.Install(p.RuntimeMethods(), d.inbound)
+	d.installSessions()
 	d.db, err = requests.OpenFileStore(d.Host, d.path("requests"), vault(key).derive("store"), time.Now, fresh)
 	if err != nil {
 		return err
@@ -239,6 +242,11 @@ func (d *daemon) close() {
 		d.fence()
 	}
 	d.workers.Wait()
+	if d.jobs != nil {
+		d.jobs.Wait()
+		d.terms.Wait()
+		d.tunnels.Wait()
+	}
 	if d.syncer != nil {
 		d.syncer.Close()
 	}

@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"octact/core/internal/audit"
@@ -106,6 +107,9 @@ func (a access) check(ctx context.Context, method string, payload object) error 
 	}
 	if a.authority.Direction == policy.Outbound {
 		return a.d.pol.CheckRoute(a.authority, method)
+	}
+	if managed(method) {
+		return a.d.pol.CheckManaged(a.authority, method)
 	}
 	switch method {
 	case "node.status", "node.request_status":
@@ -206,6 +210,8 @@ func (d *daemon) dispatch(parent context.Context, peer identity.Peer, target str
 		dir = audit.DirectionOutbound
 		a.authority.Direction = policy.Outbound
 		a.authority.BoundAlias = target
+		a.subject.Identity += "/" + target
+		a.subject.Generation = v.pins[target].Generation
 	}
 	entry := audit.Entry{Method: method, Subject: a.subject.Identity, Direction: dir, RequestID: id, PolicyGeneration: v.generation}
 	started := time.Now()
@@ -222,7 +228,15 @@ func (d *daemon) dispatch(parent context.Context, peer identity.Peer, target str
 	if err = d.record(entry, audit.StageAdmit, nil); err != nil {
 		return nil, err
 	}
-	if dir == audit.DirectionOutbound {
+	if dir == audit.DirectionOutbound && !strings.HasPrefix(method, "tunnel.") {
+		if method == "node.request_status" {
+			lookup := context.WithValue(requests.WithRules(ctx, v.rules), accessKey{}, a)
+			out, e := decoded(d.ledger.Status(lookup, a.subject, raw))
+			if e != nil || out["state"] != "unknown" {
+				return out, e
+			}
+		}
+
 		return d.forward(ctx, v, target, req, s)
 	}
 	if dir == audit.DirectionInbound {
@@ -232,15 +246,20 @@ func (d *daemon) dispatch(parent context.Context, peer identity.Peer, target str
 			return nil, policy.ErrPaused
 		}
 		if !d.Headless {
-			if err = g.Enter(ctx, peer.Name, method); err != nil {
+			var leave func()
+			ctx, leave, err = d.activity.enter(ctx, g, peer, method)
+			if err != nil {
 				return nil, err
 			}
-			defer g.Idle()
+			defer leave()
 		}
 	}
 	ctx = context.WithValue(requests.WithRules(ctx, v.rules), accessKey{}, a)
 	if err = a.check(ctx, method, payload); err != nil {
 		return nil, err
+	}
+	if managed(method) && id == "" {
+		return d.runManaged(ctx, a, method, raw, false)
 	}
 	ticket := syncprov.Ticket{Authority: a.authority, Generation: a.gen}
 	lease := policy.Lease{Authority: a.authority, Store: &d.pol, Current: func() bool { return ctx.Err() == nil && v.ctx.Err() == nil && d.stop.Admit(a.gen) == nil }}
@@ -330,6 +349,9 @@ func (d *daemon) dispatch(parent context.Context, peer identity.Peer, target str
 			d.pause()
 		}
 	}()
+	if managed(method) {
+		return d.runManaged(ctx, a, method, raw, true)
+	}
 	used := false
 	reserve := func(ctx context.Context, rid string) error {
 		if used || rid != id {

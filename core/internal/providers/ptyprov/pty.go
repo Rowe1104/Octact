@@ -192,3 +192,5 @@ func (p *Provider) Run(ctx context.Context, s *policy.Session, raw []byte) (prot
 	}
 	return protocol.Object{"ok": true}, nil
 }
+
+func (p *Provider) Wait() { p.terms.Wait() }

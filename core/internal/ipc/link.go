@@ -118,7 +118,7 @@ func (s *Session) transition(g uint64, state SessionState) bool {
 	return true
 }
 
-func hello(conn ports.IPCConn, c Config) error {
+func hello(conn ports.IPCConn, c *Config) error {
 	nonce := c.PrivateNonce
 	first := c.initiator()
 	if c.Link == LinkC {
@@ -160,6 +160,7 @@ func hello(conn ports.IPCConn, c Config) error {
 		return ErrAuth
 	}
 	if !first {
+		c.Peer = h.Role
 		nonce = h.Nonce
 		return send()
 	}
@@ -183,7 +184,7 @@ func Open(ctx context.Context, conn ports.IPCConn, c Config) (*Mux, error) {
 		_ = conn.Close()
 		return nil, ErrAuth
 	}
-	err := hello(conn, c)
+	err := hello(conn, &c)
 	if !stop() || deadline.Err() != nil {
 		err = ErrTimeout
 	}
@@ -292,9 +293,11 @@ type Mux struct {
 	pause    chan struct{}
 }
 
-func (m *Mux) abort()                { m.end() }
-func (m *Mux) Done() <-chan struct{} { return m.done }
-func (m *Mux) Close()                { m.abort(); <-m.done }
+func (m *Mux) abort()                    { m.end() }
+func (m *Mux) MCP() bool                 { return m.cfg.Role == RoleMCP || m.cfg.Peer == RoleMCP }
+func (m *Mux) Lifetime() context.Context { return m.ctx }
+func (m *Mux) Done() <-chan struct{}     { return m.done }
+func (m *Mux) Close()                    { m.abort(); <-m.done }
 func (m *Mux) Accept(ctx context.Context) (*Channel, error) {
 	select {
 	case ch := <-m.incoming:

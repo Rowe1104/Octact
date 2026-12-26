@@ -271,7 +271,7 @@ func (s *Session) serve(ctx context.Context, req p.Object, call p.Call) {
 		err = revoked
 	}
 	if err == nil && ctx.Err() == nil {
-		result, err = s.n.handle(context.WithValue(ctx, leaseKey{}, s.lease), req, data)
+		result, err = s.n.handle(context.WithValue(context.WithValue(ctx, controlKey{}, s), leaseKey{}, s.lease), req, data)
 		if data != nil && (err == nil || kind(req) == "log") {
 			// End the log direction on rotation as well. The control reply
 			// carries the provider failure; a short stream would mask it.
@@ -317,12 +317,14 @@ func (s *Session) authorized(req p.Object) bool {
 		return true
 	}
 	switch req["method"] {
-	case "exec.run":
+	case "exec.run", "process.launch", "process.kill", "pty.open", "pty.read", "pty.write", "pty.resize", "pty.close":
 		return slices.Contains(s.peer.Scopes, "exec")
-	case "log.tail", "node.status", "node.doctor", "node.request_status", "sync.manifest":
+	case "process.list", "log.tail", "node.status", "node.doctor", "node.request_status", "sync.manifest":
 		return slices.Contains(s.peer.Scopes, "readonly")
 	case "sync.apply":
 		return slices.Contains(s.peer.Scopes, "sync")
+	case "tunnel.open", "tunnel.close", "tunnel.list":
+		return slices.Contains(s.peer.Scopes, "tunnel")
 	case "gui.capture":
 		return slices.Contains(s.peer.Scopes, "gui.inspect")
 	default:

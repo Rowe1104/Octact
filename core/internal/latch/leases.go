@@ -34,6 +34,7 @@ type Leases[T Resource] struct {
 	Alarm          func(string)
 	mu             sync.Mutex
 	entries        map[string]*Lease[T]
+	workers        sync.WaitGroup
 }
 
 type Lease[T Resource] struct {
@@ -47,6 +48,7 @@ type Lease[T Resource] struct {
 	ready          bool
 	done           chan struct{}
 	err            error
+	release        func()
 }
 
 func (l *Lease[T]) Context() context.Context { return l.ctx }
@@ -98,7 +100,10 @@ func (g *Leases[T]) Open(ctx context.Context, owner Principal, start func(*Lease
 	}
 	l.ready = err == nil
 	g.mu.Unlock()
-	go l.watch()
+	if hold, ok := ctx.Value(activityKey{}).(func() func()); ok {
+		l.release = hold()
+	}
+	g.workers.Go(l.watch)
 	if err != nil {
 		l.Close()
 		return nil, err
@@ -189,6 +194,9 @@ func (l *Lease[T]) watch() {
 		delete(g.entries, l.ID)
 		g.mu.Unlock()
 	}
+	if l.release != nil {
+		l.release()
+	}
 	close(l.done)
 }
 
@@ -208,4 +216,14 @@ func (l *Lease[T]) Close() error {
 	l.cancel()
 	<-l.done
 	return l.err
+}
+
+// Wait is called after dispatch has stopped and all owners have been cancelled.
+func (g *Leases[T]) Wait() { g.workers.Wait() }
+
+type activityKey struct{}
+
+// WithActivity extends a visible controlled interval through resource cleanup.
+func WithActivity(ctx context.Context, hold func() func()) context.Context {
+	return context.WithValue(ctx, activityKey{}, hold)
 }

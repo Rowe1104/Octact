@@ -6,7 +6,7 @@
 
 Octact 规划为 Windows、macOS、Linux 上的对等节点软件，让开发者和 AI 工具经局域网或已有私网完成部署、诊断与桌面联调。
 
-**M1.5 本地集成版。** 用户态 Daemon、单向配对、七个业务 RPC、CLI 和 stdio MCP 已接线。默认关闭入站。启用前请阅读[实例启动与限制](docs/development/runtime.md)。长会话、GUI 操作、安装器及发布仍待后续里程碑。
+**M1.6 本地集成版。** 用户态 Daemon、单向配对、18 个业务 RPC、CLI 和 10 个 stdio MCP 工具已接线。默认关闭入站。启用前请阅读[实例启动与限制](docs/development/runtime.md)。生产隔离执行助手、跨平台实机验收、GUI 操作、安装验证及发布仍待完成。
 
 ## 现在可以体验
 

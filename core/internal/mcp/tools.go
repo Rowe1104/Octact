@@ -34,6 +34,9 @@ var tools = []tool{
 	{"exec_run", "exec.run", "Run an approved command after human authorization."},
 	{"sync_delta", "sync.apply", "Compare manifests. Applying changes requires human authorization."},
 	{"log_tail", "log.tail", "Read a bounded tail of an approved log."},
+	{"process_manage", "process", "Manage owned jobs. Confirm before launch or kill."},
+	{"pty_manage", "pty", "Manage a private terminal. Confirm writes."},
+	{"tunnel_manage", "tunnel", "Manage approved TCP leases. Confirm before opening."},
 }
 
 func lookup(name string) (tool, bool) {
@@ -67,6 +70,19 @@ func catalog() (object, error) {
 		switch t.name {
 		case "host_list":
 			schema = closed(object{})
+		case "process_manage", "pty_manage", "tunnel_manage":
+			all := object{"op": object{"type": "string"}, "payload": object{"type": "object"}, "host": common["host"], "timeout_ms": common["timeout_ms"], "request_id": defs["exec_runParams"].(object)["properties"].(object)["request_id"]}
+			schema = closed(all, "op", "payload")
+			var branches []object
+			for _, m := range protocol.RuntimeMethods() {
+				if op, ok := strings.CutPrefix(m, t.method+"."); ok {
+					props := defs[t.method+"_"+op+"Params"].(object)["properties"].(object)
+					props["host"] = common["host"]
+					props["op"] = object{"const": op}
+					branches = append(branches, closed(props, "op", "payload"))
+				}
+			}
+			schema["oneOf"] = branches
 		case "log_tail":
 			schema = logInput
 		default:
@@ -107,7 +123,13 @@ func (t tool) parse(args object) (protocol.Invocation, error) {
 		}
 		return req, nil
 	}
-	if !only(args, "host", "timeout_ms", "payload", "request_id") {
+	if strings.HasSuffix(t.name, "_manage") {
+		op, ok := args["op"].(string)
+		req.Method = t.method + "." + op
+		if !ok || !slices.Contains(protocol.RuntimeMethods(), req.Method) || !only(args, "op", "host", "timeout_ms", "payload", "request_id") {
+			return req, protocol.ErrParams
+		}
+	} else if !only(args, "host", "timeout_ms", "payload", "request_id") {
 		return req, protocol.ErrParams
 	}
 	if v, ok := args["host"]; ok {
@@ -130,7 +152,7 @@ func (t tool) parse(args object) (protocol.Invocation, error) {
 		return req, protocol.ErrParams
 	}
 	req.Payload = payload
-	write := t.name == "exec_run"
+	write := t.name == "exec_run" || (strings.HasSuffix(t.name, "_manage") && !slices.Contains([]string{"process.list", "pty.read", "tunnel.list"}, req.Method))
 	if t.name == "sync_delta" {
 		source, _ := payload["source"].(string)
 		root, _ := payload["root"].(string)
@@ -143,7 +165,7 @@ func (t tool) parse(args object) (protocol.Invocation, error) {
 		if _, ok := payload["stream"]; ok {
 			return req, protocol.ErrParams
 		}
-		if err := protocol.ValidateMethodPayload(t.method, payload); err != nil {
+		if err := protocol.ValidateMethodPayload(req.Method, payload); err != nil {
 			return req, err
 		}
 	}

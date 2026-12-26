@@ -19,7 +19,7 @@
 | grant --fp FP --generation N --scopes readonly[,SCOPE...] | 仅替换对应入站设备的整组授权，不修改全局上限。必须本机重新确认，扩权明确列差异并重核完整 fp。返回 {generation,scopes} |
 | revoke --fp FP 或 forget --name ALIAS | 前者吊销本机入站授权，后者忘记出站并清理对应 outbound_targets 条目。两者分别使该方向当前连接、句柄、工作与缓存失效 |
 | policy check 或 policy apply | 校验固定位置 policy.yaml 或原子加载已审核版本，不接受调用方任意路径。check 返回 {valid:true} 或标准错误，apply 校验后返回 {generation} |
-| audit search --from UTC --to UTC | Phase 3 本机审计检索，另可选 --direction、--subject、--method、--request_id、--result、--cursor，返回 {items,next_cursor}。每页最多 100 条，按 UTC、序号倒序。起含止不含，游标绑定主体、条件与快照，过期显式失败。导出由本机确认后仅写脱敏结果 |
+| audit search --from UTC --to UTC | Phase 3 本机审计检索，另可选 --direction、--subject、--method、--request_id、--result、--cursor、--export ABS，返回 {items,next_cursor}。每页最多 100 条，按 UTC、序号倒序。起含止不含，游标绑定主体、条件与快照，过期显式失败。导出由本机确认后仅写脱敏结果 |
 | pause 或 resume | 置位无确认，恢复需本机审核与确认。恢复只解除闭锁，不改 enabled，不续旧会话 |
 
 查询结果有界，邀请与申请各最多 1 个，每方向最多 64 个配对对象，时间为 UTC 毫秒。反复签发废弃原邀请，待批期间拒绝新签发 ERR_BUSY。命中令牌时锁内移除可用摘要并建立仅属于当前握手的待批项。拒绝、关闭审批、断开、到期、暂停和关入站均清待批且不退码。已过期报 ERR_PAIR_EXPIRED，拒绝 ERR_AUTH_FAILED。grant 要求世代相等，冲突返回 ERR_REQUEST_CONFLICT 并重读列表。更新先隔绝该设备旧世代，再取消工作与租约，完成后仅允许新世代重连，不影响其他设备。权限变更不续用旧的请求结果。

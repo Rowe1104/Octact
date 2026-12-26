@@ -1,4 +1,4 @@
-// Package mcp serves the M1.5 tools over a single, isolated stdio session.
+// Package mcp serves the M1.6 tools over a single, isolated stdio session.
 package mcp
 
 import (

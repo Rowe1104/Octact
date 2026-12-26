@@ -1,0 +1,19 @@
+Source: octact
+Section: net
+Priority: optional
+Maintainer: Octact maintainers <maintainers@example.invalid>
+Build-Depends: debhelper-compat (= 13)
+Standards-Version: 4.7.0
+Rules-Requires-Root: no
+
+Package: octact-core
+Architecture: amd64 arm64
+Depends: ${misc:Depends}
+Description: Octact command line and user daemon
+ Static headless core with optional private-network access.
+
+Package: octact-desktop
+Architecture: amd64 arm64
+Depends: octact-core (= ${binary:Version}), libgtk-3-0, libwebkit2gtk-4.1-0, ${misc:Depends}
+Description: Optional offline Octact desktop assets
+ Local workbench resources for a separately reviewed graphical host.

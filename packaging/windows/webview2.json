@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "feature": "desktop",
+  "requiredByCore": false,
+  "install": "offline-only",
+  "provider": "Microsoft Edge WebView2 Evergreen Standalone Installer",
+  "source": "https://developer.microsoft.com/microsoft-edge/webview2/",
+  "artifacts": [
+    {
+      "arch": "x64",
+      "file": "MicrosoftEdgeWebView2RuntimeInstallerX64.exe",
+      "version": null,
+      "sha256": null
+    },
+    {
+      "arch": "arm64",
+      "file": "MicrosoftEdgeWebView2RuntimeInstallerARM64.exe",
+      "version": null,
+      "sha256": null
+    }
+  ],
+  "releaseBlockedUntil": "Pin package version, verify SHA-256 and Microsoft Authenticode offline before bundling."
+}

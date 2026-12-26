@@ -82,6 +82,6 @@ type config struct {
 
 // ResourceDigest excludes unrelated route and audit settings.
 func (s *Snapshot) ResourceDigest() [32]byte {
-	b, _ := json.Marshal([]any{s.config.FS, s.config.Exec})
+	b, _ := json.Marshal([]any{s.config.FS, s.config.Exec, s.config.Tunnel})
 	return sha256.Sum256(b)
 }

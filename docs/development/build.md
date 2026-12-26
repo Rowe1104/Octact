@@ -109,3 +109,5 @@ Yamux 保持上游原样，打包时须保留模块许可、来源和相应源�
 仅 Linux 与 Darwin 平台适配器使用 Go 团队维护的 `golang.org/x/sys/unix` v0.51.0（BSD-3-Clause，无新增传递模块）。它提供标准库未公开的 Darwin Openat 与 Linux Openat2 及挂载限制常量。Windows 使用标准库 syscall，core 禁止依赖 x/sys。发布时须附模块 LICENSE。
 
 离线来源为已缓存的 Go 模块归档 `cache/download/golang.org/x/sys/@v/v0.51.0.zip`，SHA-256 为 `10f9cb628114e11cc863455fadc93013e1b666dc99267c37eb9125dabab4b02c`，同时以 go.sum 和 go mod verify 复核。原生调用直接影响路径隔离，升级须复查句柄、链接及挂载测试。离线校验不覆盖新公布的漏洞，接入可信漏洞库后须按上文补测两个 Unix 目标。
+
+本机集成器仅为 Codex 配置解析和生成引入 `github.com/BurntSushi/toml`，锁定 `v1.4.1-0.20240526193622-a339e1f7089c`。MIT 许可，模块没有额外运行依赖。使用既有离线 Go 模块缓存，模块 zip SHA-256 为 `f15f0ca7a3c5a4275d3d560236f178e9d735a084534bf3b685ec5f676806230a`。分发前附该版本 COPYING，复核上游维护状态和漏洞信息。离线模块校验不代表已完成漏洞库查询。

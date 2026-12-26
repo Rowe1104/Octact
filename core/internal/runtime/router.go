@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"octact/core/internal/ipc"
 	"octact/core/internal/policy"
 	p "octact/core/internal/protocol"
 	"octact/core/internal/transport"
@@ -21,23 +22,31 @@ type route struct {
 }
 type pool struct {
 	mu     sync.Mutex
-	routes map[string]*route
+	routes map[routeKey]*route
 }
 
-func (c *pool) get(alias string) *route {
+func (c *pool) get(alias routeKey) *route {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.routes == nil {
-		c.routes = make(map[string]*route)
+		c.routes = make(map[routeKey]*route)
 	}
 	if c.routes[alias] == nil {
 		c.routes[alias] = new(route)
 	}
 	return c.routes[alias]
 }
-func (c *pool) clear()            { c.mu.Lock(); c.routes = nil; c.mu.Unlock() }
-func (c *pool) drop(alias string) { c.mu.Lock(); delete(c.routes, alias); c.mu.Unlock() }
-func (d *daemon) hosts() (object, error) {
+func (c *pool) clear() { c.mu.Lock(); c.routes = nil; c.mu.Unlock() }
+func (c *pool) drop(alias string) {
+	c.mu.Lock()
+	for k := range c.routes {
+		if k.alias == alias {
+			delete(c.routes, k)
+		}
+	}
+	c.mu.Unlock()
+}
+func (d *daemon) hosts(m *ipc.Mux) (object, error) {
 	if d.paused() {
 		return nil, policy.ErrPaused
 	}
@@ -47,7 +56,7 @@ func (d *daemon) hosts() (object, error) {
 	}
 	items := []p.HostInfo{}
 	for _, alias := range slices.Sorted(maps.Keys(v.pins)) {
-		r := d.cache.get(alias)
+		r := d.cache.get(routeKey{alias, m})
 		r.mu.Lock()
 		info := p.HostInfo{Alias: alias}
 		if r.system != "" {
@@ -66,7 +75,8 @@ func (d *daemon) session(ctx context.Context, v *snapshot, alias string) (*trans
 	if _, ok := v.pins[alias]; !ok {
 		return nil, policy.ErrTarget
 	}
-	r := d.cache.get(alias)
+	key := routeKey{alias, owner(ctx)}
+	r := d.cache.get(key)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if v.ctx.Err() != nil || ctx.Err() != nil {
@@ -85,6 +95,9 @@ func (d *daemon) session(ctx context.Context, v *snapshot, alias string) (*trans
 			err = ctx.Err()
 		}
 		return nil, err
+	}
+	if key.m != nil {
+		context.AfterFunc(key.m.Lifetime(), cancel)
 	}
 	d.workers.Go(func() { <-session.Done(); cancel() })
 	r.session = session

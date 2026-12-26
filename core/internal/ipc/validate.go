@@ -146,7 +146,7 @@ func validArgs(verb string, a Object) bool {
 			return false
 		}
 		for k, v := range a {
-			if _, ok := v.(string); !ok || !slices.Contains([]string{"action", "from", "to", "direction", "subject", "method", "request_id", "result", "cursor"}, k) {
+			if _, ok := v.(string); !ok || !slices.Contains([]string{"action", "from", "to", "direction", "subject", "method", "request_id", "result", "cursor", "export"}, k) {
 				return false
 			}
 		}

@@ -1,4 +1,4 @@
-// Package cli implements transport-independent M1.5 CLI syntax parsing,
+// Package cli implements transport-independent M1.6 CLI syntax parsing,
 // backend dispatch, secret-terminal handling, JSON formatting and exit codes.
 package cli
 
@@ -49,6 +49,7 @@ type SecretTTY interface {
 // Options configures CLI execution with explicit injected I/O, backend and clock.
 type Options struct {
 	Backend       Backend
+	Integrate     func(context.Context, string, string) (protocol.Object, error)
 	TTY           SecretTTY
 	Stdin         io.Reader
 	Stdout        io.Writer

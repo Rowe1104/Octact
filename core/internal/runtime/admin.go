@@ -48,7 +48,7 @@ func okay() object                 { return object{"ok": true} }
 func timestamp(t time.Time) string { return t.UTC().Format("2006-01-02T15:04:05.000Z") }
 func (d *daemon) inspect() object {
 	st := d.pol.Inspect()
-	left := 0
+	left := int(d.residuals.Load())
 	if d.syncer == nil || !d.syncer.Healthy() {
 		left++
 	}
@@ -81,9 +81,7 @@ func (d *daemon) manage(ctx context.Context, ch *ipc.Channel) (result object, er
 	req := ch.Request
 	verb, id := text(req, "verb"), text(req, "request_id")
 	a := req["args"].(object)
-	if verb == "audit" {
-		return nil, p.ErrMethod
-	}
+
 	d.admin.Lock()
 	locked := true
 	defer func() {
@@ -100,7 +98,7 @@ func (d *daemon) manage(ctx context.Context, ch *ipc.Channel) (result object, er
 	if verb == "inspect" {
 		return d.inspect(), nil
 	}
-	read := slices.Contains([]string{"identity", "pending", "peers"}, verb) || text(a, "action") == "check"
+	read := verb == "audit" && text(a, "export") == "" || slices.Contains([]string{"identity", "pending", "peers"}, verb) || text(a, "action") == "check"
 	if !read {
 		// The authenticated owner is implicit in this user instance. Reserve
 		// before effects. A crash after reservation requires manual inspection.
@@ -131,6 +129,8 @@ func (d *daemon) manage(ctx context.Context, ch *ipc.Channel) (result object, er
 	fp, name := text(a, "fp"), text(a, "name")
 	v := d.view.Load()
 	switch verb {
+	case "audit":
+		return d.searchAudit(ctx, a, id)
 	case "identity":
 		system, _ := d.Host.Target()
 		return object{"fp": d.ids.Fingerprint(), "instance": d.id, "name": d.Name, "os": system}, nil
@@ -287,7 +287,7 @@ func (d *daemon) manage(ctx context.Context, ch *ipc.Channel) (result object, er
 		next := *v
 		next.ctx, next.cancel = context.WithCancel(d.ctx)
 		d.view.Store(&next)
-		checks := latch.Checks{NoResiduals: true, NoQuarantinedRoots: true, PolicyValid: d.pol.Inspect().Valid, AuditWritable: true, LocalAdminConfirmed: true, IndependentStopReady: true}
+		checks := latch.Checks{NoResiduals: d.residuals.Load() == 0, NoQuarantinedRoots: true, PolicyValid: d.pol.Inspect().Valid, AuditWritable: true, LocalAdminConfirmed: true, IndependentStopReady: true}
 		if e := d.stop.Resume(gen, checks); e != nil {
 			next.cancel()
 			return nil, e

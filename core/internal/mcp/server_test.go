@@ -222,7 +222,7 @@ func TestToolCatalogAndInvocations(t *testing.T) {
 	p := start(t, b)
 	p.ready()
 	got := p.rpc(1, "tools/list", nil)["result"].(object)["tools"].([]any)
-	names := []string{"host_list", "host_status", "host_doctor", "request_status", "exec_run", "sync_delta", "log_tail"}
+	names := []string{"host_list", "host_status", "host_doctor", "request_status", "exec_run", "sync_delta", "log_tail", "process_manage", "pty_manage", "tunnel_manage"}
 	if len(got) != len(names) {
 		t.Fatal(len(got))
 	}
@@ -244,6 +244,14 @@ func TestToolCatalogAndInvocations(t *testing.T) {
 			if string(expected) != string(raw) || strings.Contains(string(raw), "stream") {
 				t.Fatal("log schema drift")
 			}
+		}
+		if i >= len(payloads) {
+			if len(schema["oneOf"].([]any)) < 3 {
+				t.Fatal(schema)
+			}
+			p.call(110+i, name, object{"payload": object{}}, true)
+			p.call(120+i, name, object{"op": "list", "payload": object{}, "request_id": uuid}, true)
+			continue
 		}
 		args := object{}
 		if i != 0 {
@@ -398,4 +406,47 @@ func FuzzMessage(f *testing.F) {
 		s := server{out: io.Discard}
 		s.receive(t.Context(), []byte(line))
 	})
+}
+
+func TestManageDiscriminators(t *testing.T) {
+	for _, tt := range []struct {
+		name, op string
+		payload  object
+		write    bool
+	}{
+		{"process_manage", "list", object{}, false},
+		{"process_manage", "launch", object{"argv": []any{"/tool"}}, true},
+		{"process_manage", "kill", object{"process_id": "abc"}, true},
+		{"pty_manage", "open", object{"argv": []any{"/tool"}, "rows": json.Number("24"), "cols": json.Number("80")}, true},
+		{"pty_manage", "write", object{"pty_id": "a", "text": "text"}, true},
+		{"pty_manage", "read", object{"pty_id": "a", "max_bytes": json.Number("4"), "offset": json.Number("0")}, false},
+		{"pty_manage", "resize", object{"pty_id": "a", "rows": json.Number("24"), "cols": json.Number("80")}, true},
+		{"pty_manage", "close", object{"pty_id": "a"}, true},
+		{"tunnel_manage", "open", object{"local_port": json.Number("4201"), "destination": object{"ip": "127.0.0.1", "port": json.Number("4200")}}, true},
+		{"tunnel_manage", "list", object{}, false},
+		{"tunnel_manage", "close", object{"tunnel_id": "a"}, true},
+	} {
+		tool, ok := lookup(tt.name)
+		if !ok {
+			t.Fatal(tt.name)
+		}
+		args := object{"op": tt.op, "payload": tt.payload}
+		r, e := tool.parse(args)
+		if e != nil || r.Method != tool.method+"."+tt.op || protocol.ValidUUIDv7(r.RequestID) != tt.write {
+			t.Fatal(tt.name, tt.op, e)
+		}
+		args["request_id"] = uuid
+		if r, e = tool.parse(args); (e == nil) != tt.write || tt.write && r.RequestID != uuid {
+			t.Fatal(tt.op, e)
+		}
+		args["request_id"] = "bad"
+		if _, e = tool.parse(args); e == nil {
+			t.Fatal("malformed write ID")
+		}
+		delete(args, "request_id")
+		tt.payload["unknown"] = true
+		if _, e = tool.parse(args); e == nil {
+			t.Fatal("extra field")
+		}
+	}
 }

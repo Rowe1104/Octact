@@ -61,6 +61,13 @@ func Run(ctx context.Context, args []string, o Options) int {
 }
 
 func (o Options) dispatch(ctx context.Context, c *Command) (CallResponse, error) {
+	if c.Name == "integrate" {
+		if o.Integrate == nil {
+			return CallResponse{}, ErrUnavailable
+		}
+		result, e := o.Integrate(ctx, c.Call.Target, c.Action)
+		return CallResponse{Result: result}, e
+	}
 	if o.Backend == nil {
 		return CallResponse{}, ErrUnavailable
 	}

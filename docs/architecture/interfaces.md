@@ -1,6 +1,6 @@
 # CLI、MCP 与 RPC 对照
 
-v1.0 已提供离线编解码与错误映射。已接入 M1.5 七项业务及本机管理，见[实例指南](../development/runtime.md)。后续里程碑仍在规划中。[传输与行为](protocol-and-mcp.md) · [字段定义](v1.schema.json) · [正反向量](v1.vectors.json) · [本机授权](policy.md)
+v1.0 已提供离线编解码与错误映射。已接入 M1.6 共 18 项业务及本机管理，见[实例指南](../development/runtime.md)。后续里程碑仍在规划中。[传输与行为](protocol-and-mcp.md) · [字段定义](v1.schema.json) · [正反向量](v1.vectors.json) · [本机授权](policy.md)
 
 ## 可达性
 
@@ -92,7 +92,7 @@ Phase 2 Windows/macOS、Phase 3 Linux 规划扩展 process.launch 及 process_ma
 
 ## 接入与撤回
 
-Phase 3 规划 `octact integrate --target CLIENT --preview|--apply|--remove [--json]`。CLIENT 取 claude-code、codex、cursor、antigravity、windsurf 之一，仅指本机客户端。每次必选一种模式。固定本机客户端适配器解析已验证版本和配置位置，预览返回 {client,changes,conflict}，changes 仅含脱敏的键与动作。不认识的版本、解析错误、同名异值、符号链接、外部并发修改或缺授权均明确失败，不猜路径、不写入。
+Phase 3 本机命令 `octact integrate --target CLIENT --preview|--apply|--remove [--json]`。CLIENT 取 claude-code、codex、cursor、antigravity、windsurf 之一，仅指本机客户端。每次必选一种模式。固定本机客户端适配器解析已验证版本和配置位置，预览返回 {client,changes,conflict}，changes 仅含脱敏的键与动作。不认识的版本、解析错误、同名异值、符号链接、外部并发修改或缺授权均明确失败，不猜路径、不写入。
 
 apply 和 remove 在本地集成器进程执行，仅能更新该用户指定客户端的 Octact stdio 条目。核验管理员允许的集成范围与用户在场确认后，备份受影响值并记录原文件摘要、变更摘要、权限与条目归属，保留其他键和访问控制，同卷原子写入并复读。重复应用无差异时返回 changed=false。撤回仅还原本工具变更且仍匹配的键，冲突时保留用户修改并报 ERR_REQUEST_CONFLICT。失败回滚并核验，未完整恢复报 ERR_ROLLBACK。成功返回 {client,changed}。--json 不绕过确认。此命令不改变配对、监听、能力或目标授权，不对 MCP、远端及通用 WebView 暴露配置写接口。
 

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"octact/core/internal/cli"
+	"octact/core/internal/integrate"
 	"octact/core/internal/mcp"
 	"octact/core/internal/protocol"
 	node "octact/core/internal/runtime"
@@ -82,6 +83,14 @@ func Execute(ctx context.Context, h ports.Host, args []string, in io.ReadCloser,
 		default:
 			cmd = append(cmd, args[n])
 		}
+	}
+	if len(cmd) > 0 && cmd[0] == "integrate" {
+		if cfg.Dir != "" {
+			return fail(protocol.ErrParams)
+		}
+		return cli.Run(ctx, cmd, cli.Options{Stdin: in, Stdout: out, Stderr: diag, Integrate: func(ctx context.Context, client, mode string) (protocol.Object, error) {
+			return integrate.Run(ctx, h, client, mode)
+		}})
 	}
 	if cfg.Dir == "" {
 		base, e := os.UserConfigDir()

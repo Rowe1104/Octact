@@ -28,6 +28,19 @@ type syntax struct {
 }
 
 var commands = map[string]syntax{
+	"integrate":      {values: "target", switches: "preview apply remove"},
+	"audit search":   {values: "from to direction subject method request_id result cursor export"},
+	"process list":   {method: "process.list"},
+	"process launch": {method: "process.launch", write: true},
+	"process kill":   {method: "process.kill", write: true},
+	"pty open":       {method: "pty.open", write: true},
+	"pty write":      {method: "pty.write", write: true},
+	"pty read":       {method: "pty.read"},
+	"pty resize":     {method: "pty.resize", write: true},
+	"pty close":      {method: "pty.close", write: true},
+	"tunnel open":    {method: "tunnel.open", write: true},
+	"tunnel list":    {method: "tunnel.list"},
+	"tunnel close":   {method: "tunnel.close", write: true},
 	"hosts":          {},
 	"status":         {method: "node.status"},
 	"doctor":         {method: "node.doctor"},
@@ -140,7 +153,7 @@ func Parse(args []string, stdin io.Reader) (*Command, error) {
 	if name == "mcp" && len(args) == 0 {
 		return &Command{Name: name}, nil
 	}
-	if (name == "policy" || name == "sync" || name == "log") && len(args) > 0 {
+	if (name == "policy" || name == "sync" || name == "log" || name == "process" || name == "pty" || name == "tunnel" || name == "audit") && len(args) > 0 {
 		name += " " + args[0]
 		args = args[1:]
 	}
@@ -155,6 +168,18 @@ func Parse(args []string, stdin io.Reader) (*Command, error) {
 	cmd := &Command{Name: name, JSON: f["json"] != "", Write: spec.write, Follow: f["follow"] != "",
 		Call: CallRequest{Method: spec.method, Target: DefaultTarget, TimeoutMS: DefaultTimeoutMS}}
 	delete(f, "json")
+	if name == "integrate" {
+		if len(f) != 2 || f["target"] == "" {
+			return nil, protocol.ErrParams
+		}
+		for k := range f {
+			if k != "target" {
+				cmd.Action = k
+			}
+		}
+		cmd.Call.Target = f["target"]
+		return cmd, nil
+	}
 	if name == "hosts" {
 		return cmd, nil
 	}
@@ -245,6 +270,15 @@ func (c *Command) admin(f map[string]string) error {
 	c.Args = protocol.Object{}
 	for _, key := range values {
 		v := f[key]
+		if c.Name == "audit" {
+			if v == "" && (key == "from" || key == "to") {
+				return protocol.ErrParams
+			}
+			if v != "" {
+				c.Args[key] = v
+			}
+			continue
+		}
 		if v == "" && (key == "grant" || key == "listen") {
 			continue
 		}

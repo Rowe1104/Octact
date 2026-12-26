@@ -199,3 +199,15 @@ func (s *Store) CheckRoute(a Authority, method string) error {
 	}
 	return nil
 }
+
+// CheckManaged is only the scope check used before ledger access.
+// Session.Admit rechecks the concrete endpoint and consumes admission.
+func (s *Store) CheckManaged(a Authority, method string) error {
+	if a.Direction == Outbound {
+		return ErrScope
+	}
+	if method == "tunnel.open" {
+		method = "tunnel.list"
+	}
+	return check(s.current.Load(), a, Call{Method: method}, false, true)
+}

@@ -64,6 +64,24 @@ func (s *Session) attach(st *yamux.Stream) {
 		s.discard(st)
 		return
 	}
+	if obj["kind"] == "tunnel" {
+		s.mu.Lock()
+		token := obj["stream"].(string)
+		fresh := !s.tokens[token] && len(s.tokens) < 65536
+		if fresh {
+			s.tokens[token] = true
+		}
+		s.mu.Unlock()
+		if !fresh || s.n.tunnel == nil || !s.authorized(p.Object{"method": "tunnel.open"}) || !quiet(st) {
+			s.discard(st)
+			return
+		}
+		wire := &wireStream{Stream: st, session: s, accept: true}
+		if s.n.tunnel(s, raw, wire) != nil {
+			wire.Close()
+		}
+		return
+	}
 	id := obj["id"].(string)
 	s.mu.Lock()
 	if m := s.waiting[id]; m != nil && m.stream == nil {

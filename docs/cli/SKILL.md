@@ -53,3 +53,56 @@ octact request-status --target bench-b --params '{"request_id":"0194b1e8-8f2a-7d
 ```
 
 `running` 等待后再查，`unknown` 或 `indeterminate` 交人工核实，不能据此推断未执行。终态核对原操作结果或错误。缺少 ID 时停止并请人工核实现场。遇暂停或撤权立即停止，禁止绕过、自动恢复或继续查询。详见[接口和错误表](../architecture/interfaces.md)。
+
+## 受管进程和停服热更
+
+先确认目标和执行身份，核对本次 `process launch` 返回的 `pid` 与不透明 `process_id`。只列本租约的进程，列表不包含命令行和可直接用于终止的句柄。丢失启动结果时用原 `request_id` 回查，禁止猜句柄或按 PID 终止。
+
+```text
+octact process launch --target bench-b --params '{"argv":["/opt/tools/worker"]}' --json
+octact process list --target bench-b --json
+```
+
+1. 在列表核实归属与 PID，向用户说明停服影响，取得单独的终止许可。将下例句柄替换为已核验的启动结果。
+2. 执行 `process kill`，确认成功后再查 `process list`，核实原进程已退出。失败、仍在运行或结果未决都停止部署。
+3. 重新取 `sync manifest`，核对差量并另获同步许可后执行 `sync apply`。停服和部署必须使用不同的 UUIDv7，分别需要 exec 和 readonly+sync。复查 matched、revision。同步失败仅回滚文件，明确告知进程仍停，禁止隐式重启。
+
+```text
+octact process kill --target bench-b --params '{"process_id":"REPLACE_ID"}' --json
+octact process list --target bench-b --json
+octact sync manifest --target bench-b --params '{"root":"/srv/app"}' --json
+octact sync apply --target bench-b --source /work/dist --root /srv/app --json
+```
+
+## 终端与临时转发
+
+终端须有 exec、PTY 许可和已批准的程序。写入通过 `--params-stdin` 输入含 `pty_id` 与 UTF-8 `text` 的 JSON。不要把秘密传给未核实的进程。读取从 0 开始，后续传回 `next_offset` 字节位置，`eof` 才表示结束。1 MiB 环形缓冲过期或容量不足一个字符时会报 ERR_LIMIT。
+
+```text
+octact pty open --target bench-b --params '{"argv":["/opt/tools/console"],"rows":24,"cols":80}' --json
+octact pty write --target bench-b --params-stdin --json
+octact pty read --target bench-b --params '{"pty_id":"REPLACE_ID","offset":0,"max_bytes":4096}' --json
+octact pty resize --target bench-b --params '{"pty_id":"REPLACE_ID","rows":36,"cols":120}' --json
+octact pty close --target bench-b --params '{"pty_id":"REPLACE_ID"}' --json
+```
+
+隧道须两端允许精确目的地址，控制端只监听独占的 127.0.0.1 端口。其他本机用户也可能连接，未获共享主机许可禁止开启。确认业务结束后主动关闭，超时先查状态。
+
+```text
+octact tunnel open --target bench-b --params '{"destination":{"ip":"127.0.0.1","port":9000},"local_port":19000}' --json
+octact tunnel list --target bench-b --json
+octact tunnel close --target bench-b --params '{"tunnel_id":"REPLACE_ID"}' --json
+```
+
+CLI 按同一所有者、实例与目标复用 Daemon 租约。MCP 三个管理工具使用顶层 `op`，每个 stdio 实例单独持有租约。EOF、断链、急停、撤权和策略换代都会回收相关资源，重连不会恢复旧句柄。
+
+## 仅供本机管理员
+
+```text
+octact audit search --from 2026-12-01T00:00:00Z --to 2026-12-02T00:00:00Z --direction inbound --json
+octact integrate --target codex --preview --json
+octact integrate --target codex --apply --json
+octact integrate --target codex --remove --json
+```
+
+检索与接入均无 MCP 工具。审核导出目录和数据范围，接入前先查冲突，写入与撤回都由用户现场确认。详见[本机运行限制](../development/runtime.md)。

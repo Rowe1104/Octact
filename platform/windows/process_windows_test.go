@@ -36,6 +36,11 @@ func TestNativeChild(t *testing.T) {
 		time.Sleep(time.Minute)
 	case "wait":
 		time.Sleep(time.Minute)
+	case "volume":
+		for range 20000 {
+			fmt.Println(strings.Repeat("x", 78))
+		}
+		time.Sleep(time.Minute)
 	case "console":
 		fmt.Println("终端就绪")
 		var line string

@@ -1,6 +1,6 @@
 # Octact 文档中心
 
-先读 [AGENTS](../AGENTS.md) 和[项目简介](../README.md)。M1.5 已有[用户态运行与验证入口](development/runtime.md)、[工程构建与契约测试](development/build.md)和[六目标 CI](../.github/workflows/ci.yml)。流水线待远端运行。桌面原型仅演示交互。
+先读 [AGENTS](../AGENTS.md) 和[项目简介](../README.md)。M1.6 已有[用户态运行与验证入口](development/runtime.md)、[工程构建与契约测试](development/build.md)和[六目标 CI](../.github/workflows/ci.yml)。流水线待远端运行。桌面原型仅演示交互。
 
 ## 产品与技术
 

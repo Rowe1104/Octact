@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"sync"
 	"time"
 
 	"octact/core/internal/cli"
@@ -16,7 +17,10 @@ import (
 
 type Client struct {
 	instance
-	role ipc.Role
+	role   ipc.Role
+	mu     sync.Mutex
+	shared *ipc.Mux
+	closed bool
 }
 
 func NewClient(c Config, mcp bool) (*Client, error) {
@@ -28,12 +32,36 @@ func NewClient(c Config, mcp bool) (*Client, error) {
 	if mcp {
 		role = ipc.RoleMCP
 	}
-	return &Client{i, role}, nil
+	return &Client{instance: i, role: role}, nil
 }
-func (c *Client) Close() error { return nil } // Each call owns its connection.
+func (c *Client) Close() error {
+	c.mu.Lock()
+	c.closed = true
+	m := c.shared
+	c.mu.Unlock()
+	if m != nil {
+		m.Close()
+	}
+	return nil
+}
+func (c *Client) release(m *ipc.Mux) {
+	if c.role != ipc.RoleMCP {
+		m.Close()
+	}
+}
 func (c *Client) connect(ctx context.Context, ep ports.IPCEndpoint, display func(context.Context, []byte) error) (*ipc.Mux, error) {
 	if c.role == ipc.RoleMCP && ep != ports.EndpointAPI {
 		return nil, auth
+	}
+	if c.role == ipc.RoleMCP {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if c.closed {
+			return nil, unavailable
+		}
+		if c.shared != nil {
+			return c.shared, nil
+		}
 	}
 	conn, err := c.local.Dial(ctx, c.id, ep)
 	if err != nil {
@@ -52,7 +80,11 @@ func (c *Client) connect(ctx context.Context, ep ports.IPCEndpoint, display func
 	cfg.Display = display
 	cfg.Invitations = new(ipc.Invitations)
 	// Keep the connection alive long enough to send cancel on this channel.
-	return ipc.Open(context.WithoutCancel(ctx), conn, cfg)
+	m, err := ipc.Open(context.WithoutCancel(ctx), conn, cfg)
+	if err == nil && c.role == ipc.RoleMCP {
+		c.shared = m
+	}
+	return m, err
 }
 func terminal(ctx context.Context, ch *ipc.Channel, onLine func(string) error) (p.Reply, error) {
 	for {
@@ -113,7 +145,7 @@ func (c *Client) Admin(ctx context.Context, r cli.AdminRequest) (p.Reply, error)
 	if e != nil {
 		return p.Reply{}, e
 	}
-	defer m.Close()
+	defer c.release(m)
 	if r.Action != "" {
 		r.Args["action"] = r.Action
 	}
@@ -128,7 +160,7 @@ func (c *Client) Pause(ctx context.Context, _ cli.PauseRequest) (p.Reply, error)
 	if e != nil {
 		return p.Reply{}, e
 	}
-	defer m.Close()
+	defer c.release(m)
 	return p.Reply{Result: okay()}, m.Pause(ctx)
 }
 func (c *Client) Hosts(ctx context.Context) ([]p.HostInfo, error) {
@@ -136,8 +168,12 @@ func (c *Client) Hosts(ctx context.Context) ([]p.HostInfo, error) {
 	if e != nil {
 		return nil, e
 	}
-	defer m.Close()
-	ch, e := m.Call(object{"op": "hosts", "id": "hosts"})
+	defer c.release(m)
+	id, e := p.NewUUIDv7(time.Now)
+	if e != nil {
+		return nil, e
+	}
+	ch, e := m.Call(object{"op": "hosts", "id": id})
 	if e != nil {
 		return nil, e
 	}
@@ -177,7 +213,7 @@ func (c *Client) invoke(ctx context.Context, r p.Invocation, pack func(sink) err
 	if e != nil {
 		return p.Reply{}, e
 	}
-	defer m.Close()
+	defer c.release(m)
 	id, e := p.NewUUIDv7(time.Now)
 	if e != nil {
 		return p.Reply{}, e

@@ -1,0 +1,16 @@
+[Unit]
+Description=Octact user node
+ConditionPathExists=%h/.config/octact/key.env
+
+[Service]
+Type=simple
+EnvironmentFile=%h/.config/octact/key.env
+ExecStart=/usr/bin/octact daemon
+NoNewPrivileges=yes
+UMask=0077
+Restart=no
+KillSignal=SIGINT
+TimeoutStopSec=30s
+
+[Install]
+WantedBy=default.target

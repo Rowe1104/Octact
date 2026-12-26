@@ -120,6 +120,9 @@ func (d *daemon) accept(l ports.IPCListener) {
 				return
 			}
 			defer m.Close()
+			if m.MCP() {
+				defer d.cache.discard(m)
+			}
 			var wg sync.WaitGroup
 			defer wg.Wait()
 			for {
@@ -128,7 +131,7 @@ func (d *daemon) accept(l ports.IPCListener) {
 					return
 				}
 				wg.Go(func() {
-					if d.handle(ch) != nil {
+					if d.handle(m, ch) != nil {
 						m.Close()
 					}
 				})
@@ -136,7 +139,7 @@ func (d *daemon) accept(l ports.IPCListener) {
 		})
 	}
 }
-func (d *daemon) handle(ch *ipc.Channel) error {
+func (d *daemon) handle(m *ipc.Mux, ch *ipc.Channel) error {
 	req := ch.Request
 	var res object
 	var err error
@@ -147,18 +150,24 @@ func (d *daemon) handle(ch *ipc.Channel) error {
 		res, err = d.manage(ch.Context(), ch)
 	case "hosts":
 		id = req["id"]
-		res, err = d.hosts()
+		if !m.MCP() {
+			m = nil
+		}
+		res, err = d.hosts(m)
 	case "call":
 		rpc := req["rpc"].(object)
 		id = rpc["id"]
-		res, err = d.call(ch, rpc, text(req, "target"))
+		res, err = d.call(m, ch, rpc, text(req, "target"))
 	default:
 		return p.ErrMethod
 	}
 	return ch.Send(reply(id, res, err))
 }
-func (d *daemon) call(ch *ipc.Channel, rpc object, target string) (object, error) {
+func (d *daemon) call(m *ipc.Mux, ch *ipc.Channel, rpc object, target string) (object, error) {
 	ctx := ch.Context()
+	if m.MCP() {
+		ctx = context.WithValue(ctx, ownerKey{}, m)
+	}
 	payload := rpc["params"].(object)["payload"].(object)
 	var s stream
 	follow := rpc["method"] == "log.tail" && payload["stream"] != nil

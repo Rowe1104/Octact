@@ -44,6 +44,9 @@ func VerifyChain(files []string) (VerifyReport, error) {
 }
 
 func VerifyFiles(files []string, opts VerifyOptions) (VerifyReport, error) {
+	return verify(files, opts, nil)
+}
+func verify(files []string, opts VerifyOptions, visit func(Record)) (VerifyReport, error) {
 	var rep VerifyReport
 	if len(files) == 0 {
 		return rep, ErrAudit
@@ -74,6 +77,9 @@ func VerifyFiles(files []string, opts VerifyOptions) (VerifyReport, error) {
 			}
 			rep.LastSeq, rep.LastHash = r.Seq, r.Hash
 			rep.Records++
+			if visit != nil {
+				visit(r)
+			}
 			return nil
 		})
 		if err != nil {

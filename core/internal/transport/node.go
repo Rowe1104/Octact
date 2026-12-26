@@ -66,6 +66,7 @@ type Node struct {
 	routes          map[string]routeStat
 	methods         []string
 	handle          handler
+	tunnel          tunnelHandler
 }
 
 func New(s *identity.Store, g Gate, name string, now func() time.Time) (*Node, error) {

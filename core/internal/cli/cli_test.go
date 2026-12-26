@@ -851,3 +851,17 @@ func FuzzParse(f *testing.F) {
 		_, _ = Parse([]string{name, "--params", params}, nil)
 	})
 }
+
+func TestManagedAndLocalFlags(t *testing.T) {
+	id := "0194b1e8-8f2a-7d3c-9c12-4a2b3c4d5e6f"
+	args := []string{"pty", "write", "--target", "lab", "--timeout-ms", "42", "--request-id", id, "--params-stdin", "--json"}
+	c, e := Parse(args, strings.NewReader(`{"pty_id":"a","text":"中文"}`))
+	if e != nil || c.Call.RequestID != id || c.Call.Method != "pty.write" || c.Call.TimeoutMS != 42 || !c.JSON || !c.Write {
+		t.Fatal(c, e)
+	}
+	for _, line := range []string{"process list --request-id " + id, "process kill --params {}", "tunnel close --params {}", "audit search --from x --to y --target lab", "integrate --target codex --preview --apply", "integrate --target codex --preview --preview"} {
+		if _, e := Parse(strings.Fields(line), nil); e == nil {
+			t.Fatal(line)
+		}
+	}
+}

@@ -87,7 +87,7 @@ func encode(x any) string { b, _ := json.Marshal(x); return string(b) }
 func (h *bench) run(ctx context.Context, args ...string) (int, obj) {
 	var out, diag bytes.Buffer
 	cmd := append([]string{"--instance-dir", h.dir, args[0], "--json"}, args[1:]...)
-	if args[0] == "policy" || args[0] == "sync" || args[0] == "log" {
+	if args[0] == "policy" || args[0] == "sync" || slices.Contains([]string{"log", "process", "pty", "tunnel", "audit"}, args[0]) {
 		cmd = append([]string{"--instance-dir", h.dir, args[0], args[1], "--json"}, args[2:]...)
 	}
 	rc := app.Execute(ctx, h, cmd, io.NopCloser(strings.NewReader("")), &out, &diag)
@@ -102,7 +102,7 @@ func (h *bench) want(t *testing.T, want string, args ...string) obj {
 	rc, r := h.run(t.Context(), args...)
 	actual := "OK"
 	if rc == 50 && want == "OK" && args[0] != "exec" {
-		t.Fatal("unexpected failure")
+		t.Fatal("unexpected failure", args[0], r["error"])
 	}
 	if rc < 0 {
 		t.Fatal("invalid public envelope", args[0])
@@ -114,7 +114,11 @@ func (h *bench) want(t *testing.T, want string, args ...string) obj {
 		t.Fatalf("%s got %s exit %d want %s", args[0], actual, rc, want)
 	}
 	if args[0] != "pending" {
-		t.Log(args[0], actual, "exit", rc)
+		label := args[0]
+		if len(args) > 1 && !strings.HasPrefix(args[1], "-") {
+			label += "." + args[1]
+		}
+		t.Log(label, actual, "exit", rc)
 	}
 	res, _ := r["result"].(obj)
 	return res
@@ -280,7 +284,14 @@ func TestRuntimeLoopback(t *testing.T) {
 	b.want(t, "ERR_TARGET_DENIED", "status", "--target", "alpha")
 	a.want(t, "ERR_TARGET_DENIED", "status", "--target", "bench-b")
 	source, dest := dir("source"), dir("target")
-	a.policy(t, "outbound_targets", "[bench-b]", "local_scopes", "[readonly, exec, sync]", "allowed_read_roots", encode([]string{source}))
+	echo, e := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer echo.Close()
+	destination := echo.Addr().(*net.TCPAddr).Port
+	allow := encode([]string{echo.Addr().String()})
+	a.policy(t, "allowed_destinations", allow, "outbound_targets", "[bench-b]", "local_scopes", "[readonly, exec, sync, tunnel]", "allowed_read_roots", encode([]string{source}))
 	c.policy(t, "outbound_targets", "[bench-b]")
 	status := func(h *bench) obj { return h.ok(t, "status", "--target", "bench-b") }
 	if status(a)["node_id"] != a.pin || status(c)["node_id"] != c.pin {
@@ -301,7 +312,7 @@ func TestRuntimeLoopback(t *testing.T) {
 	}
 	probe(port, "ERR_TARGET_DENIED")
 	closed := freePort(t)
-	b.policy(t, "inbound_max_scopes", "[readonly, exec, sync]", "allowed_read_roots", encode([]string{dest}), "allowed_write_roots", encode([]string{dest}), "allowed_programs", encode([]string{exe}), "allowed_endpoints", encode([]string{addr, "127.0.0.1:" + strconv.Itoa(closed)}))
+	b.policy(t, "allow_pty", "true", "allowed_destinations", allow, "inbound_max_scopes", "[readonly, exec, sync, tunnel]", "allowed_read_roots", encode([]string{dest}), "allowed_write_roots", encode([]string{dest}), "allowed_programs", encode([]string{exe}), "allowed_endpoints", encode([]string{addr, "127.0.0.1:" + strconv.Itoa(closed)}))
 	if probe(port, "OK") != "ok" || probe(closed, "OK") != "unreachable" {
 		t.Fatal("doctor")
 	}
@@ -309,7 +320,7 @@ func TestRuntimeLoopback(t *testing.T) {
 	grant := func(g int, list, want string) {
 		b.want(t, want, "grant", "--generation", strconv.Itoa(g), "--fp", fp, "--scopes", list)
 	}
-	grant(orig[fp], "readonly,exec,sync", "OK")
+	grant(orig[fp], "readonly,exec,sync,tunnel", "OK")
 	grant(orig[fp], "readonly", "ERR_REQUEST_CONFLICT")
 	if rows()[other] != orig[other] || len(status(c)["scopes"].([]any)) != 1 {
 		t.Fatal("other device changed")
@@ -355,6 +366,9 @@ func TestRuntimeLoopback(t *testing.T) {
 	syncFiles := func(root, want string) obj {
 		return a.want(t, want, "sync", "apply", "--source", source, "--root", root, "--target", "bench-b")
 	}
+	a.terminalTest(t)
+	a.tunnelTest(t, echo, destination)
+	a.managedTest(t, dest, exe)
 	start := time.Now()
 	if len(syncFiles(dest, "OK")["matched"].([]any)) != 2 {
 		t.Fatal("matched")
@@ -428,9 +442,19 @@ func TestRuntimeLoopback(t *testing.T) {
 		stopA()
 		marker, _ := os.ReadFile(filepath.Join(a.dir, "stop"))
 		t.Log("after stop", string(marker))
-		mcpProcess(t, path, a.dir, argv("ok"), source, dest, tail, id)
+		mcpProcess(t, path, a.dir, argv("ok"), source, dest, tail, id, destination)
 		stopA = a.start(t)
 	}
+	release := a.openTunnel(t, destination)
+	b.ok(t, "serve", "--off")
+	release()
+	b.ok(t, "serve", "--listen", addr)
+	if len(a.remote(t, "tunnel.list", obj{})["items"].([]any)) != 0 {
+		t.Fatal("revived tunnel")
+	}
+	t.Log("control disconnect and reconnect: listener released and no lease revival")
+	b.auditTest(t, dest, fp)
+	release = a.openTunnel(t, destination)
 	waitStop := a.follow(t, tail)
 	start = time.Now()
 	b.ok(t, "pause")
@@ -460,13 +484,16 @@ func TestRuntimeLoopback(t *testing.T) {
 	}
 	t.Log("stop round trip", took, "audit observed by", time.Since(start))
 	waitStop()
+	release()
 	b.ok(t, "pause")
 	b.want(t, "ERR_REMOTE_PAUSED", "invite", "--grant", "readonly")
 	b.ok(t, "resume")
 	status(a)
+	release = a.openTunnel(t, destination)
 	waitRevoke := a.follow(t, tail)
 	grant(rows()[fp], "readonly", "OK")
 	waitRevoke()
+	release()
 	time.Sleep(50 * time.Millisecond)
 	if check(a) != "unknown" {
 		t.Fatal("old generation visible")
@@ -491,9 +518,9 @@ func TestRuntimeLoopback(t *testing.T) {
 	t.Log("loopback listener closed")
 }
 
-func mcpProcess(t *testing.T, bin, dir string, argv []string, source, dest string, tail obj, id string) {
+func mcpProcess(t *testing.T, bin, dir string, argv []string, source, dest string, tail obj, id string, destination int) {
 	t.Helper()
-	ctx, end := context.WithTimeout(t.Context(), 25*time.Second)
+	ctx, end := context.WithTimeout(t.Context(), 70*time.Second)
 	defer end()
 	daemon := exec.CommandContext(ctx, bin, "daemon", "--instance-dir", dir)
 	if e := daemon.Start(); e != nil {
@@ -539,10 +566,17 @@ func mcpProcess(t *testing.T, bin, dir string, argv []string, source, dest strin
 		t.Fatal("date")
 	}
 	send.Encode(obj{"jsonrpc": "2.0", "method": "notifications/initialized", "params": obj{}})
-	if len(request("tools/list", obj{})["tools"].([]any)) != 7 {
+	catalog := request("tools/list", obj{})["tools"].([]any)
+	names := []string{"host_list", "host_status", "host_doctor", "request_status", "exec_run", "sync_delta", "log_tail", "process_manage", "pty_manage", "tunnel_manage"}
+	for i, tool := range catalog {
+		if i >= len(names) || tool.(obj)["name"] != names[i] {
+			t.Fatal("tool mismatch", i)
+		}
+	}
+	if len(catalog) != 10 {
 		t.Fatal("tools")
 	}
-	t.Log("real stdio process initialize, initialized, tools/list=7")
+	t.Log("real stdio process initialize, initialized, tools/list=10")
 	for _, x := range []struct {
 		name, host string
 		payload    obj
@@ -559,11 +593,34 @@ func mcpProcess(t *testing.T, bin, dir string, argv []string, source, dest strin
 		}
 		t.Log("MCP", x.name, x.host, "OK")
 	}
+	manage := func(name, op string, payload obj) obj {
+		r := request("tools/call", obj{"name": name + "_manage", "arguments": obj{"host": "bench-b", "op": op, "payload": payload}})
+		envelope := r["structuredContent"].(obj)
+		if r["isError"] != false {
+			t.Fatal(name, op, envelope["error"])
+		}
+		t.Log("MCP", name+"_manage", op, "OK")
+		return envelope["result"].(obj)
+	}
+	native := func(mode string) []string { return []string{argv[0], "-test.run=^TestNativeChild$", "--", mode} }
+	job := manage("process", "launch", obj{"argv": native("wait")})
+	if len(manage("process", "list", obj{})["items"].([]any)) != 1 {
+		t.Fatal("MCP job")
+	}
+	manage("process", "kill", obj{"process_id": job["process_id"]})
+	term := manage("pty", "open", obj{"argv": native("console"), "rows": 24, "cols": 80})
+	manage("pty", "close", obj{"pty_id": term["pty_id"]})
+	port := freePort(t)
+	manage("tunnel", "open", tunnelPayload(port, destination))
+	if len(manage("tunnel", "list", obj{})["items"].([]any)) != 1 {
+		t.Fatal("MCP lease")
+	}
 	in.Close()
 	if e := cmd.Wait(); e != nil || diag.Len() != 0 {
 		t.Fatal("MCP shutdown", e)
 	}
-	t.Log("MCP process reaped, stderr empty")
+	assertReleased(t, port)
+	t.Log("MCP process reaped, stderr empty, EOF released tunnel")
 }
 
 func (h *bench) follow(t *testing.T, payload obj) func() {
