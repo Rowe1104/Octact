@@ -27,6 +27,7 @@ coverage.*
 
 # Logs, runtime state & local databases
 *.log
+*.patch
 *.db
 *.db-wal
 *.db-shm

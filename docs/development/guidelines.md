@@ -1,6 +1,6 @@
 # 工程、评审与发布规范
 
-当前为 M1.5 本地集成版。先读 [AGENTS](../../AGENTS.md)、[索引](../README.md)、[ADR](../architecture/adr-001.md)与[贡献入口](../../CONTRIBUTING.md)。已使用的工具和版本见[构建与验证](build.md)，后续语言和发布工具在引入时锁定。
+当前为 v1 本地集成版。先读 [AGENTS](../../AGENTS.md)、[索引](../README.md)、[ADR](../architecture/adr-001.md)与[贡献入口](../../CONTRIBUTING.md)。已使用的工具和版本见[构建与验证](build.md)，后续语言和发布工具在引入时锁定。
 
 ## 分层
 
@@ -32,7 +32,7 @@
 
 - 先提契约变更和兼容表，再改 schema、向量、示例、CLI、MCP、日志和 UI。封闭字段不能假设旧端忽略。增加能力需显式协商、保留旧模式测试；删除、改语义或扩权升主版本并提供迁移、拒绝路径和回滚。MCP 日期、IPC 版本、产品版本分开管理。新增安全边界要有 ADR。
 - 单测覆盖正反例、边界、假时钟与并发，解析器/帧/路径做模糊测试。原生支持的 runner 跑 race 或 sanitizer，记录不支持项。离线集成使用临时身份、回环双节点、故障注入与纯净配置，核对命令退出、stdout、审计和残留。禁止用样例成功代替真机验证。
-- 计划 GitHub Actions 构建 windows、darwin、linux 分别 amd64、arm64。逐项记录 GOOS/GOARCH、工具链、依赖锁、命令、退出、产物与摘要。Linux 用 readelf 检查 NEEDED 和包依赖，再在无图形库镜像实际启动。跨编译不计原生测试；服务、权限、输入、系统 WebView、安装与签名按[阶段](../product/roadmap.md)单列目标机与实拍。UI 修改按[检查表](../design/ui-style.md)附前后图、主题、逻辑分辨率、缩放、键盘与错误态。
+- GitHub Actions 的构建矩阵覆盖 windows、darwin、linux 分别 amd64、arm64。逐项记录 GOOS/GOARCH、工具链、依赖锁、命令、退出、产物与摘要。Linux 用 readelf 检查 NEEDED 和包依赖，再在无图形库镜像实际启动。跨编译不计原生测试；服务、权限、输入、系统 WebView、安装与签名按[阶段](../product/roadmap.md)单列目标机与实拍。UI 修改按[检查表](../design/ui-style.md)附前后图、主题、逻辑分辨率、缩放、键盘与错误态。
 - Windows 构建前先检查可用空间。worktree、TEMP/TMP、GOCACHE、GOMODCACHE、包管理缓存、浏览器隔离目录、测试和归档使用非系统盘的仓库外目录。生产配置、私钥、本机状态和临时测试记录禁止入库。
 
 ## 评审与发布

@@ -13,7 +13,7 @@
 
 ## 项目入口与基线
 
-- **本地主仓库**：`<repo-root>`（计划在 GitHub 开源，Apache-2.0 协议，默认分支 `main`；开发与构建在独立 worktree 中完成，不随意改动主仓库未提交内容）。
+- **本地主仓库**：`<repo-root>`（Apache-2.0 协议，默认分支 `main`；开发与构建在独立 worktree 中完成，不随意改动主仓库未提交内容）。
 - **文档总入口**：每次任务先读对应工作区的根 `AGENTS.md` 与 `docs/README.md`，按需阅读 `docs/product/roadmap.md`、`docs/architecture/overview.md`、`docs/architecture/protocol-and-mcp.md`、`docs/architecture/adr-001.md`、`docs/architecture/interfaces.md`、`docs/architecture/policy.md`、`docs/design/ui-style.md`、`CONTRIBUTING.md`、`docs/design/brand-and-ui.md`、`docs/design/ui-prototype.html` 与 `docs/development/guidelines.md`。
 - **产品边界**：单软件对等节点（Windows / macOS / Linux 规划支持跨平台互连），纯私网直连（局域网 / EasyTier / Tailscale 等）；**不做内网穿透、不做云账号、不做 WebRTC 实时视频流远控**。
 - **阶段纪律**：严格区分“规划中”与“已实现”，严禁把文档草案或目录占位描述成已实现功能。
@@ -29,11 +29,11 @@
 
 ## 协调流程、派工与实质验收
 
-- **任务归属与建项**：独立开发交付先查现有 Item、会话、worker、worktree 与 PR；已有任务沿用原会话，返修优先交回原 worker。主人在非 Home 会话布置新任务时直接由当前会话负责派工与交付；从 Home 发起的新开发任务另开专属会话。
+- **任务归属与建项**：开始前核对已有任务、工作树与 PR，避免重复开发。返修时保留原任务的验收记录。
 - **主协调实质验收门禁**：主协调会话必须对 worker 的产出（代码 diff、跨平台构建、自动化测试、UI 实拍、安全护栏与交付物）进行实质检查与校验，不符合预期直接打回原 worker 返修，未通过验收不得直接交付或创建 PR。
 - **任务分配**：分配前核实工具版本、运行环境与可用资源。遇到容量限制时暂停重试，确认资源可用后再继续。
 - **磁盘与构建资源**：构建前检查可用空间。将独立工作树、缓存、临时输出和归档分开放在非系统盘，按需构建。
-- **授权边界**：在已有授权内直接处理常规修复、安全重试、审查返修与模型重选；扩大需求范围、改变验收标准、产生新费用，以及执行推送远端、合并 `main`、打标签、公开发布或删除重要资产时，先通过 Item 的 Needs you 决策卡或主人明确指令确认。
+- **授权边界**：在已有授权内直接处理常规修复、安全重试、审查返修与模型重选；扩大需求范围、改变验收标准、产生新费用，以及执行推送远端、合并 `main`、打标签、公开发布或删除重要资产时，须先取得维护者明确授权。
 
 ## GitHub PR 与交付归档
 

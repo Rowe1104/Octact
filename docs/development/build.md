@@ -1,10 +1,10 @@
 # 工程构建、离线契约与回环验证
 
-根目录为单一 Go 模块 `octact`，尚无项目远端。Go 1.26.12 为最低受测补丁，Go 1.27.5 为首选构建器。`go.mod` 的 `toolchain` 指令只表达首选版本。复验时设置 `GOTOOLCHAIN=local`，核对 `go version`，使用指定版本的完整安装目录，禁止自动换版。产品开发版本 `0.1.0-dev`、线协议 `1.0`、JSON-RPC `2.0` 和MCP 日期独立管理。
+根目录为单一 Go 模块 `octact`。Go 1.26.12 为最低受测补丁，Go 1.27.5 为首选构建器。`go.mod` 的 `toolchain` 指令只表达首选版本。复验时设置 `GOTOOLCHAIN=local`，核对 `go version`，使用指定版本的完整安装目录，禁止自动换版。产品开发版本 `0.1.0-dev`、线协议 `1.0`、JSON-RPC `2.0` 和MCP 日期独立管理。
 
 ## 准备与运行
 
-Windows PowerShell 从根目录执行。下面的 `E:\Tools\go1.27.5` 指向解压后的 Go 根目录。只修改本进程环境。先从 [Go 官方下载页](https://go.dev/dl/) 获取对应平台的归档并比对 SHA-256。Windows amd64 的两份 ZIP 如下。
+Windows PowerShell 从根目录执行。示例使用非系统盘，请将工具和构建目录替换为本机路径。只修改本进程环境。先从 [Go 官方下载页](https://go.dev/dl/) 获取对应平台的归档并比对 SHA-256。Windows amd64 的两份 ZIP 如下。
 
 | 文件 | SHA-256 |
 | --- | --- |
@@ -43,7 +43,7 @@ go test -count=1 ./...
 go run ./platform/windows version
 ```
 
-格式检查输出须为空。Linux 使用 `go run ./platform/linux version`，macOS 使用 `go run ./platform/darwin version`。版本命令不启动服务，修订号或工作树状态不可得时显示 unknown。M1.5 运行与验收见[实例指南](runtime.md)。
+格式检查输出须为空。Linux 使用 `go run ./platform/linux version`，macOS 使用 `go run ./platform/darwin version`。版本命令不启动服务，修订号或工作树状态不可得时显示 unknown。v1 运行与验收见[实例指南](runtime.md)。
 
 ## 六目标复验
 
@@ -84,7 +84,7 @@ Linux 检查 ELF 架构与 NEEDED，不得依赖桌面库。交叉编译不代�
 | go.yaml.in/yaml/v4 v4.0.0 | YAML 组织维护，生产策略解析与测试，Apache-2.0，移植部分见上游 MIT NOTICE | 06fd129dc0c517aacd9d50d1dfafa2b9aea04017959786aa77edf3a21d00cb00 |
 | github.com/dlclark/regexp2 v1.11.0 | jsonschema 自身测试间接锁定，MIT，未链接到节点 | 2a93432600feacb866669789bb7910ff283e1af764fcd03d70c6592f9619aeb4 |
 
-Yamux 保持上游原样，打包时须保留模块许可、来源和相应源码获取说明，升级前复核上游维护与漏洞库。版本命令未链接 Yamux。未引入 MCP 依赖。源码核对 github.com/modelcontextprotocol/go-sdk v1.9.1 的 `mcp/shared.go` 支持列表含 `2025-11-25`，默认版本较新。M1.5 接入时须重新锁定、显式限定日期并实测互操作。
+Yamux 保持上游原样，打包时须保留模块许可、来源和相应源码获取说明，升级前复核上游维护与漏洞库。统一二进制已链接 Yamux，用于节点间的多路复用。`version` 子命令只输出构建和协议信息，不启动网络监听或建立连接。stdio MCP 由项目实现，协议日期为 `2025-11-25`。与外部客户端的互操作需单独验证。
 
 ## 编解码边界
 
@@ -96,7 +96,7 @@ Yamux 保持上游原样，打包时须保留模块许可、来源和相应源�
 
 ## M1.2 隔离配对与传输（历史里程碑）
 
-在 E 盘隔离环境执行 `go test -count=1 -v ./core/internal/identity ./core/internal/transport`。正式测试只用 127.0.0.1 随机端口、临时目录、测试密钥库与本机策略替身。输出只保留协议、流号、顺序和判定。运行 `go build -mod=readonly ./core/...` 验证未链接到平台入口的库，六目标分别执行。交付入口的依赖仍应独立检查。
+在隔离环境执行 `go test -count=1 -v ./core/internal/identity ./core/internal/transport`。正式测试只用 127.0.0.1 随机端口、临时目录、测试密钥库与本机策略替身。输出只保留协议、流号、顺序和判定。运行 `go build -mod=readonly ./core/...` 验证未链接到平台入口的库，六目标分别执行。交付入口的依赖仍应独立检查。
 
 - `identity.Open` 要求平台 Vault 先验证私有目录、独占实例并提供独立的 32 字节受保护密钥。新建只接受空目录。身份和两个方向的授权簿分别使用标准库 AES-GCM 随机 nonce 与文件名附加认证数据，写入临时文件、刷盘后改名。授权簿分别递增世代。密钥、身份或授权簿打不开时拒绝工作。未提供真实系统密钥库、账户 ACL、跨进程锁、抗存储回滚或断电恢复保证。
 - `transport.New` 后默认闭锁。可信宿主注入 Gate 并显式 Activate，策略切换、暂停或关闭必须先 Stop。Gate 负责已认证本机身份、提示与急停就绪、邀请范围与策略快照、路由和审批权限。出站放行绑定别名、完整 pin 和授权世代，忘记时宿主还须清除对应策略条目。可信界面只通过 Reveal / Confirm 交付邀请和独立核对目标指纹，B 端对 Pending 复核来源并 Decide，关闭审批必须明确拒绝。Withdraw 撤回邀请与待批。已烧毁令牌只保留限时摘要。A 落库失败需 B 端撤销残留后重新配对。
