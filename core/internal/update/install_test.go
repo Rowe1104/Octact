@@ -1,103 +1,17 @@
 package update
 
 import (
-	"archive/tar"
-	"archive/zip"
-	"bytes"
-	"compress/gzip"
-	"fmt"
-	"maps"
 	"os"
 	"path/filepath"
-	"slices"
-	"strings"
 	"testing"
+
+	"octact/core/testdata/updatefixture"
 )
-
-func sample(exe, version string) files {
-	out := files{}
-	for _, name := range []string{exe, "LICENSE", "THIRD_PARTY_NOTICES.txt", "SBOM.json", "desktop/index.html", "desktop/octact-mark.svg", "desktop/assets/" + version + ".js", "desktop/assets/index.123.css"} {
-		out[name] = []byte(version + " " + name)
-	}
-	sign(out)
-	return out
-}
-func sign(f files) {
-	delete(f, manifest)
-	var b strings.Builder
-	for _, name := range slices.Sorted(maps.Keys(f)) {
-		fmt.Fprintf(&b, "%s  %s\n", digest(f[name]), name)
-	}
-	f[manifest] = []byte(b.String())
-}
-
-func pack(t *testing.T, system string, f files, extra string, link bool) []byte {
-	var buf bytes.Buffer
-	var add func(string, []byte, bool)
-	if system == "windows" {
-		z := zip.NewWriter(&buf)
-		add = func(name string, b []byte, isLink bool) {
-			h := zip.FileHeader{Name: name}
-			if isLink {
-				h.SetMode(os.ModeSymlink | 0777)
-			}
-			w, e := z.CreateHeader(&h)
-			if e != nil {
-				t.Fatal(e)
-			}
-			if _, e = w.Write(b); e != nil {
-				t.Fatal(e)
-			}
-		}
-		for n, b := range f {
-			add(n, b, false)
-		}
-		if extra != "" {
-			add(extra, []byte("x"), link)
-		}
-		if e := z.Close(); e != nil {
-			t.Fatal(e)
-		}
-	} else {
-		gz := gzip.NewWriter(&buf)
-		tw := tar.NewWriter(gz)
-		add = func(name string, b []byte, isLink bool) {
-			h := tar.Header{Name: name, Size: int64(len(b)), Mode: 0644}
-			if name == "octact" {
-				h.Mode = 0755
-			}
-			if isLink {
-				h.Typeflag = tar.TypeLink
-				h.Linkname = "LICENSE"
-				h.Size = 0
-				b = nil
-			}
-			if e := tw.WriteHeader(&h); e != nil {
-				t.Fatal(e)
-			}
-			if len(b) > 0 {
-				if _, e := tw.Write(b); e != nil {
-					t.Fatal(e)
-				}
-			}
-		}
-		for n, b := range f {
-			add(n, b, false)
-		}
-		if extra != "" {
-			add(extra, []byte("x"), link)
-		}
-		if tw.Close() != nil || gz.Close() != nil {
-			t.Fatal("close")
-		}
-	}
-	return buf.Bytes()
-}
 
 func TestArchives(t *testing.T) {
 	for _, system := range []string{"windows", "darwin", "linux"} {
-		f := sample(program(system), "first")
-		data := pack(t, system, f, "", false)
+		f := updatefixture.Sample(program(system), "first")
+		data := updatefixture.Pack(t, system, f, "", false)
 		if _, e := unpack(data, system); e != nil {
 			t.Fatal(system, e)
 		}
@@ -105,24 +19,24 @@ func TestArchives(t *testing.T) {
 			t.Fatal("truncated")
 		}
 		for _, n := range []string{"../x", "/tmp/x", "C:/test", "desktop/assets/../x.js", "desktop/assets/x.js:stream", "desktop/assets/sub/x.js", "desktop/assets/con.js", "desktop/LICENSE.txt", "LICENSE", "desktop\\assets\\x.js", "desktop/assets/FIRST.js", "policy.local.yaml"} {
-			if _, e := unpack(pack(t, system, f, n, false), system); e == nil {
+			if _, e := unpack(updatefixture.Pack(t, system, f, n, false), system); e == nil {
 				t.Fatal(system, n)
 			}
 		}
 		delete(f, "LICENSE")
-		if _, e := unpack(pack(t, system, f, "LICENSE", true), system); e == nil {
+		if _, e := unpack(updatefixture.Pack(t, system, f, "LICENSE", true), system); e == nil {
 			t.Fatal("link")
 		}
-		if _, e := unpack(pack(t, system, f, "", false), system); e == nil {
+		if _, e := unpack(updatefixture.Pack(t, system, f, "", false), system); e == nil {
 			t.Fatal("missing")
 		}
 		f["LICENSE"] = []byte("tampered")
-		if _, e := unpack(pack(t, system, f, "", false), system); e == nil {
+		if _, e := unpack(updatefixture.Pack(t, system, f, "", false), system); e == nil {
 			t.Fatal("digest")
 		}
 		f["desktop/assets/FIRST.js"] = []byte("collision")
-		sign(f)
-		if _, e := unpack(pack(t, system, f, "", false), system); e == nil {
+		updatefixture.Sign(f)
+		if _, e := unpack(updatefixture.Pack(t, system, f, "", false), system); e == nil {
 			t.Fatal("case alias")
 		}
 	}
@@ -165,7 +79,7 @@ func installation(t *testing.T) (store, *memoryHost) {
 	t.Cleanup(func() { root.Close() })
 	h := new(memoryHost)
 	s := store{root, h, "octact"}
-	for n, b := range sample(s.exe, "one") {
+	for n, b := range updatefixture.Sample(s.exe, "one") {
 		if e = s.write(n, b); e != nil {
 			t.Fatal(n, e)
 		}
@@ -178,7 +92,7 @@ func installation(t *testing.T) (store, *memoryHost) {
 
 func TestTransaction(t *testing.T) {
 	s, h := installation(t)
-	if r, e := s.prepare("v1.0.0", "v2.0.0", sample(s.exe, "two")); e != nil || s.commit(t.Context(), r) != nil {
+	if r, e := s.prepare("v1.0.0", "v2.0.0", updatefixture.Sample(s.exe, "two")); e != nil || s.commit(t.Context(), r) != nil {
 		t.Fatal(e)
 	} else {
 		if _, e = s.Lstat("desktop/assets/one.js"); !os.IsNotExist(e) {
@@ -199,7 +113,7 @@ func TestTransaction(t *testing.T) {
 	for step := 2; step <= h.steps/2; step++ {
 		s, host := installation(t)
 		host.fail = step
-		rec, e := s.prepare("v1.0.0", "v2.0.0", sample(s.exe, "two"))
+		rec, e := s.prepare("v1.0.0", "v2.0.0", updatefixture.Sample(s.exe, "two"))
 		if e != nil {
 			t.Fatal(e)
 		}
@@ -210,7 +124,7 @@ func TestTransaction(t *testing.T) {
 }
 func TestInterruptAndConflict(t *testing.T) {
 	s, h := installation(t)
-	next := sample(s.exe, "two")
+	next := updatefixture.Sample(s.exe, "two")
 	r, e := s.prepare("v1.0.0", "v2.0.0", next)
 	if e != nil || s.move(r.prefix()+"record", pending) != nil || s.move(s.exe, r.prefix()+"old/"+s.exe) != nil {
 		t.Fatal(e)
@@ -236,7 +150,7 @@ func TestInterruptAndConflict(t *testing.T) {
 	if e = s.WriteFile("LICENSE", []byte("local"), 0600); e != nil {
 		t.Fatal(e)
 	}
-	if _, e = s.prepare("v1.0.0", "v2.0.0", sample(s.exe, "one")); e != errConflict {
+	if _, e = s.prepare("v1.0.0", "v2.0.0", updatefixture.Sample(s.exe, "one")); e != errConflict {
 		t.Fatal("modified")
 	}
 }

@@ -2,10 +2,11 @@ package update
 
 import (
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"testing"
+
+	"octact/core/testdata/updatefixture"
 )
 
 // This builds the real launcher with the same linker contract as a release.
@@ -17,16 +18,7 @@ func TestReleaseImageIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	image := filepath.Join(dir, program(runtime.GOOS))
-	cmd := exec.CommandContext(t.Context(), "go", "build", "-mod=readonly", "-buildvcs=false", "-ldflags", "-X octact/core/app.Version="+tag+" -X octact/core/app.modified=false", "-o", image, "./platform/"+runtime.GOOS)
-	cmd.Dir = filepath.Join("..", "..", "..")
-	cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOPROXY=off", "GOTOOLCHAIN=local")
-	if out, e := cmd.CombinedOutput(); e != nil {
-		t.Fatalf("launcher: %v %s", e, out)
-	}
-	b, e := os.ReadFile(image)
-	if e != nil {
-		t.Fatal(e)
-	}
+	b := updatefixture.Build(t, filepath.Join("..", "..", ".."), image, tag)
 	if !target(b, runtime.GOOS, runtime.GOARCH) || target(b, "other", runtime.GOARCH) || target(b, runtime.GOOS, "other") || target(b[:64], runtime.GOOS, runtime.GOARCH) {
 		t.Fatal("platform validation")
 	}

@@ -1,9 +1,24 @@
 package main
 
 import (
-	"golang.org/x/sys/unix"
 	"os"
+	"strings"
+
+	"golang.org/x/sys/unix"
 )
+
+// macOS supplies TMPDIR under /var or /tmp. Only normalize the system
+// alias itself. The caller still requires every other component to match.
+func (platform) UpdateDirectory(dir string) string {
+	for _, root := range []string{"/var", "/tmp"} {
+		if strings.HasPrefix(dir, root+"/") {
+			if dst, e := os.Readlink(root); e == nil && (dst == "private"+root || dst == "/private"+root) {
+				return "/private" + dir
+			}
+		}
+	}
+	return dir
+}
 
 func (platform) UpdateLock(path string, exclusive bool) (*os.File, error) {
 	f, e := os.OpenFile(path, os.O_RDONLY|unix.O_NOFOLLOW, 0)
