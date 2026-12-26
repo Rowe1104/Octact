@@ -292,3 +292,5 @@ func (n *Node) Decide(view Pending, independentFP string, approve bool) error {
 	n.finish(a, err)
 	return err
 }
+
+func InvitePin(uri string) (string, error) { peer, _, err := parseInvite(uri); return peer.FP, err }

@@ -1,6 +1,6 @@
 # v1 策略、急停与审计
 
-规划中。[完整默认配置](../../examples/policy.example.yaml) 与 [policy.schema.json](policy.schema.json) 共同定义必填字段。列表上限 64 项，结构检查之外仍须验证地址、路径、权限依赖和实际 ACL。配置部署名 policy.yaml。服务配置由管理员维护（Windows ProgramData/Octact，Linux /etc/octact），用户模式按实例存放于 LocalAppData/Octact、~/Library/Application Support/Octact 或 XDG_CONFIG_HOME/octact。只从预定位置打开，拒绝宽写权限、链接、重复键、未知键、类型错误、YAML 标签与别名。版本仅 1，最大 64 KiB。启动异常拒绝业务，热加载先验证并原子换代，失败闭锁并保留旧快照供诊断。初装显式生成默认配置，缺失不自动重建。
+用户态策略已接线。[完整默认配置](../../examples/policy.example.yaml) 与 [policy.schema.json](policy.schema.json) 共同定义必填字段。列表上限 64 项，结构检查之外仍须验证地址、路径、权限依赖和实际 ACL。配置部署名 policy.yaml。服务配置由管理员维护（Windows ProgramData/Octact，Linux /etc/octact），用户模式按实例存放于 LocalAppData/Octact、~/Library/Application Support/Octact 或 XDG_CONFIG_HOME/octact。只从预定位置打开，拒绝宽写权限、链接、重复键、未知键、类型错误、YAML 标签与别名。版本仅 1，最大 64 KiB。启动异常拒绝业务，热加载先验证并原子换代，失败闭锁并保留旧快照供诊断。初装显式生成默认配置，缺失不自动重建。
 
 ## 决策顺序
 

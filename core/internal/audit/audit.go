@@ -588,3 +588,17 @@ func (l *Logger) Close() error {
 	l.finish(err)
 	return err
 }
+
+// UpdateLimits changes only retention and rotation at a policy boundary.
+// Directory, subject salt, open handles and the chain tip remain unchanged.
+func (l *Logger) UpdateLimits(size int64, files, days int) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	next := l.cfg
+	next.RotateBytes, next.MaxFiles, next.RetainDays = size, files, days
+	if l.closed || l.failed.Load() || validateConfig(next) != nil {
+		return ErrAudit
+	}
+	l.cfg.RotateBytes, l.cfg.MaxFiles, l.cfg.RetainDays = size, files, days
+	return nil
+}

@@ -25,6 +25,7 @@ type Config struct {
 	Instance   string
 	Endpoint   ports.IPCEndpoint
 	Role, Peer Role
+	AcceptMCP  bool // API listener explicitly accepts either authenticated client role.
 	Authorize  func(ports.PeerIdentity, Role) bool
 	Generation uint64
 	// Private nonce delivered over an inherited handle for C or the indicator.
@@ -149,7 +150,7 @@ func hello(conn ports.IPCConn, c Config) error {
 	}
 	defer clear(f.Body)
 	h, err := DecodeHello(f.Body)
-	if err != nil || f.Channel != 0 || f.Kind != KindJSON || h.Role != c.Peer || h.Instance != c.Instance || h.Generation != c.Generation {
+	if err != nil || f.Channel != 0 || f.Kind != KindJSON || (h.Role != c.Peer && !(c.AcceptMCP && c.Link == LinkA && !first && c.Endpoint == ports.EndpointAPI && c.Peer == RoleCLI && h.Role == RoleMCP && c.Authorize(conn.Peer(), RoleMCP))) || h.Instance != c.Instance || h.Generation != c.Generation {
 		return ErrAuth
 	}
 	if nonce != "" && subtle.ConstantTimeCompare([]byte(nonce), []byte(h.Nonce)) != 1 {

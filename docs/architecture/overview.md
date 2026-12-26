@@ -1,6 +1,6 @@
 # 节点架构与本机 IPC
 
-M1.1 已验收。M1.2 提供配对与传输组件，限隔离回环验证。以下常驻运行时、IPC 与桌面能力均为规划中。选型见 [ADR-001](adr-001.md)，线协议见[协议](protocol-and-mcp.md)，控制规则见[策略](policy.md)。
+M1.5 用户态 A 链路和运行时已接线。[实例指南](../development/runtime.md)区分当前交付与下文的服务模式、桌面和 B/C 目标。选型见 [ADR-001](adr-001.md)，线协议见[协议](protocol-and-mcp.md)，控制规则见[策略](policy.md)。
 
 ```text
 CLI / stdio MCP / 原生桌面宿主

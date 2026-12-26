@@ -81,7 +81,7 @@ jobs:
           go version -m "$bin"
           result=$("$bin" version)
           printf '%s\n' "$result"
-          [[ "$result" == "Octact "*"$GOOS/$GOARCH go1.27.5 revision=$GITHUB_SHA modified=false protocol=1.0 methods=[]" ]]
+          [[ "$result" == "Octact "*"$GOOS/$GOARCH go1.27.5 revision=$GITHUB_SHA modified=false protocol=1.0 methods=[\"node.status\",\"node.doctor\",\"node.request_status\",\"exec.run\",\"sync.manifest\",\"sync.apply\",\"log.tail\"]" ]]
           [[ "$("$bin" --version)" == "$result" ]]
       - name: Require static ELF
         if: matrix.os == 'linux'

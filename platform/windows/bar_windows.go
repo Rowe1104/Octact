@@ -1,0 +1,245 @@
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"runtime"
+	"syscall"
+	"time"
+	"unsafe"
+
+	"octact/core/app"
+	"octact/core/ports"
+)
+
+type registration struct {
+	ID, Nonce string
+	Parent    int
+}
+
+func (h platform) StartIndicator(ctx context.Context, id string) (ports.IndicatorCreds, ports.NativeIndicatorVerifier, <-chan struct{}, error) {
+	var c ports.IndicatorCreds
+	self, e := h.IPC("").CurrentIdentity()
+	if e != nil || self.SessionID == 0 || h.Desktop() != "windows" {
+		return c, nil, nil, os.ErrPermission
+	}
+	path, e := os.Executable()
+	if e != nil {
+		return c, nil, nil, e
+	}
+	image, e := os.ReadFile(path)
+	if e != nil {
+		return c, nil, nil, e
+	}
+	input, send, e := os.Pipe()
+	if e != nil {
+		return c, nil, nil, e
+	}
+	defer input.Close()
+	defer send.Close()
+	null, e := os.OpenFile(os.DevNull, os.O_RDWR, 0)
+	if e != nil {
+		return c, nil, nil, e
+	}
+	defer null.Close()
+	proc, e := os.StartProcess(path, []string{path, "indicator-host"}, &os.ProcAttr{Files: []*os.File{input, null, null}, Sys: &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}})
+	if e != nil {
+		return c, nil, nil, e
+	}
+	done := make(chan struct{})
+	kill := context.AfterFunc(ctx, func() { _ = proc.Kill() })
+	go func() { _, _ = proc.Wait(); kill(); close(done) }()
+	var token [32]byte
+	rand.Read(token[:])
+	c = ports.IndicatorCreds{PID: proc.Pid, SessionID: self.SessionID, Generation: 1, ExpectedBinary: path, Instance: id, LaunchNonce: base64.RawURLEncoding.EncodeToString(token[:])}
+	if e = json.NewEncoder(send).Encode(registration{id, c.LaunchNonce, os.Getpid()}); e != nil {
+		proc.Kill()
+		return c, nil, nil, e
+	}
+	return c, nativeIndicator{sha256.Sum256(image), 1}, done, nil
+}
+
+func runIndicator() error {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	var r registration
+	if e := json.NewDecoder(io.LimitReader(os.Stdin, 1024)).Decode(&r); e != nil || r.Parent != os.Getppid() {
+		return os.ErrPermission
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	local := platform{}.IPC("")
+	connect := func(ep ports.IPCEndpoint) (*app.LocalLink, error) {
+		c, e := local.Dial(ctx, r.ID, ep)
+		if e != nil {
+			return nil, e
+		}
+		cfg := app.LocalConfig{Link: "A", Instance: r.ID, Endpoint: ep, Role: "desktop", Peer: "daemon", Authorize: func(peer ports.PeerIdentity, _ app.LocalRole) bool { return peer.PID == r.Parent }}
+		if ep == ports.EndpointAPI {
+			cfg.PrivateNonce = r.Nonce
+		}
+		return app.ConnectLocal(ctx, c, cfg)
+	}
+	stop, e := connect(ports.EndpointStop)
+	if e != nil {
+		return e
+	}
+	defer stop.Close()
+	bar, e := createBar()
+	if e != nil {
+		return e
+	}
+	defer user.NewProc("DestroyWindow").Call(bar)
+	// The parent publishes the PID and verifier immediately after spawn.
+	var link *app.LocalLink
+	for range 40 {
+		link, e = connect(ports.EndpointAPI)
+		if e == nil {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if e != nil {
+		return e
+	}
+	defer link.Close()
+	sub, e := link.Call(map[string]any{"op": "watch", "id": "bar"})
+	if e != nil {
+		return e
+	}
+	events := make(chan map[string]any)
+	go func() {
+		defer close(events)
+		for {
+			event, e := sub.Receive(ctx)
+			if e != nil {
+				return
+			}
+			select {
+			case events <- event.Message:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	tick := time.NewTicker(15 * time.Millisecond)
+	defer tick.Stop()
+	controlled := false
+	for {
+		select {
+		case <-link.Done():
+			return nil
+		case <-stop.Done():
+			return os.ErrPermission
+		case msg, ok := <-events:
+			if !ok {
+				return nil
+			}
+			label := "Octact   |   Pause remote access"
+			controlled = msg["state"] == "controlled"
+			if controlled {
+				label = fmt.Sprintf("Octact   %s   %s   |   PAUSE", msg["source"], msg["method"])
+			}
+			if msg["state"] == "paused" {
+				return nil
+			}
+			title, _ := syscall.UTF16PtrFromString(label)
+			if ok, _, _ := user.NewProc("SetWindowTextW").Call(bar, uintptr(unsafe.Pointer(title))); ok == 0 {
+				return os.ErrPermission
+			}
+			user.NewProc("UpdateWindow").Call(bar)
+			if !visible(bar) {
+				return os.ErrPermission
+			}
+			if msg["state"] == "controlled" {
+				if !pulse(bar) {
+					return os.ErrPermission
+				}
+				if e = sub.Send(map[string]any{"op": "visible", "generation": msg["generation"]}); e != nil {
+					return e
+				}
+			}
+		case <-tick.C:
+			var msg struct {
+				hwnd    uintptr
+				kind    uint32
+				wp, lp  uintptr
+				ms      uint32
+				x, y    int32
+				private uint32
+			}
+			for {
+				ptr := uintptr(unsafe.Pointer(&msg))
+				ok, _, _ := user.NewProc("PeekMessageW").Call(ptr, 0, 0, 0, 1)
+				if ok == 0 {
+					break
+				}
+				if msg.kind == 0x201 || msg.kind == 0x10 || msg.kind == 0x12 || msg.kind == 0x100 && (msg.wp == 32 || msg.wp == 13) {
+					deadline, end := context.WithTimeout(ctx, time.Second)
+					defer end()
+					return stop.Pause(deadline)
+				}
+				user.NewProc("TranslateMessage").Call(ptr)
+				user.NewProc("DispatchMessageW").Call(ptr)
+			}
+			if !visible(bar) || controlled && !pulse(bar) {
+				return os.ErrPermission
+			}
+		}
+	}
+}
+
+var user = syscall.NewLazyDLL("user32.dll")
+
+func createBar() (uintptr, error) {
+	class, _ := syscall.UTF16PtrFromString("BUTTON")
+	label, _ := syscall.UTF16PtrFromString("Octact   |   Pause remote access")
+	h, _, e := user.NewProc("CreateWindowExW").Call(0x88, uintptr(unsafe.Pointer(class)), uintptr(unsafe.Pointer(label)), 0x90010000, 12, 12, 470, 48, 0, 0, 0, 0)
+	if h == 0 {
+		return 0, e
+	}
+	return h, nil
+}
+func visible(h uintptr) bool {
+	v, _, _ := user.NewProc("IsWindowVisible").Call(h)
+	if v == 0 {
+		return false
+	}
+	// A locked or switched input desktop cannot confirm visibility.
+	desk, _, _ := user.NewProc("OpenInputDesktop").Call(0, 0, 0x101)
+	if desk == 0 {
+		return false
+	}
+	defer user.NewProc("CloseDesktop").Call(desk)
+	var name [64]uint16
+	var size uint32
+	ok, _, _ := user.NewProc("GetUserObjectInformationW").Call(desk, 2, uintptr(unsafe.Pointer(&name[0])), unsafe.Sizeof(name), uintptr(unsafe.Pointer(&size)))
+	return ok != 0 && syscall.UTF16ToString(name[:]) == "Default"
+}
+
+// Pulse a small coral marker without affecting the emergency hit target.
+func pulse(h uintptr) bool {
+	dc, _, _ := user.NewProc("GetDC").Call(h)
+	if dc == 0 {
+		return false
+	}
+	defer user.NewProc("ReleaseDC").Call(h, dc)
+	gdi := syscall.NewLazyDLL("gdi32.dll")
+	brush, _, _ := gdi.NewProc("CreateSolidBrush").Call(0x5e3ff4)
+	if brush == 0 {
+		return false
+	}
+	defer gdi.NewProc("DeleteObject").Call(brush)
+	user.NewProc("InvalidateRect").Call(h, 0, 0)
+	user.NewProc("UpdateWindow").Call(h)
+	radius := int32(5 + 3*(time.Now().UnixMilli()/500%2))
+	rect := [4]int32{22 - radius, 24 - radius, 22 + radius, 24 + radius}
+	ok, _, _ := user.NewProc("FillRect").Call(dc, uintptr(unsafe.Pointer(&rect)), brush)
+	return ok != 0
+}

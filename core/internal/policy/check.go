@@ -175,3 +175,20 @@ func methodScope(method string) string {
 	}
 	return ""
 }
+
+// CheckRoute authorizes forwarding only. Method-specific restrictions
+// (for example, the doctor endpoint list) belong to the executing peer.
+func (s *Store) CheckRoute(a Authority, method string) error {
+	if a.Direction != Outbound {
+		return ErrScope
+	}
+	st := s.current.Load()
+	if err := st.precheck(a, Call{Method: "node.status", Alias: a.BoundAlias}, false); err != nil {
+		return err
+	}
+	scope := methodScope(method)
+	if !slices.Contains(a.LocalACL, scope) || !slices.Contains(st.snapshot.config.Local, scope) {
+		return ErrScope
+	}
+	return nil
+}

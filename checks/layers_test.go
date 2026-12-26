@@ -70,7 +70,15 @@ func forbidden(p pkg) error {
 		case "octact/platform/internal/uds":
 			allowed = dep == "octact/core/ports"
 		case "octact/core/app":
-			allowed = dep == "octact/core/cmd/octact" || dep == "octact/core/ports" || dep == "octact/core/internal/ipc"
+			switch dep {
+			case "octact/core/cmd/octact", "octact/core/ports", "octact/core/internal/ipc", "octact/core/internal/runtime", "octact/core/internal/cli", "octact/core/internal/mcp", "octact/core/internal/protocol":
+				allowed = true
+			}
+		case "octact/core/internal/runtime":
+			switch dep {
+			case "octact/core/ports", "octact/core/internal/cli", "octact/core/internal/ipc", "octact/core/internal/identity", "octact/core/internal/transport", "octact/core/internal/audit", "octact/core/internal/latch", "octact/core/internal/pathguard", "octact/core/internal/policy", "octact/core/internal/requests", "octact/core/internal/protocol", "octact/core/internal/providers/execprov", "octact/core/internal/providers/logprov", "octact/core/internal/providers/syncprov":
+				allowed = true
+			}
 		case "octact/core/internal/providers/execprov", "octact/core/internal/providers/logprov":
 			allowed = dep == "octact/core/internal/protocol" || dep == "octact/core/internal/policy" || dep == "octact/core/internal/latch" || dep == "octact/core/internal/pathguard" || dep == "octact/core/ports"
 		case "octact/core/internal/providers/syncprov":
@@ -96,6 +104,11 @@ func forbidden(p pkg) error {
 		}
 	}
 	network := p.ImportPath == "octact/core/internal/transport" || p.ImportPath == "octact/core/internal/identity" || p.ImportPath == "github.com/hashicorp/yamux"
+	for _, dep := range p.Deps {
+		if dep == "octact/core/internal/transport" && (native || p.ImportPath == "octact/core/app" || p.ImportPath == "octact/core/internal/runtime") {
+			network = true
+		}
+	}
 	for _, dep := range p.Deps {
 		if strings.HasPrefix(dep, "octact/platform/") && !(unix && dep == "octact/platform/internal/uds") || (strings.HasPrefix(dep, "golang.org/x/sys/") && !(unix && dep == "golang.org/x/sys/unix")) || dep == "runtime/cgo" || dep == "net" && !network || dep == "net/http" || dep == "os/exec" {
 			return fmt.Errorf("%s depends on %s", p.ImportPath, dep)

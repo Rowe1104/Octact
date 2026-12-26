@@ -43,6 +43,7 @@ type Latch struct {
 	hooks    Hooks
 	auditing atomic.Bool
 	pauseErr error
+	resuming atomic.Bool
 }
 
 // Open accepts only a clean shutdown of a running instance as unpaused.
@@ -95,33 +96,57 @@ func (l *Latch) Admit(generation uint64) error {
 	return nil
 }
 
+// Trip returns as soon as new work is fenced and cancellation is signalled.
+// Open has already persisted a dirty marker. Resume and Close wait for
+// publication of the explicit paused marker even when the disk stalls.
+func (l *Latch) Trip() {
+	if l.Generation()&1 != 0 && !l.resuming.Load() {
+		return
+	}
+	l.mu.Lock()
+	if !l.tripLocked() {
+		l.mu.Unlock()
+		return
+	}
+	go func() { defer l.mu.Unlock(); l.persistLocked() }()
+}
 func (l *Latch) Pause() error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.lock == nil {
 		return unavailable
 	}
+	if l.tripLocked() {
+		l.persistLocked()
+	}
+	return l.pauseErr
+}
+func (l *Latch) tripLocked() bool {
 	g := l.Generation()
-	if g&1 != 0 {
-		return l.pauseErr
+	if l.lock == nil || g&1 != 0 {
+		return false
 	}
 	l.state.Store(g + 1)
 	l.hooks.Cancel()
 	l.hooks.ClearQueues()
-	err := ports.SaveState(l.fs, l.path, []byte("paused\n"))
+
 	if l.auditing.CompareAndSwap(false, true) {
 		go func() { defer l.auditing.Store(false); l.hooks.AuditPause(g + 1) }()
 	}
-	if err != nil {
+	return true
+}
+func (l *Latch) persistLocked() {
+	if ports.SaveState(l.fs, l.path, []byte("paused\n")) != nil {
 		l.pauseErr = failure
 	}
-	return l.pauseErr
 }
 
 // Resume is called by trusted local administration after fresh checks
 // for this paused generation. No old ticket, task or connection is renewed.
 func (l *Latch) Resume(generation uint64, c Checks) error {
 	l.mu.Lock()
+	l.resuming.Store(true)
+	defer l.resuming.Store(false)
 	defer l.mu.Unlock()
 	if l.lock == nil || generation != l.Generation() || generation&1 == 0 || !c.NoResiduals || !c.NoQuarantinedRoots || !c.PolicyValid || !c.AuditWritable || !c.LocalAdminConfirmed || !c.IndependentStopReady {
 		return Paused

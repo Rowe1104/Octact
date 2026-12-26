@@ -1,6 +1,8 @@
 package policy
 
 import (
+	"crypto/sha256"
+	"encoding/json"
 	"regexp"
 	"slices"
 )
@@ -8,8 +10,9 @@ import (
 // Snapshot exposes immutable configuration and command matching only. A retained
 // snapshot can be inspected after failure but cannot be used to bypass a lock.
 type Snapshot struct {
-	config config
-	denied []*regexp.Regexp
+	document map[string]any
+	config   config
+	denied   []*regexp.Regexp
 }
 
 // ReadPaths returns detached copies for provisioning a matching path guard.
@@ -75,4 +78,10 @@ type config struct {
 		Bytes   int `json:"rotate_bytes"`
 		Files   int `json:"max_files"`
 	}
+}
+
+// ResourceDigest excludes unrelated route and audit settings.
+func (s *Snapshot) ResourceDigest() [32]byte {
+	b, _ := json.Marshal([]any{s.config.FS, s.config.Exec})
+	return sha256.Sum256(b)
 }

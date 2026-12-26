@@ -145,6 +145,9 @@ func (e *Engine) PlanDelta(ctx context.Context, t Ticket, source string, target 
 	if err != nil {
 		return Delta{}, err
 	}
+	if e.sourceOnly && tr.Skipped != 0 {
+		return Delta{}, pathguard.Protected
+	}
 	d := Delta{Revision: target.Revision, Changes: []Item{}}
 	for _, n := range tr.nodes {
 		i := n.item

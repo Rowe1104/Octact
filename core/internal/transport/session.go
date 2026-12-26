@@ -33,6 +33,7 @@ type write struct {
 
 type Session struct {
 	*link
+	remoteOS     string
 	methods      []string
 	done         chan struct{}
 	wg           sync.WaitGroup
@@ -73,7 +74,8 @@ func (l *link) hello() (*Session, error) {
 	if !l.valid() || l.in && p.WriteControl(l.control, raw) != nil || l.control.SetDeadline(time.Time{}) != nil {
 		return nil, auth
 	}
-	s := &Session{link: l, methods: methods, done: make(chan struct{}), writes: make(chan write, 32),
+	hello, _ := p.Decode(p.Hello, remote)
+	s := &Session{remoteOS: hello["os"].(string), link: l, methods: methods, done: make(chan struct{}), writes: make(chan write, 32),
 		calls: map[string]*invocation{}, seen: map[string]bool{}, tokens: map[string]bool{}, streams: make(chan struct{}, 8), waiting: map[string]*match{}}
 	s.wg.Go(func() { s.writer(s.control) })
 	s.wg.Go(s.reader)
@@ -269,14 +271,20 @@ func (s *Session) serve(ctx context.Context, req p.Object, call p.Call) {
 		err = revoked
 	}
 	if err == nil && ctx.Err() == nil {
-		result, err = s.n.handle(ctx, req, data)
-		if err == nil && data != nil {
-			err = data.finish()
+		result, err = s.n.handle(context.WithValue(ctx, leaseKey{}, s.lease), req, data)
+		if data != nil && (err == nil || kind(req) == "log") {
+			// End the log direction on rotation as well. The control reply
+			// carries the provider failure; a short stream would mask it.
+			if finish := data.finish(); err == nil {
+				err = finish
+			}
 		}
 	}
 	switch {
-	case !s.authorized(req):
+	case !s.valid():
 		err = revoked
+	case !s.authorized(req):
+		err = p.Code("ERR_SCOPE_DENIED")
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
 		err = timeout
 	case ctx.Err() != nil:
@@ -309,7 +317,9 @@ func (s *Session) authorized(req p.Object) bool {
 		return true
 	}
 	switch req["method"] {
-	case "log.tail", "node.status":
+	case "exec.run":
+		return slices.Contains(s.peer.Scopes, "exec")
+	case "log.tail", "node.status", "node.doctor", "node.request_status", "sync.manifest":
 		return slices.Contains(s.peer.Scopes, "readonly")
 	case "sync.apply":
 		return slices.Contains(s.peer.Scopes, "sync")
@@ -377,7 +387,7 @@ func (s *Session) cancelSent(id string, c *invocation, call p.Call) {
 	}
 }
 
-// Call has no enabled production method yet. A common capability, a live
+// Call requires a common capability, a live
 // outbound lease and a valid bound request are all required.
 func (s *Session) Call(ctx context.Context, request p.Object, transfer func(context.Context, *DataStream) error) (p.Object, error) {
 	start := time.Now()

@@ -2,6 +2,7 @@
 package octact
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 
@@ -11,6 +12,7 @@ import (
 type Build struct {
 	Version, OS, Architecture, Go, Revision string
 	Modified                                string
+	Methods                                 []string
 }
 
 func Run(b Build, args []string, stdout, stderr io.Writer) int {
@@ -20,8 +22,12 @@ func Run(b Build, args []string, stdout, stderr io.Writer) int {
 		}
 		return 2
 	}
-	_, err := fmt.Fprintf(stdout, "Octact %s %s/%s %s revision=%s modified=%s protocol=%s methods=%v\n",
-		b.Version, b.OS, b.Architecture, b.Go, b.Revision, b.Modified, protocol.Version, protocol.Capabilities())
+	if b.Methods == nil {
+		b.Methods = protocol.Capabilities()
+	}
+	methods, _ := json.Marshal(b.Methods)
+	_, err := fmt.Fprintf(stdout, "Octact %s %s/%s %s revision=%s modified=%s protocol=%s methods=%s\n",
+		b.Version, b.OS, b.Architecture, b.Go, b.Revision, b.Modified, protocol.Version, methods)
 	if err != nil {
 		return 50
 	}

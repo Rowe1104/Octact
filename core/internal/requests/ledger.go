@@ -43,7 +43,17 @@ type Key struct {
 	RequestID   string
 }
 
+type rulesKey struct{}
+
+// WithRules binds stored results to the executing side's resource policy.
+// Changing rules must not free a used UUID for execution a second time.
+func WithRules(ctx context.Context, digest [32]byte) context.Context {
+	return context.WithValue(ctx, rulesKey{}, digest)
+}
+func rules(ctx context.Context) [32]byte { d, _ := ctx.Value(rulesKey{}).([32]byte); return d }
+
 type Record struct {
+	Rules         [32]byte
 	Method, State string
 	Digest        [32]byte
 	Attempt       [16]byte
@@ -191,6 +201,9 @@ func (l *Ledger) Begin(ctx context.Context, s Subject, raw []byte) (*Ticket, []b
 			if r.Method != method || r.Digest != sum {
 				return conflict
 			}
+			if r.Rules != rules(ctx) {
+				return protocol.Code("ERR_AUTH_REVOKED")
+			}
 			switch r.State {
 			case "running":
 				return busy
@@ -206,7 +219,7 @@ func (l *Ledger) Begin(ctx context.Context, s Subject, raw []byte) (*Ticket, []b
 		}
 		ticket = &Ticket{ledger: l, key: k, call: call}
 		rand.Read(ticket.attempt[:])
-		rows[k] = Record{Method: method, State: "running", Digest: sum, Attempt: ticket.attempt}
+		rows[k] = Record{Rules: rules(ctx), Method: method, State: "running", Digest: sum, Attempt: ticket.attempt}
 		return nil
 	})
 	if err != nil {
@@ -249,7 +262,7 @@ func (l *Ledger) Status(ctx context.Context, s Subject, raw []byte) ([]byte, err
 		return nil, err
 	}
 	result := protocol.Object{"state": "unknown"}
-	if found {
+	if found && r.Rules == rules(ctx) {
 		if err = l.authorize(ctx, s, r.Method, id); err != nil {
 			return nil, err
 		}
@@ -275,7 +288,7 @@ func (l *Ledger) Status(ctx context.Context, s Subject, raw []byte) ([]byte, err
 
 // Bind the encrypted reply to the request and attempt, including its state.
 func associated(k Key, r Record) []byte {
-	b, _ := json.Marshal([]any{k, r.Method, r.Digest, r.Attempt, r.State})
+	b, _ := json.Marshal([]any{k, r.Method, r.Digest, r.Attempt, r.State, r.Rules})
 	return b
 }
 

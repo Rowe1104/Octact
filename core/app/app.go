@@ -1,8 +1,20 @@
-// Package app assembles the command without starting a daemon.
+// Package app assembles the user-mode node and its local clients.
 package app
 
 import (
+	"context"
+	"encoding/json"
 	"io"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"slices"
+	"time"
+
+	"octact/core/internal/cli"
+	"octact/core/internal/mcp"
+	"octact/core/internal/protocol"
+	node "octact/core/internal/runtime"
 	"runtime"
 	"runtime/debug"
 
@@ -16,8 +28,8 @@ const Version = "0.1.0-dev"
 var revision, modified = "unknown", "unknown"
 
 func Run(p ports.Platform, args []string, stdout, stderr io.Writer) int {
-	os, arch := p.Target()
-	build := octact.Build{Version: Version, OS: os, Architecture: arch, Go: runtime.Version(), Revision: revision, Modified: modified}
+	system, arch := p.Target()
+	build := octact.Build{Version: Version, OS: system, Architecture: arch, Go: runtime.Version(), Revision: revision, Modified: modified}
 	if info, ok := debug.ReadBuildInfo(); ok {
 		for _, s := range info.Settings {
 			switch s.Key {
@@ -28,5 +40,96 @@ func Run(p ports.Platform, args []string, stdout, stderr io.Writer) int {
 			}
 		}
 	}
-	return octact.Run(build, args, stdout, stderr)
+	host, ok := p.(ports.Host)
+	if !ok {
+		return octact.Run(build, args, stdout, stderr)
+	}
+	if len(args) == 1 && (args[0] == "version" || args[0] == "--version") {
+		build.Methods = protocol.RuntimeMethods()
+		return octact.Run(build, args, stdout, stderr)
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	return Execute(ctx, host, args, os.Stdin, stdout, stderr)
+}
+
+func Execute(ctx context.Context, h ports.Host, args []string, in io.ReadCloser, out, diag io.Writer) int {
+	cfg := node.Config{Host: h, Name: "node", Version: Version}
+	fail := func(e error) int {
+		env, n := protocol.FailureEnvelope(e, "")
+		if slices.Contains(args, "--json") {
+			_ = json.NewEncoder(out).Encode(env)
+		} else {
+			_, _ = diag.Write([]byte("Octact unavailable or invalid arguments\n"))
+		}
+		return n
+	}
+	var cmd []string
+	for n := 0; n < len(args); n++ {
+		switch args[n] {
+		case "--":
+			cmd = append(cmd, args[n:]...)
+			n = len(args)
+		case "--instance-dir":
+			if cfg.Dir != "" || n+1 == len(args) {
+				return fail(protocol.ErrParams)
+			}
+			n++
+			cfg.Dir = args[n]
+			if !filepath.IsAbs(cfg.Dir) {
+				return fail(protocol.ErrParams)
+			}
+		default:
+			cmd = append(cmd, args[n])
+		}
+	}
+	if cfg.Dir == "" {
+		base, e := os.UserConfigDir()
+		if e != nil {
+			return fail(cli.ErrUnavailable)
+		}
+		cfg.Dir = filepath.Join(base, "Octact", "default")
+	}
+	if len(cmd) > 0 && cmd[0] == "daemon" {
+		named := false
+		for n := 1; n < len(cmd); n++ {
+			switch cmd[n] {
+			case "--indicator":
+				if cfg.Headless || cfg.ShowIndicator {
+					return fail(protocol.ErrParams)
+				}
+				cfg.ShowIndicator = true
+			case "--advertise":
+				if n+1 == len(cmd) || len(cfg.Advertise) == 3 || !protocol.ValidPrivateHostPort(cmd[n+1]) || slices.Contains(cfg.Advertise, cmd[n+1]) {
+					return fail(protocol.ErrParams)
+				}
+				n++
+				cfg.Advertise = append(cfg.Advertise, cmd[n])
+			case "--headless":
+				if cfg.Headless || cfg.ShowIndicator {
+					return fail(protocol.ErrParams)
+				}
+				cfg.Headless = true
+			case "--name":
+				if named || n+1 == len(cmd) {
+					return fail(protocol.ErrParams)
+				}
+				named = true
+				n++
+				cfg.Name = cmd[n]
+			default:
+				return fail(protocol.ErrParams)
+			}
+		}
+		if e := node.Serve(ctx, cfg); e != nil {
+			return fail(e)
+		}
+		return 0
+	}
+	isMCP := len(cmd) == 1 && cmd[0] == "mcp"
+	b, e := node.NewClient(cfg, isMCP)
+	if e != nil {
+		return fail(e)
+	}
+	return cli.Run(ctx, cmd, cli.Options{Backend: b, TTY: h, Stdin: in, Stdout: out, Stderr: diag, Now: time.Now, RunMCP: func(ctx context.Context) error { return mcp.Serve(ctx, in, out, Version, b) }})
 }

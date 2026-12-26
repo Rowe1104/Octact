@@ -237,17 +237,28 @@ func (n *Node) open(ctx context.Context, tcp *net.TCPConn, in, pair bool, r iden
 }
 
 func (n *Node) dial(ctx context.Context, r identity.Peer, pair bool) (*link, error) {
-	var d net.Dialer
-	for _, ep := range r.Endpoints {
+	var d = net.Dialer{Timeout: 2 * time.Second}
+	for _, ep := range n.candidates(r) {
 		a, err := endpoint(ep)
 		if err != nil {
 			return nil, auth
 		}
+		start := time.Now()
 		conn, err := d.DialContext(ctx, "tcp", a.String())
 		if err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			n.mu.Lock()
+			delete(n.routes, r.FP+ep)
+			n.mu.Unlock()
 			continue
 		}
-		return n.open(ctx, conn.(*net.TCPConn), false, pair, r)
+		l, err := n.open(ctx, conn.(*net.TCPConn), false, pair, r)
+		if err == nil {
+			n.remember(r.FP, ep, time.Since(start))
+		}
+		return l, err
 	}
 	return nil, unreachable
 }

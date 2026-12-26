@@ -135,6 +135,7 @@ func Parse(data []byte) (*Snapshot, error) {
 		return nil, protocol.ErrInternal
 	}
 	var snap Snapshot
+	snap.document = raw.(map[string]any)
 	if json.Unmarshal(b, &snap.config) != nil {
 		return nil, protocol.ErrInternal
 	}
@@ -248,4 +249,36 @@ func validPath(path string, glob bool) bool {
 		}
 	}
 	return true
+}
+
+// Edit uses a detached, schema-validated document and revalidates its output.
+func Edit(data []byte, listen *string, forget string) ([]byte, error) {
+	s, err := Parse(data)
+	if err != nil {
+		return nil, err
+	}
+	if listen != nil {
+		srv := s.document["server"].(map[string]any)
+		srv["enabled"] = *listen != ""
+		if *listen != "" {
+			srv["listen"] = *listen
+		}
+	}
+	if forget != "" {
+		s.document["outbound_targets"] = slices.DeleteFunc(s.config.Targets, func(alias string) bool { return alias == forget })
+	}
+	raw, err := yaml.Marshal(s.document)
+	if err != nil {
+		return nil, err
+	}
+	_, err = Parse(raw)
+	return raw, err
+}
+func (s *Snapshot) Scopes() (defaults, inbound, local, targets []string) {
+	c := s.config
+	return slices.Clone(c.Default), slices.Clone(c.Inbound), slices.Clone(c.Local), slices.Clone(c.Targets)
+}
+func (s *Snapshot) Audit() (int64, int, int) {
+	a := s.config.Audit
+	return int64(a.Bytes), a.Files, a.Days
 }

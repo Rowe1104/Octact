@@ -1,6 +1,6 @@
 # 工程、评审与发布规范
 
-M1.1 已验收，M1.2 已有隔离配对传输组件，业务模块与流水线仍在规划中。先读 [AGENTS](../../AGENTS.md)、[索引](../README.md)、[ADR](../architecture/adr-001.md)与[贡献入口](../../CONTRIBUTING.md)。已使用的工具和版本见[构建与验证](build.md)，后续语言和发布工具在引入时锁定。
+当前为 M1.5 本地集成版。先读 [AGENTS](../../AGENTS.md)、[索引](../README.md)、[ADR](../architecture/adr-001.md)与[贡献入口](../../CONTRIBUTING.md)。已使用的工具和版本见[构建与验证](build.md)，后续语言和发布工具在引入时锁定。
 
 ## 分层
 

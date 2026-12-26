@@ -38,6 +38,7 @@ type Engine struct {
 	policy             *policy.Store
 	stop               *latch.Latch
 	generation         uint64
+	sourceOnly         bool
 	lock               io.Closer
 	mu                 sync.Mutex
 	active             map[*lease]bool
@@ -91,6 +92,9 @@ func Open(fs ports.SyncFS, p *policy.Store, l *latch.Latch, private pathguard.Pr
 // Close only after draining all users.
 func (e *Engine) Close() error {
 	e.guard.Close()
+	if e.sourceOnly {
+		return nil
+	}
 	return e.lock.Close()
 }
 
@@ -98,7 +102,11 @@ type check func() error
 
 func (e *Engine) gate(ctx context.Context, t Ticket, write bool) check {
 	return func() error {
-		if err := e.stop.Admit(t.Generation); err != nil {
+		if e.sourceOnly {
+			if write {
+				return policy.ErrScope
+			}
+		} else if err := e.stop.Admit(t.Generation); err != nil {
 			return err
 		}
 		if t.Authority.Generation != e.generation {
@@ -165,4 +173,21 @@ func (e *Engine) release(l *lease) {
 	e.mu.Lock()
 	delete(e.active, l)
 	e.mu.Unlock()
+}
+
+// Source is a read-only client. The daemon independently authorizes and
+// hashes the source manifest before any local data is packed for upload.
+func Source(fs ports.SyncFS, p *policy.Store, private pathguard.Private) (*Engine, error) {
+	gen, read, _, globs := p.FileRules()
+	g, err := pathguard.New(fs, pathguard.Config{Read: read, Globs: globs, Private: private})
+	if err != nil {
+		return nil, err
+	}
+	return &Engine{fs: fs, policy: p, guard: g, generation: gen, sourceOnly: true, active: map[*lease]bool{}}, nil
+}
+func (e *Engine) Guard() *pathguard.Guard { return e.guard }
+func (e *Engine) Healthy() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return !e.fenced && !e.recovering && len(e.isolated) == 0
 }

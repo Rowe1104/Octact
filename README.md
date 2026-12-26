@@ -6,11 +6,11 @@
 
 Octact 规划为 Windows、macOS、Linux 上的对等节点软件，让开发者和 AI 工具经局域网或已有私网完成部署、诊断与桌面联调。
 
-**M1.1 已验收，M1.2 组件待复核。** 已有 Go 版本入口、v1 编解码、单向配对与 mTLS/Yamux 传输库。配对仅能在隔离测试中运行。正式密钥库、管理面、监听服务、远程操作、MCP、桌面产品、CI 与安装包仍在规划中。
+**M1.5 本地集成版。** 用户态 Daemon、单向配对、七个业务 RPC、CLI 和 stdio MCP 已接线。默认关闭入站。启用前请阅读[实例启动与限制](docs/development/runtime.md)。长会话、GUI 操作、安装器及发布仍待后续里程碑。
 
 ## 现在可以体验
 
-按[构建与测试指南](docs/development/build.md)准备 Go 环境，在仓库根目录执行 `go run ./platform/windows version`。Linux 和 macOS 分别改用 `./platform/linux` 和 `./platform/darwin`。`methods=[]` 表示当前尚无可调用的远程方法。运行 `go test -count=1 ./...` 可离线复验契约和随机端口回环测试。
+按[构建与测试指南](docs/development/build.md)准备 Go 环境，在仓库根目录执行 `go run ./platform/windows version`。Linux 和 macOS 分别改用 `./platform/linux` 和 `./platform/darwin`。版本输出列出本构建接线的方法，实际权限由两端策略和运行环境决定。运行 `go test -count=1 ./...` 可离线复验契约和随机端口回环测试。
 
 从本地仓库用浏览器打开 [ui-prototype.html](docs/design/ui-prototype.html)。选择远端节点查看连接方向和异常；进入“入站授权”，开启模拟入站，选择“模拟受控”，可跨页或在托盘弹层单击急停。仅在本机确认恢复。演示数据随刷新重置，不连接真实设备。
 
@@ -23,4 +23,4 @@ Octact 规划为 Windows、macOS、Linux 上的对等节点软件，让开发者
 
 ## 阅读与贡献
 
-[文档中心](docs/README.md) · [路线图](docs/product/roadmap.md) · [架构决策](docs/architecture/adr-001.md) · [协议](docs/architecture/protocol-and-mcp.md) · [本机配对规划](docs/architecture/local-admin.md) · [UI 规范](docs/design/ui-style.md) · [贡献](CONTRIBUTING.md) · [安全报告](SECURITY.md) · [Apache-2.0](LICENSE)
+[文档中心](docs/README.md) · [路线图](docs/product/roadmap.md) · [架构决策](docs/architecture/adr-001.md) · [协议](docs/architecture/protocol-and-mcp.md) · [本机配对](docs/architecture/local-admin.md) · [UI 规范](docs/design/ui-style.md) · [贡献](CONTRIBUTING.md) · [安全报告](SECURITY.md) · [Apache-2.0](LICENSE)

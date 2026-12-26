@@ -947,6 +947,8 @@
         "default_shell": {"type":"string","minLength":1,"maxLength":128},
         "path_sep": {"enum":["/","\\"]},
         "case_sensitive_fs": {"type":"boolean"},
+        "version": {"type":"string","minLength":1,"maxLength":128},
+        "listening": {"type":"boolean"},
         "display_server": {"enum":["headless","windows","aqua","x11","wayland"]},
         "gui_ready": {"type":"boolean"},
         "gui_unavailable_reason": {
@@ -1105,7 +1107,7 @@
         "proxy_set": {"type":"boolean"},
         "private_interfaces": {"type":"integer","minimum":0,"maximum":128},
         "process_count": {"type":"integer","minimum":0,"maximum":2147483647},
-        "tcp": {"enum":["reachable","unreachable","skipped"]}
+        "tcp": {"enum":["ok","reachable","unreachable","skipped"]}
       },
       "required": ["disk_free_mib","proxy_set","private_interfaces","process_count","tcp"],
       "additionalProperties": false

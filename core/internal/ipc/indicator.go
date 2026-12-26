@@ -222,3 +222,10 @@ func (g *Gate) Pause() {
 		go func() { _ = ch.notice(n, NoticePaused, "", "") }()
 	}
 }
+
+func (g *Gate) Ready() bool {
+	g.mu.Lock()
+	ok := !g.paused && g.live()
+	g.mu.Unlock()
+	return ok && (!g.reg.AdminHeadless || g.reg.NoGraphicalSession())
+}

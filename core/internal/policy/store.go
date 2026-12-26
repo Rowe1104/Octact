@@ -75,3 +75,23 @@ func (s *Store) publish(snap *Snapshot, invalid bool) {
 		}
 	}
 }
+
+// Repair installs a checked snapshot for recovery while the independent
+// instance latch is closed. It does not activate transport or release stop.
+func (s *Store) Repair(raw []byte) error {
+	s.reload.Lock()
+	defer s.reload.Unlock()
+	snap, err := Parse(raw)
+	if err != nil {
+		return err
+	}
+	old := s.current.Load()
+	var gen uint64
+	if old != nil {
+		gen = old.generation
+	}
+	if !s.current.CompareAndSwap(old, &state{snapshot: snap, generation: gen + 1, valid: true}) {
+		return ErrPaused
+	}
+	return nil
+}

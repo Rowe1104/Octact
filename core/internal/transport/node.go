@@ -63,9 +63,9 @@ type Node struct {
 	pending         *approval
 	history         map[[32]byte]tombstone
 	attempts        []*attempt
-	// Only package tests install synthetic capabilities and a handler.
-	methods []string
-	handle  handler
+	routes          map[string]routeStat
+	methods         []string
+	handle          handler
 }
 
 func New(s *identity.Store, g Gate, name string, now func() time.Time) (*Node, error) {
