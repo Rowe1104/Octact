@@ -44,7 +44,16 @@ type Config struct {
 	OutboundOnly            bool
 	Advertise               []string
 	Indicator               *ipc.Registration
+	// Startup receives fixed stage labels only, never identity or request data.
+	Startup func(string)
 }
+
+func (c Config) stage(name string) {
+	if c.Startup != nil {
+		c.Startup(name)
+	}
+}
+
 type instance struct {
 	Config
 	id      string

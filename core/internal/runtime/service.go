@@ -19,10 +19,12 @@ func (i instance) ipcConfig(ep ports.IPCEndpoint, role ipc.Role) ipc.Config {
 	}}
 }
 func Serve(ctx context.Context, c Config) error {
+	c.stage("service-config")
 	i, err := configure(c)
 	if err != nil {
 		return err
 	}
+	c.stage("service-lock")
 	lock, won, err := i.local.AcquireLock(i.id)
 	if err != nil || !won {
 		return syncBusy
@@ -32,6 +34,7 @@ func Serve(ctx context.Context, c Config) error {
 	d := &daemon{instance: i, ctx: ctx, started: make(chan struct{})}
 	defer d.close()
 	defer cancel()
+	c.stage("service-initialize")
 	if err = d.initialize(); err != nil {
 		return err
 	}
@@ -39,6 +42,7 @@ func Serve(ctx context.Context, c Config) error {
 	// damaged policy can only reach management over the authenticated ACL.
 	endpoints := []ports.IPCEndpoint{ports.EndpointStop, ports.EndpointAPI, ports.EndpointAdmin}
 	for _, ep := range endpoints {
+		c.stage("listen-" + string(ep))
 		l, e := i.local.Listen(i.id, ep)
 		if e != nil {
 			return unavailable
@@ -48,8 +52,10 @@ func Serve(ctx context.Context, c Config) error {
 			d.workers.Go(func() { d.accept(l) })
 		}
 		if ep == ports.EndpointAPI {
+			c.stage("indicator-register")
 			d.register()
 			if c.ShowIndicator {
+				c.stage("indicator-watch")
 				until := time.Now().Add(5 * time.Second)
 				for !d.indicatorReady() && time.Now().Before(until) && ctx.Err() == nil {
 					time.Sleep(15 * time.Millisecond)
@@ -59,10 +65,12 @@ func Serve(ctx context.Context, c Config) error {
 					return unavailable
 				}
 			}
+			c.stage("policy-activate")
 			raw, _ := i.readPolicy()
 			_ = d.load(raw, false) // retained repair mode is observable through inspect
 		}
 	}
+	c.stage("service-ready")
 	close(d.started)
 	probe := time.NewTicker(time.Second)
 	defer probe.Stop()

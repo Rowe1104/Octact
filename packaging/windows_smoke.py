@@ -5,10 +5,12 @@ import _winapi
 from contextlib import contextmanager
 import json
 import os
+import struct
 import subprocess
 import time
 
 from PIL import Image
+from startup_report import markers, instance_state
 
 user = c.WinDLL("user32", use_last_error=True)
 gdi = c.WinDLL("gdi32", use_last_error=True)
@@ -116,8 +118,17 @@ def launched(exe, instance, wait_for):
             raise RuntimeError("launcher did not complete")
         pid, child = wait_for("owned launcher child", lambda: owned(job, parent, exe), timeout=12)
 
+        session = w.DWORD()
+        if not kernel.ProcessIdToSessionId(pid, c.byref(session)):
+            raise RuntimeError("ERR_SESSION_UNAVAILABLE: session query")
+        print("owned child session_nonzero=%d shell=%d" %
+              (session.value != 0, bool(user.GetShellWindow())), flush=True)
+
         def alive():
-            return _winapi.WaitForSingleObject(child, 0) == _winapi.WAIT_TIMEOUT
+            if _winapi.WaitForSingleObject(child, 0) != _winapi.WAIT_TIMEOUT:
+                print("workbench early exit=%d" % _winapi.GetExitCodeProcess(child), flush=True)
+                return False
+            return True
 
         yield pid, alive
         if _winapi.WaitForSingleObject(child, 15000) != 0 or _winapi.GetExitCodeProcess(child):
@@ -140,14 +151,49 @@ def launched(exe, instance, wait_for):
                     _winapi.CloseHandle(handle)
 
 
-def windows(pid, kind):
+def check_images(exe):
+    machine = {"arm64": 0xaa64, "amd64": 0x8664}[os.environ["GOARCH"]]
+    for name in ("OctactDesktop.exe", "octact.exe", "WebView2Loader.dll"):
+        with exe.with_name(name).open("rb") as stream:
+            stream.seek(60)
+            offset, = struct.unpack("<I", stream.read(4))
+            stream.seek(offset)
+            signature, actual = struct.unpack("<4sH", stream.read(6))
+            if signature != b"PE\0\0" or actual != machine:
+                raise RuntimeError("ERR_VERSION: incorrect architecture for " + name)
+    print("windows PE launcher, child and WebView2Loader match target", flush=True)
+
+
+def startup_dialog(pid, hwnd):
+    # Only the static text controls of the isolated process's error dialog.
+    # Do not log the native text, paths, titles, arbitrary errors or HWNDs.
+    labels = set()
+
+    @callback
+    def visit(control, _):
+        process = w.DWORD()
+        user.GetWindowThreadProcessId(control, c.byref(process))
+        kind = c.create_unicode_buffer(32)
+        user.GetClassNameW(control, kind, len(kind))
+        if process.value == pid and kind.value == "Static":
+            text = c.create_unicode_buffer(512)
+            length = c.c_size_t()
+            if user.SendMessageTimeoutW(control, 13, len(text), text, 2, 300, c.byref(length)):
+                labels.update(markers(text.value))
+        return True
+
+    user.EnumChildWindows(hwnd, visit, 0)
+    return ",".join(sorted(labels)) or "unclassified"
+
+
+def windows(pid, kind, visible=True):
     results = []
 
     @callback
     def visit(hwnd, _):
         process = w.DWORD()
         user.GetWindowThreadProcessId(hwnd, c.byref(process))
-        if process.value == pid and user.IsWindowVisible(hwnd):
+        if process.value == pid and (not visible or user.IsWindowVisible(hwnd)):
             name = c.create_unicode_buffer(128)
             user.GetClassNameW(hwnd, name, len(name))
             if name.value == kind:
@@ -213,16 +259,42 @@ def capture(pid, hwnd):
 def smoke(stage, wait_for, painted_state, save):
     exe = stage / "Octact/octact.exe"
     instance = stage / "instance"
+    check_images(exe)
     version = subprocess.check_output([exe, "version"], stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=12, text=True)
     assert "windows/" + os.environ["GOARCH"] in version and os.environ["GITHUB_SHA"] in version
     with launched(exe, instance, wait_for) as (pid, alive):
-        main, = wait_for("native workbench", lambda: windows(pid, "Octact.Workbench"))
+        def check_startup():
+            if not alive():
+                raise RuntimeError("ERR_UNAVAILABLE: owned process exited")
+            dialogs = windows(pid, "#32770", visible=False)
+            if dialogs:
+                print("owned startup dialog", startup_dialog(pid, dialogs[0]), flush=True)
+                raise RuntimeError("workbench startup refused")
+            return windows(pid, "Octact.Workbench")
+
+        def checked(label, probe, timeout=60):
+            def attempt():
+                check_startup()
+                return probe()
+
+            try:
+                return wait_for(label, attempt, timeout)
+            except Exception:
+                print("failed stage:", label, instance_state(instance),
+                      "main_visible=%d main_total=%d dialogs=%d" % (
+                          len(windows(pid, "Octact.Workbench")),
+                          len(windows(pid, "Octact.Workbench", visible=False)),
+                          len(windows(pid, "#32770", visible=False))), flush=True)
+                raise
+
+        main, = checked("native workbench", lambda: windows(pid, "Octact.Workbench"))
+        print("owned workbench visible", flush=True)
         for paused, title in ((False, "Octact · 工作台就绪"), (True, "Octact · 已急停")):
             assert alive()
             if paused:
                 subprocess.run([exe, "pause", "--instance-dir", instance], check=True,
                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
-            wait_for("WebView2 document " + title, lambda: document(main, title))
+            checked("WebView2 document " + title, lambda: document(main, title))
             state = json.loads(subprocess.check_output(
                 [exe, "inspect", "--json", "--instance-dir", instance],
                 stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15))["result"]
@@ -241,7 +313,7 @@ def smoke(stage, wait_for, painted_state, save):
                 user.RedrawWindow(main, None, None, 0x181)
                 return None
 
-            save(wait_for("painted WebView2", painted, timeout=30), paused)
+            save(checked("painted WebView2", painted, timeout=30), paused)
             print("launcher and authenticated document", title, flush=True)
         assert alive() and windows(pid, "Octact.Workbench") == [main]
         user.PostMessageW(main, 0x10, 0, 0)

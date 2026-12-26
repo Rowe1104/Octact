@@ -18,6 +18,38 @@ import (
 	"octact/core/ports"
 )
 
+// The indicator reports only the startup boundary that failed. No pipe
+// contents, identity information or operating system messages leave it.
+type indicatorExit int
+
+const (
+	indicatorParent indicatorExit = 61 + iota
+	indicatorStop
+	indicatorWindow
+	indicatorVisible
+	indicatorTray
+	indicatorWatch
+)
+
+func (s indicatorExit) Error() string {
+	switch s {
+	case indicatorParent:
+		return "bar-parent"
+	case indicatorStop:
+		return "bar-stop"
+	case indicatorWindow:
+		return "bar-window"
+	case indicatorVisible:
+		return "bar-not-visible"
+	case indicatorTray:
+		return "bar-tray"
+	case indicatorWatch:
+		return "bar-watch"
+	default:
+		return "bar-exit"
+	}
+}
+
 type registration struct {
 	ID, Nonce string
 	Parent    int
@@ -48,13 +80,20 @@ func (h platform) StartIndicator(ctx context.Context, id string) (ports.Indicato
 		return c, nil, nil, e
 	}
 	defer null.Close()
-	proc, e := os.StartProcess(path, []string{path, "indicator-host"}, &os.ProcAttr{Files: []*os.File{input, null, null}, Sys: &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}})
+	proc, e := os.StartProcess(path, []string{path, "indicator-host"}, &os.ProcAttr{Files: []*os.File{input, null, null}, Sys: &syscall.SysProcAttr{CreationFlags: 0x08000000}})
 	if e != nil {
 		return c, nil, nil, e
 	}
 	done := make(chan struct{})
 	kill := context.AfterFunc(ctx, func() { _ = proc.Kill() })
-	go func() { _, _ = proc.Wait(); kill(); close(done) }()
+	go func() {
+		state, err := proc.Wait()
+		if h.startup != nil && ctx.Err() == nil && err == nil && !state.Success() {
+			h.startup.barFailure.Store(indicatorExit(state.ExitCode()).Error())
+		}
+		kill()
+		close(done)
+	}()
 	var token [32]byte
 	rand.Read(token[:])
 	c = ports.IndicatorCreds{PID: proc.Pid, SessionID: self.SessionID, Generation: 1, ExpectedBinary: path, Instance: id, LaunchNonce: base64.RawURLEncoding.EncodeToString(token[:])}
@@ -65,7 +104,13 @@ func (h platform) StartIndicator(ctx context.Context, id string) (ports.Indicato
 	return c, nativeIndicator{sha256.Sum256(image), 1}, done, nil
 }
 
-func runIndicator() error {
+func runIndicator() (err error) {
+	phase := indicatorParent
+	defer func() {
+		if err != nil && phase != 0 {
+			err = phase
+		}
+	}()
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	var r registration
@@ -86,16 +131,25 @@ func runIndicator() error {
 		}
 		return app.ConnectLocal(ctx, c, cfg)
 	}
+	phase = indicatorStop
 	stop, e := connect(ports.EndpointStop)
 	if e != nil {
 		return e
 	}
 	defer stop.Close()
+	phase = indicatorWindow
 	bar, e := createBar()
 	if e != nil {
 		return e
 	}
 	defer user.NewProc("DestroyWindow").Call(bar)
+	// The indicator is a visible UI process, even when its console is suppressed.
+	win("ShowWindow", bar, 8) // SW_SHOWNA
+	win("UpdateWindow", bar)
+	phase = indicatorVisible
+	if !visible(bar) {
+		return os.ErrPermission
+	}
 	urgent := make(chan struct{}, 1)
 	restore := subclass(bar, func(msg nativeMessage) bool {
 		if !stopEvent(msg) {
@@ -111,12 +165,23 @@ func runIndicator() error {
 		return os.ErrPermission
 	}
 	defer restore()
+	phase = indicatorTray
 	var tray trayIcon
-	if !tray.show(bar, false) {
-		return os.ErrPermission
+	// Explorer can still be registering the notification area at login.
+	// Registration must succeed before subscribing or allowing any dispatch.
+	for attempt := 0; ; attempt++ {
+		if tray.show(bar, false) {
+			break
+		}
+		if attempt >= 9 || !visible(bar) {
+			return os.ErrPermission
+		}
+		tray = trayIcon{}
+		time.Sleep(100 * time.Millisecond)
 	}
 	defer tray.remove()
 	// The parent publishes the PID and verifier immediately after spawn.
+	phase = indicatorWatch
 	var link *app.LocalLink
 	for range 40 {
 		link, e = connect(ports.EndpointAPI)
@@ -133,6 +198,7 @@ func runIndicator() error {
 	if e != nil {
 		return e
 	}
+	phase = 0
 	events := make(chan map[string]any)
 	go func() {
 		defer close(events)

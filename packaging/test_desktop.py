@@ -13,6 +13,8 @@ import time
 import zipfile
 import tarfile
 
+from startup_report import instance_state, markers
+
 
 def painted_state(image, paused):
     # Window titles can lead WebKit's presentation by several frames.
@@ -118,6 +120,8 @@ def verify_unix_entry(stage, exe):
     env.pop("OCTACT_KEY_FILE", None)
     instance = stage / "i" if mac else stage / "cfg/Octact/default"
     view_log = stage / "view.log"
+    service_log = stage / "service.log"
+    observed = set()
     if mac:
         with (app / "Contents/Info.plist").open("rb") as f:
             plist = plistlib.load(f)
@@ -131,7 +135,8 @@ def verify_unix_entry(stage, exe):
                         "packaging/macos_capture.swift", "-o", capture_tool], check=True)
         assert os.access(exe, os.X_OK) and os.access(app / "Contents/Resources/OctactView", os.X_OK)
         view_log.touch(mode=0o600)
-        launch = ["open", "-n", "-W", "--stderr", view_log, app, "--args",
+        service_log.touch(mode=0o600)
+        launch = ["open", "-n", "-W", "--stdout", service_log, "--stderr", view_log, app, "--args",
                   "--instance-dir", instance]
     else:
         entry = exe.with_name("Octact.desktop")
@@ -206,13 +211,30 @@ def verify_unix_entry(stage, exe):
         assert len(matches) == 1
         return matches[0]
 
+    def report_mac():
+        # LaunchServices redirects the Go service and the native helpers
+        # separately. Never attach either stream or print an arbitrary line.
+        for stream in (service_log, view_log):
+            with stream.open("rb") as source:
+                text = source.read(256 * 1024).decode(errors="replace")
+            for token in markers(text):
+                if token not in observed:
+                    print("mac startup", token, flush=True)
+                    observed.add(token)
+        return text.splitlines()
+
     def window(title):
         def check():
             assert find_owner() == pid, "desktop exited or changed owner"
             if mac:
-                states = [line for line in view_log.read_text(errors="replace").splitlines()
+                states = [line for line in report_mac()
                           if line in ("Octact · 工作台就绪", "Octact · 已急停", "Octact · 服务不可用")]
-                return states and states[-1] == title
+                if any(t.startswith("ERR_") for t in observed) or observed.intersection({
+                        "bar-session-denied", "bar-not-visible", "web-process-lost", "bridge-delivery-failed"}):
+                    raise RuntimeError("macOS startup refused or native bridge lost")
+                return (states and states[-1] == title and
+                        {"bar-visible", "service-ready", "admin-authenticated",
+                         "window-presented", "bridge-request", "bridge-delivered"} <= observed)
             return window_id(title)
         xid = wait_for(title, check)
         time.sleep(.8)
@@ -273,7 +295,15 @@ def verify_unix_entry(stage, exe):
             # Only the disposable Xvfb keyboard is used. No pointer automation.
             subprocess.run(["xdotool", "windowfocus", "--sync", prompt, "key", "Tab", "space"],
                            timeout=5, check=True)
-        pid = wait_for("desktop owner", find_owner)
+        def running_owner():
+            if mac:
+                report_mac()
+                if launcher.poll() is not None:
+                    raise RuntimeError("LaunchServices exited before window readiness")
+            return find_owner()
+
+        pid = wait_for("desktop owner", running_owner)
+        print("desktop owner matched unpacked image and instance", flush=True)
         ready = window("Octact · 工作台就绪" if mac else "Octact · 仅出站")
         state = inspect("inspect")
         assert state["policy_valid"] and state["audit_ready"] and not state["paused"]
@@ -300,6 +330,14 @@ def verify_unix_entry(stage, exe):
             wait_for("keyboard exit", lambda: find_owner() is None, timeout=15)
             print("keyboard Alt+F4 closed the owned window", flush=True)
         print("authenticated service and live pause round trip OK", flush=True)
+    except Exception:
+        if mac:
+            report_mac()
+            print("macOS failure", instance_state(instance),
+                  "admin_endpoint=%d owner=%d launch_exit=%s service_stream=%d native_stream=%d" %
+                  (any(instance.glob("run/*/admin.sock")), bool(find_owner()), launcher.poll(),
+                   service_log.stat().st_size > 0, view_log.stat().st_size > 0), flush=True)
+        raise
     finally:
         # Only a process executing this exact freshly unpacked entry can match.
         owner = find_owner()

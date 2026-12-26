@@ -21,6 +21,8 @@ func box(owner uintptr, body string, flags uintptr) uintptr {
 }
 
 func launchWorkbench() int {
+	s := &webSurface{answers: make(chan string, 16)}
+	s.StartupStage("session")
 	dir, e := app.DesktopDir()
 	if e == nil && !defaultDesktop() {
 		e = fmt.Errorf("ERR_DESKTOP_LOCKED")
@@ -29,6 +31,7 @@ func launchWorkbench() int {
 		e = fmt.Errorf("ERR_HEADLESS_DISPLAY")
 	}
 	if e == nil {
+		s.StartupStage("environment")
 		for _, v := range os.Environ() {
 			if strings.HasPrefix(strings.ToUpper(v), "WEBVIEW2_") {
 				e = fmt.Errorf("ERR_AUTH_FAILED · WebView2 环境覆盖")
@@ -38,15 +41,20 @@ func launchWorkbench() int {
 	}
 	if e == nil {
 		exe, _ := os.Executable()
+		s.StartupStage("loader-verify")
 		_, e = app.VerifiedResource(filepath.Join(filepath.Dir(exe), "WebView2Loader.dll"), app.NativeHash)
 	}
 	if e == nil {
-		s := &webSurface{profile: filepath.Join(dir, "webview"), answers: make(chan string, 16)}
+		s.StartupStage("resources")
+		s.profile = filepath.Join(dir, "webview")
 		exe, _ := os.Executable()
-		e = app.Desktop(platform{}, s, dir, filepath.Dir(exe))
+		e = app.Desktop(platform{startup: s}, s, dir, filepath.Dir(exe))
 	}
 	if e != nil {
-		box(0, "工作台启动失败 · "+e.Error()+"\n检查 WebView2、实例权限和独立急停组件。", 0x10)
+		if failure := s.barFailure.Load(); failure != nil && s.stage.Load() == "indicator-watch" {
+			s.stage.Store(failure)
+		}
+		box(0, fmt.Sprintf("工作台启动失败 · %s\nOctactStage %s\n检查 WebView2、实例权限和独立急停组件。", e, s.stage.Load()), 0x10)
 		return 50
 	}
 	return 0

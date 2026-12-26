@@ -7,7 +7,7 @@ import (
 	"octact/core/app"
 )
 
-type platform struct{}
+type platform struct{ startup *webSurface }
 
 func (platform) Target() (string, string) { return runtime.GOOS, runtime.GOARCH }
 
@@ -31,7 +31,10 @@ func runMain() int {
 		return 0
 	}
 	if len(os.Args) == 2 && os.Args[1] == "indicator-host" {
-		if runIndicator() != nil {
+		if e := runIndicator(); e != nil {
+			if stage, ok := e.(indicatorExit); ok {
+				return int(stage)
+			}
 			return 30
 		}
 		return 0

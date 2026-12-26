@@ -16,6 +16,10 @@ type platform struct{}
 
 func (platform) Target() (string, string) { return runtime.GOOS, runtime.GOARCH }
 
+type workbench struct{ *uds.Surface }
+
+func (workbench) StartupStage(name string) { fmt.Fprintln(os.Stdout, "OctactStage", name) }
+
 var desktop *uds.Surface
 
 func (platform) StartIndicator(ctx context.Context, id string) (ports.IndicatorCreds, ports.NativeIndicatorVerifier, <-chan struct{}, error) {
@@ -23,6 +27,7 @@ func (platform) StartIndicator(ctx context.Context, id string) (ports.IndicatorC
 }
 
 func runDesktop() error {
+	fmt.Fprintln(os.Stderr, "OctactStage mac-start")
 	exe, e := os.Executable()
 	if e != nil {
 		return e
@@ -33,6 +38,7 @@ func runDesktop() error {
 	}
 	desktop = &uds.Surface{Exe: path}
 	if len(os.Args) == 2 && os.Args[1] == "indicator-host" {
+		fmt.Fprintln(os.Stderr, "OctactStage indicator-launch")
 		return app.IndicatorChild(platform{}, desktop)
 	}
 	if len(os.Args) > 1 && os.Args[1] == "desktop" {
@@ -49,7 +55,8 @@ func runDesktop() error {
 	if e = uds.Provision(platform{}, dir); e != nil {
 		return fmt.Errorf("ERR_OS_PERMISSION_REQUIRED")
 	}
-	return app.Desktop(platform{}, desktop, dir, filepath.Dir(path))
+	fmt.Fprintln(os.Stderr, "OctactStage instance-prepared")
+	return app.Desktop(platform{}, workbench{desktop}, dir, filepath.Dir(path))
 }
 
 func main() {

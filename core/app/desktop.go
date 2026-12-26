@@ -293,6 +293,10 @@ func Desktop(h ports.Host, s Surface, dir, folder string) error {
 	// A local client needs a valid bootstrap alias but never starts a service.
 	// Bind the advertised name to the authenticated account and instance below.
 	cfg := node.Config{Host: h, Dir: dir, Name: "workbench", Version: Version, ShowIndicator: true}
+	if reporter, ok := s.(interface{ StartupStage(string) }); ok {
+		cfg.Startup = reporter.StartupStage
+		cfg.Startup("client-config")
+	}
 	if restricted, ok := s.(interface{ OutboundOnly() bool }); ok && restricted.OutboundOnly() {
 		cfg.OutboundOnly = true
 		cfg.ShowIndicator = false
@@ -341,6 +345,9 @@ func Desktop(h ports.Host, s Surface, dir, folder string) error {
 		}
 	}
 ready:
+	if cfg.Startup != nil {
+		cfg.Startup("admin-authenticated")
+	}
 	var random [32]byte
 	rand.Read(random[:])
 	d := document{nonce: base64.RawURLEncoding.EncodeToString(random[:]), busy: make(chan struct{}, 7), work: &node.Workbench{Client: c, Panel: nativePanels{s, updater}}}

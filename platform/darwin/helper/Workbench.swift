@@ -24,10 +24,17 @@ func listen(_ receive: @escaping (String) -> Void) {
     }
 }
 
+// Only fixed lifecycle tokens cross the diagnostic stream. Never include
+// command arguments, rendered content or raw WebKit errors.
+func checkpoint(_ value: String) {
+    FileHandle.standardError.write(Data(("OctactStage " + value + "\n").utf8))
+}
+
 func sessionSafe() -> Bool {
+    // CGSession.h uses different string prefixes for these two keys.
     guard let session = CGSessionCopyCurrentDictionary() as? [String: Any],
           session["kCGSSessionOnConsoleKey"] as? Bool == true,
-          session["kCGSSessionLoginDoneKey"] as? Bool == true else { return false }
+          session["kCGSessionLoginDoneKey"] as? Bool == true else { return false }
     return session["CGSSessionScreenIsLocked"] as? Bool != true
 }
 
@@ -59,6 +66,11 @@ final class Controller: NSObject, NSWindowDelegate, WKNavigationDelegate,
     private let window: NSWindow
     private var browser: WKWebView?
     private var titleObservation: NSKeyValueObservation?
+    private var visibilityTimer: Timer?
+    private var lastState = ""
+    private var delivered = false
+    private var received = false
+    private var reportedHidden = false
     var initial = true
     var controlled = false
     let stop = NSButton(title: "Octact · 点击急停", target: nil, action: nil)
@@ -74,6 +86,7 @@ final class Controller: NSObject, NSWindowDelegate, WKNavigationDelegate,
 
     private func closeView() {
         guard let web = browser else { return }
+        visibilityTimer?.invalidate()
         titleObservation?.invalidate()
         titleObservation = nil
         web.configuration.userContentController.removeScriptMessageHandler(forName: "octact")
@@ -108,7 +121,32 @@ final class Controller: NSObject, NSWindowDelegate, WKNavigationDelegate,
                         response.response.url == document ? .allow : .cancel)
     }
 
-    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { exit(1) }
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        checkpoint("web-process-lost")
+        exit(1)
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        checkpoint("navigation-complete")
+        updateTitle()
+    }
+
+    // A page can finish before AppKit puts its window on the active space.
+    // Reconcile again on visibility changes and after the first bridge reply.
+    private func updateTitle() {
+        guard let web = browser, web.url == document, let title = web.title,
+              ["Octact · 工作台就绪", "Octact · 已急停", "Octact · 服务不可用"].contains(title),
+              delivered, title != lastState else { return }
+        guard window.isVisible, window.isOnActiveSpace, window.occlusionState.contains(.visible),
+              !window.isMiniaturized, window.screen != nil else {
+            if !reportedHidden { checkpoint("view-not-visible"); reportedHidden = true }
+            return
+        }
+        reportedHidden = false
+        lastState = title
+        window.title = title
+        FileHandle.standardError.write(Data((title + "\n").utf8))
+    }
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         let origin = message.frameInfo.securityOrigin
@@ -117,6 +155,7 @@ final class Controller: NSObject, NSWindowDelegate, WKNavigationDelegate,
               origin.port == 0 || origin.port == 443,
               let value = message.body as? String, value.utf8.count <= 65537,
               value.hasPrefix("A") || value.hasPrefix("S") else { return }
+        if !received { checkpoint("bridge-request"); received = true }
         emit(Data(value.utf8).base64EncodedString())
     }
 
@@ -155,20 +194,25 @@ final class Controller: NSObject, NSWindowDelegate, WKNavigationDelegate,
         window.title = "Octact · 私网工作台"
         window.center()
         window.makeKeyAndOrderFront(nil)
-        titleObservation = web.observe(\WKWebView.title, options: [.new]) { [weak self] view, _ in
-            guard let self = self, self.browser === view, view.url == document, let title = view.title,
-                  ["Octact · 工作台就绪", "Octact · 已急停", "Octact · 服务不可用"].contains(title),
-                  self.window.isVisible, self.window.isOnActiveSpace, !self.window.isMiniaturized else { return }
-            self.window.title = title
-            FileHandle.standardError.write(Data((title + "\n").utf8))
+        checkpoint("window-presented")
+        titleObservation = web.observe(\WKWebView.title, options: [.new]) { [weak self] _, _ in
+            DispatchQueue.main.async { self?.updateTitle() }
+        }
+        visibilityTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+            self?.updateTitle()
         }
         guard web.loadHTMLString(input(), baseURL: document) != nil else { exit(1) }
         listen { [weak self] value in
-            guard let web = self?.browser, web.url == document else { exit(1) }
-            web.callAsyncJavaScript("window.postMessage(reply,'https://octact.invalid')",
+            guard let self = self, let web = self.browser, web.url == document else { exit(1) }
+            web.callAsyncJavaScript("window.postMessage(reply,'https://octact.invalid'); return true",
                                     arguments: ["reply": value], in: nil, in: .page,
                                     completionHandler: { result in
-                if case .failure = result { exit(1) }
+                guard case .success(let ack) = result, ack as? Bool == true else {
+                    checkpoint("bridge-delivery-failed")
+                    exit(1)
+                }
+                if !self.delivered { checkpoint("bridge-delivered"); self.delivered = true }
+                self.updateTitle()
             })
         }
     }
@@ -176,8 +220,12 @@ final class Controller: NSObject, NSWindowDelegate, WKNavigationDelegate,
     @objc func pause() { emit("stop") }
 
     func ensureVisible() {
-        guard sessionSafe(), window.isVisible, window.occlusionState.contains(.visible),
-              !window.isMiniaturized, window.isOnActiveSpace, window.screen != nil else { exit(1) }
+        guard sessionSafe() else { checkpoint("bar-session-denied"); exit(1) }
+        guard window.isVisible, window.occlusionState.contains(.visible),
+              !window.isMiniaturized, window.isOnActiveSpace, window.screen != nil else {
+            checkpoint("bar-not-visible")
+            exit(1)
+        }
     }
 
     func bar() {
@@ -192,9 +240,11 @@ final class Controller: NSObject, NSWindowDelegate, WKNavigationDelegate,
         stop.bezelStyle = .regularSquare
         window.contentView = stop
         window.orderFrontRegardless()
+        checkpoint("bar-presented")
         var first = true
         Timer.scheduledTimer(withTimeInterval: 0.4, repeats: true) { _ in
             self.ensureVisible()
+            if first { checkpoint("bar-visible") }
             emit(first ? "ready" : "live")
             first = false
             if self.controlled && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {

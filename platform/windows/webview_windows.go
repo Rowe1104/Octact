@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unsafe"
@@ -61,7 +62,11 @@ var webCallbacks = [4]uintptr{
 	syscall.NewCallback(func(self *webHandler, first uintptr, args *webCOM) uintptr { self.invoke(first, args); return 0 }),
 }
 
+func (s *webSurface) StartupStage(value string) { s.stage.Store(value) }
+
 type webSurface struct {
+	barFailure            atomic.Value
+	stage                 atomic.Value
 	profile               string
 	ctx                   context.Context
 	hwnd                  uintptr
@@ -190,6 +195,7 @@ func (s *webSurface) configure(html []byte, receive func(string)) bool {
 		s.on(v, 34, func(a *webCOM) {
 			if served && a.text(3) == documentURL && v.text(4) == documentURL {
 				if !s.received {
+					s.StartupStage("webview-bridge")
 					s.received = true
 					s.captionState()
 				}
@@ -201,6 +207,7 @@ func (s *webSurface) configure(html []byte, receive func(string)) bool {
 func (s *webSurface) Run(ctx context.Context, html []byte, receive func(string)) error {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
+	s.StartupStage("loader")
 	s.ctx = ctx
 	exe, _ := os.Executable()
 	dll := filepath.Join(filepath.Dir(exe), "WebView2Loader.dll")
@@ -212,20 +219,36 @@ func (s *webSurface) Run(ctx context.Context, html []byte, receive func(string))
 		return errors.New("ERR_UNAVAILABLE · WebView2Loader")
 	}
 	defer loader.Release()
+	s.StartupStage("webview-runtime")
+	version, err := loader.FindProc("GetAvailableCoreWebView2BrowserVersionString")
+	if err != nil {
+		return errors.New("ERR_UNAVAILABLE · WebView2Loader")
+	}
+	var installed *uint16
+	status, _, _ := version.Call(0, uintptr(unsafe.Pointer(&installed)))
+	if installed != nil {
+		defer ole32.NewProc("CoTaskMemFree").Call(uintptr(unsafe.Pointer(installed)))
+	}
+	if status != 0 || installed == nil {
+		return errors.New("ERR_UNAVAILABLE · WebView2 Runtime")
+	}
 	create, e := loader.FindProc("CreateCoreWebView2EnvironmentWithOptions")
 	if e != nil {
 		return e
 	}
+	s.StartupStage("com")
 	hr, _, _ := ole32.NewProc("CoInitializeEx").Call(0, 2)
 	if hr > 1 {
 		return errors.New("ERR_UNAVAILABLE · COM")
 	}
 	defer ole32.NewProc("CoUninitialize").Call()
+	s.StartupStage("window-create")
 	s.hwnd = workbenchWindow()
 	if s.hwnd == 0 {
 		return os.ErrPermission
 	}
 	defer win("DestroyWindow", s.hwnd)
+	s.StartupStage("window-frame")
 	restore := s.installFrame(func(m nativeMessage) bool {
 		switch m.kind {
 		case 5:
@@ -263,11 +286,13 @@ func (s *webSurface) Run(ctx context.Context, html []byte, receive func(string))
 	defer restore()
 	win("SetWindowPos", s.hwnd, 0, 0, 0, 0, 0, 0x37)
 	win("ShowWindow", s.hwnd, 5)
+	s.StartupStage("webview-environment")
 	onController := s.callback(func(hr uintptr, c *webCOM) {
 		if hr != 0 || c == nil {
 			s.fail()
 			return
 		}
+		s.StartupStage("webview-configure")
 		c.call(1)
 		s.controller = c
 		if !s.configure(html, receive) {
@@ -282,6 +307,7 @@ func (s *webSurface) Run(ctx context.Context, html []byte, receive func(string))
 			s.fail()
 			return
 		}
+		s.StartupStage("webview-controller")
 		env.call(1)
 		s.env = env
 		if env.call(3, s.hwnd, onController) != 0 {
