@@ -27,6 +27,8 @@ jobs:
           go mod tidy -diff
           files=$(gofmt -l checks core docs/architecture platform)
           if [ -n "$files" ]; then printf '%s\n' "$files"; exit 1; fi
+      - name: Validate offline packaging templates
+        run: python3 packaging/validate.py
       - name: Static analysis
         run: |
           go vet -mod=readonly ./...
@@ -81,7 +83,7 @@ jobs:
           go version -m "$bin"
           result=$("$bin" version)
           printf '%s\n' "$result"
-          [[ "$result" == "Octact "*"$GOOS/$GOARCH go1.27.5 revision=$GITHUB_SHA modified=false protocol=1.0 methods=[\"node.status\",\"node.doctor\",\"node.request_status\",\"exec.run\",\"sync.manifest\",\"sync.apply\",\"log.tail\"]" ]]
+          [[ "$result" == "Octact "*"$GOOS/$GOARCH go1.27.5 revision=$GITHUB_SHA modified=false protocol=1.0 methods=[\"node.status\",\"node.doctor\",\"node.request_status\",\"exec.run\",\"sync.manifest\",\"sync.apply\",\"log.tail\",\"process.list\",\"process.launch\",\"process.kill\",\"pty.open\",\"pty.write\",\"pty.read\",\"pty.resize\",\"pty.close\",\"tunnel.open\",\"tunnel.list\",\"tunnel.close\"]" ]]
           [[ "$("$bin" --version)" == "$result" ]]
       - name: Require static ELF
         if: matrix.os == 'linux'
