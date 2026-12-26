@@ -21,6 +21,7 @@ import (
 	"octact/core/internal/pathguard"
 	"octact/core/internal/policy"
 	p "octact/core/internal/protocol"
+	"octact/core/internal/providers/guiprov"
 	"octact/core/internal/providers/syncprov"
 	"octact/core/internal/requests"
 	"octact/core/internal/transport"
@@ -131,6 +132,8 @@ type daemon struct {
 	stop         *latch.Latch
 	log          *audit.Logger
 	auditFailed  atomic.Bool
+	receipts     io.WriteCloser
+	blockedAt    time.Time
 	db           *requests.FileStore
 	ledger       *requests.Ledger
 	pol          policy.Store
@@ -142,6 +145,7 @@ type daemon struct {
 	admin        sync.Mutex
 	work         sync.RWMutex
 	syncer       *syncprov.Engine
+	gui          guiprov.Provider
 	started      chan struct{}
 	workers      sync.WaitGroup
 	invites      ipc.Invitations
@@ -185,6 +189,9 @@ func (d *daemon) initialize() error {
 	if err != nil {
 		return err
 	}
+	if h, ok := d.Host.(ports.GUIHost); ok {
+		d.gui.Desktop = h.GUI(d.ctx, d.Headless)
+	}
 	d.node.Install(p.RuntimeMethods(), d.inbound)
 	d.installSessions()
 	d.db, err = requests.OpenFileStore(d.Host, d.path("requests"), vault(key).derive("store"), time.Now, fresh)
@@ -195,8 +202,11 @@ func (d *daemon) initialize() error {
 	if err != nil {
 		return err
 	}
-	d.stop, err = latch.Open(d.Host, d.path("stop"), latch.Hooks{Cancel: d.fence, ClearQueues: d.cache.clear, AuditPause: func(g uint64) {
-		if d.ready() {
+	if err = d.openReceipts(); err != nil {
+		return err
+	}
+	d.stop, err = latch.Open(d.Host, d.path("stop"), latch.Hooks{Cancel: d.fence, ClearQueues: func() { d.cache.clear(); d.blockedAt = time.Now() }, Receipt: d.recordEmergency, AuditPause: func(g uint64) {
+		if d.log != nil {
 			_ = d.log.RecordPauseBestEffort(g, policy.ErrPaused)
 		}
 	}})
@@ -252,6 +262,9 @@ func (d *daemon) close() {
 	}
 	if d.stop != nil {
 		d.stop.Close()
+	}
+	if d.receipts != nil {
+		d.receipts.Close()
 	}
 	if d.db != nil {
 		d.db.Close()

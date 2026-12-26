@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -37,6 +38,11 @@ var tools = []tool{
 	{"process_manage", "process", "Manage owned jobs. Confirm before launch or kill."},
 	{"pty_manage", "pty", "Manage a private terminal. Confirm writes."},
 	{"tunnel_manage", "tunnel", "Manage approved TCP leases. Confirm before opening."},
+	{"ui_windows", "gui.windows", "List visible windows and short-lived handles."},
+	{"ui_snapshot", "gui.snapshot", "Inspect accessible controls. Refresh before acting."},
+	{"ui_ocr", "gui.ocr", "Explicitly recognize text in an authorized window."},
+	{"ui_act", "gui.act", "Wait for a condition or perform an explicitly approved action."},
+	{"ui_capture", "gui.capture", "Capture a JPEG only on explicit request."},
 }
 
 func lookup(name string) (tool, bool) {
@@ -83,6 +89,8 @@ func catalog() (object, error) {
 				}
 			}
 			schema["oneOf"] = branches
+		case "ui_act", "ui_capture":
+			schema = defs[t.name+"Input"].(object)
 		case "log_tail":
 			schema = logInput
 		default:
@@ -123,6 +131,16 @@ func (t tool) parse(args object) (protocol.Invocation, error) {
 		}
 		return req, nil
 	}
+	if t.name == "ui_act" {
+		switch args["op"] {
+		case "wait":
+			req.Method = "gui.wait"
+		case "act":
+		default:
+			return req, protocol.ErrParams
+		}
+		args = withoutOp(args)
+	}
 	if strings.HasSuffix(t.name, "_manage") {
 		op, ok := args["op"].(string)
 		req.Method = t.method + "." + op
@@ -151,8 +169,9 @@ func (t tool) parse(args object) (protocol.Invocation, error) {
 	if !ok {
 		return req, protocol.ErrParams
 	}
+	payload = maps.Clone(payload)
 	req.Payload = payload
-	write := t.name == "exec_run" || (strings.HasSuffix(t.name, "_manage") && !slices.Contains([]string{"process.list", "pty.read", "tunnel.list"}, req.Method))
+	write := req.Method == "gui.act" || t.name == "exec_run" || (strings.HasSuffix(t.name, "_manage") && !slices.Contains([]string{"process.list", "pty.read", "tunnel.list"}, req.Method))
 	if t.name == "sync_delta" {
 		source, _ := payload["source"].(string)
 		root, _ := payload["root"].(string)
@@ -164,6 +183,11 @@ func (t tool) parse(args object) (protocol.Invocation, error) {
 	} else {
 		if _, ok := payload["stream"]; ok {
 			return req, protocol.ErrParams
+		}
+		if req.Method == "gui.capture" {
+			if err := protocol.CaptureStream(payload); err != nil {
+				return req, err
+			}
 		}
 		if err := protocol.ValidateMethodPayload(req.Method, payload); err != nil {
 			return req, err
@@ -220,7 +244,7 @@ func (t tool) invoke(ctx context.Context, b Session, args object) object {
 		err = ctx.Err()
 	}
 	env, _ := protocol.Outcome(req, reply, err)
-	return toolResult(env)
+	return withImage(toolResult(env), reply.Capture)
 }
 
 func toolError(err error, id string) object {

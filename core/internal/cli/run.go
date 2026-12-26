@@ -76,6 +76,8 @@ func (o Options) dispatch(ctx context.Context, c *Command) (CallResponse, error)
 	}
 	req := c.Call
 	switch c.Name {
+	case "gui capture":
+		return o.capture(ctx, c)
 	case "hosts":
 		return protocol.HostsReply(o.Backend.Hosts(ctx))
 	case "pause":

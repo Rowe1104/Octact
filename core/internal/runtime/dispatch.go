@@ -116,7 +116,7 @@ func (a access) check(ctx context.Context, method string, payload object) error 
 		return a.d.pol.Precheck(a.authority, policy.Call{Method: "node.status"})
 	case "node.doctor":
 		return a.d.pol.Precheck(a.authority, policy.Call{Method: method, Endpoint: endpoint(payload)})
-	case "exec.run", "log.tail":
+	case "exec.run", "log.tail", "gui.act", "gui.windows", "gui.wait", "gui.snapshot", "gui.ocr", "gui.capture":
 		_, e := a.d.pol.ProviderSnapshot(a.authority, method)
 		return e
 	case "sync.manifest", "sync.apply":
@@ -264,6 +264,8 @@ func (d *daemon) dispatch(parent context.Context, peer identity.Peer, target str
 	ticket := syncprov.Ticket{Authority: a.authority, Generation: a.gen}
 	lease := policy.Lease{Authority: a.authority, Store: &d.pol, Current: func() bool { return ctx.Err() == nil && v.ctx.Err() == nil && d.stop.Admit(a.gen) == nil }}
 	switch method {
+	case "gui.windows", "gui.wait", "gui.snapshot", "gui.ocr", "gui.capture":
+		return d.desktopCall(ctx, a, method, payload, s)
 	case "node.status":
 		system, arch := d.Host.Target()
 		display := d.Host.Desktop()
@@ -271,7 +273,7 @@ func (d *daemon) dispatch(parent context.Context, peer identity.Peer, target str
 		if filepath.Separator == '\\' {
 			shell = "cmd.exe"
 		}
-		reason := "ERR_UNAVAILABLE"
+		displays, reason := d.displays(ctx)
 		if display == "headless" {
 			reason = "ERR_HEADLESS_DISPLAY"
 		}
@@ -280,7 +282,7 @@ func (d *daemon) dispatch(parent context.Context, peer identity.Peer, target str
 			granted = peer.Scopes
 		}
 		_, caseErr := os.Stat(d.path("INSTALLED"))
-		return object{"node_id": d.ids.Fingerprint(), "os": system, "arch": arch, "version": d.Version, "listening": d.listener.Load() != nil, "default_shell": shell, "path_sep": string(filepath.Separator), "case_sensitive_fs": os.IsNotExist(caseErr), "display_server": display, "gui_ready": false, "gui_unavailable_reason": reason, "displays": []object{}, "scopes": granted, "paused": d.paused()}, nil
+		return object{"node_id": d.ids.Fingerprint(), "os": system, "arch": arch, "version": d.Version, "listening": d.listener.Load() != nil, "default_shell": shell, "path_sep": string(filepath.Separator), "case_sensitive_fs": os.IsNotExist(caseErr), "display_server": display, "gui_ready": reason == nil, "gui_unavailable_reason": reason, "displays": displays, "scopes": granted, "paused": d.paused()}, nil
 	case "node.doctor":
 		free, e := d.Host.Available(d.syncer.Guard().Staging())
 		if e != nil {
@@ -359,6 +361,12 @@ func (d *daemon) dispatch(parent context.Context, peer identity.Peer, target str
 		}
 		used = true
 		return checkSubject(ctx, a.subject, method, id)
+	}
+	if method == "gui.act" {
+		if e := reserve(ctx, id); e != nil {
+			return nil, e
+		}
+		return d.desktopCall(ctx, a, method, payload, s)
 	}
 	if method == "exec.run" {
 		executor, dir, shells := d.Host.Isolated()

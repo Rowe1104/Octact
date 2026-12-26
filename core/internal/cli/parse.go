@@ -13,12 +13,12 @@ import (
 )
 
 type Command struct {
-	Name                string
-	JSON, Follow, Write bool
-	Call                CallRequest
-	Source, Root        string
-	Action              string
-	Args                protocol.Object
+	Name                 string
+	JSON, Follow, Write  bool
+	Call                 CallRequest
+	Source, Root, Output string
+	Action               string
+	Args                 protocol.Object
 }
 
 type syntax struct {
@@ -42,6 +42,12 @@ var commands = map[string]syntax{
 	"tunnel list":    {method: "tunnel.list"},
 	"tunnel close":   {method: "tunnel.close", write: true},
 	"hosts":          {},
+	"gui windows":    {method: "gui.windows"},
+	"gui wait":       {method: "gui.wait"},
+	"gui snapshot":   {method: "gui.snapshot"},
+	"gui ocr":        {method: "gui.ocr"},
+	"gui capture":    {method: "gui.capture", values: "output"},
+	"gui act":        {method: "gui.act", write: true},
 	"status":         {method: "node.status"},
 	"doctor":         {method: "node.doctor"},
 	"request-status": {method: "node.request_status"},
@@ -153,7 +159,7 @@ func Parse(args []string, stdin io.Reader) (*Command, error) {
 	if name == "mcp" && len(args) == 0 {
 		return &Command{Name: name}, nil
 	}
-	if (name == "policy" || name == "sync" || name == "log" || name == "process" || name == "pty" || name == "tunnel" || name == "audit") && len(args) > 0 {
+	if (name == "gui" || name == "policy" || name == "sync" || name == "log" || name == "process" || name == "pty" || name == "tunnel" || name == "audit") && len(args) > 0 {
 		name += " " + args[0]
 		args = args[1:]
 	}
@@ -243,6 +249,15 @@ func Parse(args []string, stdin io.Reader) (*Command, error) {
 	}
 	if _, ok := req.Payload["stream"]; ok {
 		return nil, protocol.ErrParams
+	}
+	if name == "gui capture" {
+		cmd.Output = f["output"]
+		if !protocol.AbsolutePath(cmd.Output) {
+			return nil, protocol.ErrParams
+		}
+		if err = protocol.CaptureStream(req.Payload); err != nil {
+			return nil, err
+		}
 	}
 	if err := protocol.ValidateMethodPayload(req.Method, req.Payload); err != nil {
 		return nil, err

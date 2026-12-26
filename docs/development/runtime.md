@@ -1,4 +1,4 @@
-# M1.6 用户态实例
+# v1 用户态实例
 
 同一二进制提供 Daemon、CLI 与 stdio MCP。首次运行使用所有者独占的空目录，后续命令指定同一路径。Windows 使用用户 DPAPI。Linux 与 macOS 管理员须预置独立的 32 字节随机二进制密钥文件，权限 0600，通过 `OCTACT_KEY_FILE` 传绝对路径。单独存放密钥目录，远离数据根、安装目录和实例树，不把密钥内容放入环境变量。UDS 路径过长时选用短的私有目录。
 
@@ -21,7 +21,7 @@ Daemon 在前台运行，后续命令另开终端执行。未指定目录时使�
 
 ## 业务与复验
 
-本构建接线 node.status、node.doctor、node.request_status、exec.run、sync.manifest、sync.apply、log.tail，以及[接口表](../architecture/interfaces.md)列出的 process、pty、tunnel 全部 11 个方法。状态新增可选 version 与 listening。doctor 可达时返回 tcp=ok，解码保留历史 reachable。旧闭合 Schema 不能直接校验新字段，联调使用同版。未传探测地址返回 skipped，越权返回 ERR_TARGET_DENIED。
+本构建接线 node.status、node.doctor、node.request_status、exec.run、sync.manifest、sync.apply、log.tail，以及[接口表](../architecture/interfaces.md)列出的 process、pty、tunnel 的 11 个方法和 gui 的 6 个方法。状态新增可选 version 与 listening。doctor 可达时返回 tcp=ok，解码保留历史 reachable。旧闭合 Schema 不能直接校验新字段，联调使用同版。未传探测地址返回 skipped，越权返回 ERR_TARGET_DENIED。
 
 出站须放行 outbound_targets 和本机 local_scopes。被控端另查逐设备授权与 inbound_max_scopes。源目录须满足控制端读根，目标须满足被控端读写根，暂存目录与目标同卷。源中发现保护项时上传整体拒绝。写请求返回 request_id，失联后按[接口表](../architecture/interfaces.md)回查。执行还要求独立低权身份与可信程序 ACL。拥有本机密钥的用户进程不能直接承担该身份。三个用户启动器均未配置生产执行助手，未提供隔离 Executor 时即使策略放行也返回 ERR_UNAVAILABLE。
 
@@ -31,7 +31,7 @@ Windows 集成测试使用独立临时目录、真实 Named Pipe、回环 mTLS�
 go test -count=1 -v -run TestRuntime ./platform/windows ./core/internal/transport
 ```
 
-回环结果仅代表本机。其他系统原生运行、桌面提示、生产执行身份、私网多机矩阵与实际外部 MCP 客户端需另验。Phase 2 GUI 方法尚未接线。
+回环结果仅代表本机。其他系统原生运行、桌面提示、生产执行身份、私网多机矩阵与实际外部 MCP 客户端需另验。GUI 需要独立的[桌面助手](../architecture/gui-helper.md)，可设置 OCTACT_GUI_BIN 指向生产程序后运行 TestGUIIsolated。
 
 ## 长会话与管理边界
 

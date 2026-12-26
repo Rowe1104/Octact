@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"strings"
 	"sync"
 	"time"
 
@@ -17,10 +18,12 @@ import (
 
 type Client struct {
 	instance
-	role   ipc.Role
-	mu     sync.Mutex
-	shared *ipc.Mux
-	closed bool
+	role    ipc.Role
+	mu      sync.Mutex
+	shared  *ipc.Mux
+	closed  bool
+	guiMu   sync.Mutex
+	handles map[string]clientWindow
 }
 
 func NewClient(c Config, mcp bool) (*Client, error) {
@@ -32,7 +35,7 @@ func NewClient(c Config, mcp bool) (*Client, error) {
 	if mcp {
 		role = ipc.RoleMCP
 	}
-	return &Client{instance: i, role: role}, nil
+	return &Client{instance: i, role: role, handles: map[string]clientWindow{}}, nil
 }
 func (c *Client) Close() error {
 	c.mu.Lock()
@@ -42,6 +45,9 @@ func (c *Client) Close() error {
 	if m != nil {
 		m.Close()
 	}
+	c.guiMu.Lock()
+	clear(c.handles)
+	c.guiMu.Unlock()
 	return nil
 }
 func (c *Client) release(m *ipc.Mux) {
@@ -98,7 +104,13 @@ func terminal(ctx context.Context, ch *ipc.Channel, onLine func(string) error) (
 		}
 		if ev.Terminal {
 			result, err := extract(ev.Message)
-			return p.Reply{Result: result}, err
+			if err == nil && ev.Capture != nil {
+				err = p.VerifyCapture(result, ev.Capture)
+			}
+			return p.Reply{Result: result, Capture: ev.Capture}, err
+		}
+		if ev.Message["op"] == "blob" || ev.End {
+			continue
 		}
 		if onLine == nil {
 			return p.Reply{}, p.ErrStream
@@ -109,9 +121,7 @@ func terminal(ctx context.Context, ch *ipc.Channel, onLine func(string) error) (
 			}
 			continue
 		}
-		if ev.End {
-			continue
-		}
+
 		line, e := p.DecodeLogLine(ev.Data)
 		if e != nil {
 			return p.Reply{}, e
@@ -187,6 +197,9 @@ func (c *Client) Hosts(ctx context.Context) ([]p.HostInfo, error) {
 	return items, e
 }
 func (c *Client) Call(ctx context.Context, r p.Invocation) (p.Reply, error) {
+	if c.role == ipc.RoleMCP && strings.HasPrefix(r.Method, "gui.") {
+		return c.guiInvoke(ctx, r)
+	}
 	return c.invoke(ctx, r, nil, nil)
 }
 func (c *Client) LogFollow(ctx context.Context, r cli.LogFollowRequest, onLine func(string) error) (p.Reply, error) {

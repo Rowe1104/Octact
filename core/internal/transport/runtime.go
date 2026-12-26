@@ -14,6 +14,13 @@ import (
 
 type leaseKey struct{}
 
+func ControlLease(ctx context.Context) [16]byte {
+	if l, ok := ctx.Value(leaseKey{}).(*lease); ok {
+		return l.id
+	}
+	return [16]byte{}
+}
+
 // Install is called before the first activation. Only the authenticated
 // inbound lease supplies the subject. No routing fields come from the peer.
 func (n *Node) Install(methods []string, h func(context.Context, identity.Peer, p.Object, *DataStream) (p.Object, error)) {

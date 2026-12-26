@@ -26,6 +26,8 @@ import (
 // These overrides live exclusively in the test executable. Only a fixed
 // child entry point can run, with native image pins and a real Job Object.
 type bench struct {
+	recorded chan [2]time.Time
+	desktop  ports.Desktop
 	platform
 	dir, exe, work string
 	secret         []byte
@@ -48,8 +50,9 @@ func (b benchIPC) Listen(id string, ep ports.IPCEndpoint) (ports.IPCListener, er
 	return l, err
 }
 
-func (*bench) Desktop() string      { return "headless" }
-func (*bench) IsExclusiveTTY() bool { return true }
+func (h *bench) GUI(context.Context, bool) ports.Desktop { return h.desktop }
+func (*bench) Desktop() string                           { return "headless" }
+func (*bench) IsExclusiveTTY() bool                      { return true }
 func (h *bench) Review(_ context.Context, action, detail string) bool {
 	return action != "pair" || h.pin != "" && strings.HasSuffix(detail, " "+h.pin)
 }
@@ -87,7 +90,7 @@ func encode(x any) string { b, _ := json.Marshal(x); return string(b) }
 func (h *bench) run(ctx context.Context, args ...string) (int, obj) {
 	var out, diag bytes.Buffer
 	cmd := append([]string{"--instance-dir", h.dir, args[0], "--json"}, args[1:]...)
-	if args[0] == "policy" || args[0] == "sync" || slices.Contains([]string{"log", "process", "pty", "tunnel", "audit"}, args[0]) {
+	if slices.Contains([]string{"policy", "sync", "log", "process", "pty", "tunnel", "audit", "gui"}, args[0]) {
 		cmd = append([]string{"--instance-dir", h.dir, args[0], args[1], "--json"}, args[2:]...)
 	}
 	rc := app.Execute(ctx, h, cmd, io.NopCloser(strings.NewReader("")), &out, &diag)
@@ -575,16 +578,16 @@ func mcpProcess(t *testing.T, bin, dir string, argv []string, source, dest strin
 	}
 	send.Encode(obj{"jsonrpc": "2.0", "method": "notifications/initialized", "params": obj{}})
 	catalog := request("tools/list", obj{})["tools"].([]any)
-	names := []string{"host_list", "host_status", "host_doctor", "request_status", "exec_run", "sync_delta", "log_tail", "process_manage", "pty_manage", "tunnel_manage"}
+	names := []string{"host_list", "host_status", "host_doctor", "request_status", "exec_run", "sync_delta", "log_tail", "process_manage", "pty_manage", "tunnel_manage", "ui_windows", "ui_snapshot", "ui_ocr", "ui_act", "ui_capture"}
 	for i, tool := range catalog {
 		if i >= len(names) || tool.(obj)["name"] != names[i] {
 			t.Fatal("tool mismatch", i)
 		}
 	}
-	if len(catalog) != 10 {
+	if len(catalog) != len(names) {
 		t.Fatal("tools")
 	}
-	t.Log("real stdio process initialize, initialized, tools/list=10")
+	t.Log("real stdio process initialize, initialized, tools/list=15")
 	for _, x := range []struct {
 		name, host string
 		payload    obj

@@ -1,6 +1,6 @@
 # CLI、MCP 与 RPC 对照
 
-v1.0 已提供离线编解码与错误映射。已接入 M1.6 共 18 项业务及本机管理，见[实例指南](../development/runtime.md)。后续里程碑仍在规划中。[传输与行为](protocol-and-mcp.md) · [字段定义](v1.schema.json) · [正反向量](v1.vectors.json) · [本机授权](policy.md)
+v1.0 已提供离线编解码与错误映射。已接入 24 项业务 RPC 和本机管理，另有配对专用的 pair.complete，见[实例指南](../development/runtime.md)。[传输与行为](protocol-and-mcp.md) · [字段定义](v1.schema.json) · [正反向量](v1.vectors.json) · [本机授权](policy.md)
 
 ## 可达性
 

@@ -29,7 +29,10 @@ type HostInfo struct {
 	LatencyMS *int64  `json:"latency_ms"`
 }
 
-type Reply struct{ Result, Error Object }
+type Reply struct {
+	Result, Error Object
+	Capture       []byte
+}
 
 func HostsReply(items []HostInfo, err error) (Reply, error) {
 	if items == nil {
@@ -76,6 +79,11 @@ func Outcome(req Invocation, r Reply, err error) (Object, int) {
 			return FailureEnvelope(ErrInternal, id)
 		}
 		return FailureEnvelope(code, id)
+	}
+	if req.Method == "gui.capture" {
+		if e := VerifyCapture(r.Result, r.Capture); e != nil {
+			return FailureEnvelope(e, id)
+		}
 	}
 	if r.Result == nil {
 		return FailureEnvelope(ErrInternal, id)

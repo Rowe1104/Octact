@@ -301,6 +301,7 @@ func (n *Node) remove(in bool, key string) error {
 }
 
 type lease struct {
+	id       [16]byte
 	n        *Node
 	in, pair bool
 	peer     identity.Peer
@@ -312,7 +313,8 @@ func (n *Node) acquire(ctx context.Context, in, pair bool, r identity.Peer) (*le
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	ctx, cancel := context.WithCancel(ctx)
-	l := &lease{n, in, pair, r, ctx, cancel}
+	l := &lease{n: n, in: in, pair: pair, peer: r, ctx: ctx, cancel: cancel}
+	rand.Read(l.id[:])
 	if !l.validLocked() {
 		cancel()
 		return nil, auth

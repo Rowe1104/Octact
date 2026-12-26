@@ -170,6 +170,9 @@ func (d *daemon) call(m *ipc.Mux, ch *ipc.Channel, rpc object, target string) (o
 	}
 	payload := rpc["params"].(object)["payload"].(object)
 	var s stream
+	if rpc["method"] == "gui.capture" {
+		return d.capture(ctx, ch, rpc, target)
+	}
 	follow := rpc["method"] == "log.tail" && payload["stream"] != nil
 	if follow {
 		if err := ch.Send(object{"op": "stream"}); err != nil {

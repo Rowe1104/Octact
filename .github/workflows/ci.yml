@@ -35,7 +35,7 @@ jobs:
           go install honnef.co/go/tools/cmd/staticcheck@v0.8.2
           "$(go env GOPATH)/bin/staticcheck" ./...
       - name: Check production dependency graph for all targets
-        run: go test -mod=readonly -count=1 -v ./checks -run '^(TestLayers|TestForbiddenImports)$'
+        run: go test -mod=readonly -count=1 -v ./checks
       - name: Race detector on Linux
         env:
           CGO_ENABLED: '1'
@@ -83,7 +83,7 @@ jobs:
           go version -m "$bin"
           result=$("$bin" version)
           printf '%s\n' "$result"
-          [[ "$result" == "Octact "*"$GOOS/$GOARCH go1.27.5 revision=$GITHUB_SHA modified=false protocol=1.0 methods=[\"node.status\",\"node.doctor\",\"node.request_status\",\"exec.run\",\"sync.manifest\",\"sync.apply\",\"log.tail\",\"process.list\",\"process.launch\",\"process.kill\",\"pty.open\",\"pty.write\",\"pty.read\",\"pty.resize\",\"pty.close\",\"tunnel.open\",\"tunnel.list\",\"tunnel.close\"]" ]]
+          [[ "$result" == "Octact "*"$GOOS/$GOARCH go1.27.5 revision=$GITHUB_SHA modified=false protocol=1.0 methods=[\"node.status\",\"node.doctor\",\"node.request_status\",\"exec.run\",\"sync.manifest\",\"sync.apply\",\"log.tail\",\"process.list\",\"process.launch\",\"process.kill\",\"pty.open\",\"pty.write\",\"pty.read\",\"pty.resize\",\"pty.close\",\"tunnel.open\",\"tunnel.list\",\"tunnel.close\",\"gui.windows\",\"gui.snapshot\",\"gui.capture\",\"gui.ocr\",\"gui.wait\",\"gui.act\"]" ]]
           [[ "$("$bin" --version)" == "$result" ]]
       - name: Require static ELF
         if: matrix.os == 'linux'

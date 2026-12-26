@@ -222,7 +222,7 @@ func TestToolCatalogAndInvocations(t *testing.T) {
 	p := start(t, b)
 	p.ready()
 	got := p.rpc(1, "tools/list", nil)["result"].(object)["tools"].([]any)
-	names := []string{"host_list", "host_status", "host_doctor", "request_status", "exec_run", "sync_delta", "log_tail", "process_manage", "pty_manage", "tunnel_manage"}
+	names := []string{"host_list", "host_status", "host_doctor", "request_status", "exec_run", "sync_delta", "log_tail", "process_manage", "pty_manage", "tunnel_manage", "ui_windows", "ui_snapshot", "ui_ocr", "ui_act", "ui_capture"}
 	if len(got) != len(names) {
 		t.Fatal(len(got))
 	}
@@ -236,8 +236,21 @@ func TestToolCatalogAndInvocations(t *testing.T) {
 		spec := item.(object)
 		schema := spec["inputSchema"].(object)
 		raw, _ := json.Marshal(schema)
-		if spec["name"] != name || schema["type"] != "object" || schema["additionalProperties"] != false || strings.Contains(string(raw), "$ref") {
+		if spec["name"] != name || schema["type"] != "object" || strings.Contains(string(raw), "$ref") {
 			t.Fatal(spec)
+		}
+		if name == "ui_act" {
+			branches := schema["oneOf"].([]any)
+			if len(branches) != 2 {
+				t.Fatal(schema)
+			}
+			for _, branch := range branches {
+				if branch.(object)["additionalProperties"] != false {
+					t.Fatal(branch)
+				}
+			}
+		} else if schema["additionalProperties"] != false {
+			t.Fatal(schema)
 		}
 		if name == "log_tail" {
 			expected, _ := json.Marshal(defs["log_tailInput"])
@@ -245,7 +258,10 @@ func TestToolCatalogAndInvocations(t *testing.T) {
 				t.Fatal("log schema drift")
 			}
 		}
-		if i >= len(payloads) {
+		if strings.HasPrefix(name, "ui_") {
+			continue // TestGUIInputs exercises the GUI-specific payloads.
+		}
+		if strings.HasSuffix(name, "_manage") {
 			if len(schema["oneOf"].([]any)) < 3 {
 				t.Fatal(schema)
 			}

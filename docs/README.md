@@ -1,6 +1,6 @@
 # Octact 文档中心
 
-先读 [AGENTS](../AGENTS.md) 和[项目简介](../README.md)。M1.6 已有[用户态运行与验证入口](development/runtime.md)、[工程构建与契约测试](development/build.md)和[六目标 CI](../.github/workflows/ci.yml)。流水线待远端运行。桌面原型仅演示交互。
+先读 [AGENTS](../AGENTS.md) 和[项目简介](../README.md)。统一构建提供[用户态运行与验证入口](development/runtime.md)、[工程构建与契约测试](development/build.md)和[六目标 CI](../.github/workflows/ci.yml)。流水线待远端运行。桌面原型仅演示交互。
 
 ## 产品与技术
 
@@ -10,6 +10,7 @@
 4. [RPC、CLI、MCP 和错误映射](architecture/interfaces.md) · [JSON Schema](architecture/v1.schema.json) · [有效与无效向量](architecture/v1.vectors.json)
 5. [桌面入站门禁](architecture/overview.md#phase-1-安全提示) · [交互桌面启动](architecture/interfaces.md#交互桌面程序启动) · [客户端接入与撤回](architecture/interfaces.md#接入与撤回)
 6. [CLI 代理操作指引](cli/SKILL.md)
+7. [GUI Helper 与交互启动边界](architecture/gui-helper.md)
 
 ## 设计与协作
 

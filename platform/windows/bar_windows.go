@@ -96,6 +96,26 @@ func runIndicator() error {
 		return e
 	}
 	defer user.NewProc("DestroyWindow").Call(bar)
+	urgent := make(chan struct{}, 1)
+	restore := subclass(bar, func(msg nativeMessage) bool {
+		if !stopEvent(msg) {
+			return false
+		}
+		select {
+		case urgent <- struct{}{}:
+		default:
+		}
+		return true
+	})
+	if restore == nil {
+		return os.ErrPermission
+	}
+	defer restore()
+	var tray trayIcon
+	if !tray.show(bar, false) {
+		return os.ErrPermission
+	}
+	defer tray.remove()
 	// The parent publishes the PID and verifier immediately after spawn.
 	var link *app.LocalLink
 	for range 40 {
@@ -128,11 +148,13 @@ func runIndicator() error {
 			}
 		}
 	}()
-	tick := time.NewTicker(15 * time.Millisecond)
+	tick := time.NewTicker(5 * time.Millisecond)
 	defer tick.Stop()
 	controlled := false
 	for {
 		select {
+		case <-urgent:
+			return stopNow(ctx, stop)
 		case <-link.Done():
 			return nil
 		case <-stop.Done():
@@ -142,7 +164,11 @@ func runIndicator() error {
 				return nil
 			}
 			label := "Octact   |   Pause remote access"
-			controlled = msg["state"] == "controlled"
+			next := msg["state"] == "controlled"
+			if next != controlled && !tray.show(bar, next) {
+				return os.ErrPermission
+			}
+			controlled = next
 			if controlled {
 				label = fmt.Sprintf("Octact   %s   %s   |   PAUSE", msg["source"], msg["method"])
 			}
@@ -166,27 +192,17 @@ func runIndicator() error {
 				}
 			}
 		case <-tick.C:
-			var msg struct {
-				hwnd    uintptr
-				kind    uint32
-				wp, lp  uintptr
-				ms      uint32
-				x, y    int32
-				private uint32
-			}
+			var msg nativeMessage
 			for {
-				ptr := uintptr(unsafe.Pointer(&msg))
-				ok, _, _ := user.NewProc("PeekMessageW").Call(ptr, 0, 0, 0, 1)
+				ok := win("PeekMessageW", uintptr(unsafe.Pointer(&msg)), 0, 0, 0, 1)
 				if ok == 0 {
 					break
 				}
-				if msg.kind == 0x201 || msg.kind == 0x10 || msg.kind == 0x12 || msg.kind == 0x100 && (msg.wp == 32 || msg.wp == 13) {
-					deadline, end := context.WithTimeout(ctx, time.Second)
-					defer end()
-					return stop.Pause(deadline)
+				if stopEvent(msg) {
+					return stopNow(ctx, stop)
 				}
-				user.NewProc("TranslateMessage").Call(ptr)
-				user.NewProc("DispatchMessageW").Call(ptr)
+				win("TranslateMessage", uintptr(unsafe.Pointer(&msg)))
+				win("DispatchMessageW", uintptr(unsafe.Pointer(&msg)))
 			}
 			if !visible(bar) || controlled && !pulse(bar) {
 				return os.ErrPermission

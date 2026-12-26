@@ -325,7 +325,9 @@ func (s *Session) authorized(req p.Object) bool {
 		return slices.Contains(s.peer.Scopes, "sync")
 	case "tunnel.open", "tunnel.close", "tunnel.list":
 		return slices.Contains(s.peer.Scopes, "tunnel")
-	case "gui.capture":
+	case "gui.act":
+		return slices.Contains(s.peer.Scopes, "gui.input")
+	case "gui.windows", "gui.snapshot", "gui.ocr", "gui.wait", "gui.capture":
 		return slices.Contains(s.peer.Scopes, "gui.inspect")
 	default:
 		return false
