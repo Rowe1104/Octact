@@ -21,6 +21,7 @@ import {
 } from "./common.tsx";
 import { Modal } from "./modal.tsx";
 import { Nodes } from "./nodes.tsx";
+import { systemName } from "./system.ts";
 import { Inbound, Policy } from "./management.tsx";
 import { Audit } from "./audit.tsx";
 import "./styles.css";
@@ -445,7 +446,7 @@ function App({
             <Icon id="nodes" />
             <span className="text">
               {self?.name ?? "未知"}
-              <small>{self ? "本机 · " + self.os : "本机"}</small>
+              <small>{self ? "本机 · " + systemName(self.os) : "本机"}</small>
             </span>
           </button>
         </aside>

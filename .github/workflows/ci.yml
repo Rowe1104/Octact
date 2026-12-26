@@ -153,6 +153,10 @@ jobs:
             dist/tray-control.log
             dist/window-ready.png
             dist/window-paused.png
+      - name: Check native workbench layout at compact and full widths
+        if: ${{ matrix.os == 'linux' && matrix.arch == 'amd64' }}
+        working-directory: desktop
+        run: node test/shell-layout.mjs
       - name: Windows x64 desktop race gate
         if: ${{ !cancelled() && matrix.os == 'windows' && matrix.arch == 'amd64' }}
         timeout-minutes: 9

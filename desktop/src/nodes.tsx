@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { period } from "./bridge/audit.ts";
+import { systemName } from "./system.ts";
 import { type Machine, errorText } from "./bridge/schema.ts";
 import {
   Chips,
@@ -23,9 +24,10 @@ const labels: Record<string, string> = {
   ERR_REMOTE_PAUSED: "已暂停",
 };
 function device(n: Machine) {
-  return n.os.includes("Linux")
+  const os = systemName(n.os);
+  return os.includes("Linux")
     ? "server"
-    : n.os.includes("macOS")
+    : os.includes("macOS")
       ? "laptop"
       : "nodes";
 }
@@ -55,7 +57,7 @@ export function Nodes({
   const composing = useRef(false);
   const matches = (q: string) =>
     items?.filter((n) =>
-      [n.name, n.os, n.endpoint].some((s) =>
+      [n.name, n.os, systemName(n.os), n.endpoint].some((s) =>
         s.toLowerCase().includes(q.trim().toLowerCase()),
       ),
     ) ?? [];
@@ -245,7 +247,7 @@ function Detail({ node: n }: { node: Machine }) {
           <div className="grow">
             <h2>{n.name}</h2>
             <small>
-              {n.os} · <code>{n.subject}</code>
+              {systemName(n.os)} · <code>{n.subject}</code>
             </small>
           </div>
           <button
