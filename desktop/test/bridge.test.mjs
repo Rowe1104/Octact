@@ -269,3 +269,20 @@ test("UTC half-open interval, rotations, same timestamp, stable snapshot and cro
     validate({ op: "readAudit", args: { ...q, cursor, export: true } }),
   );
 });
+
+test("stop invalidates outbound authorization even if an older node list arrives late", async () => {
+  const { win, binding, emit, stops } = fixture();
+  const b = connect(win, binding);
+  const nodes = await demo().call("listNodes", {});
+  const list = b.call("listNodes", {});
+  const stop = b.call("pause", {});
+  emit({ id: stops[0].id, result: { paused: true } });
+  await stop;
+  emit({ result: nodes });
+  await list;
+  await assert.rejects(
+    b.call("readStatus", { target: "build-win" }),
+    /ERR_TARGET_DENIED/,
+  );
+  b.dispose();
+});

@@ -1,16 +1,8 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32" role="img" aria-label="Octact Tray Template">
-  <g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M 13.5 14.5 C 9.8 14.5, 9.8 10.2, 6.8 9.4" stroke-width="1.9"/>
-    <path d="M 13.5 16 C 9.5 17, 7.6 15.2, 4.2 15.5" stroke-width="1.9"/>
-    <path d="M 14 17.5 C 10.8 19.8, 7.8 19.6, 6.2 22.8" stroke-width="1.9"/>
-    <path d="M 15 18.2 C 13.8 21.8, 12.2 23.4, 12 26.8" stroke-width="1.9"/>
-
-    <path d="M 18.5 14.5 C 22.2 14.5, 22.2 10.2, 25.2 9.4" stroke-width="1.9"/>
-    <path d="M 18.5 16 C 22.5 17, 24.4 15.2, 27.8 15.5" stroke-width="1.9"/>
-    <path d="M 18 17.5 C 21.2 19.8, 24.2 19.6, 25.8 22.8" stroke-width="1.9"/>
-    <path d="M 17 18.2 C 18.2 21.8, 19.8 23.4, 20 26.8" stroke-width="1.9"/>
-
-    <circle cx="16" cy="10.8" r="5" stroke-width="2.1"/>
-    <circle cx="16" cy="10.8" r="1.8" stroke-width="1.5"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+  <title>Octact · Open Horizon</title>
+  <g transform="scale(.25)" fill="currentColor">
+    <path d="M 102 64 A 38 38 0 1 1 64 26" fill="none" stroke="currentColor" stroke-width="14" stroke-linecap="round"/>
+    <circle cx="64" cy="64" r="11"/>
+    <circle cx="93" cy="35" r="13"/>
   </g>
 </svg>

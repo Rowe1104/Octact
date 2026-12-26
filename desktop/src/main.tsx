@@ -12,7 +12,7 @@ import {
 import {
   Icon,
   Tool,
-  Rows,
+  Mark,
   ConsoleContext,
   useRead,
   type ModalData,
@@ -196,12 +196,17 @@ function App({
               : self.enabled
                 ? "入站已开启"
                 : "入站关闭";
+  const controlled = !!active && !stopped;
+  const tone = locked
+    ? "warn"
+    : controlled
+      ? "bad"
+      : self.enabled
+        ? "ok"
+        : "meta";
   const safety = (inside = false) => (
     <>
-      <span
-        role="status"
-        className={"safety flex " + (locked ? "warn" : active ? "bad" : "meta")}
-      >
+      <span role="status" className={"safety flex " + tone}>
         <span
           className={
             "dot " +
@@ -215,8 +220,9 @@ function App({
         {status}
       </span>
       {stopped ? (
-        !inside && (
+        (!inside || modal?.tray) && (
           <button
+            className="primary"
             disabled={!self || busy}
             onClick={() =>
               open({
@@ -260,129 +266,180 @@ function App({
         simulate: preview?.simulate,
       }}
     >
-      <aside>
-        <div className="brand flex">
-          <img src="./octact-mark.svg" alt="" />
-          <strong className="text">Octact</strong>
-        </div>
-        <nav aria-label="工作台">
-          {(Object.keys(pages) as Page[]).map((p) => (
-            <div key={p}>
-              {p === "nodes" || p === "policy" ? (
-                <div className="caption">{p === "nodes" ? "连接" : "管理"}</div>
-              ) : null}
+      <div className="workbench" data-controlled={controlled}>
+        <aside>
+          <div className="brand flex">
+            <span className="tile">
+              <Mark />
+            </span>
+            <strong className="text">Octact</strong>
+            <small className="right chip accent" aria-label="界面版本 2">
+              v2
+            </small>
+          </div>
+          <nav aria-label="工作台">
+            {(Object.keys(pages) as Page[]).map((p) => (
+              <div key={p}>
+                {p === "nodes" || p === "policy" ? (
+                  <div className="caption">
+                    {p === "nodes" ? "连接" : "管理"}
+                  </div>
+                ) : null}
+                <button
+                  className="flat"
+                  aria-label={pages[p]}
+                  title={pages[p]}
+                  aria-current={p === page ? "page" : undefined}
+                  onClick={() => navigate(p)}
+                >
+                  <Icon id={p} />
+                  <span className="text">{pages[p]}</span>
+                  {p === "inbound" && (
+                    <small className={"right chip " + tone}>
+                      {stopped
+                        ? "停"
+                        : locked
+                          ? "?"
+                          : self.enabled
+                            ? "开"
+                            : "关"}
+                    </small>
+                  )}
+                  {p === "nodes" && (
+                    <small className="right">{nodes.data?.length}</small>
+                  )}
+                </button>
+              </div>
+            ))}
+          </nav>
+          <div id="recent">
+            <div className="caption">常用节点</div>
+            {nodes.data?.slice(0, 3).map((n) => (
               <button
-                className="flat"
-                aria-label={pages[p]}
-                title={pages[p]}
-                aria-current={p === page ? "page" : undefined}
-                onClick={() => navigate(p)}
+                key={n.name}
+                className="link flat"
+                aria-label={n.name}
+                onClick={() => navigate("nodes", n.name)}
               >
-                <Icon id={p} />
-                <span className="text">{pages[p]}</span>
-                {p === "nodes" && (
-                  <small className="right">{nodes.data?.length}</small>
-                )}
+                <span
+                  className={"dot " + (n.latency !== null ? "ok" : "meta")}
+                />
+                <span>{n.name}</span>
+                <code className="right">
+                  {n.latency === null ? "—" : n.latency + "ms"}
+                </code>
               </button>
+            ))}
+          </div>
+          <div className="me flex">
+            <Icon id="nodes" />
+            <div className="text">
+              {self?.name ?? "未知"}
+              <small>本机 · {self?.os}</small>
             </div>
-          ))}
-        </nav>
-        <div id="recent">
-          <div className="caption">常用节点</div>
-          {nodes.data?.slice(0, 3).map((n) => (
-            <button
-              key={n.name}
-              className="link flat"
-              onClick={() => navigate("nodes", n.name)}
-            >
-              <span className={"dot " + (n.latency !== null ? "ok" : "meta")} />
-              {n.name}
-            </button>
-          ))}
-        </div>
-        <div className="me flex">
-          <Icon id="nodes" />
-          <div className="text">
-            {self?.name ?? "未知"}
-            <small>本机 · {self?.os}</small>
           </div>
-        </div>
-      </aside>
-      <header className="bar">
-        <span className="meta crumb">工作台　/</span>
-        <h1>{pages[page]}</h1>
-        {preview && <span className="preview">离线预览 · 模拟数据</span>}
-        <div className="grow" />
-        {safety()}
-        <div className="flex tools">
-          <Tool id="refresh" title="回查状态" onClick={refresh} />
-          <Tool
-            id="tray"
-            title="安全概览"
-            onClick={() =>
-              open({
-                title: "本机安全概览",
-                body: (
-                  <Rows
-                    rows={[
-                      ["本机", self?.name],
-                      ["入站", status],
-                      [
-                        "常用节点",
-                        nodes.data
-                          ?.slice(0, 3)
-                          .map((n) => n.name)
-                          .join(" · "),
-                      ],
-                    ]}
-                  />
-                ),
-              })
-            }
-          />
-          <Tool
-            id={light ? "moon" : "sun"}
-            title="切换主题"
-            pressed={light}
-            onClick={() => {
-              document.documentElement.classList.toggle("light", !light);
-              setLight(!light);
-            }}
-          />
-        </div>
-      </header>
-      <main ref={main} tabIndex={-1}>
-        {page === "nodes" ? (
-          <Nodes
-            key={visit}
-            items={nodes.data}
-            error={nodes.error}
-            pick={pick}
-          />
-        ) : (
-          <div className="sheet">
-            {page === "inbound" ? (
-              <Inbound />
-            ) : page === "policy" ? (
-              <Policy />
-            ) : (
-              <Audit />
-            )}
+        </aside>
+        <header className="bar">
+          <span className="meta crumb">工作台　/</span>
+          <h1>{pages[page]}</h1>
+          {preview && <span className="preview">离线原型 · 模拟数据</span>}
+          <div className="grow" />
+          {safety()}
+          <div className="flex tools">
+            <Tool id="refresh" title="回查状态" onClick={refresh} />
+            <Tool
+              id="tray"
+              title="安全概览"
+              pressed={!!modal?.tray}
+              onClick={() =>
+                open({ title: "本机安全概览", tray: true, body: null })
+              }
+            />
+            <Tool
+              id={light ? "moon" : "sun"}
+              title="切换主题"
+              pressed={light}
+              onClick={() => {
+                document.documentElement.classList.toggle("light", !light);
+                setLight(!light);
+              }}
+            />
           </div>
-        )}
-      </main>
-      <footer>
-        <span className="accent">{self?.name ?? "本机"}</span>
-        <span id="feedback" role="status">
-          {message || "工作台就绪"}
-        </span>
-        <span className="right extra">
-          {preview ? "仅本页内存" : "本机控制台"}　/　Alt + Shift + S　急停
-        </span>
-      </footer>
+        </header>
+        <main ref={main} tabIndex={-1}>
+          {page === "nodes" ? (
+            <Nodes
+              key={visit}
+              items={nodes.data}
+              error={nodes.error}
+              pick={pick}
+            />
+          ) : (
+            <div className="sheet">
+              {page === "inbound" ? (
+                <Inbound />
+              ) : page === "policy" ? (
+                <Policy />
+              ) : (
+                <Audit />
+              )}
+            </div>
+          )}
+        </main>
+        <footer>
+          <span className="accent">{self?.name ?? "本机"}</span>
+          <span id="feedback" role="status">
+            {message || "工作台就绪"}
+          </span>
+          <span className="right extra">
+            {preview ? "仅本页内存" : "本机控制台"}　/　Alt + Shift + S　急停
+          </span>
+        </footer>
+      </div>
       {modal && (
         <Modal
-          spec={modal}
+          key={modal.tray ? "tray" : "modal"}
+          spec={
+            modal.tray
+              ? {
+                  ...modal,
+                  body: (
+                    <>
+                      <div className="flex">
+                        <Mark tray active={controlled} paused={stopped} />
+                        <div>
+                          <strong>Octact · {self?.name ?? "未知"}</strong>
+                          <small>
+                            {locked
+                              ? status
+                              : self.enabled
+                                ? (self.listen ?? "端点未知")
+                                : "未监听"}
+                          </small>
+                        </div>
+                      </div>
+                      <h3>常用出站节点</h3>
+                      {nodes.data?.slice(0, 3).map((n) => (
+                        <div key={n.name} className="row">
+                          <span
+                            className={
+                              "dot " + (n.latency !== null ? "ok" : "meta")
+                            }
+                          />
+                          {n.name}
+                          <code className="right meta">
+                            {n.latency === null ? "—" : n.latency + " ms"}
+                          </code>
+                        </div>
+                      ))}
+                      {nodes.error && (
+                        <small className="warn">{nodes.error}</small>
+                      )}
+                    </>
+                  ),
+                }
+              : modal
+          }
           safety={safety(true)}
           close={() => open(null)}
           submit={submit}

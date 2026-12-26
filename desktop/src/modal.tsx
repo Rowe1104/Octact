@@ -37,13 +37,14 @@ export function Modal({
   return (
     <dialog
       ref={ref}
+      className={spec.tray ? "tray" : undefined}
       aria-labelledby="modal-title"
       onCancel={(e) => {
         e.preventDefault();
         close();
       }}
       onKeyDown={(e) => {
-        if (e.key !== "Tab") return;
+        if (e.nativeEvent.isComposing || e.key !== "Tab") return;
         const focusable = Array.from(
           e.currentTarget.querySelectorAll<HTMLElement>(
             "button:enabled,input:enabled",
@@ -73,7 +74,7 @@ export function Modal({
             <fieldset>
               <legend>申请作用域</legend>
               {edit.maximum.map((scope) => (
-                <label key={scope} className="flex">
+                <label key={scope} className="flex mono">
                   <input
                     type="checkbox"
                     checked={scopes.includes(scope)}

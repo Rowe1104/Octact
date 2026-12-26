@@ -69,6 +69,9 @@ try {
     if (msg.type() === "error") errors.push(msg.text());
   });
   page.on("pageerror", (err) => pageerrors.push(err.message));
+  page.on("response", (r) => {
+    if (r.status() >= 400) errors.push(r.status() + " " + r.url());
+  });
   const cdp = await context.newCDPSession(page);
   const $ = (s) => page.locator(s);
   const button = (name, scope = page) =>
@@ -90,7 +93,7 @@ try {
   };
   const load = async () => {
     await page.goto(url);
-    await waitText("header", "离线预览 · 模拟数据");
+    await waitText("header", "离线原型 · 模拟数据");
     await waitText("header", "入站关闭");
     await $(".chart").waitFor();
   };
@@ -101,7 +104,7 @@ try {
       const bar = document.querySelector("header").getBoundingClientRect();
       const mismatch = [
         ...document.querySelectorAll(
-          "html,body,#root,main,header,.sheet,.list,.row,.mono,dialog,.audit,.actions,.filters,footer,.bar,.tabs,.safety",
+          "html,body,#root,.workbench,.topology,.card,dl,dd,.chip,pre,.stats,.machine,main,header,.sheet,.list,.row,.mono,dialog,.audit,.actions,.filters,footer,.bar,.tabs,.safety",
         ),
       ]
         .filter((e) => e.clientWidth && e.scrollWidth > e.clientWidth)
@@ -113,7 +116,9 @@ try {
         dpr: devicePixelRatio,
         bar: [bar.top, bar.bottom],
         font: getComputedStyle(document.body).fontFamily,
-        hasChinese: document.body.innerText.includes("离线预览"),
+        hasChinese:
+          document.body.innerText.includes("离线原型") &&
+          !document.body.innerText.includes("\uFFFD"),
         stop: [...document.querySelectorAll("header button")].some(
           (b) =>
             ["急停", "本机恢复"].includes(b.innerText.trim()) &&
@@ -181,6 +186,13 @@ try {
     await $("#search").evaluate((e) => e === document.activeElement),
     false,
   );
+  await waitText(".topology", "单向直达 · 仅出站");
+  assert.deepEqual(await $(".stats span").allTextContents(), [
+    "最新 12 ms",
+    "最小 9 ms",
+    "均值 13 ms",
+    "峰值 24 ms",
+  ]);
   await key("/");
   assert.equal(
     await $("#search").evaluate((e) => e === document.activeElement),
@@ -209,10 +221,17 @@ try {
   await search.fill("bench-b");
   assert.ok(await button("体检").isDisabled());
   assert.ok(await button("命令与接入").isDisabled());
+  await waitText(".topology", "出站受限");
   await search.fill("");
   await $(".machine").first().click();
   await click("命令与接入");
   await waitText("pre", "--target build-win");
+  await click("选中文本");
+  assert.match(
+    await page.evaluate(() => window.getSelection().toString()),
+    /mcpServers/,
+  );
+  await waitText("#feedback", "未执行");
   await click("近期事件");
   await $("#detail .row").first().waitFor();
   const outbound = await $(".machine").allTextContents();
@@ -246,10 +265,18 @@ try {
   await navigate("审计日志");
   await click("申请脱敏导出");
   await waitText("footer", "未写入文件");
+  await $("button.audit")
+    .filter({ hasText: "ERR_OS_PERMISSION_REQUIRED" })
+    .first()
+    .click();
+  await waitText("dialog dd", "ERR_OS_PERMISSION_REQUIRED");
+  await waitText("dialog dd", "→ 出站");
+  await key("Escape");
   await click("下一页");
   await waitText("main", "第 2 页");
   await click("上一页");
   await $("select[name=result]").selectOption("ERR_PATH_PROTECTED");
+  assert.ok(await button("申请脱敏导出").isDisabled());
   await click("检索");
   await waitText("main", "48 条");
   await $("input[name=subject]").fill("alice");
@@ -291,6 +318,8 @@ try {
         await capture("error-focus");
         await navigate("安全策略");
         await waitText("main", "policy.yaml");
+        await waitText(".chip.bad", "**/*.db");
+        await waitText(".chip.bad", "**/.env");
         await capture("policy");
         await navigate("审计日志");
         await $("button.audit").first().waitFor();
@@ -316,6 +345,14 @@ try {
         await key("Escape");
         await click("模拟受控");
         await waitText("header", "review-mac");
+        await $(".peer[data-active=true]").waitFor();
+        assert.equal(
+          await $(".workbench").evaluate(
+            (e) => getComputedStyle(e, "::before").height,
+          ),
+          "2px",
+        );
+        await capture("inbound-controlled");
         await navigate("远端节点");
         await $(".chart").waitFor();
         await capture("controlled");
@@ -326,10 +363,12 @@ try {
           "7px",
         );
         await click("安全概览");
+        await $(".tray-mark").waitFor();
         await capture("stop-dialog");
         await button("急停", dialog).click();
         await waitText("header", "已急停");
         assert.equal(await dialog.count(), 0);
+        await $(".workbench[data-controlled=false]").waitFor();
         await capture("paused");
         await click("本机恢复");
         await waitText("dialog", "不会续接旧会话");
@@ -341,13 +380,27 @@ try {
         await click("申请恢复");
         await waitText("header", "入站已开启");
         assert.equal(await $(".pulse").count(), 0);
+        await navigate("入站授权");
+        await waitText("main", "暂无申请");
+        await click("模拟受控");
+        await waitText("header", "review-mac");
+        await click("急停");
+        await waitText("header", "已急停");
+        await capture("inbound-estop");
+        assert.ok(await button("申请邀请").isDisabled());
+        await click("安全概览");
+        await button("本机恢复", dialog).click();
+        await waitText("dialog", "不会续接旧会话");
+        await click("申请恢复");
+        await waitText("header", "入站已开启");
+        assert.equal(await $(".pulse").count(), 0);
       }
   await page.emulateMedia({ forcedColors: "active", reducedMotion: "reduce" });
   await navigate("入站授权");
   await click("模拟受控");
-  await $(".pulse").waitFor();
+  await $("header .pulse").waitFor();
   assert.equal(
-    await $(".pulse").evaluate((e) => getComputedStyle(e).animationName),
+    await $("header .pulse").evaluate((e) => getComputedStyle(e).animationName),
     "none",
   );
   await check("contrast-reduced-motion", true);

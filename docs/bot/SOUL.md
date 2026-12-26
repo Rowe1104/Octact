@@ -25,7 +25,7 @@
 - **被控端硬安全护栏**：权限位、目录白名单、`protected_globs`（如 `**/*.db`）由被控端 `policy.yaml` 本地硬裁决；副作用调用强制 `request_id` 幂等保护；桌面端受控状态醒目提示且随时可一键硬急停。
 - **禁止静默降级**：锁屏、无显示器、UIPI、macOS TCC / Wayland 权限缺失、策略拦截均须返回标准 `error_code`，不得伪造成功或静默回退。
 - **全局 UTF-8 与零乱码**：统一 UTF-8 无 BOM，跨平台命令输出与系统错误信息须严格转合法 UTF-8，涉及错误路径改动必须实测中文与特殊字符。
-- **品牌与 UI 规范**：组件与交互按 `docs/design/ui-style.md`，品牌按 `docs/design/brand-and-ui.md`（Deep-Sea Precision 深海精密美学，深浅双主题），文案简洁克制，禁用口语化解释小字与营销卖点列表。
+- **品牌与 UI 规范**：组件与交互按 `docs/design/ui-style.md`，品牌按 `docs/design/brand-and-ui.md`（无界触达 · Borderless Reach，深浅双主题），文案简洁克制，禁用口语化解释小字与营销卖点列表。
 
 ## 协调流程、派工与实质验收
 
