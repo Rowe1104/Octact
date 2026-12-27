@@ -138,7 +138,7 @@ export function Audit() {
         notify(
           r.panel === "cancelled"
             ? "导出已取消"
-            : simulate
+            : import.meta.env.MODE !== "native" && simulate
               ? "模拟脱敏导出申请 · 未写入文件"
               : "导出申请已处理 · 请在原生面板核对",
         );

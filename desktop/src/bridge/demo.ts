@@ -38,8 +38,7 @@ function peer(name: string, n: number): Peer {
     name,
     scopes: ["readonly"],
     generation: n,
-    fingerprint:
-      "DEMO-" + name.toUpperCase() + "-0123456789ABCDEF0123456789ABCDEF",
+    fingerprint: "DEMO-" + name.toUpperCase().slice(0, 15),
   };
 }
 function sample(i: number, now: number): AuditEntry {

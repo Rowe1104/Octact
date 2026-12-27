@@ -120,10 +120,7 @@ const scopes = v.pipe(
   v.minLength(1),
   v.check((a) => new Set(a).size === a.length),
 );
-const fingerprint = v.pipe(
-  token,
-  v.check((s) => s.startsWith("DEMO-") || s.length <= 20),
-);
+const fingerprint = v.pipe(token, v.maxLength(20));
 const peer = { id: token, name, scopes, generation, fingerprint };
 const activity = object({ source: name, action: method });
 const application = object({ id: token, name, scopes, expires_at: utc });

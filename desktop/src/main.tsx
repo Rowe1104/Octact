@@ -71,11 +71,13 @@ const pages = {
 type Page = keyof typeof pages;
 function App({
   client,
-  preview,
+  preview: browserPreview,
 }: {
   client: Client;
   preview?: ReturnType<typeof demo>;
 }) {
+  const preview =
+    import.meta.env.MODE === "native" ? undefined : browserPreview;
   const [page, setPage] = useState<Page>("home");
   const [slim, collapse] = useState(false);
   const [policy, showPolicy] = useState(false);

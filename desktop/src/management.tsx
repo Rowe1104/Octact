@@ -174,7 +174,7 @@ export function Inbound() {
                 ? "已急停，邀请已失效"
                 : !enabled
                   ? "生成邀请后，在这里核对并批准申请"
-                  : simulate
+                  : import.meta.env.MODE !== "native" && simulate
                     ? "模拟匹配即消费，拒绝或关闭入站均不退码"
                     : "仅在原生面板显示"}
             </small>
@@ -297,7 +297,7 @@ export function Inbound() {
                 <small className="mono">{p.fingerprint}</small>
               </div>
               <div className="actions">
-                {simulate && (
+                {import.meta.env.MODE !== "native" && simulate && (
                   <button
                     className={self?.active?.source === p.name ? "bad" : ""}
                     disabled={
