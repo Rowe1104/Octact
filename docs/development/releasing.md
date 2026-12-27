@@ -1,6 +1,6 @@
-# 便携版发布指南
+# 桌面版和便携版发布指南
 
-唯一发布源为 [Rowe1104/Octact Releases](https://github.com/Rowe1104/Octact/releases)。本流程仅发布六个便携包和 `SHA256SUMS`。它不构建 MSI、DMG、DEB 或 RPM，不安装服务、不启用入站，也不处理用户数据。获得推送、PR、合并、打标签与公开发布各自的授权后再执行对应操作。没有授权时只做本地预演。
+唯一发布源为 [Rowe1104/Octact Releases](https://github.com/Rowe1104/Octact/releases)。同一提交对应两个独立正式发布。唯一 latest 为 `vX.Y.Z`，严格保留六个便携包和 `SHA256SUMS`。桌面 `desktop-vX.Y.Z` 不参与稳定版本计算，不得成为 latest。双发布工具要求已存在旧版不可变便携 latest。它不构建 MSI、DMG、DEB 或 RPM，不安装服务、不启用入站，也不处理用户数据。获得推送、PR、合并、打标签与公开发布各自的授权后再执行对应操作。没有授权时只做本地预演。
 
 ## 版本与变更记录
 
@@ -27,7 +27,7 @@ python3 -B -m unittest discover -s packaging/release -v
 set -eu
 export GOTOOLCHAIN=local CGO_ENABLED=0
 sha=$(git rev-parse HEAD)
-tag=v0.1.0  # 按本次计划替换
+tag=v0.2.0  # 按本次计划替换
 python3 -B packaging/release/version.py --check "$tag"
 go mod download
 go mod verify
@@ -69,44 +69,47 @@ Windows 使用 `octact_<tag>_windows_<arch>.zip`，其他使用 `octact_<tag>_<g
 
 ## 构建与复核候选包
 
-1. 完成合并后，在官方仓库 Actions 选择 **Octact portable candidate**，分支选 main。由所有者手动运行，输入已审核的完整小写 40 位 SHA。不得用 PR 工件、分支构建或其他工作流代替。PR、推送和标签不会触发此工作流。
-2. 作业只接受受保护 main 的当前提交，要求该 SHA 的 push 事件 Octact CI 最新运行成功，`checks` 和六个 `native` 任务必须齐全且成功。按完整历史自动计算标签，校验变更记录并构建六包。跳过作业、无可发版本或无候选工件均不得继续。
-3. 记录运行页面的 run ID、运行次数 attempt、版本、SHA 和摘要。下载候选 ZIP 至仓库外，解压到空目录。临时工件保留七天，过期须重建并重新审核。检查六包和唯一的 `SHA256SUMS`，在该目录运行以下命令。第一行计算的 64 位小写值须与工作流摘要一致，作为后续 `--sums` 参数。不要填写外层 ZIP 摘要。
+1. 确认费用与存储额度、仓库设置和授权，排除同一版本与 SHA 的可用工件或在途运行。只由所有者在官方仓库受保护 main 手动运行 **Octact portable candidate**，输入最终主线完整小写 SHA。工作流保持 contents/read 和 actions/read，PR、推送和标签不触发候选。现有 Octact CI 仍对 push 和 PR 生效，标签推送可能产生普通 CI，不能用标签 CI 替代主线检查。
+2. release.yml 的 build 校验 Git 历史、变更记录、受保护 main 最新 push 的 checks 与六个 native 任务，生成原便携七项。desktop 从同一 SHA 按平台运行 pnpm native 和 `python -B packaging/desktop.py SYSTEM ARCH dist --sha SHA --tag vX.Y.Z`，Windows 另传 `--sdk`。完整检出和锁定工具要求与便携版一致，另见[开发依赖](../../desktop/README.md)。测试原生版本、启动、截图、急停和退出。Windows ARM64 托管拒绝测试仍在普通 CI，不进入正式桌面矩阵。
+3. collect 按本次 run、attempt、SHA、目标收取五份工件，复核原生证据、程序与资源哈希、平台、签名后实物 SBOM 和源码。桌面附件为 Windows amd64 ZIP、Linux 和 macOS 各 amd64、arm64 tar.gz、Octact-source-vX.Y.Z.zip 与独立 SHA256SUMS。macOS 将 SBOM 放在 .app 旁以避免重签改变清单所指对象。确认 Windows 与 Linux 未提供应用发行签名、macOS 仅 ad hoc 签名且未公证。核验 [EasyTier 双来源、替换与重建](../easytier.md)、第三方许可和公共节点使用条件。上游 ZIP 字节变化须停下复核，不能自动接受新值。
+4. 只接受完整成功的一次运行。记录 run、attempt、SHA、标签和两个作业摘要中的清单 SHA-256。分别下载 portable- 与 desktop- 开头的汇总工件到两个独立空目录，切勿混用同名清单。工件仅保留七天。分别执行以下两行，第一行须与对应作业摘要一致。检查每份清单恰有六条，解包实测各平台入口、升级、失败回退和原目录保留。检查原生五目标的 ready 和 paused 实拍。Linux Xvfb 仅覆盖受限出站。交叉编译不能替代原生验收。
 
 ```sh
 sha256sum SHA256SUMS
 sha256sum -c SHA256SUMS
 ```
 
-4. 在隔离目录检查各包的清单、许可、SBOM、版本、平台与源码提交。目标机运行 `octact version`，确认 `modified=false`。复测升级、失败回退、数据保留与平台限制，记录未测项。首发无旧正式版时使用隔离副本验证开发版迁移。候选包仅用于验收。
-
 ## 在维护者本机分阶段发布
 
-使用官方仓库的干净完整检出，HEAD 必须与批准提交一致。先核实 origin 并执行 `git fetch origin main --tags`。下面的 Bash 参数只填写一次，来自同一份已复核候选。未授权写入时只运行第一段。
+从官方仓库干净完整检出，先 fetch main 与全部标签，HEAD 为批准的最终 SHA。便携版 CHANGELOG 首行需链接对应桌面页，桌面正文模板为 packaging/release/desktop.md。正文末尾的两份候选绑定均需原样保留。以下为 Bash 示例，参数须来自同一工作流运行与次数。仅首段为只读操作。
 
 ```bash
-candidate=(--sha '<完整提交>' --tag '<v版本>' --run '<数字运行ID>' --attempt '<数字运行次数>' --sums '<SHA256SUMS文件摘要>')
+candidate=(--sha '<完整提交>' --tag '<v版本>' --run '<运行ID>' --attempt '<次数>' --sums '<便携清单摘要>' --desktop-sums '<桌面清单摘要>')
 python3 -B packaging/release/publish.py preview "${candidate[@]}"
 ```
 
-`preview` 只读，不创建草稿、标签或 Release。脚本核对[工作流运行](https://docs.github.com/en/rest/actions/workflow-runs)、执行者、事件、分支、SHA、工作流文件及 ID，按当前次数锁定唯一的[工件](https://docs.github.com/en/rest/actions/artifacts)。每次独立从 GitHub 下载，核验 API 的 ZIP 大小和 SHA-256，再在内存中核对七个文件、人工复核的清单摘要和全部包摘要。脚本不接受本地替代包。发现同名草稿时复核元数据和已上传资产。
-
-获得创建或续传草稿的授权后执行第二段。
+工具检查所有者、工作流、CI、不可变设置、已有标签、旧 latest、工件来源和两份清单。每次从官方 API 下载两份工件，核验 ZIP 大小、摘要、文件集合和每项摘要，拒绝本地替代包。核对两个预览正文与目标提交。获得两份草稿的创建或续传授权后执行第二段。
 
 ```bash
 python3 -B packaging/release/publish.py draft "${candidate[@]}" --confirm
 ```
 
-记录 `Verified draft` 后的数字 ID。人工核对草稿说明、提交和全部七项资产。说明末尾的隐藏注释绑定候选身份、工件 ID 和 ZIP 摘要，保留原文。草稿操作不公开版本。取得创建标签和公开发布的单独授权后，填入刚刚确认的草稿 ID，继续使用原候选参数。
+记录 Verified drafts 输出的便携 ID 和桌面 ID，逐一人工核对两份草稿及各自七项附件，再次 preview。两个标签和公开操作均须事先获得明确授权。双发布没有跨请求事务，禁止同时编辑草稿、设置、标签和主线。先执行桌面步骤。
 
 ```bash
-python3 -B packaging/release/publish.py publish "${candidate[@]}" --draft-id '<数字草稿ID>' --confirm
+ids=(--draft-id '<便携ID>' --desktop-id '<桌面ID>')
+python3 -B packaging/release/publish.py publish-desktop "${candidate[@]}" "${ids[@]}" --confirm
 ```
 
-创建草稿、逐一上传和公开前都会重新查询当前身份、候选、主线、CI、不可变设置、标签和草稿。已有资产须名称、状态、字节数和摘要全部匹配。公开操作只对指定且完整的草稿发出一次请求，随后核对标签提交、正式版不可变状态与七项资产。再从公开页面核验，可使用 `gh release verify <tag> --repo Rowe1104/Octact` 和 `gh release verify-asset <tag> <file> --repo Rowe1104/Octact` 独立复核。
+桌面发布显式设置 [make_latest=false](https://docs.github.com/en/rest/releases/releases#update-a-release)，核验不可变、标签提交及附件，回读 /releases/latest 仍指向上一个便携版。确认旧客户端仍能检查，桌面已公开且两份来源无变化，才可执行最后一步。
+
+```bash
+python3 -B packaging/release/publish.py publish "${candidate[@]}" "${ids[@]}" --confirm
+```
+
+便携版显式设置 make_latest=true。复核 /releases/latest ID、标签、不可变状态、七项资产、两个标签指向同一提交，分别用 gh release verify 与 verify-asset 核验。用旧版隔离副本复验升级、回滚和中断恢复，桌面检查只能引导至新桌面页，不得交叉安装。
 
 ### 故障恢复
 
-- 中断或回执丢失后先查询[远端发布状态](https://docs.github.com/en/rest/releases/releases)，切勿盲重试。候选及授权未变且仍为草稿时，用原参数重新预演并执行 `draft`，只补缺失附件。公开操作不补传。
-- 任一工件被换、运行重跑、主线移动、草稿归属或内容不符、存在重复项、残留上传、标签冲突或发布后复核失败，立即停下并保留证据。脚本不覆盖、不删除、不强推。新候选须重新审核，旧草稿须由维护者另行处置。
-- 检查与写入之间没有跨请求原子锁。发布期间禁止并行运行脚本或人工编辑草稿、设置和标签。若已公开但核验异常，暂停分发，按安全流程通报并以新版本修正。
+- 每次写入前重新读取身份、来源、别名和资产。任何异常立即停止，先核实远端。草稿中断可用原参数重跑 preview 后再 draft，只补缺件，不删除或覆盖。禁止盲目重试公开请求。
+- 桌面已公开时勿再创建或上传。确认不可变桌面、旧 latest 和完整便携草稿后，仅可用原参数与相同 ID 继续最后一步。发现 latest 错位、主线变化、候选过期或重跑、标签冲突、公开后核验异常时停止分发，保留材料并交维护者处置。不可变版本有误需另行发版。

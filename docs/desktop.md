@@ -34,4 +34,4 @@
 
 ERR_UNAVAILABLE 表示依赖、服务或独立提示不可用。检查桌面依赖与常驻条，排除远程调试配置后再启动。ERR_SESSION_UNAVAILABLE 或 ERR_DESKTOP_LOCKED 时回到本机活动会话。无法核实常驻条时拒绝入站。Wayland 需确认仅使用出站。ERR_HEADLESS_DISPLAY 时使用核心包。ERR_HASH_MISMATCH 时从可信介质恢复完整包，禁止单独替换页面或加载器。未授权问题先检查账户、目录 ACL 和系统桌面权限。
 
-本包为未签名发布的开发构建，版本 dev。检查更新前请求联网确认，页面无法下载或安装。请保留原安装并分目录解压新包。现有便携发行包的更新、恢复和回滚仍按更新指南执行，不要交叉覆盖两种包。生产隔离执行助手、系统签名和跨机验收仍需另行部署或验证。
+[官方桌面版](https://github.com/Rowe1104/Octact/releases/tag/desktop-v0.2.0)支持 Windows x64、macOS 与 Linux 的 x64 和 ARM64。开发构建版本为 dev。Windows 和 Linux 未提供发行签名，macOS 仅 ad hoc 签名，未经公证。系统拦截时请停止。检查更新前请求联网确认，仅显示配套桌面版本和下载路径。桌面命令仅支持 update check。请保留原安装并分目录解压新包。现有便携发行包的更新、恢复和回滚仍按更新指南执行，不要交叉覆盖两种包。生产隔离执行助手、系统签名和跨机验收仍需另行部署或验证。

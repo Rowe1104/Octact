@@ -66,6 +66,7 @@ type asset struct {
 	URL    string `json:"browser_download_url"`
 }
 type release struct {
+	Commit            string `json:"target_commitish"`
 	Tag               string `json:"tag_name"`
 	Body              string
 	Immutable         bool
@@ -91,6 +92,10 @@ func (r release) catalog() (map[string]asset, error) {
 			expected[archiveName(r.Tag, s, a)] = true
 		}
 	}
+	return r.validateAssets(expected)
+}
+
+func (r release) validateAssets(expected map[string]bool) (map[string]asset, error) {
 	items := map[string]asset{}
 	for _, a := range r.Assets {
 		if !expected[a.Name] || a.State != "uploaded" || a.Size <= 0 || a.Size > maxArchive || a.Name == sums && a.Size > 4096 || a.URL != downloads+r.Tag+"/"+a.Name || !strings.HasPrefix(a.Digest, "sha256:") || !hashPattern.MatchString(a.Digest[7:]) {
@@ -98,6 +103,9 @@ func (r release) catalog() (map[string]asset, error) {
 		}
 		delete(expected, a.Name)
 		items[a.Name] = a
+	}
+	if len(expected) != 0 {
+		return nil, errInvalid
 	}
 	return items, nil
 }
@@ -150,7 +158,7 @@ func get(ctx context.Context, c *http.Client, url string, max int64) ([]byte, er
 	case 403, 429:
 		return nil, errLimited
 	case 404:
-		if url == latest {
+		if url == latest || strings.HasPrefix(url, desktopTags) {
 			return nil, errAbsent
 		}
 		return nil, errInvalid
@@ -244,4 +252,81 @@ func parse(b []byte) (map[string]string, error) {
 		fields[last] = string(line[:64])
 	}
 	return fields, nil
+}
+
+const desktopTags = "https://api.github.com/repos/Rowe1104/Octact/releases/tags/desktop-"
+
+var commitPattern = regexp.MustCompile("^[0-9a-f]{40}$")
+
+// Desktop never enters the portable installer, including the Windows dialog.
+func Desktop(ctx context.Context, h Host, current string, args []string, out, diag io.Writer) int {
+	if len(args) != 1 || args[0] != "check" {
+		fmt.Fprintln(diag, "ERR_UPDATE_INVALID · 桌面版仅支持 octact update check，请另行下载并解压至新目录")
+		return 50
+	}
+	c := github()
+	defer c.CloseIdleConnections()
+	system, arch := h.Target()
+	msg, err := desktopCheck(ctx, c, current, system, arch)
+	if err != nil {
+		fmt.Fprintln(diag, err)
+		return 50
+	}
+	fmt.Fprintln(out, msg)
+	return 0
+}
+
+func desktopName(tag, system, arch string) string {
+	ext := ".tar.gz"
+	if system == "windows" {
+		ext = ".zip"
+	}
+	return "Octact-desktop-" + tag + "-" + system + "-" + arch + ext
+}
+
+// Only a complete pair enters the desktop channel. During the publication
+// interval the previous portable latest still selects the previous desktop.
+func desktopCheck(ctx context.Context, c *http.Client, current, system, arch string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	stable, err := check(ctx, c)
+	if err != nil {
+		return "", err
+	}
+	if !commitPattern.MatchString(stable.Commit) {
+		return "", errInvalid
+	}
+	data, err := get(ctx, c, desktopTags+stable.Tag, 1<<20)
+	if err != nil {
+		return "", err
+	}
+	var r release
+	if !utf8.Valid(data) || json.Unmarshal(data, &r) != nil || r.Tag != "desktop-"+stable.Tag || r.Commit != stable.Commit || !r.Immutable || r.Draft == nil || *r.Draft || r.Prerelease == nil || *r.Prerelease || strings.ContainsRune(r.Body, utf8.RuneError) {
+		return "", errInvalid
+	}
+	expected := map[string]bool{sums: true, "Octact-source-" + stable.Tag + ".zip": true}
+	for _, os := range []string{"windows", "darwin", "linux"} {
+		for _, cpu := range []string{"amd64", "arm64"} {
+			if os != "windows" || cpu != "arm64" {
+				expected[desktopName(stable.Tag, os, cpu)] = true
+			}
+		}
+	}
+	name := desktopName(stable.Tag, system, arch)
+	if !expected[name] {
+		return "", errAbsent
+	}
+	if _, err := r.validateAssets(expected); err != nil {
+		return "", err
+	}
+	if current != "dev" {
+		cmp, e := compare(current, stable.Tag)
+		if e != nil || cmp > 0 {
+			return "", errInvalid
+		}
+		if cmp == 0 {
+			return "桌面版已是最新版本 " + current, nil
+		}
+	}
+	return "桌面版 " + stable.Tag + " · 请校验 SHA256SUMS，完整解压到新目录\n" + name + "\nhttps://github.com/Rowe1104/Octact/releases/tag/" + r.Tag, nil
 }

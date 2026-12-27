@@ -58,6 +58,7 @@ class Versions(Scratch):
         version.git("tag", "v0.1.0")
         self.commit("fix(net): timeout")
         version.git("tag", "v1.0.0-beta.3")
+        version.git("tag", "desktop-v9.0.0")
         version.git("tag", "v01.2.3")
         self.assertEqual(version.plan()[1], "v0.1.1")
         self.commit("feat(cli): version")
@@ -175,6 +176,21 @@ class Packaging(Scratch):
             bundle.desktop(dist)
 
 
+class DesktopContract(unittest.TestCase):
+    def test_release_targets_and_source_pin(self):
+        desktop = publish.desktop_release
+        names = desktop.names("v0.2.0")
+        self.assertEqual(len(names), 6)
+        self.assertIn("Octact-source-v0.2.0.zip", names)
+        self.assertIn("Octact-desktop-v0.2.0-windows-amd64.zip", names)
+        with self.assertRaises(ValueError):
+            desktop.filename("v0.2.0", "windows", "arm64")
+        with patch.object(subprocess, "check_output", return_value=b"code"), self.assertRaises(ValueError):
+            desktop.source_bundle("a"*40, lambda _: b"unreviewed")
+        with self.assertRaises(ValueError):
+            desktop.verify({"SHA256SUMS": b"bad"}, "v0.2.0", "a"*40)
+
+
 class Client(unittest.TestCase):
     def test_gh_targets_and_payload_use_only_official_hosts(self):
         # Never execute a real gh process in tests.
@@ -196,7 +212,7 @@ class Client(unittest.TestCase):
 
 class Gates(Scratch):
     sha = "a" * 40
-    tag = "v0.1.0"
+    tag = "v0.2.0"
 
     def setUp(self):
         super().setUp()
@@ -220,7 +236,19 @@ class Gates(Scratch):
         self.drafts = []
         self.writes = []
         self.reads = []
-        self.refs = []
+        self.refs = [{"ref": "refs/tags/v0.1.0"}]
+        self.desktop_refs = []
+        self.latest = dict(id=4, tag_name="v0.1.0", immutable=True, prerelease=False, draft=False)
+        self.desktop_remote = []
+        files = {n: b"native" for n in publish.desktop_release.names(self.tag)}
+        files["SHA256SUMS"] = bundle.sums(files)
+        self.desktop = publish.replace(self.candidate, desktop=True, checksum=bundle.digest(files["SHA256SUMS"]))
+        with zipfile.ZipFile("desktop.zip", "w") as archive:
+            for name, data in files.items():
+                archive.writestr(name, data)
+        self.desktop_data = Path("desktop.zip").read_bytes()
+        self.desktop_item = dict(self.item, id=9, name=self.desktop.name, size_in_bytes=len(self.desktop_data),
+                                 digest="sha256:" + bundle.digest(self.desktop_data))
         self.immutable = True
         fake = patch.object(publish, "api", side_effect=self.fake)
         fake.start()
@@ -239,45 +267,63 @@ class Gates(Scratch):
             if path.startswith("/actions/workflows/ci.yml/runs?"):
                 return {"workflow_runs": [self.ci]}
             if path.startswith("/actions/runs/5/artifacts?"):
-                return {"total_count": 1, "artifacts": [self.item]}
+                item = self.desktop_item if "?name=desktop-" in path else self.item
+                return {"total_count": 1, "artifacts": [item]}
             if path.startswith("/actions/runs/1/jobs?"):
                 return {"total_count": len(self.jobs), "jobs": self.jobs}
             if path.startswith("/releases?"):
                 return self.drafts
-            if path.startswith("/releases/7/assets?"):
-                return self.remote
-            if path == "/releases/7":
-                return self.drafts[0]
-            if path == "/actions/artifacts/6/zip":
+            if path == "/releases/latest":
+                return self.latest
+            if path == "/git/matching-refs/tags/desktop-" + self.tag:
+                return self.desktop_refs
+            for i, assets in enumerate((self.remote, self.desktop_remote)):
+                if path == f"/releases/{7+i}/assets?per_page=100":
+                    return assets
+                if path == f"/releases/{7+i}":
+                    return self.drafts[i]
+            if path in ("/actions/artifacts/6/zip", "/actions/artifacts/9/zip"):
                 self.assertTrue(binary)
-                return self.data
+                return self.data if "/6/" in path else self.desktop_data
             return {
                 "/user": self.user, "": self.repo, "/branches/main": self.branch,
                 "/immutable-releases": {"enabled": self.immutable},
                 "/git/matching-refs/tags/v": self.refs,
                 "/actions/workflows/release.yml": {"id": 42, "path": publish.WORKFLOW, "state": "active"},
                 "/actions/runs/5": self.run,
+                "/releases/tags/v0.1.0": {"id": 4},
+                "/git/ref/tags/v0.1.0": {"object": {"sha": "b"*40}},
                 "/git/ref/tags/" + self.tag: {"object": {"sha": self.sha, "type": "commit"}},
+                "/git/ref/tags/desktop-" + self.tag: {"object": {"sha": self.sha, "type": "commit"}},
             }[path]
         for required in ["/user", "/branches/main", "/actions/runs/5", "/immutable-releases",
-                         "/git/matching-refs/tags/v", "/releases?per_page=100&page=1"]:
+                         "/git/matching-refs/tags/v", "/releases?per_page=100&page=1", "/releases/latest"]:
             self.assertIn(required, self.reads)
         self.assertTrue(any(p.startswith("/actions/runs/1/jobs?") for p in self.reads))
         self.reads.clear()
         self.writes.append((method, path))
         if path == "/releases":
-            self.drafts.append(dict(payload, id=7, author=self.user))
-            return self.drafts[0]
+            self.drafts.append(dict(payload, id=7+len(self.drafts), author=self.user))
+            return self.drafts[-1]
+        i = int(path.split("/")[2])-7
+        assets = (self.remote, self.desktop_remote)[i]
         if method == "PATCH":
-            self.assertEqual(path, "/releases/7")
+            self.assertEqual(payload, {"draft": False, "make_latest": "false" if i else "true"})
+            self.assertEqual(len(self.desktop_remote), 7)
             self.assertEqual(len(self.remote), 7)
-            self.drafts[0].update(draft=False, immutable=True)
+            self.drafts[i].update(draft=False, immutable=True)
+            if i:
+                self.desktop_refs = [{"ref": "refs/tags/desktop-"+self.tag,
+                                      "object": {"type": "commit", "sha": self.sha}}]
+            else:
+                self.latest = self.drafts[i]
         else:
-            self.remote.append(dict(name=path.split("=")[1], state="uploaded", size=len(payload),
-                                    digest="sha256:" + bundle.digest(payload)))
+            assets.append(dict(name=path.split("=")[1], state="uploaded", size=len(payload),
+                               digest="sha256:" + bundle.digest(payload)))
 
     def execute(self, mode, rid=None):
-        publish.release(mode, self.candidate, "notes", None, rid)
+        with patch.object(publish, "git", return_value="b"*40), patch.object(publish.desktop_release, "verify"):
+            publish.release(mode, self.candidate, self.desktop.checksum, "notes", "v0.1.0", [rid, 8])
 
     def test_read_only_preview_and_ci(self):
         self.execute("preview")
@@ -343,12 +389,12 @@ class Gates(Scratch):
         self.execute("draft")
         self.execute("preview")
         self.execute("draft")
-        self.assertEqual(len(self.writes), 8)
+        self.assertEqual(len(self.writes), 16)
         self.remote.pop()
         with self.assertRaises(ValueError):
             self.execute("publish", 7)
         self.execute("draft")
-        self.assertEqual(len(self.writes), 9)
+        self.assertEqual(len(self.writes), 17)
         with self.assertRaises(ValueError):
             self.execute("publish", 9)
         for change in [{"name": "extra"}, {"digest": "bad"}, {"state": "starter"}, {"size": 1}]:
@@ -357,7 +403,15 @@ class Gates(Scratch):
         for change in [{"body": "other candidate"}, {"target_commitish": "other"}, {"draft": False}]:
             with patch.dict(self.drafts[0], change), self.assertRaises(ValueError):
                 self.execute("publish", 7)
-        self.assertEqual(len(self.writes), 9)
+        self.assertEqual(len(self.writes), 17)
+        with self.assertRaises(ValueError):
+            self.execute("publish", 7)
+        self.execute("publish-desktop", 7)
+        self.assertEqual(self.writes[-1], ("PATCH", "/releases/8"))
+        with self.assertRaises(ValueError):
+            self.execute("publish-desktop", 7)
+        with patch.dict(self.desktop_remote[0], digest="wrong"), self.assertRaises(ValueError):
+            self.execute("publish", 7)
         self.execute("publish", 7)
         self.assertEqual(self.writes[-1], ("PATCH", "/releases/7"))
         with self.assertRaises(ValueError):
@@ -381,6 +435,33 @@ class Gates(Scratch):
             self.execute("draft")
         self.assertEqual(len(self.writes), 2)
 
+    def test_wrong_latest_or_desktop_is_blocking(self):
+        with patch.dict(self.latest, tag_name="desktop-v0.1.0"), self.assertRaises(ValueError):
+            self.execute("draft")
+        with patch.dict(self.desktop_item, name=self.item["name"]), self.assertRaises(ValueError):
+            self.execute("draft")
+        with patch.dict(self.desktop_item, digest="wrong"), self.assertRaises(ValueError):
+            self.execute("draft")
+        self.assertFalse(self.writes)
+        self.execute("draft")
+        self.desktop_remote.pop()
+        with self.assertRaises(ValueError):
+            self.execute("publish-desktop", 7)
+        self.execute("draft")
+        original = self.fake
+
+        def wrong_latest(path, method="GET", *args, **kwargs):
+            result = original(path, method, *args, **kwargs)
+            if method == "PATCH":
+                self.latest = self.drafts[1]
+            return result
+
+        with patch.object(publish, "api", side_effect=wrong_latest), self.assertRaises(ValueError):
+            self.execute("publish-desktop", 7)
+        with self.assertRaises(ValueError):
+            self.execute("publish", 7)
+        self.assertNotIn(("PATCH", "/releases/7"), self.writes)
+
     def test_bad_post_publication_state_is_not_success(self):
         self.execute("draft")
         original = self.fake
@@ -388,12 +469,12 @@ class Gates(Scratch):
         def mutable(path, method="GET", *args, **kwargs):
             result = original(path, method, *args, **kwargs)
             if method == "PATCH":
-                self.drafts[0]["immutable"] = False
+                self.drafts[1]["immutable"] = False
             return result
 
         with patch.object(publish, "api", side_effect=mutable), self.assertRaises(ValueError):
-            self.execute("publish", 7)
-        self.assertEqual(self.writes.count(("PATCH", "/releases/7")), 1)
+            self.execute("publish-desktop", 7)
+        self.assertEqual(self.writes.count(("PATCH", "/releases/8")), 1)
 
 
 if __name__ == "__main__":

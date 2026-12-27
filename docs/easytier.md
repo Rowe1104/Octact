@@ -37,5 +37,19 @@ EasyTier 核心只在请求跨网时加载到本进程的 WASM 沙箱。固定 1
 桌面打包自动启用 octact_easytier 构建标签。核心包不链接组件，跨网返回 ERR_UNAVAILABLE。按[构建说明](development/build.md)缓存完整模块图并核验依赖后按 desktop/README.md 用 pnpm native 及 packaging/desktop.py 重建。内嵌 WASM 随二进制一起安装、更新、删除，没有要单独管理的服务。打包检查缺失与散列，Windows 启动器还校验整个可执行文件。未签名开发包依赖可信介质。
 
 - [EasyTier Go](https://github.com/EasyTier/EasyTier/tree/2d5d1c9ee8538dbed4e3111f4f19e73a279a7d3c/easytier-go) 来自 v2.7.2。模块自带的 [WASM 对应源码](https://github.com/EasyTier/EasyTier/tree/469614084533781d4352668042a31594718f604a) 与标签提交不同，SHA-256 为 23184c6e2619e1848e5d682d055911f4625eae77cc35020fcc83df1a4dd792ba。
-- EasyTier 依 LGPL-3.0 分发，许可见 THIRD_PARTY_NOTICES.txt 和 GPL-3.0.txt。允许按许可修改组件并为调试这些修改进行逆向工程。可按上述提交取得源文件并依上游 easytier-go/cmd/update-wasm 说明重新生成。修改后的模块通过 go mod edit -replace 指向本地目录，同步调整核验值后重新编译和链接。外部分发前须随附对应完整源码与可重建的应用代码并复核许可、签名及节点使用条件。
+- EasyTier 依 LGPL-3.0 分发，许可见 THIRD_PARTY_NOTICES.txt 和 GPL-3.0.txt。允许按许可修改组件并为调试这些修改进行逆向工程。可按上述提交取得源文件并依上游 easytier-go/cmd/update-wasm 说明重新生成。组件替换和重新链接见下文。外部分发前须随附对应完整源码与可重建的应用代码并复核许可、签名及节点使用条件。
 - Go 传递依赖包括 metacubex/wazero 与 google.golang.org/protobuf。版本及摘要见 go.mod、go.sum，实际链接的 Go 模块与许可见 SBOM.json、THIRD_PARTY_NOTICES.txt。
+
+### 从桌面源码包重建
+
+在桌面发布页核对 SHA256SUMS 后解开 Octact-source-v0.2.0.zip，分别展开 Octact-完整提交.zip 和两个 EasyTier-完整提交.zip。前者含构建脚本和锁文件。2d5d1c9 的 easytier-go/internal/artifact/provenance.go 记录了 WASM 的 SHA-256 和生成它的 Rust 源码提交 4696140。重建时使用后者的 Cargo.lock、构建脚本和 Rust 源文件，勿将其树中较早的预编译文件当成本版组件。按 Octact 内 docs/development/build.md 和 desktop/README.md 安装固定工具与依赖。普通源码副本以开发模式构建，正式模式另需完整 Git 历史和干净提交。
+
+替换组件时在独立目录按上游 script/build-wasi-core.sh、script/generate-proto.sh 准备 Rust、WASI 和 protobuf 工具。上游生成器需要干净的 Git 工作树。可检出 4696140 的完整提交，也可将附带的 Rust 源码及修改作为独立本地提交，记录实际提交号。进入 2d5d1c9 的 easytier-go 目录，执行 `go run ./cmd/update-wasm -easytier <Rust源码绝对路径>`，复核生成的 WASM、协议和来源记录。
+
+个人调试与重新链接时先在隔离副本按开发模式打出原生包，保留原生资源。然后在 Octact 源码根目录用 `go mod edit -replace github.com/easytier/easytier/easytier-go=<修改后的easytier-go绝对路径>`。在当前架构下设 CGO_ENABLED=0，替换以下命令的占位项。HTML 为 workbench.html 的 SHA-256，宿主分别取 WebView2Loader.dll、OctactView 或 workbench.py 的 SHA-256，均用小写十六进制。
+
+```sh
+go build -trimpath -buildvcs=false -tags octact_easytier -ldflags "-X octact/core/app.DesktopHash=<HTML> -X octact/core/app.NativeHash=<宿主>" -o <新程序路径> ./platform/<windows或linux或darwin>
+```
+
+在新目录的开发包中用新程序替换 octact 或 octact.exe。Windows 另用 `go build -trimpath -buildvcs=false -ldflags "-H windowsgui -X main.digest=<新程序SHA256>" -o OctactDesktop.exe ./platform/windows/launcher` 重建启动器。macOS 主程序位于 Octact.app/Contents/MacOS，替换后用本地开发身份重新签名并验证应用。重新生成自有组件清单与校验值，保留许可证和修改记录。以上构建仅用于本地修改与调试，不能使用官方发布身份、签名或摘要。
