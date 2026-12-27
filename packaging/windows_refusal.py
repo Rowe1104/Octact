@@ -9,9 +9,9 @@ from pathlib import Path
 import re
 import struct
 import subprocess
-import tempfile
 import time
 
+from windows_artifacts import execute_once, workspace
 from windows_smoke import callback, kernel, launched, owned, user, windows
 
 ip_helper = c.WinDLL("iphlpapi.dll", winmode=0x800)  # LOAD_LIBRARY_SEARCH_SYSTEM32
@@ -239,15 +239,14 @@ def check_refusal(exe, instance, wait_for, anchor):
     endpoints(pids)
     require(session(os.getpid()) == anchor and stored(instance, start_ms) == tip, "final evidence")
     # Test-only offline verifier. No keys or decrypted records cross the process boundary.
-    with tempfile.TemporaryDirectory() as temp:
-        verifier = Path(temp) / "check.exe"
+    with workspace("octact-offline-") as files:
+        verifier = files.root / "check.exe"
         subprocess.run(["go", "test", "-mod=readonly", "-tags", "octact_ci", "-c", "-o", verifier,
                         "./platform/windows"], check=True, timeout=120)
-        result = subprocess.run([verifier, "-test.run=^TestClosedDesktopInstance$", "-test.v"],
-                                env={**os.environ, "OCTACT_SMOKE_INSTANCE": str(instance),
-                                     "TMPDIR": str(instance.parent.parent)},
-                                capture_output=True, check=True, timeout=20)
-        require(not result.stderr and re.fullmatch(
+        result = execute_once([verifier, "-test.run=^TestClosedDesktopInstance$", "-test.v"], timeout=20,
+                              env={**os.environ, "OCTACT_SMOKE_INSTANCE": str(instance),
+                                   "TMPDIR": str(instance.parent.parent)})
+        require(result.returncode == 0 and not result.stderr and re.fullmatch(
             rb"=== RUN   TestClosedDesktopInstance\n--- PASS: TestClosedDesktopInstance \([0-9.]+s\)\nPASS\n",
             result.stdout.replace(b"\r\n", b"\n")), "offline verification")
     print("ERR_UNAVAILABLE tray-add indicator_exit=65 desktop_exit=50 main=0 job_empty=1")

@@ -1,4 +1,6 @@
 """Decision and tamper tests only. Never supply fixture output to the native job."""
+import _winapi
+import ctypes
 import hashlib
 import io
 import json
@@ -11,9 +13,10 @@ import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 import zipfile
 
+import windows_artifacts as artifacts
 import windows_native_tests as native
 import windows_refusal as refusal
 import windows_smoke
@@ -37,6 +40,117 @@ tray host client_cbs=1 xaml_cbs=1 client_core=1 monitors=1
 """
 SUCCESS = FAIL.split("tray control identity=")[0] + "tray control identity=hwnd flags=3\n" + "".join(
     f"tray control stage={s} ok=1 error_hint=0\n" for s in ("add", "version", "modify", "delete"))
+
+
+class ArtifactTests(unittest.TestCase):
+    @staticmethod
+    def fixture(files, arch):
+        image = b"MZ" + bytes(58) + struct.pack("<I4sH", 64, b"PE\0\0", 0x8664)
+        path = files.root / "probe.exe"
+        path.write_bytes(image)
+        return path, artifacts.identity(path), hashlib.sha256(image).hexdigest()
+
+    def test_real_sharing_violations_never_relaunch(self):
+        # Lock our own synthetic file after the one execution boundary.
+        # FILE_SHARE_READ permits the digest but prevents deletion.
+        for share in (0, 1):
+            for persistent in (False, True):
+                with self.subTest(share=share, persistent=persistent), tempfile.TemporaryDirectory() as parent:
+                    paths, locks = [], []
+
+                    def build(files, arch):
+                        result = self.fixture(files, arch)
+                        paths.append(result[0])
+                        return result
+
+                    def launch(args, timeout):
+                        locks.append(_winapi.CreateFile(str(args[0]), _winapi.GENERIC_READ, share,
+                                                       0, _winapi.OPEN_EXISTING, 0, 0))
+                        return subprocess.CompletedProcess(args, 3, b"fixture\n", b"")
+
+                    def release(delay):
+                        if not persistent:
+                            _winapi.CloseHandle(locks.pop())
+
+                    log = io.StringIO()
+                    # Advance a test clock only. Exercise actual Win32 sharing
+                    # errors with and without release before the next attempt.
+                    clock = Mock(monotonic=Mock(side_effect=(i / 4 for i in range(20))), sleep=release)
+                    try:
+                        with patch.object(tempfile, "tempdir", parent), patch.object(artifacts, "time", clock), \
+                                patch.object(gate, "build", build), patch.object(sys, "stdout", io.StringIO()) as trace, \
+                                patch.object(gate, "execute_once", side_effect=launch) as execute:
+                            if persistent:
+                                with self.assertRaises(artifacts.VerificationError):
+                                    gate.run("amd64", False, log)
+                                self.assertNotIn("cleanup=complete", log.getvalue())
+                            else:
+                                self.assertEqual(gate.run("amd64", False, log), (3, "fixture\n"))
+                                self.assertIn("cleanup=complete", log.getvalue())
+                                self.assertFalse(paths[0].parent.exists())
+                            execute.assert_called_once()
+                            self.assertIn("stage=" + ("cleanup" if share else "post-digest"), trace.getvalue())
+                            self.assertIn("winerror=32", trace.getvalue())
+                    finally:
+                        for handle in locks:
+                            _winapi.CloseHandle(handle)
+
+    def test_mutation_denial_stderr_and_log_failures(self):
+        for fault in ("post-digest", "read-denied", "stderr", "log-write", "log-flush", "short-write"):
+            with self.subTest(fault=fault), patch.object(sys, "stdout", io.StringIO()) as trace:
+                log = Mock()
+                log.write.side_effect = len
+                if fault == "short-write":
+                    log.write.side_effect = lambda s: len(s) - 1
+                if fault.startswith("log-"):
+                    getattr(log, fault[4:]).side_effect = ctypes.WinError(5)
+
+                def launch(args, timeout):
+                    if fault == "post-digest":
+                        args[0].write_bytes(args[0].read_bytes() + b"changed")
+                    return subprocess.CompletedProcess(args, 3, b"fixture\n", b"unexpected" if fault == "stderr" else b"")
+
+                read_file = artifacts.read_file
+
+                def read(path, identity):
+                    if fault == "read-denied" and run.called:
+                        raise ctypes.WinError(5)
+                    return read_file(path, identity)
+
+                with patch.object(gate, "build", self.fixture), patch.object(gate, "execute_once", side_effect=launch) as run, \
+                        patch.object(artifacts, "read_file", side_effect=read) as reader:
+                    with self.assertRaises(artifacts.VerificationError):
+                        gate.run("amd64", False, log)
+                    run.assert_called_once()
+                    stage = {"read-denied": "post-digest", "short-write": "log-write"}.get(fault, fault)
+                    self.assertIn("stage=" + stage, trace.getvalue())
+                    if fault == "read-denied":
+                        self.assertEqual(reader.call_count, 2)
+                        self.assertIn("winerror=5", trace.getvalue())
+
+    def test_replacement_cannot_satisfy_retry(self):
+        with artifacts.workspace("test-replace-") as files, patch.object(sys, "stdout", io.StringIO()):
+            path, info, _ = self.fixture(files, "amd64")
+
+            def replace(delay):
+                before = path.rename(files.root / "original")
+                path.write_bytes(before.read_bytes())
+
+            with patch.object(artifacts.time, "sleep", replace), \
+                    patch.object(artifacts, "read_file", side_effect=ctypes.WinError(32)) as read:
+                with self.assertRaisesRegex(RuntimeError, "changed"):
+                    files.read(path, info, "post-digest")
+                read.assert_called_once()
+
+    def test_process_close_failure(self):
+        process = MagicMock()
+        process.communicate.return_value = b"fixture", b""
+        process._handle.Close.side_effect = ctypes.WinError(6)
+        with patch.object(sys, "stdout", io.StringIO()), patch.object(subprocess, "Popen", return_value=process) as start:
+            with self.assertRaisesRegex(artifacts.VerificationError, "process-handle-close .*winerror=6"):
+                artifacts.execute_once(["fixture"], 1)
+            start.assert_called_once()
+            process._handle.Close.assert_called_once()
 
 
 class DecisionTests(unittest.TestCase):
@@ -136,6 +250,7 @@ class DecisionTests(unittest.TestCase):
         for first, second, fault in (
                 (hidden, hidden, None), (unknown, unknown, None), (hidden, (0, SUCCESS), None),
                 (FileNotFoundError(), hidden, None), (hidden, subprocess.TimeoutExpired("SDK", 20), None),
+                (hidden, artifacts.VerificationError("stage=cleanup error=PermissionError winerror=32 errno=13"), None),
                 (hidden, hidden, "job"), (hidden, hidden, "changed"), (hidden, hidden, "mixed")):
             with self.subTest(fault=fault), tempfile.TemporaryDirectory() as temp:
                 root = Path(temp).resolve()

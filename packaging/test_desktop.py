@@ -511,25 +511,19 @@ if __name__ == "__main__":
         refusal = sdk.observation
         print("SDK collection complete. Starting isolated package verification.", flush=True)
     # UDS enforces owner/mode on all ancestors and Darwin limits socket paths.
-    options = {} if os.name == "nt" else {"dir": Path.home()}
-    directory = tempfile.TemporaryDirectory(prefix="Oc 中文 #&", **options)
     try:
-        stage = Path(directory.name).resolve()
         if os.name == "nt":
-            windows(stage, refusal)
+            from windows_artifacts import workspace
+            with workspace("Oc 中文 #&") as files:
+                windows(files.root, refusal)
         else:
-            unix(stage)
+            with tempfile.TemporaryDirectory(prefix="Oc 中文 #&", dir=Path.home()) as temp:
+                unix(Path(temp).resolve())
     except BaseException:
-        try:
-            directory.cleanup()
-        except OSError:
-            print("secondary cleanup failure in disposable test directory")
         if windows_ci:
             with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
                 summary.write("### Windows desktop FAILED — packaged startup or shutdown evidence incomplete.\n")
         raise
-    else:
-        directory.cleanup()
     if windows_ci:
         if hashlib.sha256(package.read_bytes()).hexdigest() != digest:
             raise RuntimeError("package changed")

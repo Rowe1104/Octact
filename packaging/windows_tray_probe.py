@@ -5,8 +5,9 @@ import re
 from pathlib import Path
 import struct
 import subprocess
-import tempfile
 from typing import NamedTuple, Optional
+
+from windows_artifacts import VerificationError, execute_once, identity, phase, workspace
 
 
 def matches_pe(data, arch):
@@ -17,7 +18,8 @@ def matches_pe(data, arch):
     return 64 <= offset <= len(data) - 6 and struct.unpack_from("<4sH", data, offset) == (b"PE\0\0", machine)
 
 
-def build(folder, arch):
+def build(files, arch):
+    folder = files.root
     source = Path("platform/windows/testdata/tray_probe.cpp").resolve()
     (folder / "probe.cpp").write_bytes(source.read_bytes())
     vswhere = Path(os.environ["ProgramFiles(x86)"]) / "Microsoft Visual Studio/Installer/vswhere.exe"
@@ -44,30 +46,47 @@ def build(folder, arch):
             if result.returncode:
                 continue
             binary = folder / "probe.exe"
-            if matches_pe(binary.read_bytes(), arch):
+            original = identity(binary)
+            image = files.read(binary, original, "build")
+            if matches_pe(image, arch):
                 print("tray control MSVC target", arch, flush=True)
-                return binary
+                return binary, original, hashlib.sha256(image).hexdigest()
     raise RuntimeError("Windows SDK control build failed or wrong PE architecture")
 
 
-def run(arch, hosted, log):
-    with tempfile.TemporaryDirectory(prefix="octact-tray-") as temp:
-        exe = build(Path(temp).resolve(), arch)
-        image = exe.read_bytes()
-        if not matches_pe(image, arch):
-            raise RuntimeError("SDK image changed before launch")
-        stamp = hashlib.sha256(image).hexdigest()
-        args = [exe, "--hosted"] if hosted else [exe]
-        result = subprocess.run(args, timeout=20, stdin=subprocess.DEVNULL, capture_output=True)
-        output = result.stdout.decode("ascii").replace("\r\n", "\n")
-        record = f"MSVC PE={arch} sha256={stamp}\n{output}exit={result.returncode}\n"
+def record_result(log, record):
+    with phase("console"):
         print(record, end="", flush=True)
-        if log:
-            log.write(record)
+    if log is not None:
+        with phase("log-write"):
+            if log.write(record) != len(record):
+                raise RuntimeError("short write")
+        with phase("log-flush"):
             log.flush()
-        if result.stderr or hashlib.sha256(exe.read_bytes()).hexdigest() != stamp:
-            raise RuntimeError("unexpected SDK output or changed executable")
-        return result.returncode, output
+
+
+def run(arch, hosted, log):
+    with workspace("octact-tray-") as files:
+        with phase("build"):
+            exe, original, stamp = build(files, arch)
+        with phase("pre-digest"):
+            image = files.read(exe, original, "pre-digest")
+            if not matches_pe(image, arch) or hashlib.sha256(image).hexdigest() != stamp:
+                raise RuntimeError("SDK image changed before launch")
+        result = execute_once([exe, "--hosted"] if hosted else [exe], timeout=20)
+        with phase("output"):
+            output = result.stdout.decode("ascii").replace("\r\n", "\n")
+        record_result(log, f"MSVC PE={arch} sha256={stamp}\n{output}exit={result.returncode}\n")
+        with phase("stderr"):
+            if result.stderr:
+                raise RuntimeError("unexpected SDK stderr")
+        with phase("post-digest"):
+            after = hashlib.sha256(files.read(exe, original, "post-digest")).hexdigest()
+            if after != stamp:
+                raise RuntimeError("SDK image changed")
+        record_result(log, f"SDK target={arch} handle_closed=1 stderr_empty=1 post_sha256={after}\n")
+    record_result(log, f"SDK target={arch} cleanup=complete\n")
+    return result.returncode, output
 
 
 def eligible(env, version):
@@ -167,7 +186,9 @@ def controls():
     allow = eligible(os.environ, sys.getwindowsversion())
     anchor = session(os.getpid()) if allow else None
 
-    with Path("dist/tray-control.log").open("x", encoding="ascii") as log:
+    with phase("log-open"):
+        log = Path("dist/tray-control.log").open("x", encoding="ascii")
+    try:
         def probe(target):
             try:
                 result = run(target, os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted", log)
@@ -176,16 +197,17 @@ def controls():
                     raise
                 # Retain a hard failure and collect independent evidence if
                 # the session is still safe. Missing results can never pass.
-                marker = f"SDK target={target} unavailable={type(exc).__name__}"
-                print(marker, flush=True)
-                log.write(marker + "\n")
-                log.flush()
+                reason = str(exc) if isinstance(exc, VerificationError) else type(exc).__name__
+                record_result(log, f"SDK target={target} unavailable {reason}\n")
                 result = None
             if allow and session(os.getpid()) != anchor:
                 raise RuntimeError("Shell changed during SDK checks")
             return result
 
         evidence = collect(arch, anchor, probe)
+    finally:
+        with phase("log-close"):
+            log.close()
     if not allow:
         select_mode(evidence)  # unchanged strict standalone/full path
     return evidence
