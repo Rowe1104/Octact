@@ -1,0 +1,101 @@
+name: Octact PR
+
+on: pull_request
+
+concurrency:
+  group: octact-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: ${{ github.run_attempt == 1 }}
+
+permissions:
+  contents: read
+  pull-requests: read
+
+env:
+  CGO_ENABLED: '0'
+  GOTOOLCHAIN: local
+
+jobs:
+  classify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      mode: ${{ steps.route.outputs.mode }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: route
+        run: python3 -B .github/ci/docs.py
+
+  checks:
+    needs: classify
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - &fresh
+        name: Reject stale attempts before running PR code
+        if: github.run_attempt != 1
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+          EXPECTED_BASE: ${{ github.event.pull_request.base.sha }}
+        run: >-
+          test "$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER"
+          --jq '[.state,.head.sha,.base.sha] | join(" ")')" = "open $EXPECTED_HEAD $EXPECTED_BASE"
+      - &verdict
+        name: Require a complete classification
+        shell: bash
+        env:
+          MODE: ${{ needs.classify.outputs.mode }}
+          RESULT: ${{ needs.classify.result }}
+        run: |
+          test "$RESULT" = success
+          case "$MODE" in
+            docs) echo 'Documentation verified. Exempt from builds by the docs-only policy.' >> "$GITHUB_STEP_SUMMARY" ;;
+            full) ;;
+            *) exit 1 ;;
+          esac
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        if: needs.classify.outputs.mode == 'full'
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/checks
+        if: needs.classify.outputs.mode == 'full'
+
+  native:
+    needs: classify
+    if: ${{ !cancelled() }}
+    name: native (${{ matrix.runner }}, ${{ matrix.os }}, ${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: windows-2025, os: windows, arch: amd64}
+          - {runner: windows-11-arm, os: windows, arch: arm64}
+          - {runner: ubuntu-24.04, os: linux, arch: amd64}
+          - {runner: ubuntu-24.04-arm, os: linux, arch: arm64}
+          - {runner: macos-15-intel, os: darwin, arch: amd64}
+          - {runner: macos-15, os: darwin, arch: arm64}
+    runs-on: ${{ needs.classify.outputs.mode == 'full' && matrix.runner || 'ubuntu-24.04' }}
+    timeout-minutes: 30
+    env:
+      GOOS: ${{ matrix.os }}
+      GOARCH: ${{ matrix.arch }}
+      PYTHONUTF8: '1'
+    steps:
+      - *fresh
+      - *verdict
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        if: needs.classify.outputs.mode == 'full'
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/native
+        if: needs.classify.outputs.mode == 'full'
+        with:
+          runner: ${{ matrix.runner }}
+          os: ${{ matrix.os }}
+          arch: ${{ matrix.arch }}
