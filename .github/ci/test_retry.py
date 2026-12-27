@@ -36,7 +36,9 @@ class GitHub:
         self.jobs = []
         for jid, (job_name, label) in enumerate(labels.items(), 100):
             job = dict(name=job_name, labels=[label], id=jid, run_id=9, head_sha=sha, run_attempt=1,
-                       status="completed", conclusion="skipped" if job_name == "collect" else "success")
+                       status="completed", started_at="2026-01-01T10:00:01Z", completed_at="2026-01-01T10:15:01Z",
+                       steps=[dict(name="Set up job", conclusion="success")], runner_id=jid+500,
+                       conclusion="skipped" if job_name == "collect" else "success")
             self.jobs.append(job)
             if label == "macos-15" or (two and label == "macos-15-intel"):
                 job.update(conclusion="cancelled", steps=[], runner_id=0, runner_group_id=0,
@@ -57,11 +59,36 @@ class GitHub:
         else:
             return deepcopy(self.responses[path])
 
-    def recover(self):
-        retry.recover(deepcopy(self.run), self)
+    def complete_first(self, seconds):
+        # A single-job rerun returns a full attempt. Only the retried job
+        # gets new execution times. No second workflow_run delivery is simulated.
+        assert seconds == 30
+        self.run.update(status="completed", run_attempt=2, run_started_at="2026-01-01T10:16:00Z",
+                        triggering_actor=dict(id=41898282, login="github-actions[bot]"))
+        self.second = [dict(j, id=j["id"] + 1000, run_attempt=2, runner_group_id=None,
+                            created_at="2026-01-01T10:16:01Z") for j in deepcopy(self.jobs)]
+        self.second[-2].update(conclusion="success", steps=[dict(name="Set up job", conclusion="success")],
+                               started_at="2026-01-01T10:16:02Z", completed_at="2026-01-01T10:18:00Z",
+                               runner_id=1234)
+        target = self.second[-1]
+        jid = target["id"]
+        target["check_run_url"] = f"{retry.API}/check-runs/{jid}"
+        self.new_check = dict(self.check, id=jid, output=dict(annotations_count=0))
+        self.responses[f"/check-runs/{jid}"] = self.new_check
+        self.responses[f"/check-runs/{jid}/annotations?per_page=100"] = []
+        self.responses[self.path + "/attempts/2/jobs?per_page=100"] = dict(
+            jobs=list(reversed(self.second)), total_count=len(self.second))
+
+    def recover(self, wait=None):
+        retry.recover(deepcopy(self.run), self, wait or self.complete_first)
 
 
 class Recovery(unittest.TestCase):
+    def setUp(self):
+        output = patch("retry.print")
+        output.start()
+        self.addCleanup(output.stop)
+
     def test_only_job_once_even_on_redelivery(self):
         for event in retry.SOURCES:
             api = GitHub(event)
@@ -71,18 +98,61 @@ class Recovery(unittest.TestCase):
                 retry.recover(initial, api)
             self.assertEqual(api.posts, [f"/actions/jobs/{api.jobs[-1]['id']}/rerun"])
 
-    def test_two_unassigned_require_separate_completed_attempts(self):
-        api = GitHub(two=True)
-        api.recover()
-        api.run.update(status="completed", run_attempt=2,
-                       triggering_actor=dict(id=41898282, login="github-actions[bot]"))
-        second = dict(api.jobs[-2], run_attempt=2, id=222, conclusion="success")
-        api.responses[api.path + "/attempts/2/jobs?per_page=100"] = dict(jobs=[second], total_count=1)
-        api.recover()
-        api.run.update(status="completed", run_attempt=3)
-        with self.assertRaises(retry.Skip):
+    def test_two_unassigned_without_second_event(self):
+        for event in retry.SOURCES:
+            api = GitHub(event, two=True)
             api.recover()
-        self.assertEqual(api.posts, [f"/actions/jobs/{j['id']}/rerun" for j in api.jobs[-2:]])
+            self.assertEqual(len(api.second), 7 if event == "push" else 8)
+            with self.assertRaises(retry.Skip):
+                api.recover()
+            self.assertEqual(api.posts, [f"/actions/jobs/{j['id']}/rerun"
+                                         for j in (api.jobs[-2], api.second[-1])])
+
+    def test_no_second_request_on_timeout_or_interference(self):
+        for change in (
+            lambda a: a.run.update(triggering_actor=a.run["actor"]),
+            lambda a: a.run.update(run_attempt=3), lambda a: a.run.update(conclusion="cancelled"),
+            lambda a: a.run.update(conclusion="success"), lambda a: a.pr.update(state="closed"),
+            lambda a: a.pr["head"].update(sha="changed"),
+            lambda a: a.responses[a.path + "/attempts/2/jobs?per_page=100"]["jobs"].pop(),
+            lambda a: a.second[0].update(conclusion="failure"), lambda a: a.second[0].update(steps=[]),
+            lambda a: a.second[-2].update(conclusion="cancelled"), lambda a: a.second[-2].update(runner_id=0),
+            lambda a: a.second[-1].update(conclusion="success"), lambda a: a.second[-1].update(run_attempt=1),
+            lambda a: a.second[-1].update(id=a.jobs[-1]["id"]), lambda a: a.second[-1].update(steps=[{}]),
+            lambda a: a.second[-1].update(started_at="2026-01-01T10:16:03Z"),
+            lambda a: a.second[-1].update(runner_name="assigned"),
+            lambda a: a.new_check.update(id=404), lambda a: a.new_check.update(conclusion="success"),
+            lambda a: a.new_check.update(output=dict(annotations_count=1)),
+        ):
+            api = GitHub(two=True)
+
+            def wait(seconds):
+                api.complete_first(seconds)
+                change(api)
+
+            with self.subTest(line=change.__code__.co_firstlineno), self.assertRaises(retry.Skip):
+                api.recover(wait)
+            self.assertEqual(len(api.posts), 1)
+        api = GitHub(two=True)
+        ticks = []
+        with self.assertRaisesRegex(retry.Skip, "20 minutes"):
+            api.recover(ticks.append)
+        self.assertEqual(sum(ticks), 1200)
+        self.assertEqual(len(api.posts), 1)
+
+    def test_current_annotation_conflict_overrides_original_proof(self):
+        api = GitHub(two=True)
+
+        def wait(seconds):
+            api.complete_first(seconds)
+            jid = api.second[-1]["id"]
+            api.new_check["output"]["annotations_count"] = 1
+            api.responses[f"/check-runs/{jid}/annotations?per_page=100"] = [
+                dict(path=".github", title="", annotation_level="failure", message="Cancelled by user")]
+
+        with self.assertRaisesRegex(retry.Skip, "conflicting"):
+            api.recover(wait)
+        self.assertEqual(len(api.posts), 1)
 
     def test_fail_closed(self):
         for change in (

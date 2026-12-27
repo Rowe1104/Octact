@@ -15,8 +15,16 @@ runs:
         echo "modules=$(go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
         echo "build=$(go env GOCACHE)" >> "$GITHUB_OUTPUT"
     - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      if: github.event_name != 'pull_request'
       with:
         path: |
           ${{ steps.paths.outputs.modules }}
           ${{ steps.paths.outputs.build }}
-        key: go-v1-${{ github.event_name }}-${{ github.ref_type }}-${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-1.27.5-${{ hashFiles('go.mod', 'go.sum') }}
+        key: go-v2-${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'main' || github.event_name }}-${{ github.ref_type }}-${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-1.27.5-${{ hashFiles('go.mod', 'go.sum') }}
+    - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      if: github.event_name == 'pull_request' && github.base_ref == 'main'
+      with:
+        path: |
+          ${{ steps.paths.outputs.modules }}
+          ${{ steps.paths.outputs.build }}
+        key: go-v2-main-branch-${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-1.27.5-${{ hashFiles('go.mod', 'go.sum') }}

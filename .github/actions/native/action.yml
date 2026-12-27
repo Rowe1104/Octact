@@ -53,9 +53,15 @@ runs:
         test -s pnpm-lock.yaml
         test "$(corepack pnpm --version)" = 12.26.0
     - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      if: github.event_name != 'pull_request'
       with:
         path: ${{ runner.temp }}/pnpm-store
-        key: pnpm-v1-${{ github.event_name }}-${{ github.ref_type }}-${{ runner.os }}-${{ runner.arch }}-node24.18.0-pnpm12.26.0-${{ hashFiles('desktop/package.json', 'desktop/pnpm-lock.yaml') }}
+        key: pnpm-v2-${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'main' || github.event_name }}-${{ github.ref_type }}-${{ runner.os }}-${{ runner.arch }}-node24.18.0-pnpm12.26.0-${{ hashFiles('desktop/package.json', 'desktop/pnpm-lock.yaml') }}
+    - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      if: github.event_name == 'pull_request' && github.base_ref == 'main'
+      with:
+        path: ${{ runner.temp }}/pnpm-store
+        key: pnpm-v2-main-branch-${{ runner.os }}-${{ runner.arch }}-node24.18.0-pnpm12.26.0-${{ hashFiles('desktop/package.json', 'desktop/pnpm-lock.yaml') }}
     - name: Build native desktop resources
       working-directory: desktop
       shell: bash

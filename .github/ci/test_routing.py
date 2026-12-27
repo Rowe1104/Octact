@@ -1,5 +1,6 @@
 """Offline routing tests, including real git trees and the required Linux verdict."""
 import ast
+import json
 import os
 from pathlib import Path
 import re
@@ -50,7 +51,7 @@ class Routing(unittest.TestCase):
     @unittest.skipUnless(shutil.which("bash"), "Bash required for verdict tests")
     def test_classification_verdicts(self):
         pr = workflow("pr")
-        guards = re.findall(r"        run: \|\n((?:          .+\n)+)", pr)
+        guards = re.findall(r"        run: \|\n((?:          .+\n)+)", pr.split("  checks:")[1])
         self.assertEqual(len(guards), 1)
         self.assertIn("- *verdict", pr)
         self.assertIn("- *fresh", pr)
@@ -88,15 +89,38 @@ class Routing(unittest.TestCase):
         self.assertIn("actions: write", retry_source)
         for name in ("go", "native"):
             action = Path(f".github/actions/{name}/action.yml").read_text()
-            key, = re.findall(r"^        key: (.+)$", action, re.M)
+            key, readonly = re.findall(r"^        key: (.+)$", action, re.M)
             for part in ("github.event_name", "runner.os", "runner.arch", "hashFiles",
                          "go.sum" if name == "go" else "pnpm-lock.yaml"):
                 self.assertIn(part, key)
             self.assertNotIn("cache-hit", action)
+            self.assertIn("if: github.event_name != 'pull_request'", action)
+            self.assertIn("actions/cache/restore@", action)
+            self.assertIn("if: github.event_name == 'pull_request' && github.base_ref == 'main'", action)
+            self.assertIn("github.ref == 'refs/heads/main'", key)
+            self.assertEqual(re.sub(r"\$\{\{ github.event_name .*?\}\}-\$\{\{ github.ref_type \}\}",
+                                    "main-branch", key), readonly)
+            self.assertNotIn("restore-keys:", action)
+
+    @unittest.skipUnless(shutil.which("bash"), "Bash required for candidate diagnostics")
+    def test_candidate_partial_attempt_fails_before_checkout(self):
+        source = workflow("release")
+        self.assertIn('echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"', source)
+        self.assertIn("github.run_attempt == needs.plan.outputs.attempt", source)
+        gate = source.split("\n  collect:")[1].split("      - uses: actions/checkout")[0]
+        self.assertIn("github.triggering_actor != github.repository_owner || "
+                      "github.run_attempt != needs.plan.outputs.attempt", gate)
+        command = textwrap.dedent(gate.split("        run: |\n")[1])
+        result = subprocess.run(["bash", "-eo", "pipefail", "-c", command], capture_output=True,
+                                env=dict(os.environ, GITHUB_STEP_SUMMARY="/dev/null"))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(b"No publishable candidate", result.stdout)
 
 
 class Classification(unittest.TestCase):
     def setUp(self):
+        self.route = textwrap.dedent(workflow("pr").split("        run: |\n", 1)[1].split("\n  checks:", 1)[0])
+        self.source = Path(docs.__file__).read_bytes()
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.addCleanup(os.chdir, Path.cwd())
@@ -118,6 +142,38 @@ class Classification(unittest.TestCase):
         merge = docs.git("commit-tree", "HEAD^{tree}", "-p", self.base, "-p", head, "-m", "merge").decode().strip()
         docs.git("reset", "--soft", merge)
         return dict(base=dict(sha=self.base), head=dict(sha=head), changed_files=1), merge
+
+    @unittest.skipUnless(shutil.which("bash"), "Bash required for bootstrap")
+    def test_only_base_classifier_can_exempt_docs(self):
+        classifier = Path(".github/ci/docs.py")
+        classifier.parent.mkdir(parents=True)
+        classifier.write_bytes(self.source)
+        docs.git("add", ".github")
+        docs.git("commit", "-qm", "trusted classifier")
+        initial = self.base
+        self.base = docs.git("rev-parse", "HEAD").decode().strip()
+        pr, merge = self.merge()
+        Path("event").write_text(json.dumps({"pull_request": pr}))
+        env = dict(os.environ, RUNNER_TEMP=".", GITHUB_EVENT_PATH="event", GITHUB_SHA=merge,
+                   GITHUB_OUTPUT="verdict", BASE_REF="main", BASE=self.base)
+
+        def route(**changes):
+            Path("verdict").write_text("")
+            script = self.route.replace("python3 -I", "python -I") if os.name == "nt" else self.route
+            subprocess.run(["bash", "-eo", "pipefail", "-c", script], env={**env, **changes}, check=True)
+            return Path("verdict").read_text().strip()
+
+        self.assertEqual(route(), "mode=docs")
+        self.assertEqual(route(BASE=initial), "mode=full")
+        self.assertEqual(route(BASE_REF="other"), "mode=full")
+        Path(".github/ci/test_routing.py").write_bytes(b"# changed")
+        docs.git("add", ".github")
+        docs.git("commit", "-qm", "changed policy tests")
+        self.assertEqual(route(), "mode=full")
+        classifier.write_bytes(b"raise RuntimeError('must not run')")
+        docs.git("add", ".github")
+        docs.git("commit", "-qm", "changed classifier")
+        self.assertEqual(route(), "mode=full")
 
     def test_complete_merge(self):
         pr, merge = self.merge()

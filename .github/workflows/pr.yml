@@ -26,7 +26,19 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - id: route
-        run: python3 -B .github/ci/docs.py
+        shell: bash
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          # Never import code from the merge tree to decide whether to test it.
+          if [[ "$BASE_REF" != main ]] || ! git cat-file -e "$BASE:.github/ci/docs.py" 2>/dev/null ||
+             ! git diff --quiet --no-ext-diff "$BASE" HEAD -- .github; then
+            echo "mode=full" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git cat-file blob "$BASE:.github/ci/docs.py" > "$RUNNER_TEMP/classify.py"
+          python3 -I -B "$RUNNER_TEMP/classify.py"
 
   checks:
     needs: classify

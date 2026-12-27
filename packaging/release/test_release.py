@@ -340,6 +340,33 @@ class Gates(Scratch):
                     publish.ci({**env, key: "untrusted"})
         self.assertFalse(self.writes)
 
+    def test_parallel_candidate_and_main_job_boundaries(self):
+        # Only protected main has a fixed job count. The candidate is verified
+        # by workflow/run identity and both bound bundles, not step positions.
+        for job in self.jobs:
+            job.update(run_attempt=2, steps=[dict(name="Run shared action", conclusion="success")])
+        self.execute("preview")
+        self.assertIn("/actions/runs/1/jobs?filter=latest&per_page=100", self.reads)
+        self.assertFalse(any(p.startswith("/actions/runs/5/jobs") for p in self.reads))
+        for jobs in (self.jobs + [dict(self.jobs[0], name="plan")], self.jobs[:-1],
+                     self.jobs[:-1] + [self.jobs[0]], [dict(self.jobs[0], conclusion="failure")] + self.jobs[1:]):
+            with patch.object(self, "jobs", jobs), self.assertRaises(ValueError):
+                self.execute("preview")
+        for run in (dict(conclusion="failure"), dict(status="in_progress"), dict(run_attempt=2),
+                    dict(triggering_actor=dict(id=41898282, login="github-actions[bot]"))):
+            with patch.dict(self.run, run), self.assertRaises(ValueError):
+                self.execute("preview")
+        for candidate, item in ((self.candidate, self.item), (self.desktop, self.desktop_item)):
+            later = publish.replace(candidate, attempt=2)
+            with patch.dict(self.run, run_attempt=2):
+                with self.assertRaises(ValueError):
+                    later.artifact()  # old sibling cannot fill the missing attempt
+                with patch.dict(item, name=later.name):
+                    self.assertEqual(later.artifact()[0], item["id"])
+                    with patch.dict(self.run, triggering_actor=dict(id=41898282)), self.assertRaises(ValueError):
+                        later.artifact()
+        self.assertFalse(self.writes)
+
     def test_local_authority(self):
         with patch.object(publish, "git", return_value="https://github.com/" + version.REPO + ".git"):
             publish.local_only({})
