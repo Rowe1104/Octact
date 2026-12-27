@@ -37,6 +37,67 @@ static int registered(PCWSTR family) {
     return count != 0;
 }
 
+// FindWindowEx only searches direct children. Cross-check it with a
+// separate descendant walk. EnumChildWindows has no documented success
+// return, so also require a known direct child as a positive witness.
+struct Children {
+    HWND taskbar, first, last, area;
+    DWORD owner;
+    bool sawFirst, sawLast, witnessed, unreadable;
+    int matches;
+};
+
+static BOOL CALLBACK inspectChild(HWND h, LPARAM param) {
+    auto& scan = *reinterpret_cast<Children*>(param);
+    wchar_t name[256]{};
+    DWORD pid = 0;
+    int n = GetClassNameW(h, name, ARRAYSIZE(name));
+    if (!n || n == ARRAYSIZE(name) - 1 || !GetWindowThreadProcessId(h, &pid) || !pid) {
+        scan.unreadable = true;
+        return TRUE;
+    }
+    if (h == scan.first) scan.sawFirst = true;
+    if (h == scan.last) scan.sawLast = true;
+    if (pid == scan.owner && GetAncestor(h, GA_PARENT) == scan.taskbar)
+        scan.witnessed = true;
+    if (!_wcsicmp(name, L"TrayNotifyWnd")) {
+        scan.area = h;
+        ++scan.matches;
+    }
+    return TRUE;
+}
+
+static void layout(HWND taskbar, DWORD owner) {
+    RECT bar{}, rect{};
+    bool barRect = taskbar && GetWindowRect(taskbar, &bar);
+    SetLastError(ERROR_SUCCESS);
+    HWND area = taskbar ? FindWindowExW(taskbar, nullptr, L"TrayNotifyWnd", nullptr) : nullptr;
+    DWORD error = area ? 0 : GetLastError();
+    Children scan{};
+    scan.taskbar = taskbar;
+    scan.owner = owner;
+    if (taskbar) {
+        scan.first = GetWindow(taskbar, GW_CHILD);
+        if (scan.first) scan.last = GetWindow(scan.first, GW_HWNDLAST);
+        EnumChildWindows(taskbar, inspectChild, reinterpret_cast<LPARAM>(&scan));
+    }
+    DWORD pid = 0;
+    bool known = area && GetWindowThreadProcessId(area, &pid) && pid;
+    bool measured = area && GetWindowRect(area, &rect);
+    DWORD currentPID = 0;
+    bool stable = taskbar && GetWindowThreadProcessId(taskbar, &currentPID) && currentPID == owner &&
+        scan.sawFirst && scan.sawLast && GetWindow(taskbar, GW_CHILD) == scan.first &&
+        GetWindow(scan.first, GW_HWNDLAST) == scan.last;
+    printf("tray layout bar_rect=%d bar_width=%ld bar_height=%ld present=%d lookup_error=%lu "
+           "scan_readable=%d witness=%d matches=%d agrees=%d owner=%d visible=%d rect=%d width=%ld height=%ld\n",
+           barRect, barRect ? bar.right - bar.left : -1L, barRect ? bar.bottom - bar.top : -1L,
+           !!area, error, scan.sawFirst && scan.sawLast && !scan.unreadable,
+           stable && scan.witnessed, scan.matches, scan.area == area,
+           known ? int(pid == owner && GetAncestor(area, GA_ROOT) == taskbar) : -1,
+           area && IsWindow(area) ? !!IsWindowVisible(area) : -1, measured,
+           measured ? rect.right - rect.left : -1L, measured ? rect.bottom - rect.top : -1L);
+}
+
 static void hostedContext(DWORD pid) {
     HANDLE shell = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
     HANDLE self = GetCurrentProcess();
@@ -49,6 +110,12 @@ static void hostedContext(DWORD pid) {
     int appHigh = -1, shellHigh = -1, same = -1;
     if (logon(self, a, appHigh) && shell && logon(shell, b, shellHigh))
         same = a.LowPart == b.LowPart && a.HighPart == b.HighPart;
+    wchar_t image[MAX_PATH]{}, expected[MAX_PATH]{};
+    DWORD length = ARRAYSIZE(image);
+    UINT dirLength = GetSystemWindowsDirectoryW(expected, ARRAYSIZE(expected));
+    bool isExplorer = shell && dirLength && dirLength + 13 < ARRAYSIZE(expected) &&
+        !wcscat_s(expected, L"\\explorer.exe") && QueryFullProcessImageNameW(shell, 0, image, &length)
+        && !_wcsicmp(image, expected);
     if (shell) CloseHandle(shell);
     JOBOBJECT_BASIC_UI_RESTRICTIONS ui{};
     int limited = QueryInformationJobObject(nullptr, JobObjectBasicUIRestrictions, &ui, sizeof(ui), nullptr)
@@ -63,7 +130,7 @@ static void hostedContext(DWORD pid) {
     DWORD size = GetModuleFileNameW(nullptr, path, ARRAYSIZE(path));
     int drive = size && size < ARRAYSIZE(path) && GetVolumePathNameW(path, root, ARRAYSIZE(root))
         ? static_cast<int>(GetDriveTypeW(root)) : -1;
-    printf("tray host interactive=%d drive_type=%d\n", interactive, drive);
+    printf("tray host interactive=%d drive_type=%d explorer=%d\n", interactive, drive, isExplorer);
     // KB5072911: registration is a prerequisite, not proof of a working XAML view.
     printf("tray host client_cbs=%d xaml_cbs=%d client_core=%d monitors=%d\n",
            registered(L"MicrosoftWindows.Client.CBS_cw5n1h2txyewy"),
@@ -121,14 +188,10 @@ int main(int argc, char** argv) {
     if (input) CloseDesktop(input);
     BOOL job = FALSE;
     IsProcessInJob(GetCurrentProcess(), nullptr, &job);
-    HWND area = taskbar ? FindWindowExW(taskbar, nullptr, L"TrayNotifyWnd", nullptr) : nullptr;
-    RECT rect{};
-    DWORD areaPID = 0;
-    bool areaVisible = area && IsWindowVisible(area) && GetWindowRect(area, &rect) &&
-        !IsRectEmpty(&rect) && GetWindowThreadProcessId(area, &areaPID) && areaPID == taskPID;
-    printf("tray control shell=%d taskbar=%d visible=%d notification_area=%d same_session=%d default_input=%d job=%d\n",
+    printf("tray control shell=%d taskbar=%d visible=%d same_session=%d default_input=%d job=%d\n",
            !!shell, !!taskbar, !!IsWindowVisible(taskbar),
-           areaVisible, same, visible, !!job);
+           same, visible, !!job);
+    layout(taskbar, taskPID);
     // Read-only context for a hosted Shell. Notification state describes
     // interruption policy, not whether an icon was actually registered.
     QUERY_USER_NOTIFICATION_STATE state{};

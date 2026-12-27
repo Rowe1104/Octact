@@ -6,6 +6,7 @@ from pathlib import Path
 import struct
 import subprocess
 import tempfile
+from typing import NamedTuple, Optional
 
 
 def matches_pe(data, arch):
@@ -82,41 +83,71 @@ def eligible(env, version):
 def rejected(arch, result):
     # Validate the entire ordered stdout from this subprocess. Never
     # deserialize a previous job's file or infer a stage from LastError.
+    if result is None:
+        return False
     code, output = result
     wow = "0" if arch == "arm64" else "(?:0|34404)"
     add = r"tray control stage=add ok=0 error_hint=[0-9]{1,10}"
     records = [
-        "tray control shell=1 taskbar=1 visible=1 notification_area=1 same_session=1 default_input=1 job=1",
+        "tray control shell=1 taskbar=1 visible=1 same_session=1 default_input=1 job=1",
+        # Hidden or zero-sized is an observation, not an API error. If no
+        # child exists, require both a clean direct lookup and a readable,
+        # independently witnessed enumeration. Unknowns never match either.
+        r"tray layout bar_rect=1 bar_width=[1-9][0-9]* bar_height=[1-9][0-9]* "
+        r"(?:present=1 lookup_error=0 scan_readable=1 witness=1 matches=1 agrees=1 "
+        r"owner=1 visible=[01] rect=1 width=[0-9]+ height=[0-9]+|"
+        r"present=0 lookup_error=0 scan_readable=1 witness=1 matches=0 agrees=1 "
+        r"owner=-1 visible=-1 rect=0 width=-1 height=-1)",
         "tray context shell_owns_taskbar=1 hung=0 remote_session=0 tray_hidden_policy=0 notification_state=[56]",
         "tray control sta=1 owned=1 stock_icon=1 size=976",
         "tray control queue=1",
         "tray control identity=hwnd flags=3", add,
         "tray control identity=guid flags=35", add,
         f"tray host native=43620 wow={wow} shell_host=43620 shell_wow=0 same_logon=1 elevated=1 shell_elevated=1 job_ui=0",
-        "tray host interactive=1 drive_type=3",
+        "tray host interactive=1 drive_type=3 explorer=1",
         "tray host client_cbs=1 xaml_cbs=1 client_core=1 monitors=[1-9][0-9]*",
     ]
     return (code == 3 and re.fullmatch("\n".join(records) + "\n", output) is not None
             and all(int(n) <= 0xffffffff for n in re.findall(r"error_hint=(\d+)", output)))
 
 
-def select_mode(arch, allow, probe):
+class Controls(NamedTuple):
+    arch: str
+    anchor: Optional[tuple]
+    native: Optional[tuple]
+    other: Optional[tuple]
+
+    @property
+    def observation(self):
+        # This only chooses which evidence to collect. It never grants PASS.
+        return self.anchor if self.native is None or self.native[0] != 0 else None
+
+
+def collect(arch, anchor, probe):
     native = probe(arch)
-    if native[0] == 0:
+    other = None
+    if arch == "arm64" and anchor is not None and (native is None or native[0] != 0):
+        other = probe("amd64")
+    return Controls(arch, anchor, native, other)
+
+
+def select_mode(evidence):
+    arch, anchor, native, other = evidence
+    if native is not None and native[0] == 0 and other is None:
         stages = [f"tray control stage={op} ok=1 error_hint=0"
                   for op in ("add", "version", "modify", "delete")]
         records = native[1].splitlines()
         expected = ["tray control sta=1 owned=1 stock_icon=1 size=976", "tray control queue=1",
                     "tray control identity=hwnd flags=3", *stages]
-        if (records[2:9] != expected or len(records) not in (9, 12)
+        if (records[3:10] != expected or len(records) not in (10, 13)
                 or not records[0].startswith("tray control shell=")
                 or " same_session=1 default_input=1 " not in records[0]
-                or not records[1].startswith("tray context shell_owns_taskbar=")
-                or any(not s.startswith("tray host ") for s in records[9:])):
+                or not records[1].startswith("tray layout bar_rect=")
+                or not records[2].startswith("tray context shell_owns_taskbar=")
+                or any(not s.startswith("tray host ") for s in records[10:])):
             raise RuntimeError("incomplete SDK success")
         return "desktop"
-    if arch == "arm64" and allow and rejected(arch, native):
-        other = probe("amd64")
+    if arch == "arm64" and anchor is not None and rejected(arch, native):
         if rejected("amd64", other):
             # Same Shell, notification state and hosted context, apart from
             # the process WOW field. Both independent PE checks are required.
@@ -138,13 +169,26 @@ def controls():
 
     with Path("dist/tray-control.log").open("x", encoding="ascii") as log:
         def probe(target):
-            result = run(target, os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted", log)
+            try:
+                result = run(target, os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted", log)
+            except (OSError, RuntimeError, subprocess.SubprocessError, UnicodeError) as exc:
+                if not allow:
+                    raise
+                # Retain a hard failure and collect independent evidence if
+                # the session is still safe. Missing results can never pass.
+                marker = f"SDK target={target} unavailable={type(exc).__name__}"
+                print(marker, flush=True)
+                log.write(marker + "\n")
+                log.flush()
+                result = None
             if allow and session(os.getpid()) != anchor:
                 raise RuntimeError("Shell changed during SDK checks")
             return result
 
-        mode = select_mode(arch, allow, probe)
-    return anchor if mode == "refusal" else None
+        evidence = collect(arch, anchor, probe)
+    if not allow:
+        select_mode(evidence)  # unchanged strict standalone/full path
+    return evidence
 
 
 if __name__ == "__main__":

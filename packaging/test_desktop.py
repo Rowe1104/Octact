@@ -506,8 +506,10 @@ if __name__ == "__main__":
     if windows_ci:
         if os.name != "nt" or os.environ["GOOS"] != "windows":
             raise RuntimeError("Windows CI requires a Windows host")
-        from windows_tray_probe import controls
-        refusal = controls()
+        from windows_tray_probe import controls, select_mode
+        sdk = controls()
+        refusal = sdk.observation
+        print("SDK collection complete. Starting isolated package verification.", flush=True)
     # UDS enforces owner/mode on all ancestors and Darwin limits socket paths.
     options = {} if os.name == "nt" else {"dir": Path.home()}
     directory = tempfile.TemporaryDirectory(prefix="Oc 中文 #&", **options)
@@ -522,23 +524,36 @@ if __name__ == "__main__":
             directory.cleanup()
         except OSError:
             print("secondary cleanup failure in disposable test directory")
+        if windows_ci:
+            with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+                summary.write("### Windows desktop FAILED — packaged startup or shutdown evidence incomplete.\n")
         raise
     else:
         directory.cleanup()
     if windows_ci:
         if hashlib.sha256(package.read_bytes()).hexdigest() != digest:
             raise RuntimeError("package changed")
+        # The package has now exited and the disposable instance is gone.
+        # A successful refusal observation alone cannot certify this runner.
+        try:
+            mode = select_mode(sdk)
+            if (mode == "refusal") != (refusal is not None):
+                raise RuntimeError("inconsistent package and SDK outcomes")
+        except RuntimeError:
+            with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+                summary.write("### Windows desktop FAILED — SDK evidence incomplete or inconsistent.\n")
+            raise
         if refusal is not None:
             if any(Path("dist").glob("window-*.png")):
                 raise RuntimeError("inconsistent refusal evidence")
-            outcome = "Hosted ARM64 safety refusal PASS only. Full desktop and tray pending hardware (Item 261)."
+            outcome = ("Hosted ARM64 safety refusal PASS only. Both SDK controls failed HWND and GUID add. "
+                       "Full desktop and tray pending hardware (Item 261).")
         else:
             if not all(Path("dist/window-" + phase + ".png").is_file() for phase in ("ready", "paused")):
                 raise RuntimeError("missing Windows evidence")
             outcome = "Full Windows desktop PASS (SDK tray, workbench, authenticated stop, screenshots and exit)."
         if refusal is not None:
             package.unlink()
-        mode = "refusal" if refusal is not None else "desktop"
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as outputs:
             outputs.write(f"mode={mode}\n")
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:

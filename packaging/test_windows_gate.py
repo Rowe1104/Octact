@@ -2,7 +2,9 @@
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
+import runpy
 import struct
 import subprocess
 import sys
@@ -10,13 +12,18 @@ import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
+import zipfile
 
 import windows_native_tests as native
 import windows_refusal as refusal
+import windows_smoke
 import windows_tray_probe as gate
 
 
-FAIL = """tray control shell=1 taskbar=1 visible=1 notification_area=1 same_session=1 default_input=1 job=1
+AREA = "present=1 lookup_error=0 scan_readable=1 witness=1 matches=1 agrees=1 owner=1 visible=1 rect=1 width=120 height=48"
+ABSENT = "present=0 lookup_error=0 scan_readable=1 witness=1 matches=0 agrees=1 owner=-1 visible=-1 rect=0 width=-1 height=-1"
+FAIL = f"""tray control shell=1 taskbar=1 visible=1 same_session=1 default_input=1 job=1
+tray layout bar_rect=1 bar_width=1920 bar_height=48 {AREA}
 tray context shell_owns_taskbar=1 hung=0 remote_session=0 tray_hidden_policy=0 notification_state=6
 tray control sta=1 owned=1 stock_icon=1 size=976
 tray control queue=1
@@ -25,7 +32,7 @@ tray control stage=add ok=0 error_hint=2147500037
 tray control identity=guid flags=35
 tray control stage=add ok=0 error_hint=2147500037
 tray host native=43620 wow=0 shell_host=43620 shell_wow=0 same_logon=1 elevated=1 shell_elevated=1 job_ui=0
-tray host interactive=1 drive_type=3
+tray host interactive=1 drive_type=3 explorer=1
 tray host client_cbs=1 xaml_cbs=1 client_core=1 monitors=1
 """
 SUCCESS = FAIL.split("tray control identity=")[0] + "tray control identity=hwnd flags=3\n" + "".join(
@@ -54,29 +61,56 @@ class DecisionTests(unittest.TestCase):
     def test_modes_and_exits(self):
         for arch, allow in (("amd64", False), ("arm64", True), ("arm64", False)):
             probe = Mock(return_value=(0, SUCCESS))
-            self.assertEqual(gate.select_mode(arch, allow, probe), "desktop")
+            self.assertEqual(gate.select_mode(gate.collect(arch, (1,) if allow else None, probe)), "desktop")
             probe.assert_called_once_with(arch)
         probe = Mock(side_effect=[(3, FAIL), (3, FAIL.replace(" wow=0 ", " wow=34404 "))])
-        self.assertEqual(gate.select_mode("arm64", True, probe), "refusal")
+        self.assertEqual(gate.select_mode(gate.collect("arm64", (1,), probe)), "refusal")
         self.assertEqual([c.args for c in probe.call_args_list], [("arm64",), ("amd64",)])
         for arch, allow in (("amd64", True), ("arm64", False)):
             with self.assertRaises(RuntimeError):
-                gate.select_mode(arch, allow, Mock(return_value=(3, FAIL)))
+                gate.select_mode(gate.collect(arch, (1,) if allow else None, Mock(return_value=(3, FAIL))))
         for bad in [(0, FAIL), (3, SUCCESS), (2, FAIL), (0, SUCCESS[:-56]), (3, ""), (3, FAIL + SUCCESS),
                     (0, SUCCESS.replace("queue=1", "queue=0")), (0, SUCCESS + FAIL)]:
             with self.assertRaises(RuntimeError):
-                gate.select_mode("arm64", True, Mock(return_value=bad))
+                gate.select_mode(gate.collect("arm64", (1,), Mock(return_value=bad)))
         for second in [(0, SUCCESS), (3, FAIL.replace("monitors=1", "monitors=2")),
                        subprocess.TimeoutExpired("SDK", 20), FileNotFoundError()]:
             with self.assertRaises((RuntimeError, subprocess.TimeoutExpired, FileNotFoundError)):
-                gate.select_mode("arm64", True, Mock(side_effect=[(3, FAIL), second]))
+                gate.select_mode(gate.collect("arm64", (1,), Mock(side_effect=[(3, FAIL), second])))
+
+    def test_layout_observation_and_verdict_are_separate(self):
+        hidden = AREA.replace("visible=1", "visible=0")
+        empty = AREA.replace("width=120 height=48", "width=0 height=0")
+        for layout in (AREA, hidden, empty, hidden.replace("width=120", "width=0"), ABSENT):
+            result = (3, FAIL.replace(AREA, layout))
+            self.assertEqual(gate.select_mode(gate.collect("arm64", (1,), Mock(return_value=result))), "refusal")
+        for layout in (AREA.replace("owner=1", "owner=0"), hidden.replace("owner=1", "owner=-1"),
+                       empty.replace("rect=1", "rect=0"), AREA.replace("width=120", "width=-1"),
+                       AREA.replace("matches=1", "matches=2"), ABSENT.replace("lookup_error=0", "lookup_error=5"),
+                       ABSENT.replace("scan_readable=1", "scan_readable=0"), ABSENT.replace("witness=1", "witness=0"),
+                       ABSENT.replace("matches=0", "matches=1"), ABSENT.replace("visible=-1", "visible=0"),
+                       ABSENT.replace("agrees=1", "agrees=0"), "notification_area=0"):
+            bad = (3, FAIL.replace(AREA, layout))
+            with self.subTest(layout=layout):
+                probe = Mock(return_value=bad)
+                evidence = gate.collect("arm64", (1,), probe)
+                self.assertEqual(probe.call_count, 2)
+                self.assertEqual(evidence.observation, (1,))
+                with self.assertRaises(RuntimeError):
+                    gate.select_mode(evidence)
+        for first, second in ((AREA, hidden), (hidden, empty), (empty, ABSENT), (None, AREA), (ABSENT, None)):
+            evidence = gate.collect("arm64", (1,), Mock(side_effect=[
+                (3, FAIL.replace(AREA, item)) if item else None for item in (first, second)]))
+            self.assertEqual(evidence.observation, (1,))
+            with self.assertRaises(RuntimeError):
+                gate.select_mode(evidence)
 
     def test_no_missing_duplicate_or_altered_records(self):
         lines = FAIL.splitlines(keepends=True)
         for index in range(len(lines)):
             for new in ("", lines[index] * 2, "prefix " + lines[index]):
                 self.assertFalse(gate.rejected("arm64", (3, "".join(lines[:index] + [new] + lines[index+1:]))))
-        for field in ("shell", "taskbar", "visible", "notification_area", "same_session", "default_input",
+        for field in ("shell", "taskbar", "visible", "explorer", "bar_rect", "same_session", "default_input",
                       "owned", "queue", "same_logon", "interactive", "stock_icon", "sta", "client_cbs"):
             self.assertFalse(gate.rejected("arm64", (3, FAIL.replace(field + "=1", field + "=0"))))
         for old, new in (("hwnd", "guid"), ("ok=0", "ok=1"), ("add", "version"), ("43620", "34404"),
@@ -92,6 +126,60 @@ class DecisionTests(unittest.TestCase):
                         [*events, events[0].replace(b"PASS", b"FAIL")]]:
                 with self.assertRaises(RuntimeError):
                     native.verify(bad)
+
+    def test_collection_precedes_verdict_and_never_publishes_unknown(self):
+        # Driver-only fixtures. No binaries, actual CI outputs or desktop
+        # processes are used. Exercise the same entry point and cleanup.
+        script = Path(__file__).resolve().with_name("test_desktop.py")
+        hidden = (3, FAIL.replace(AREA, AREA.replace("visible=1", "visible=0")))
+        unknown = (3, FAIL.replace("rect=1 width", "rect=0 width"))
+        for first, second, fault in (
+                (hidden, hidden, None), (unknown, unknown, None), (hidden, (0, SUCCESS), None),
+                (FileNotFoundError(), hidden, None), (hidden, subprocess.TimeoutExpired("SDK", 20), None),
+                (hidden, hidden, "job"), (hidden, hidden, "changed"), (hidden, hidden, "mixed")):
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp).resolve()
+                (root / "dist").mkdir()
+                archive = root / "dist/Octact-desktop-windows-arm64.zip"
+                with zipfile.ZipFile(archive, "x") as package:
+                    package.writestr("fixture", "unit test")
+                stages = []
+
+                def observe(stage, wait_for, paint, save, anchor):
+                    self.assertEqual(anchor, (1,))
+                    stages.append(stage)
+                    if fault == "job":
+                        raise RuntimeError("unfinished job")
+                    if fault == "changed":
+                        archive.write_bytes(b"changed")
+                    if fault == "mixed":
+                        (root / "dist/window-ready.png").touch()
+
+                env = dict(GOOS="windows", GOARCH="arm64", GITHUB_SHA="1" * 40,
+                           GITHUB_OUTPUT=str(root / "output"), GITHUB_STEP_SUMMARY=str(root / "summary"))
+                previous = Path.cwd()
+                try:
+                    os.chdir(root)
+                    with patch.dict(os.environ, env), patch.object(sys, "stdout", io.StringIO()), \
+                            patch.object(sys, "argv", [str(script), "--windows-ci"]), \
+                            patch.object(gate, "eligible", return_value=True), \
+                            patch.object(refusal, "session", return_value=(1,)), \
+                            patch.object(gate, "run", side_effect=[first, second]) as run, \
+                            patch.object(windows_smoke, "smoke", side_effect=observe):
+                        if first == second == hidden and not fault:
+                            runpy.run_path(str(script), run_name="__main__")
+                            self.assertEqual((root / "output").read_text().strip(), "mode=refusal")
+                            self.assertIn("Item 261", (root / "summary").read_text(encoding="utf8"))
+                            self.assertFalse(archive.exists())
+                        else:
+                            with self.assertRaises(RuntimeError):
+                                runpy.run_path(str(script), run_name="__main__")
+                            self.assertFalse((root / "output").exists())
+                        self.assertEqual([call.args[0] for call in run.call_args_list], ["arm64", "amd64"])
+                        self.assertEqual(len(stages), 1)
+                        self.assertFalse(stages[0].exists())
+                finally:
+                    os.chdir(previous)
 
 
 class RefusalTests(unittest.TestCase):
@@ -134,7 +222,7 @@ class RefusalTests(unittest.TestCase):
     def test_observation_failures_never_dismiss(self):
         for bad in ("exit", "session", "workbench", "no indicator", "socket", "timeout", "wrong stage",
                     "extra process", "replaced", "audit", "dialog", "none"):
-            with self.subTest(bad=bad), patch.multiple(
+            with self.subTest(bad=bad), patch.object(sys, "stdout", io.StringIO()), patch.multiple(
                     refusal, session=Mock(return_value=bad != "session"),
                     windows=Mock(side_effect=lambda p, k, *args: [4] if k == "#32770" or bad == "workbench" else []),
                     owned=Mock(return_value=None if bad == "no indicator" else (3, 4)),

@@ -27,11 +27,22 @@ def session(pid):
     user.GetShellWindow.restype = user.FindWindowW.restype = w.HWND
     shell = user.GetShellWindow()
     tray = user.FindWindowW("Shell_TrayWnd", None)
-    owner, sid = w.DWORD(), w.DWORD()
+    owner, desktop, sid = w.DWORD(), w.DWORD(), w.DWORD()
     require(shell and tray and user.IsWindowVisible(w.HWND(tray)) and
-            user.GetWindowThreadProcessId(w.HWND(tray), c.byref(owner)), "taskbar")
+            user.GetWindowThreadProcessId(w.HWND(tray), c.byref(owner)) and
+            user.GetWindowThreadProcessId(w.HWND(shell), c.byref(desktop)) and
+            owner.value == desktop.value != 0, "taskbar ownership")
     require(kernel.ProcessIdToSessionId(pid, c.byref(sid)) and sid.value not in (0, 0xffffffff)
             and sid.value == kernel.WTSGetActiveConsoleSessionId(), "console")
+    user.OpenInputDesktop.restype = w.HANDLE
+    desk = user.OpenInputDesktop(0, False, 1)  # DESKTOP_READOBJECTS
+    require(desk, "input desktop")
+    try:
+        name, length = c.create_unicode_buffer(64), w.DWORD()
+        require(user.GetUserObjectInformationW(w.HANDLE(desk), 2, name, c.sizeof(name), c.byref(length))
+                and name.value.lower() == "default", "default input desktop")
+    finally:
+        user.CloseDesktop(w.HANDLE(desk))
     return shell, tray, owner.value, sid.value
 
 
@@ -186,6 +197,7 @@ def observe(exe, instance, group_handle, pid, alive, anchor, start_ms):
                     other, indicator = child
                     require(session(other) == anchor, "indicator session")
                     pids.add(other)
+                    print("refusal observation: indicator image, parent, job and session verified", flush=True)
             for extra in active - pids:
                 console(group_handle, extra)
                 consoles.add(extra)
@@ -195,15 +207,18 @@ def observe(exe, instance, group_handle, pid, alive, anchor, start_ms):
             samples += 1
             dialogs = windows(pid, "#32770")
             if dialogs:
+                print("refusal observation: startup dialog, endpoint samples", samples, flush=True)
                 hwnd, = dialogs
                 controls = dialog(pid, hwnd)
                 # indicatorTray (65), not a progress marker or watchdog expiry.
                 require(indicator and _winapi.WaitForSingleObject(indicator, 0) == 0 and
                         _winapi.GetExitCodeProcess(indicator) == 65, "indicator exit stage")
+                print("refusal observation: ERR_UNAVAILABLE tray-add indicator_exit=65", flush=True)
                 active = members(group_handle)
                 require(pid in active and active <= consoles | {pid}
                         and group(group_handle) == (len(pids) + 1, len(active)), "unexpected job members")
                 tip = stored(instance, start_ms)
+                print("refusal observation: job accounted, policy, pause receipt and audit checked", flush=True)
                 endpoints(pids)
                 require(alive() and session(pid) == anchor and not windows(pid, "Octact.Workbench", False)
                         and dialog(pid, hwnd) == controls, "error window changed")
@@ -220,6 +235,7 @@ def check_refusal(exe, instance, wait_for, anchor):
     start_ms = time.time_ns() // 1_000_000
     with launched(exe, instance, wait_for, expected_exit=50) as (pid, alive, job):
         tip, pids, samples = observe(exe, instance, job, pid, alive, anchor, start_ms)
+    print("refusal observation: desktop_exit=50 job_empty=1", flush=True)
     endpoints(pids)
     require(session(os.getpid()) == anchor and stored(instance, start_ms) == tip, "final evidence")
     # Test-only offline verifier. No keys or decrypted records cross the process boundary.
