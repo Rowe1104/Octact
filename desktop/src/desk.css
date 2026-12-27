@@ -274,7 +274,8 @@
   position: relative;
   z-index: 16;
   color: #fff;
-  background: var(--danger);
+  /* Dialogs are siblings of the workbench and use the global stop token. */
+  background: var(--danger, var(--stop));
 }
 .stop:hover {
   background: #b81e3c;

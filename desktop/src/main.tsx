@@ -225,10 +225,14 @@ function App({
             "peer" in next.session &&
             next.network !== "paired"
           )
-            notify(
-              next.session.connected
-                ? "正在分享本机 · 本轮只读"
-                : "已批准 · 等待访问方连接",
+            notify((s) =>
+              s.startsWith("ERR_") || s === "已取消"
+                ? s
+                : next.session &&
+                    "peer" in next.session &&
+                    next.session.connected
+                  ? "认证会话已建立"
+                  : "已批准 · 等待访问方连接",
             );
           notify((s) => (s.endsWith("安全状态未知") ? "" : s));
           if (next.paused) {

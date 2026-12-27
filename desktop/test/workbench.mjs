@@ -252,6 +252,19 @@ try {
   await page.evaluate(() => (window.fixture.deny = true));
   await click("复制 AI 安装提示词");
   await wait("复制失败");
+  for (const light of [false, true]) {
+    await page.evaluate(
+      (value) => document.documentElement.classList.toggle("light", value),
+      light,
+    );
+    const stop = page.locator("dialog .stop");
+    assert.equal(await stop.isEnabled(), true);
+    assert.equal(
+      await stop.evaluate((el) => getComputedStyle(el).backgroundColor),
+      "rgb(190, 18, 60)",
+    );
+  }
+  await page.evaluate(() => document.documentElement.classList.remove("light"));
   assert.equal(await page.locator("textarea").inputValue(), copy);
   assert.equal(
     await page
