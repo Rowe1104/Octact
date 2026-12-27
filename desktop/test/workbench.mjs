@@ -95,7 +95,13 @@ try {
               paused: phase === "paused",
               listen: null,
               active: null,
-              network: inbound ? mode : paired ? "paired" : "",
+              network: inbound
+                ? mode
+                : paired
+                  ? "paired"
+                  : ["offering", "joining", "approval"].includes(phase)
+                    ? phase
+                    : "",
               pending: pending ? "apply-01" : "",
               application: pending
                 ? {
@@ -132,6 +138,11 @@ try {
                   ],
             );
           case "readAudit":
+            if (host.auditError) return fail(-32032, "ERR_AUDIT");
+            if (host.holdAudit && !host.lateAudit) {
+              host.lateAudit = () => fail(-32032, "ERR_AUDIT");
+              return;
+            }
             return send({
               items: host.history
                 ? [
@@ -155,6 +166,11 @@ try {
             host.phase = "waiting";
             return send({ panel: "closed" });
           case "requestPair":
+            if (host.holdPair) {
+              host.phase = "approval";
+              host.latePair = () => send({ panel: "closed", target: "host" });
+              return;
+            }
             if (host.fault) return fail(...host.fault);
             host.phase = "paired";
             return send({ panel: "closed", target: "host" });
@@ -366,9 +382,89 @@ try {
           );
         await shot(theme + "-" + width + "-" + i);
       }
+      if (width === 1280 || width === 480) {
+        for (const [phase, label, hint] of [
+          ["offering", "请核对双方指纹", "请在原生窗口确认身份"],
+          ["joining", "正在建立跨网连接", "连接建立后将申请只读访问"],
+          ["approval", "等待对方批准", "对方批准后仅本轮只读"],
+        ]) {
+          await state({ phase });
+          const progress = page.locator(".connect .field[role=status]");
+          await progress.filter({ hasText: label }).waitFor();
+          assert.equal(await progress.innerText(), label);
+          assert.equal(await page.locator(".connect .hint").innerText(), hint);
+          assert.equal(await button("取消连接").isEnabled(), true);
+          assert.equal(await button("急停").isEnabled(), true);
+          await shot(theme + "-" + width + "-" + phase);
+        }
+        await click("取消连接");
+        await wait("粘贴对方发来的邀请");
+        const queries = async () =>
+          (await messages()).filter((m) => m.op === "readAudit").length;
+        await wait("我连接的主机");
+        const before = await queries();
+        await click("急停");
+        await wait("急停期间暂停查询");
+        await wait("ERR_REMOTE_PAUSED");
+        await click("回查状态");
+        await page.locator("#feedback").filter({ hasText: "已急停" }).waitFor();
+        const recent = page.locator('section[aria-label="最近连接"]');
+        await recent.scrollIntoViewIfNeeded();
+        await shot(theme + "-" + width + "-paused");
+        assert.equal(
+          await page.getByText("记录读取失败", { exact: false }).count(),
+          0,
+        );
+        await click("全部记录");
+        await wait("急停期间暂停查询");
+        await click("工作台");
+        await wait("急停期间暂停查询");
+        assert.equal(await queries(), before);
+        await click("本机恢复");
+        await click("申请恢复");
+        await wait("我连接的主机");
+        assert.ok((await queries()) > before);
+        assert.equal(await page.locator(".sessionPane").count(), 0);
+        await recent.scrollIntoViewIfNeeded();
+        await shot(theme + "-" + width + "-recovered");
+        await page.locator("main").evaluate((e) => (e.scrollTop = 0));
+      }
       console.log("PASS", theme, width, height);
     }
   }
+  await state({ phase: "idle", auditError: true });
+  await page
+    .locator(".desk [role=alert]")
+    .filter({ hasText: "记录读取失败 · ERR_AUDIT" })
+    .waitFor();
+  await page.locator(".desk [role=alert]").scrollIntoViewIfNeeded();
+  await shot("audit-error");
+  await state({ auditError: false, holdPair: true });
+  await wait("我连接的主机");
+  await click("粘贴邀请并连接");
+  await click("回查状态");
+  await wait("等待对方批准");
+  await click("取消连接");
+  await wait("粘贴对方发来的邀请");
+  await page.evaluate(() => window.fixture.latePair());
+  await page.waitForTimeout(100);
+  assert.equal(await page.locator(".sessionPane").count(), 0);
+  await state({ holdAudit: true });
+  await page.waitForFunction(() => !!window.fixture.lateAudit);
+  await state({ phase: "paused" });
+  await wait("急停期间暂停查询");
+  await page.evaluate(() => {
+    window.fixture.holdAudit = false;
+    window.fixture.holdPair = false;
+    window.fixture.lateAudit();
+  });
+  await click("本机恢复");
+  await click("申请恢复");
+  await wait("我连接的主机");
+  assert.equal(await page.locator(".desk [role=alert]").count(), 0);
+  console.log(
+    "PASS phase copy, paused audit suppression and recovery, live audit error, stale pairing and audit",
+  );
   await state({ phase: "hold" });
   await page.waitForFunction(() => !!window.fixture.late);
   await click("急停");

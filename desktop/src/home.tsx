@@ -1,6 +1,13 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { Device, Illustration } from "./art.tsx";
-import { Icon, Rows, useRead, useConsole } from "./common.tsx";
+import {
+  Icon,
+  Rows,
+  useRead,
+  useConsole,
+  AuditBoundary,
+  ErrorNote,
+} from "./common.tsx";
 import { period } from "./bridge/audit.ts";
 import {
   errorText,
@@ -15,7 +22,7 @@ type Identity = Result<"readIdentity">;
 type Session = Extract<NonNullable<Identity["session"]>, { peer: string }>;
 type Mode = "lan" | "cross";
 
-function Recent({ items, audit }: { items?: Machine[]; audit: () => void }) {
+function RecentRecords({ items }: { items?: Machine[] }) {
   const { client, revision, self, open } = useConsole();
   const records = useRead(
     async () => {
@@ -55,6 +62,68 @@ function Recent({ items, audit }: { items?: Machine[]; audit: () => void }) {
       self?.session && "peer" in self.session && self.session.connected,
     ].join(":"),
   );
+  if (records.error)
+    return <ErrorNote message={"记录读取失败 · " + records.error} />;
+  return records.data?.length ? (
+    records.data.map((r) => {
+      const inbound = r.direction === "inbound";
+      const name =
+        (!inbound && items?.find((n) => n.subject === r.subject)?.name) ||
+        r.subject;
+      const direction = inbound ? "对方访问本机" : "我连接的主机";
+      const date = new Date(r.utc);
+      return (
+        <button
+          className="hrow"
+          key={r.seq}
+          onClick={() =>
+            open({
+              title: "连接记录",
+              body: (
+                <Rows
+                  rows={[
+                    ["方向", direction],
+                    ["审计主体", r.subject],
+                    ["时间", r.utc],
+                    ["方法", r.method],
+                    ["结果", r.result],
+                    ["状态调用耗时", r.duration + " ms"],
+                  ]}
+                />
+              ),
+            })
+          }
+        >
+          <Device local={inbound} />
+          <span className="grow">
+            <span className="histName">{name}</span>
+            <span className="smallLine">{direction}</span>
+          </span>
+          <span className="histPath">状态读取成功</span>
+          <time className="histTime" dateTime={r.utc}>
+            {date.toLocaleString("zh-CN", {
+              month: "numeric",
+              day: "numeric",
+              hour: "2-digit",
+              minute: "2-digit",
+            })}
+          </time>
+          <Icon id="right" />
+        </button>
+      );
+    })
+  ) : (
+    <div className="empty">
+      <Icon id="audit" />
+      <h3>{records.data ? "暂无连接记录" : "正在读取记录"}</h3>
+      <p>
+        {records.data && "完成首次连接后，可在这里查看近 7 天的状态访问记录。"}
+      </p>
+    </div>
+  );
+}
+
+function Recent({ items, audit }: { items?: Machine[]; audit: () => void }) {
   return (
     <>
       <div className="spread secTitle">
@@ -64,71 +133,9 @@ function Recent({ items, audit }: { items?: Machine[]; audit: () => void }) {
         </button>
       </div>
       <section className="panel" aria-label="最近连接">
-        {records.data?.length ? (
-          records.data.map((r) => {
-            const inbound = r.direction === "inbound";
-            const name =
-              (!inbound && items?.find((n) => n.subject === r.subject)?.name) ||
-              r.subject;
-            const direction = inbound ? "对方访问本机" : "我连接的主机";
-            const date = new Date(r.utc);
-            return (
-              <button
-                className="hrow"
-                key={r.seq}
-                onClick={() =>
-                  open({
-                    title: "连接记录",
-                    body: (
-                      <Rows
-                        rows={[
-                          ["方向", direction],
-                          ["审计主体", r.subject],
-                          ["时间", r.utc],
-                          ["方法", r.method],
-                          ["结果", r.result],
-                          ["状态调用耗时", r.duration + " ms"],
-                        ]}
-                      />
-                    ),
-                  })
-                }
-              >
-                <Device local={inbound} />
-                <span className="grow">
-                  <span className="histName">{name}</span>
-                  <span className="smallLine">{direction}</span>
-                </span>
-                <span className="histPath">状态读取成功</span>
-                <time className="histTime" dateTime={r.utc}>
-                  {date.toLocaleString("zh-CN", {
-                    month: "numeric",
-                    day: "numeric",
-                    hour: "2-digit",
-                    minute: "2-digit",
-                  })}
-                </time>
-                <Icon id="right" />
-              </button>
-            );
-          })
-        ) : (
-          <div className="empty">
-            <Icon id="audit" />
-            <h3>
-              {records.error
-                ? "记录读取失败"
-                : records.data
-                  ? "暂无连接记录"
-                  : "正在读取记录"}
-            </h3>
-            <p>
-              {records.error ??
-                (records.data &&
-                  "完成首次连接后，可在这里查看近 7 天的状态访问记录。")}
-            </p>
-          </div>
-        )}
+        <AuditBoundary>
+          <RecentRecords items={items} />
+        </AuditBoundary>
       </section>
     </>
   );
@@ -401,7 +408,13 @@ export function Home({
           : !maximum?.includes("readonly")
             ? "未确认只读权限"
             : "";
-  const waiting = progress && operation !== "requestInvite";
+  const waiting = operation === "requestInvite" ? "" : progress;
+  const progressHint =
+    network === "offering"
+      ? "请在原生窗口确认身份"
+      : network === "joining"
+        ? "连接建立后将申请只读访问"
+        : "对方批准后仅本轮只读";
   const failed = message.startsWith("ERR_");
   const invite = () => void submit({ op: "requestInvite", args: { mode } });
   const hint = (s: string) => (
@@ -450,21 +463,31 @@ export function Home({
                 如何获取 <Icon id="help" />
               </button>
             </div>
-            <button className="field" disabled={disabled} onClick={connect}>
-              <span>
-                {paused
-                  ? "连接已暂停"
-                  : sharing || pending
-                    ? "正在处理本机分享"
-                    : waiting ||
-                      (operation === "requestPair"
-                        ? "请在原生窗口粘贴并核对"
-                        : "粘贴对方发来的邀请")}
-              </span>
-              <Icon id={disabled ? "lock" : "clip"} />
-            </button>
             {waiting ? (
-              <button className="btn mainBtn" onClick={cancel}>
+              <div className="field" role="status">
+                <span>{waiting}</span>
+                <Icon id="clock" />
+              </div>
+            ) : (
+              <button className="field" disabled={disabled} onClick={connect}>
+                <span>
+                  {paused
+                    ? "连接已暂停"
+                    : sharing || pending
+                      ? "正在处理本机分享"
+                      : operation === "requestPair"
+                        ? "请在原生窗口粘贴并核对"
+                        : "粘贴对方发来的邀请"}
+                </span>
+                <Icon id={disabled ? "lock" : "clip"} />
+              </button>
+            )}
+            {waiting ? (
+              <button
+                className="btn mainBtn"
+                disabled={operation === "requestCancelConnect"}
+                onClick={cancel}
+              >
                 取消连接
               </button>
             ) : (
@@ -484,7 +507,9 @@ export function Home({
                 ? "请先在本机恢复"
                 : sharing || pending
                   ? "结束本次分享后可连接主机"
-                  : "核对双方指纹后申请只读访问",
+                  : waiting
+                    ? progressHint
+                    : "核对双方指纹后申请只读访问",
             )}
           </Pane>
           <Pane share>

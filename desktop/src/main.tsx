@@ -16,6 +16,7 @@ import {
   Heading,
   Rows,
   ConsoleContext,
+  AuditBoundary,
   useRead,
   type ModalData,
 } from "./common.tsx";
@@ -236,7 +237,13 @@ function App({
             );
           notify((s) => (s.endsWith("安全状态未知") ? "" : s));
           if (next.paused) {
-            if (!observedPause.current) open(null);
+            if (!observedPause.current) {
+              // A native stop also invalidates pending panel replies.
+              ++epoch.current;
+              open(null);
+              setBusy(false);
+              operating(undefined);
+            }
             setStop("confirmed");
           } else setStop((s) => (s === "confirmed" ? null : s));
           observedPause.current = next.paused;
@@ -413,13 +420,17 @@ function App({
   }
   const network = self?.network;
   const progress =
-    network === "joining"
-      ? "组网中"
-      : network === "approval"
-        ? "配对中 · 等待验证结果"
-        : network === "offering"
-          ? "请核对主机指纹"
-          : "";
+    stop || self?.paused
+      ? ""
+      : network === "joining"
+        ? operation === "requestInvite"
+          ? "正在准备跨网分享"
+          : "正在建立跨网连接"
+        : network === "approval"
+          ? "等待对方批准"
+          : network === "offering"
+            ? "请核对双方指纹"
+            : "";
   async function cancelNetwork() {
     if (operation === "requestCancelConnect") return;
     operating("requestCancelConnect");
@@ -558,6 +569,7 @@ function App({
         sample,
         submit,
         locked,
+        stop,
         busy,
         open,
         notify,
@@ -740,7 +752,9 @@ function App({
                   )}
                 </section>
               ) : (
-                <Audit />
+                <AuditBoundary>
+                  <Audit />
+                </AuditBoundary>
               )}
             </div>
           )}

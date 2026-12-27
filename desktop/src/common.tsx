@@ -220,6 +220,7 @@ type ContextData = {
   revision: number;
   sample: (target: string, ms: number | null) => void;
   locked: boolean;
+  stop: "pending" | "unknown" | "confirmed" | null;
   busy: boolean;
   simulate?: (id: string) => void;
   open: (modal: ModalData) => void;
@@ -233,6 +234,31 @@ export function useConsole() {
   if (!ctx) throw Error("ERR_UNAVAILABLE");
   return ctx;
 }
+// Unmount readers on stop. Their in-flight responses then cannot populate
+// a paused view or a later revision after local recovery.
+export function AuditBoundary({ children }: { children: ReactNode }) {
+  const { self, stop } = useConsole();
+  if (self?.paused || stop === "confirmed")
+    return (
+      <div className="empty" role="status">
+        <Icon id="stop" />
+        <h3>急停期间暂停查询</h3>
+        <p>
+          本机恢复后重新查询记录 · <code>ERR_REMOTE_PAUSED</code>
+        </p>
+      </div>
+    );
+  if (stop)
+    return (
+      <div className="empty" role="status">
+        急停状态待确认 · 已暂停查询
+      </div>
+    );
+  if (self?.audit === false)
+    return <ErrorNote message="审计不可用 · ERR_AUDIT" />;
+  return children;
+}
+
 export function useRead<T>(
   load: () => Promise<T>,
   key: string,

@@ -10,6 +10,7 @@ import {
   Rows,
   Tool,
   useConsole,
+  AuditBoundary,
   useRead,
 } from "./common.tsx";
 
@@ -388,7 +389,9 @@ function Detail({ node: n }: { node: Machine }) {
       {tab === 2 ? (
         <section className="card">
           <h3>近期出站事件</h3>
-          <Events node={n} />
+          <AuditBoundary>
+            <Events node={n} />
+          </AuditBoundary>
         </section>
       ) : tab === 1 && enabled ? (
         <Commands node={n} />
