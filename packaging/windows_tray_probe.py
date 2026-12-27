@@ -1,9 +1,19 @@
 """Compile an independent Windows SDK control in a disposable directory."""
+import hashlib
 import os
+import re
 from pathlib import Path
 import struct
 import subprocess
 import tempfile
+
+
+def matches_pe(data, arch):
+    if len(data) < 64 or data[:2] != b"MZ":
+        return False
+    offset, = struct.unpack_from("<I", data, 60)
+    machine = {"amd64": 0x8664, "arm64": 0xaa64}[arch]
+    return 64 <= offset <= len(data) - 6 and struct.unpack_from("<4sH", data, offset) == (b"PE\0\0", machine)
 
 
 def build(folder, arch):
@@ -33,34 +43,111 @@ def build(folder, arch):
             if result.returncode:
                 continue
             binary = folder / "probe.exe"
-            data = binary.read_bytes()
-            offset, = struct.unpack_from("<I", data, 60)
-            if struct.unpack_from("<4sH", data, offset) == (b"PE\0\0", {"amd64": 0x8664, "arm64": 0xaa64}[arch]):
+            if matches_pe(binary.read_bytes(), arch):
                 print("tray control MSVC target", arch, flush=True)
                 return binary
     raise RuntimeError("Windows SDK control build failed or wrong PE architecture")
 
 
-def run(arch, hosted):
+def run(arch, hosted, log):
     with tempfile.TemporaryDirectory(prefix="octact-tray-") as temp:
         exe = build(Path(temp).resolve(), arch)
+        image = exe.read_bytes()
+        if not matches_pe(image, arch):
+            raise RuntimeError("SDK image changed before launch")
+        stamp = hashlib.sha256(image).hexdigest()
         args = [exe, "--hosted"] if hosted else [exe]
-        result = subprocess.run(args, timeout=20, stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        print("tray control exit", result.returncode)
-        return result.returncode
+        result = subprocess.run(args, timeout=20, stdin=subprocess.DEVNULL, capture_output=True)
+        output = result.stdout.decode("ascii").replace("\r\n", "\n")
+        record = f"MSVC PE={arch} sha256={stamp}\n{output}exit={result.returncode}\n"
+        print(record, end="", flush=True)
+        if log:
+            log.write(record)
+            log.flush()
+        if result.stderr or hashlib.sha256(exe.read_bytes()).hexdigest() != stamp:
+            raise RuntimeError("unexpected SDK output or changed executable")
+        return result.returncode, output
 
 
-def main():
+def eligible(env, version):
+    # OCTACT_ARM_GATE is bound by the workflow to the runner context,
+    # matrix entry and successful native safety tests, never a PR input.
+    required = dict(GITHUB_ACTIONS="true", RUNNER_ENVIRONMENT="github-hosted",
+                    RUNNER_OS="Windows", RUNNER_ARCH="ARM64", OCTACT_ARM_GATE="true",
+                    GOOS="windows", GOARCH="arm64")
+    return (all(env.get(k) == v for k, v in required.items())
+            and version.major == 10 and version.build >= 22000 and version.product_type == 1)
+
+
+def rejected(arch, result):
+    # Validate the entire ordered stdout from this subprocess. Never
+    # deserialize a previous job's file or infer a stage from LastError.
+    code, output = result
+    wow = "0" if arch == "arm64" else "(?:0|34404)"
+    add = r"tray control stage=add ok=0 error_hint=[0-9]{1,10}"
+    records = [
+        "tray control shell=1 taskbar=1 visible=1 notification_area=1 same_session=1 default_input=1 job=1",
+        "tray context shell_owns_taskbar=1 hung=0 remote_session=0 tray_hidden_policy=0 notification_state=[56]",
+        "tray control sta=1 owned=1 stock_icon=1 size=976",
+        "tray control queue=1",
+        "tray control identity=hwnd flags=3", add,
+        "tray control identity=guid flags=35", add,
+        f"tray host native=43620 wow={wow} shell_host=43620 shell_wow=0 same_logon=1 elevated=1 shell_elevated=1 job_ui=0",
+        "tray host interactive=1 drive_type=3",
+        "tray host client_cbs=1 xaml_cbs=1 client_core=1 monitors=[1-9][0-9]*",
+    ]
+    return (code == 3 and re.fullmatch("\n".join(records) + "\n", output) is not None
+            and all(int(n) <= 0xffffffff for n in re.findall(r"error_hint=(\d+)", output)))
+
+
+def select_mode(arch, allow, probe):
+    native = probe(arch)
+    if native[0] == 0:
+        stages = [f"tray control stage={op} ok=1 error_hint=0"
+                  for op in ("add", "version", "modify", "delete")]
+        records = native[1].splitlines()
+        expected = ["tray control sta=1 owned=1 stock_icon=1 size=976", "tray control queue=1",
+                    "tray control identity=hwnd flags=3", *stages]
+        if (records[2:9] != expected or len(records) not in (9, 12)
+                or not records[0].startswith("tray control shell=")
+                or " same_session=1 default_input=1 " not in records[0]
+                or not records[1].startswith("tray context shell_owns_taskbar=")
+                or any(not s.startswith("tray host ") for s in records[9:])):
+            raise RuntimeError("incomplete SDK success")
+        return "desktop"
+    if arch == "arm64" and allow and rejected(arch, native):
+        other = probe("amd64")
+        if rejected("amd64", other):
+            # Same Shell, notification state and hosted context, apart from
+            # the process WOW field. Both independent PE checks are required.
+            def context(output):
+                return [re.sub(r" wow=\d+ ", " ", s) for s in output.splitlines()
+                        if not s.startswith("tray control stage=")]
+            if context(native[1]) == context(other[1]):
+                return "refusal"
+    raise RuntimeError("SDK registration failed without matching hosted controls")
+
+
+def controls():
+    import sys
+    from windows_refusal import session
+
     arch = os.environ["GOARCH"]
-    hosted = os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
-    native = run(arch, hosted)
-    if hosted and arch == "arm64" and native == 3:
-        # Same logged-in Shell, independent SDK client under x64 emulation.
-        # This comparison cannot replace or rescue the failed native run.
-        print("tray diagnostic only: amd64 on arm64, native control FAILED", flush=True)
-        run("amd64", hosted)
-    return native
+    allow = eligible(os.environ, sys.getwindowsversion())
+    anchor = session(os.getpid()) if allow else None
+
+    with Path("dist/tray-control.log").open("x", encoding="ascii") as log:
+        def probe(target):
+            result = run(target, os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted", log)
+            if allow and session(os.getpid()) != anchor:
+                raise RuntimeError("Shell changed during SDK checks")
+            return result
+
+        mode = select_mode(arch, allow, probe)
+    return anchor if mode == "refusal" else None
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    # The standalone SDK check always requires real registration.
+    code, _ = run(os.environ["GOARCH"], os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted", None)
+    raise SystemExit(code)

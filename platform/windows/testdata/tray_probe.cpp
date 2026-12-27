@@ -41,8 +41,10 @@ static void hostedContext(DWORD pid) {
     HANDLE shell = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
     HANDLE self = GetCurrentProcess();
     USHORT app = 0, native = 0, explorer = 0, host = 0;
-    int appMachine = IsWow64Process2(self, &app, &native) ? (app ? app : native) : -1;
-    int shellMachine = shell && IsWow64Process2(shell, &explorer, &host) ? (explorer ? explorer : host) : -1;
+    // x64 emulation on Arm has no WOW64 layer. Keep raw WOW fields
+    // distinct from the host and the executable PE checked by the driver.
+    int wow = IsWow64Process2(self, &app, &native) ? app : -1;
+    int shellWow = shell && IsWow64Process2(shell, &explorer, &host) ? explorer : -1;
     LUID a{}, b{};
     int appHigh = -1, shellHigh = -1, same = -1;
     if (logon(self, a, appHigh) && shell && logon(shell, b, shellHigh))
@@ -51,8 +53,8 @@ static void hostedContext(DWORD pid) {
     JOBOBJECT_BASIC_UI_RESTRICTIONS ui{};
     int limited = QueryInformationJobObject(nullptr, JobObjectBasicUIRestrictions, &ui, sizeof(ui), nullptr)
         ? static_cast<int>(ui.UIRestrictionsClass) : -1;
-    printf("tray host native=%u app=%d shell=%d same_logon=%d elevated=%d shell_elevated=%d job_ui=%d\n",
-           native, appMachine, shellMachine, same, appHigh, shellHigh, limited);
+    printf("tray host native=%u wow=%d shell_host=%u shell_wow=%d same_logon=%d elevated=%d shell_elevated=%d job_ui=%d\n",
+           native, wow, host, shellWow, same, appHigh, shellHigh, limited);
     USEROBJECTFLAGS flags{};
     DWORD needed;
     int interactive = GetUserObjectInformationW(GetProcessWindowStation(), UOI_FLAGS, &flags,
@@ -119,9 +121,14 @@ int main(int argc, char** argv) {
     if (input) CloseDesktop(input);
     BOOL job = FALSE;
     IsProcessInJob(GetCurrentProcess(), nullptr, &job);
+    HWND area = taskbar ? FindWindowExW(taskbar, nullptr, L"TrayNotifyWnd", nullptr) : nullptr;
+    RECT rect{};
+    DWORD areaPID = 0;
+    bool areaVisible = area && IsWindowVisible(area) && GetWindowRect(area, &rect) &&
+        !IsRectEmpty(&rect) && GetWindowThreadProcessId(area, &areaPID) && areaPID == taskPID;
     printf("tray control shell=%d taskbar=%d visible=%d notification_area=%d same_session=%d default_input=%d job=%d\n",
            !!shell, !!taskbar, !!IsWindowVisible(taskbar),
-           taskbar && FindWindowExW(taskbar, nullptr, L"TrayNotifyWnd", nullptr), same, visible, !!job);
+           areaVisible, same, visible, !!job);
     // Read-only context for a hosted Shell. Notification state describes
     // interruption policy, not whether an icon was actually registered.
     QUERY_USER_NOTIFICATION_STATE state{};

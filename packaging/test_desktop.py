@@ -84,12 +84,12 @@ def save_window(image, paused):
     print("window", destination.name, image.size, hashlib.sha256(destination.read_bytes()).hexdigest())
 
 
-def windows(stage):
+def windows(stage, refusal=None):
     from windows_smoke import smoke
 
     with zipfile.ZipFile(package) as src:
         src.extractall(stage)
-    smoke(stage, wait_for, painted_state, save_window)
+    smoke(stage, wait_for, painted_state, save_window, refusal)
 
 
 def wait_for(label, probe, timeout=60):
@@ -498,12 +498,25 @@ if __name__ == "__main__":
         raise RuntimeError("use a fresh evidence directory")
     name = "Octact-desktop-" + os.environ["GOOS"] + "-" + os.environ["GOARCH"]
     package = Path("dist") / (name + (".zip" if os.name == "nt" else ".tar.gz"))
-    print(name, os.environ["GITHUB_SHA"], hashlib.sha256(package.read_bytes()).hexdigest(), flush=True)
+    revision = os.environ["GITHUB_SHA"]
+    digest = hashlib.sha256(package.read_bytes()).hexdigest()
+    print(name, revision, digest, flush=True)
+    windows_ci = sys.argv[1:] == ["--windows-ci"]
+    refusal = None
+    if windows_ci:
+        if os.name != "nt" or os.environ["GOOS"] != "windows":
+            raise RuntimeError("Windows CI requires a Windows host")
+        from windows_tray_probe import controls
+        refusal = controls()
     # UDS enforces owner/mode on all ancestors and Darwin limits socket paths.
     options = {} if os.name == "nt" else {"dir": Path.home()}
     directory = tempfile.TemporaryDirectory(prefix="Oc 中文 #&", **options)
     try:
-        (windows if os.name == "nt" else unix)(Path(directory.name).resolve())
+        stage = Path(directory.name).resolve()
+        if os.name == "nt":
+            windows(stage, refusal)
+        else:
+            unix(stage)
     except BaseException:
         try:
             directory.cleanup()
@@ -512,10 +525,30 @@ if __name__ == "__main__":
         raise
     else:
         directory.cleanup()
-    print("desktop launch and service smoke PASS", flush=True)
-    if all(Path("dist/window-" + phase + ".png").is_file() for phase in ("ready", "paused")):
-        print("window evidence PASS")
-    else:
-        print("window evidence NOT VERIFIED")
-        if sys.platform != "darwin":
-            sys.exit(1)
+    if windows_ci:
+        if hashlib.sha256(package.read_bytes()).hexdigest() != digest:
+            raise RuntimeError("package changed")
+        if refusal is not None:
+            if any(Path("dist").glob("window-*.png")):
+                raise RuntimeError("inconsistent refusal evidence")
+            outcome = "Hosted ARM64 safety refusal PASS only. Full desktop and tray pending hardware (Item 261)."
+        else:
+            if not all(Path("dist/window-" + phase + ".png").is_file() for phase in ("ready", "paused")):
+                raise RuntimeError("missing Windows evidence")
+            outcome = "Full Windows desktop PASS (SDK tray, workbench, authenticated stop, screenshots and exit)."
+        if refusal is not None:
+            package.unlink()
+        mode = "refusal" if refusal is not None else "desktop"
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as outputs:
+            outputs.write(f"mode={mode}\n")
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+            summary.write(f"### {outcome}\n\n{revision} · {name} · SHA-256 {digest}\n")
+        print(outcome, flush=True)
+    if refusal is None:
+        print("desktop launch and service smoke PASS", flush=True)
+        if all(Path("dist/window-" + phase + ".png").is_file() for phase in ("ready", "paused")):
+            print("window evidence PASS")
+        else:
+            print("window evidence NOT VERIFIED")
+            if sys.platform != "darwin":
+                sys.exit(1)

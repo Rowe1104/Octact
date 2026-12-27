@@ -91,7 +91,7 @@ def idle(job):
 
 
 @contextmanager
-def launched(exe, instance, wait_for):
+def launched(exe, instance, wait_for, expected_exit=0):
     # The launcher exits immediately. Assign it BEFORE its main thread runs
     # to contain every descendant, even on failure before a HWND exists.
     job = kernel.CreateJobObjectW(None, None)
@@ -132,8 +132,9 @@ def launched(exe, instance, wait_for):
                 return False
             return True
 
-        yield pid, alive
-        if _winapi.WaitForSingleObject(child, 15000) != 0 or _winapi.GetExitCodeProcess(child):
+        yield pid, alive, job
+        if (_winapi.WaitForSingleObject(child, 15000) != 0 or
+                _winapi.GetExitCodeProcess(child) != expected_exit):
             raise RuntimeError("desktop shutdown failed")
         wait_for("owned WebView2 shutdown", lambda: idle(job), timeout=30)
         failed = False
@@ -241,7 +242,8 @@ def windows(pid, kind, visible=True):
                 results.append(hwnd)
         return True
 
-    user.EnumWindows(visit, 0)
+    if not user.EnumWindows(visit, 0):
+        raise RuntimeError("unable to enumerate desktop windows")
     return results
 
 
@@ -297,13 +299,21 @@ def capture(pid, hwnd):
         user.ReleaseDC(hwnd, w.HDC(dc))
 
 
-def smoke(stage, wait_for, painted_state, save):
+def smoke(stage, wait_for, painted_state, save, refusal=None):
     exe = stage / "Octact/octact.exe"
     instance = stage / "instance"
     check_images(exe)
     version = subprocess.check_output([exe, "version"], stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=12, text=True)
-    assert "windows/" + os.environ["GOARCH"] in version and os.environ["GITHUB_SHA"] in version
-    with launched(exe, instance, wait_for) as (pid, alive):
+    revision = os.environ["GITHUB_SHA"]
+    assert (exe.parent / "REVISION").read_bytes() == (revision + "\n").encode()
+    assert "windows/" + os.environ["GOARCH"] in version.split() and "revision=" + revision in version.split()
+    assert "modified=false" in version.split()
+    if instance.exists():
+        raise RuntimeError("instance is not fresh")
+    if refusal is not None:
+        from windows_refusal import check_refusal
+        return check_refusal(exe, instance, wait_for, refusal)
+    with launched(exe, instance, wait_for) as (pid, alive, _):
         def check_startup():
             if not alive():
                 raise RuntimeError("ERR_UNAVAILABLE: owned process exited")

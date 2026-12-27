@@ -88,6 +88,14 @@ Linux 检查 ELF 架构与 NEEDED，不得依赖桌面库。交叉编译不代�
 
 Windows amd64 原生任务另用 Go 1.27.5、CGO_ENABLED=1 与提供 libsynchronization.a 的 x64 MinGW-w64 GCC 运行 `python -B packaging/windows_race.py`。只选择桌面桥、独立提示、IPC 与窗口相关用例。每包最长 90 秒，整条测试命令最长 420 秒。校验退出码、每项 PASS、包结果及 PASS 后诊断，存在 racefini、fatal、崩溃、跳过或竞态均失败。只保留脱敏结论 windows-race.log，原始合并输出留在进程内。可用 `python -B packaging/test_windows_race.py` 离线验证判定逻辑。
 
+### Windows 桌面包的两种 CI 结果
+
+正常验收要求独立 MSVC 原生托盘完成添加、版本协商、修改和删除。解压的同提交桌面包还须通过真实启动器、工作台、身份验证、提示就绪、急停回读、两张主窗截图和进程组正常退出。摘要显示 `Full Windows desktop PASS`。本地、自托管与 Windows x64 仅接受此路径。
+
+仅 GitHub 托管的 Windows 11 ARM64 原生作业可单独验证安全拒绝。先核对原生测试和急停用例，再在同一交互式控制台和可见通知区运行两个独立编译的 SDK 对照。只有 ARM64 和 x64 的实际 PE 都已验证，且每个对照用窗口句柄和新 GUID 都明确在 NIM_ADD 失败，才进入拒绝验收。对照缺失、异类错误、环境变化或矛盾证据均失败。独立执行 `python -B packaging/windows_tray_probe.py` 始终要求成功注册。
+
+拒绝验收要求新实例准确报 `ERR_UNAVAILABLE / tray-add`，验证独立指示进程与工作台退出码、无主窗口和 WebView、默认关闭入站、暂停回执与审计链。按所属进程采样 IPv4/IPv6 的 TCP 监听和 UDP 绑定，退出后核对作业清空、实例锁与 IPC 回收，并由仅供测试的 `octact_ci` 校验器认证双向授权簿均为空。端点采样不能证明采样间隔内的瞬时行为，需结合策略、审计和授权状态判定。摘要 `Hosted ARM64 safety refusal PASS only` 仅表示安全拒绝成立。保留本次包散列、smoke.log 和 tray-control.log，不上传该桌面包。Windows ARM64 完整桌面仍须按 Item 261 在实机验收。
+
 模糊测试按目标分别执行 `go test ./core/internal/protocol -run '^$' -fuzz '^FuzzControl$' -fuzztime 10s` 和同参数的 `FuzzChunk`。
 
 ## 依赖与来源
