@@ -126,6 +126,7 @@ const fingerprint = v.pipe(
 );
 const peer = { id: token, name, scopes, generation, fingerprint };
 const activity = object({ source: name, action: method });
+const application = object({ id: token, name, scopes, expires_at: utc });
 const identity = v.pipe(
   object({
     name,
@@ -134,14 +135,35 @@ const identity = v.pipe(
     paused: bool,
     listen: v.nullable(text),
     active: v.nullable(activity),
+    indicator: v.optional(bool),
+    restricted: v.optional(bool),
+    configured: v.optional(bool),
+    network: v.optional(
+      v.picklist([
+        "",
+        "lan",
+        "cross",
+        "joining",
+        "approval",
+        "paired",
+        "offering",
+      ]),
+    ),
+    maximum: v.optional(v.nullable(scopes)),
+    application: v.optional(v.nullable(application)),
+    pending: v.optional(v.union([token, v.literal("")])),
+    valid: v.optional(bool),
+    audit: v.optional(bool),
   }),
   v.check((s) => !s.active || (s.enabled && !s.paused)),
+  v.check((s) => (s.application?.id ?? "") === (s.pending ?? "")),
 );
 const node = object({
   name: target,
   os: text,
   endpoint: text,
   latency: v.nullable(nat),
+  temporary: v.optional(bool),
   allowed: bool,
   state: result,
   subject,
@@ -198,7 +220,12 @@ export const operations = {
   listNodes: [empty, v.pipe(v.array(node), v.maxLength(64))],
   readStatus: [
     byTarget,
-    object({ state: result, history: v.pipe(v.array(nat), v.maxLength(30)) }),
+    object({
+      state: result,
+      os: v.optional(text),
+      path: v.optional(v.picklist(["udp", "relay", "unknown"])),
+      history: v.pipe(v.array(nat), v.maxLength(30)),
+    }),
   ],
   runDoctor: [
     byTarget,
@@ -210,26 +237,35 @@ export const operations = {
   ],
   readAudit: [auditArgs, v.union([page, panel])],
   previewPolicy: [empty, policy],
+  prepareCross: [empty, bool],
+  waitApplication: [empty, bool],
+  applicationShown: [byId, bool],
   readIdentity: [empty, identity],
-  listPending: [
-    empty,
-    v.pipe(
-      v.array(object({ id: token, name, scopes, expires_at: utc })),
-      v.maxLength(1),
-    ),
-  ],
+  listPending: [empty, v.pipe(v.array(application), v.maxLength(1))],
   listPeers: [
     object({ direction: v.literal("inbound") }),
     v.pipe(v.array(object(peer)), v.maxLength(64)),
   ],
   requestServe: [object({ enabled: bool }), panel],
-  requestInvite: [empty, panel],
-  requestPair: [empty, panel],
+  requestInvite: [
+    object({ mode: v.optional(v.picklist(["lan", "cross"])) }),
+    panel,
+  ],
+  requestCancelConnect: [empty, panel],
+  requestPair: [
+    empty,
+    object({
+      panel: v.picklist(["closed", "cancelled"]),
+      target: v.optional(target),
+    }),
+  ],
   requestApprove: [byId, panel],
   requestReject: [byId, panel],
   requestGrant: [object({ id: token, generation, scopes }), panel],
   requestRevoke: [byPeer, panel],
   requestForget: [byTarget, panel],
+  requestFingerprint: [empty, panel],
+  requestRoute: [object({ target, enabled: bool }), panel],
   requestPolicy: [object({ action: v.picklist(["check", "apply"]) }), panel],
   requestResume: [empty, panel],
   requestUpdate: [empty, panel],
@@ -261,8 +297,23 @@ export function validate({ op, args }: { op: Op; args: unknown }) {
   )
     throw Error("ERR_INVALID_PARAMS");
 }
-export function panelError(e: unknown) {
+export function panelError(e: unknown, op?: Op) {
   const code = errorText(e);
+  if (op === "requestPair") {
+    if (code === "ERR_AUTH_FAILED")
+      return code + " · 配对未通过，请核对身份后索取新邀请";
+    if (code === "ERR_TIMEOUT")
+      return code + " · 配对超时，请索取新邀请后再连接";
+    if (code === "ERR_STREAM" || code === "ERR_NODE_UNREACHABLE")
+      return code + " · 请检查连接，让主机重新生成邀请";
+    if (code === "ERR_PAIR_EXPIRED" || code === "ERR_PAIR_USED")
+      return code + " · 请让主机重新生成邀请";
+  }
+  if (
+    op === "requestInvite" &&
+    (code === "ERR_NODE_UNREACHABLE" || code === "ERR_TIMEOUT")
+  )
+    return code + " · 请检查网络后重新生成邀请";
   return (
     code +
     (code === "ERR_REQUEST_CONFLICT"

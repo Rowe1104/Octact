@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"time"
 
+	"octact/core/internal/identity"
 	p "octact/core/internal/protocol"
 )
 
@@ -51,6 +52,17 @@ func (l *link) rejectExtra() {
 }
 
 func (n *Node) Pair(ctx context.Context, alias, uri string) error {
+	return n.pair(ctx, alias, uri, false, nil)
+}
+
+// PairGuest returns a verified, read-only candidate. Only the caller can
+// publish it under a fresh activation after fencing the previous session.
+func (n *Node) PairGuest(ctx context.Context, alias, uri string, overlay bool) (identity.Peer, error) {
+	var guest identity.Peer
+	err := n.pair(ctx, alias, uri, overlay, &guest)
+	return guest, err
+}
+func (n *Node) pair(ctx context.Context, alias, uri string, overlay bool, guest *identity.Peer) error {
 	deadline, cancel := context.WithTimeout(ctx, 300*time.Second)
 	defer cancel()
 	ctx, endOp, e := n.begin(deadline)
@@ -64,19 +76,36 @@ func (n *Node) Pair(ctx context.Context, alias, uri string) error {
 		return auth
 	}
 	r.Name = alias
+	r.Overlay = overlay
+	r.LAN = guest != nil && !overlay
 	r.Scopes = nil // URI scopes never grant authority.
 	n.mu.Lock()
 	_, exists := n.out.Peers[alias]
+	if n.tempOut != nil && (guest == nil && (n.tempOut.Name == alias || n.tempOut.FP == r.FP) || guest != nil && (n.tempOut.FP != r.FP || n.tempOut.Name != alias)) {
+		exists = true
+	}
 	allowed := ctx.Err() == nil && !exists && len(n.out.Peers) < 64 && n.allowed("pair", r)
 	n.mu.Unlock()
 	if !allowed {
 		return auth
 	}
+	progress := pairProgress(ctx)
+	progress.stage("review")
 	fp, err := n.gate.Confirm(ctx, alias)
+	if err != nil && overlay {
+		switch err {
+		case OverlayUnreachable, p.Code("ERR_UNAVAILABLE"), p.Code("ERR_HASH_MISMATCH"):
+			return err
+		}
+	}
+	if progress != nil && ctx.Err() != nil && fp == "" && err != nil {
+		return pairIO(ctx, ctx.Err())
+	}
 	if err != nil || fp != r.FP || ctx.Err() != nil {
 		return auth
 	}
-	l, err := n.dial(ctx, r, true)
+	dialStart := time.Now()
+	l, err := n.dialPair(ctx, r)
 	if err != nil {
 		return err
 	}
@@ -93,13 +122,32 @@ func (n *Node) Pair(ctx context.Context, alias, uri string) error {
 		return err
 	}
 	call, err := p.Bind(raw)
-	if err != nil || p.WriteControl(l.control, raw) != nil || l.control.SetReadDeadline(end) != nil {
+	if err != nil || !l.valid() {
 		return auth
 	}
-	raw, err = readPairReply(l.control, end)
+	if ctx.Err() != nil {
+		return pairIO(ctx, ctx.Err())
+	}
+	progress.stage("write")
+	if progress != nil {
+		progress.submitted = true
+	}
+	if err = l.writeControl(l.control, raw); err != nil {
+		return pairIO(ctx, err)
+	}
+	progress.stage("reply")
+	if err = l.control.SetReadDeadline(end); err != nil {
+		return pairIO(ctx, err)
+	}
+	sent := time.Now()
+	if tr := l.trace(); tr != nil {
+		tr.frame.Store(elapsed(dialStart))
+	}
+	raw, err = readPairReply(l.control, end, l.trace(), sent, progress)
 	if err != nil {
-		return auth
+		return replyFailure(ctx, call, raw, err)
 	}
+	progress.stage("verify")
 	resp, err := call.DecodeResponse(raw)
 	if err != nil {
 		return err
@@ -121,23 +169,73 @@ func (n *Node) Pair(ctx context.Context, alias, uri string) error {
 	if !l.validLocked() || !validScopes(r.Scopes) {
 		return auth
 	}
+	if guest != nil {
+		if len(r.Scopes) != 1 || r.Scopes[0] != "readonly" {
+			return auth
+		}
+		if _, exists := n.out.Peers[alias]; exists {
+			return auth
+		}
+		r.Generation = temporaryGeneration()
+		*guest = r
+		return nil
+	}
 	return n.persist(false, alias, r, l.validLocked)
 }
 
-func readPairReply(control net.Conn, end time.Time) ([]byte, error) {
+func temporaryGeneration() uint64 {
+	var b [8]byte
+	rand.Read(b[:])
+	// The desktop bridge uses exact JSON integers. Reserve the high half
+	// for transient grants to prevent stale approvals targeting a later round.
+	return binary.BigEndian.Uint64(b[:])&((1<<52)-1) | 1<<52
+}
+
+// A complete error frame may race the local EOF deadline. A validated
+// timeout is still a timeout. Never accept a grant without the final EOF or
+// present an explicit refusal as a transport timeout.
+func replyFailure(ctx context.Context, call p.Call, raw []byte, err error) error {
+	if raw != nil {
+		response, e := call.DecodeResponse(raw)
+		if e != nil {
+			return auth
+		}
+		if failure, ok := response["error"].(p.Object); ok {
+			if code, valid := p.ErrorCode(failure); valid && code == timeout && pairProgress(ctx) != nil {
+				return timeout
+			}
+			return auth
+		}
+	}
+	return pairIO(ctx, err)
+}
+
+func readPairReply(control net.Conn, end time.Time, tr *linkTrace, sent time.Time, progress *PairProgress) ([]byte, error) {
 	raw, err := p.ReadControl(control)
+	received := time.Now()
+	if tr != nil {
+		tr.reply.Store(elapsed(sent))
+		defer func() { tr.eof.Store(elapsed(received)) }()
+	}
 	if err != nil {
 		return nil, err
 	}
+	progress.stage("eof")
 	// Accept closes this one-shot link after WriteControl returns. Closing
 	// first can race yamux's write completion even after we read the reply.
 	// Require the end of this single response before committing any trust.
-	if until := time.Now().Add(stall); until.Before(end) && control.SetReadDeadline(until) != nil {
-		return nil, auth
+	if until := time.Now().Add(stall); until.Before(end) {
+		if err := control.SetReadDeadline(until); err != nil {
+			return raw, err
+		}
 	}
 	var extra [1]byte
-	if n, err := control.Read(extra[:]); n != 0 || err != io.EOF {
+	n, err := control.Read(extra[:])
+	if n != 0 || err == nil {
 		return nil, auth
+	}
+	if err != io.EOF {
+		return raw, err
 	}
 	return raw, nil
 }
@@ -164,6 +262,11 @@ func (l *link) complete() error {
 	go func() { var b [1]byte; l.control.Read(b[:]); l.cancel() }()
 	a, err := l.n.consume(l.ctx, l.peer.FP, req["params"].(p.Object)["payload"].(p.Object), received.Add(budget(req)))
 	if err == nil {
+		if a.temporary {
+			if signal, ok := l.n.gate.(interface{ ApplicationReady(string) }); ok {
+				signal.ApplicationReady(a.ID)
+			}
+		}
 		timer := time.NewTimer(a.Expires.Sub(l.n.now()))
 		defer timer.Stop()
 		select {
@@ -184,7 +287,7 @@ func (l *link) complete() error {
 		resp = success(req["id"], p.Object{"node_id": l.n.store.Fingerprint(), "scopes": a.Scopes})
 	}
 	body, e := call.EncodeResponse(resp)
-	if e != nil || l.control.SetWriteDeadline(time.Now().Add(stall)) != nil || p.WriteControl(l.control, body) != nil {
+	if e != nil || l.control.SetWriteDeadline(time.Now().Add(stall)) != nil || l.writeControl(l.control, body) != nil {
 		return p.ErrStream
 	}
 	return err

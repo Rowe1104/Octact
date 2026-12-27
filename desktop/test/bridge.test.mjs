@@ -98,10 +98,10 @@ test("nonce/version/source/id, closed envelope, byte bound, duplicate and stale 
   await assert.rejects(failure, /^Error: ERR_REQUEST_CONFLICT$/);
   bridge.dispose();
 });
-test("20 operations, reject foreign methods, extra fields, forged grants, arbitrary endpoints and paths", async () => {
+test("26 operations, reject foreign methods, extra fields, forged grants, arbitrary endpoints and paths", async () => {
   const { win, binding, sent } = fixture();
   const b = connect(win, binding);
-  assert.equal(Object.keys(operations).length, 20);
+  assert.equal(Object.keys(operations).length, 26);
   for (const op of [
     ...Object.keys(operations),
     "__proto__",
@@ -119,6 +119,12 @@ test("20 operations, reject foreign methods, extra fields, forged grants, arbitr
     ["listPeers", { direction: "outbound" }],
     ["readAudit", { ...period(), subject: "alice" }],
     ["requestPair", null],
+    ["prepareCross", { host: "example.invalid" }],
+    ["applicationShown", { id: "x", approve: true }],
+    ["waitApplication", { timeout: 0 }],
+    ["requestInvite", { mode: "external" }],
+    ["requestInvite", { mode: "cross", node: "tcp://example.invalid" }],
+    ["requestCancelConnect", { target: "fake" }],
     ["requestUpdate", { version: "v1.0.0" }],
     ["listNodes", []],
   ])
@@ -296,4 +302,23 @@ test("stop invalidates outbound authorization even if an older node list arrives
     /ERR_TARGET_DENIED/,
   );
   b.dispose();
+});
+
+test("pairing failures require fresh invitations and never label refusal as timeout", () => {
+  const refused = panelError(Error("ERR_AUTH_FAILED"), "requestPair");
+  assert.match(refused, /核对身份.*新邀请/);
+  assert.doesNotMatch(refused, /超时/);
+  assert.match(panelError(Error("ERR_TIMEOUT"), "requestPair"), /超时.*新邀请/);
+  assert.match(
+    panelError(Error("ERR_NODE_UNREACHABLE"), "requestInvite"),
+    /重新生成邀请/,
+  );
+  assert.match(
+    panelError(Error("ERR_PAIR_USED"), "requestPair"),
+    /重新生成邀请/,
+  );
+  assert.doesNotMatch(
+    panelError(Error("ERR_AUTH_FAILED"), "requestGrant"),
+    /新邀请/,
+  );
 });

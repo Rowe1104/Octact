@@ -409,11 +409,19 @@ aside .link {
   font-size: 12px;
   font-weight: 500;
 }
+#recent .alias {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
 aside .link code {
   flex: none;
   max-width: 42%;
 }
 .me {
+  text-align: left;
+  justify-content: flex-start;
   padding: 9px 10px;
   margin-top: auto;
   background: var(--surface);
@@ -427,6 +435,116 @@ aside .link code {
   background: var(--pane);
   border-bottom: 1px solid var(--line);
   gap: 8px;
+}
+/* Native areas are limited to the main header. Dialog bars never drag. */
+[data-shell] .brand,
+[data-shell] header.bar {
+  user-select: none;
+}
+[data-shell="windows"] .brand,
+[data-shell="windows"] header.bar {
+  -webkit-app-region: drag;
+}
+[data-shell="windows"] header .tools,
+[data-shell="windows"] header button,
+[data-shell="windows"] header .safety,
+[data-shell="windows"] .caption-buttons {
+  -webkit-app-region: no-drag;
+}
+/* Keep the full rail until it collapses. The first 78px are reserved
+   for AppKit's window controls, including in the compact layout. */
+:root[data-shell="darwin"] {
+  --side: 204px;
+}
+[data-shell="darwin"] .brand {
+  padding-left: 78px;
+}
+[data-shell="darwin"] .brand .text {
+  flex: none;
+  white-space: nowrap;
+}
+/* Wrap a long controller name inside its status, never move actions
+   onto a new row underneath the native drag strip. */
+[data-shell="darwin"] header.bar {
+  flex-wrap: nowrap;
+}
+[data-shell="darwin"] header.bar > :not(.grow, .safety) {
+  flex: none;
+}
+/* Leave AppKit's 320px drag strip and space for the stop button,
+   tools and gaps clear even with a long active peer name. */
+[data-shell="darwin"] header .safety {
+  max-width: max(180px, calc(100vw - 320px - 216px));
+}
+[data-shell="darwin"] .brand .chip {
+  display: none;
+}
+[data-shell="linux"] header.bar,
+[data-shell="windows"] header.bar {
+  padding-right: 144px;
+  position: relative;
+}
+.caption-buttons {
+  position: absolute;
+  top: 0;
+  right: 0;
+  display: flex;
+  height: 42px;
+  border-left: 1px solid var(--line);
+}
+[data-shell="linux"] .caption-buttons {
+  top: 5px;
+  right: 5px;
+}
+.caption-buttons button {
+  width: 44px;
+  height: 42px;
+  color: var(--secondary);
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+.caption-buttons svg {
+  width: 14px;
+  height: 14px;
+  stroke: currentColor;
+  stroke-width: 1.2;
+  fill: none;
+  pointer-events: none;
+}
+.caption-buttons button:focus-visible {
+  outline-offset: -3px;
+}
+.caption-buttons button:hover {
+  background: var(--raised);
+}
+.caption-buttons [data-window="close"]:hover {
+  background: #c42b1c;
+  color: white;
+}
+:root:not([data-maximized="true"]) [data-window="restore"],
+[data-maximized="true"] [data-window="maximize"] {
+  display: none;
+}
+@media (max-width: 900px) {
+  :root[data-shell="darwin"] {
+    --side: 116px;
+  }
+  [data-shell="darwin"] .brand {
+    padding-inline: 74px 0;
+  }
+}
+@media (max-width: 640px) {
+  [data-shell] header.bar {
+    min-height: 48px;
+  }
+  [data-shell] .caption-buttons button {
+    width: 34px;
+  }
+  [data-shell="linux"] header.bar,
+  [data-shell="windows"] header.bar {
+    padding-right: 106px;
+  }
 }
 .preview {
   font-size: 12px;
@@ -472,6 +590,26 @@ main {
   display: grid;
   grid-template-columns: 274px minmax(0, 1fr);
   height: 100%;
+}
+.first-run {
+  display: flex;
+  min-height: 260px;
+  padding: 24px;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 12px;
+}
+.first-run .mark {
+  width: 64px;
+  height: 64px;
+  margin-bottom: 6px;
+}
+.first-run .flex {
+  margin-top: 8px;
+  justify-content: center;
+  flex-wrap: wrap;
 }
 .list {
   overflow: auto;

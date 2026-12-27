@@ -18,6 +18,32 @@ func example(t testing.TB) string {
 	return string(b)
 }
 
+func TestSetTargetOnlyChangesOneOutboundRoute(t *testing.T) {
+	raw := []byte(example(t))
+	before, e := Parse(raw)
+	if e != nil {
+		t.Fatal(e)
+	}
+	added, e := SetTarget(raw, "desktop-test", true)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, e := SetTarget(added, "desktop-test", true); e == nil {
+		t.Fatal("stale route request")
+	}
+	if _, e := SetTarget(raw, "../external", true); e == nil {
+		t.Fatal("invalid alias")
+	}
+	restored, e := SetTarget(added, "desktop-test", false)
+	if e != nil {
+		t.Fatal(e)
+	}
+	after, e := Parse(restored)
+	if e != nil || after.ResourceDigest() != before.ResourceDigest() || after.config.Server != before.config.Server || strings.Join(after.config.Targets, ",") != strings.Join(before.config.Targets, ",") || strings.Join(after.config.Inbound, ",") != strings.Join(before.config.Inbound, ",") {
+		t.Fatal("route changed unrelated settings")
+	}
+}
+
 func TestParse(t *testing.T) {
 	raw := example(t)
 	s, err := Parse([]byte(raw))

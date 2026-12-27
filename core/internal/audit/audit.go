@@ -150,6 +150,8 @@ type Logger struct {
 
 // AnonymizeSubject computes a non-reversible anonymous digest for subject.
 // Raw identities and full public key fingerprints never appear in the output.
+func (l *Logger) Subject(s string) string { return AnonymizeSubject(l.cfg.SubjectSalt, s) }
+
 func AnonymizeSubject(salt []byte, subject string) string {
 	h := sha256.New()
 	h.Write([]byte("octact-audit-subject-v1\x00"))

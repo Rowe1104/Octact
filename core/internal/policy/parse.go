@@ -251,6 +251,30 @@ func validPath(path string, glob bool) bool {
 	return true
 }
 
+// SetTarget changes one outbound route without changing the paired book.
+func SetTarget(data []byte, alias string, enable bool) ([]byte, error) {
+	s, e := Parse(data)
+	if e != nil {
+		return nil, e
+	}
+	targets := s.config.Targets
+	if slices.Contains(targets, alias) == enable {
+		return nil, ErrTarget
+	}
+	if enable {
+		targets = append(targets, alias)
+	} else {
+		targets = slices.DeleteFunc(targets, func(a string) bool { return a == alias })
+	}
+	s.document["outbound_targets"] = targets
+	raw, e := yaml.Marshal(s.document)
+	if e != nil {
+		return nil, e
+	}
+	_, e = Parse(raw)
+	return raw, e
+}
+
 // Edit uses a detached, schema-validated document and revalidates its output.
 func Edit(data []byte, listen *string, forget string) ([]byte, error) {
 	s, err := Parse(data)

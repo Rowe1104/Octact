@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Octact
+Comment=Private network workbench
+Comment[zh_CN]=私网工作台
+Terminal=false
+Categories=Network;RemoteAccess;
+Icon=octact
+Exec=/usr/bin/python3 -I -c "import os,sys,pathlib,urllib.parse; p=pathlib.Path(urllib.parse.unquote(urllib.parse.urlsplit(sys.argv[1]).path) if sys.argv[1].startswith('file:') else sys.argv[1]).resolve().with_name('octact'); os.execv(p,[str(p),'desktop'])" %k

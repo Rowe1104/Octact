@@ -447,9 +447,23 @@ func (l localIPC) Dial(ctx context.Context, id string, ep ports.IPCEndpoint) (po
 	}
 	name, _ := syscall.UTF16PtrFromString(address(id, ep))
 	// SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION limits impersonation.
-	h, err := syscall.CreateFile(name, pipeAccess, 0, nil, syscall.OPEN_EXISTING, syscall.FILE_FLAG_OVERLAPPED|0x110000, 0)
-	if err != nil {
-		return nil, err
+	// A workbench refresh can open more admin reads than there are waiting
+	// acceptors. Wait only for ERROR_PIPE_BUSY before a connection exists.
+	// Never replay a handshake, an RPC, a management action or an emergency stop.
+	var h syscall.Handle
+	for delay := 5 * time.Millisecond; ; delay *= 2 {
+		h, err = syscall.CreateFile(name, pipeAccess, 0, nil, syscall.OPEN_EXISTING, syscall.FILE_FLAG_OVERLAPPED|0x110000, 0)
+		if err == nil {
+			break
+		}
+		if ep != ports.EndpointAdmin || err != syscall.Errno(231) || delay > 320*time.Millisecond {
+			return nil, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(delay):
+		}
 	}
 	peer, path, err := pipeIdentity(h, serverPID, self.AccountID)
 	if err != nil || !l.verifyServer(peer, path) {

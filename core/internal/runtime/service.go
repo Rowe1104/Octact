@@ -19,10 +19,12 @@ func (i instance) ipcConfig(ep ports.IPCEndpoint, role ipc.Role) ipc.Config {
 	}}
 }
 func Serve(ctx context.Context, c Config) error {
+	c.stage("service-config")
 	i, err := configure(c)
 	if err != nil {
 		return err
 	}
+	c.stage("service-lock")
 	lock, won, err := i.local.AcquireLock(i.id)
 	if err != nil || !won {
 		return syncBusy
@@ -32,6 +34,7 @@ func Serve(ctx context.Context, c Config) error {
 	d := &daemon{instance: i, ctx: ctx, started: make(chan struct{})}
 	defer d.close()
 	defer cancel()
+	c.stage("service-initialize")
 	if err = d.initialize(); err != nil {
 		return err
 	}
@@ -39,6 +42,7 @@ func Serve(ctx context.Context, c Config) error {
 	// damaged policy can only reach management over the authenticated ACL.
 	endpoints := []ports.IPCEndpoint{ports.EndpointStop, ports.EndpointAPI, ports.EndpointAdmin}
 	for _, ep := range endpoints {
+		c.stage("listen-" + string(ep))
 		l, e := i.local.Listen(i.id, ep)
 		if e != nil {
 			return unavailable
@@ -48,8 +52,15 @@ func Serve(ctx context.Context, c Config) error {
 			d.workers.Go(func() { d.accept(l) })
 		}
 		if ep == ports.EndpointAPI {
+			c.stage("indicator-register")
 			d.register()
 			if c.ShowIndicator {
+				if d.gate.Load() == nil {
+					c.stage("indicator-registration-failed")
+					d.pause()
+					return unavailable
+				}
+				c.stage("indicator-watch")
 				until := time.Now().Add(5 * time.Second)
 				for !d.indicatorReady() && time.Now().Before(until) && ctx.Err() == nil {
 					time.Sleep(15 * time.Millisecond)
@@ -58,11 +69,14 @@ func Serve(ctx context.Context, c Config) error {
 					d.pause()
 					return unavailable
 				}
+				c.stage("indicator-ready")
 			}
+			c.stage("policy-activate")
 			raw, _ := i.readPolicy()
 			_ = d.load(raw, false) // retained repair mode is observable through inspect
 		}
 	}
+	c.stage("service-ready")
 	close(d.started)
 	probe := time.NewTicker(time.Second)
 	defer probe.Stop()
@@ -73,7 +87,15 @@ func Serve(ctx context.Context, c Config) error {
 		case <-ctx.Done():
 			return nil
 		case <-probe.C:
-			if d.listener.Load() != nil {
+			if listener := d.listener.Load(); listener != nil {
+				select {
+				case <-listener.Done():
+					if listener == d.listener.Load() && !d.loading.Load() {
+						d.pause()
+					}
+					continue
+				default:
+				}
 				check, end := context.WithTimeout(ctx, 500*time.Millisecond)
 				err := d.probe(check)
 				end()
@@ -103,9 +125,11 @@ func (d *daemon) accept(l ports.IPCListener) {
 			cfg.AcceptMCP = c.Endpoint() == ports.EndpointAPI
 			cfg.Pause = d.pause
 			cfg.Invitations = &d.invites
-			if c.Endpoint() == ports.EndpointAPI && d.indicatorPID.Load() > 0 && d.indicatorPID.Load() == int64(c.Peer().PID) {
-				cfg.Peer = ipc.RoleDesktop
-				cfg.Indicator = d.gate.Load()
+			if c.Endpoint() == ports.EndpointAPI {
+				if gate := d.indicatorFor(c.Peer().PID); gate != nil {
+					cfg.Peer = ipc.RoleDesktop
+					cfg.Indicator = gate
+				}
 			}
 			if c.Endpoint() != ports.EndpointStop && cfg.Indicator == nil {
 				select {

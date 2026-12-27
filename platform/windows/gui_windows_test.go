@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"image"
 	"image/jpeg"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -155,11 +156,14 @@ func TestGUIIsolated(t *testing.T) {
 		args := append([]string{"gui", method, "--params", encode(payload)}, extra...)
 		return b.want(t, want, args...)
 	}
-	list := call("windows", obj{}, "OK")["items"].([]any)
-	if len(list) != 1 || list[0].(obj)["title"] != "自动化验收 · 独立窗口" {
-		t.Fatal(list)
+	window := func() string {
+		list := call("windows", obj{}, "OK")["items"].([]any)
+		if len(list) != 1 || list[0].(obj)["title"] != "自动化验收 · 独立窗口" {
+			t.Fatal("expected the isolated window")
+		}
+		return list[0].(obj)["window"].(string)
 	}
-	w := list[0].(obj)["window"].(string)
+	w := window()
 	target := obj{"window": w}
 	snapshot := func() map[string]string {
 		refs := map[string]string{}
@@ -170,9 +174,9 @@ func TestGUIIsolated(t *testing.T) {
 		return refs
 	}
 	refs := snapshot()
-	t.Log("gui.windows", w, "gui.snapshot", refs)
+	t.Log("isolated window and snapshot obtained")
 	if refs["确认动作"] == "" || refs["输入示例"] == "" {
-		t.Fatal(refs)
+		t.Fatal("missing isolated control references")
 	}
 	call("ocr", target, "ERR_UNAVAILABLE")
 	file := filepath.Join(out, "sample-capture.jpg")
@@ -205,7 +209,8 @@ func TestGUIIsolated(t *testing.T) {
 			}
 			p := obj{"condition": mode}
 			if mode == "text" || mode == "enabled" {
-				p["window"] = w
+				// Each independent wait needs a current 30-second window lease.
+				p["window"] = window()
 				q = "确认动作"
 			}
 			if success == (mode == "gone") {
@@ -220,6 +225,11 @@ func TestGUIIsolated(t *testing.T) {
 			}
 		}
 	}
+	// Keep the same lease and request ID for both attempts. Refresh only
+	// before starting the action group, never in response to a failed act.
+	w = window()
+	target = obj{"window": w}
+	refs = snapshot()
 	click := obj{"action": "click", "window": w, "ref": refs["确认动作"]}
 	id := "0194b1e8-8f2a-7d3c-9c12-4a2b3c4d5e6f"
 	for range 2 {
@@ -340,6 +350,28 @@ func guiLoopback(t *testing.T, b *bench, root, bin string) {
 	t.Log("loopback listener closed", addr)
 }
 
+// Measure the real preallocated write-through slot. The durable callback
+// publishes both timestamps to the test only after the write has completed.
+type timedReceipt struct {
+	io.WriteCloser
+	bench *bench
+}
+
+func (r timedReceipt) Write(p []byte) (int, error) {
+	r.bench.receiptStart = time.Now()
+	n, err := r.WriteCloser.Write(p)
+	r.bench.receiptEnd = time.Now()
+	return n, err
+}
+
+func (h *bench) OpenReceipt(path string) (io.WriteCloser, error) {
+	r, err := h.platform.OpenReceipt(path)
+	if err != nil || h.recorded == nil {
+		return r, err
+	}
+	return timedReceipt{r, h}, nil
+}
+
 func (h *bench) PauseDurable(a, b time.Time) {
 	if h.recorded != nil {
 		h.recorded <- [2]time.Time{a, b}
@@ -347,7 +379,12 @@ func (h *bench) PauseDurable(a, b time.Time) {
 }
 func TestGUIStop(t *testing.T) {
 	fixture := fixture(t)
-	for _, busy := range []bool{false, true} {
+	for _, msg := range []nativeMessage{
+		{kind: 0x201},
+		{kind: trayEvent, wp: 1, lp: 0x201},              // queued before NIM_SETVERSION
+		{kind: trayEvent, wp: 0x1234, lp: 1<<16 | 0x201}, // version 4
+	} {
+		busy := msg.kind == trayEvent
 		h := &bench{recorded: make(chan [2]time.Time, 1), dir: filepath.Join(fixtureRoot(t), "stoptest")}
 		shutdown := h.start(t)
 		local := h.IPC(h.dir)
@@ -384,10 +421,6 @@ func TestGUIStop(t *testing.T) {
 				})
 			}
 			time.Sleep(50 * time.Millisecond)
-		}
-		msg := nativeMessage{kind: 0x201}
-		if busy {
-			msg = nativeMessage{kind: trayEvent, wp: 1, lp: 0x201}
 		}
 		var start time.Time
 		var err error
@@ -435,6 +468,7 @@ func TestGUIStop(t *testing.T) {
 			t.Fatal("missing audit receipt")
 		}
 		total := at[1].Sub(start)
+		t.Logf("receipt scheduling+encode=%s slot seek+write-through=%s completion=%s", h.receiptStart.Sub(at[0]), h.receiptEnd.Sub(h.receiptStart), at[1].Sub(h.receiptEnd))
 		t.Logf("isolated click message busy=%v latch+queue fence=%s stop ack=%s rejection observed=%s pause.audit durable=%s", busy, at[0].Sub(start), ack, blocked, total)
 		if total >= 100*time.Millisecond || ack >= 100*time.Millisecond || blocked >= 100*time.Millisecond {
 			t.Error("stop deadline")

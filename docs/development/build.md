@@ -2,6 +2,18 @@
 
 根目录为单一 Go 模块 `octact`。Go 1.26.12 为最低受测补丁，Go 1.27.5 为首选构建器。`go.mod` 的 `toolchain` 指令只表达首选版本。复验时设置 `GOTOOLCHAIN=local`，核对 `go version`，使用指定版本的完整安装目录，禁止自动换版。产品开发版本 `dev`、线协议 `1.0`、JSON-RPC `2.0` 和 MCP 日期独立管理。正式构建另用 `-X octact/core/app.Version=<带 v 的正式标签>` 注入产品版本，并核对成品的 `version` 输出。开发构建只允许[检查更新](updates.md)。
 
+## 桌面临时私网
+
+桌面打包启用 `-tags octact_easytier`。六目标使用 CGO_ENABLED=0。模块 ZIP 的 SHA-256 如下，完整版本和 Go 校验值见 go.mod 与 go.sum。Go 代理可按模块路径下载固定版本，打包前执行 `go mod download` 和 `go mod verify`。组件来源、许可与重建见[临时私网](../easytier.md)。
+
+| 模块 | SHA-256 |
+| --- | --- |
+| github.com/easytier/easytier/easytier-go | a496bbb13ebbddff1e559359ca1c13deefc5b5c955823f7c923131a8da78544e |
+| github.com/metacubex/wazero | 4ea3bc1ac53fa76fe697f19f1fa849620029ffd01d38a71620c5801b6bc7e2ce |
+| google.golang.org/protobuf | 10308a9146b8fd78c8d04347e3e4c6a446e44d0d2834d05b64210f2911b0416e |
+
+常规回归用 `go test -tags octact_easytier -count=1 ./...`。仅在明确授权访问公益节点的隔离测试环境设置 OCTACT_TEST_PUBLIC=1 并单独运行 `go test -tags octact_easytier -count=1 -run TestPublicOverlay -v ./core/internal/transport`。该用例发送固定测试字符并回读路由跳数，不能代替异网实机验证。
+
 ## 准备与运行
 
 Windows PowerShell 从根目录执行。示例使用非系统盘，请将工具和构建目录替换为本机路径。只修改本进程环境。先从 [Go 官方下载页](https://go.dev/dl/) 获取对应平台的归档并比对 SHA-256。Windows amd64 的两份 ZIP 如下。
@@ -28,6 +40,8 @@ $env:CGO_ENABLED = '0'
 $env:GOPROXY = 'https://proxy.golang.org'
 go version
 go mod download
+# 桌面打包的许可与 SBOM 清单需要完整模块图，离线前缓存模块元数据。
+go list -mod=readonly -m all
 go mod tidy -diff
 go mod verify
 ```
@@ -70,7 +84,21 @@ foreach ($osName in 'windows','linux','darwin') {
 Remove-Item Env:GOOS,Env:GOARCH
 ```
 
-Linux 检查 ELF 架构与 NEEDED，不得依赖桌面库。交叉编译不代表原生启动、无桌面实机、权限验证、安装或签名通过。Windows amd64 有兼容 MinGW 时另用 `CGO_ENABLED=1` 跑 `go test -race -count=1 ./...`，交付构建保持 0。模糊测试按目标分别执行 `go test ./core/internal/protocol -run '^$' -fuzz '^FuzzControl$' -fuzztime 10s` 和同参数的 `FuzzChunk`。
+Linux 检查 ELF 架构与 NEEDED，不得依赖桌面库。交叉编译不代表原生启动、无桌面实机、权限验证、安装或签名通过。Windows amd64 有兼容 MinGW 时另用 `CGO_ENABLED=1` 跑 `go test -race -count=1 ./...`，交付构建保持 0。
+
+Windows amd64 原生任务另用 Go 1.27.5、CGO_ENABLED=1 与提供 libsynchronization.a 的 x64 MinGW-w64 GCC 运行 `python -B packaging/windows_race.py`。只选择桌面桥、独立提示、IPC 与窗口相关用例。每包最长 90 秒，整条测试命令最长 420 秒。校验退出码、每项 PASS、包结果及 PASS 后诊断，存在 racefini、fatal、崩溃、跳过或竞态均失败。只保留脱敏结论 windows-race.log，原始合并输出留在进程内。可用 `python -B packaging/test_windows_race.py` 离线验证判定逻辑。
+
+### Windows 桌面包的两种 CI 结果
+
+正常验收要求独立 MSVC 原生托盘完成添加、版本协商、修改和删除。解压的同提交桌面包还须通过真实启动器、工作台、身份验证、提示就绪、急停回读、两张主窗截图和进程组正常退出。摘要显示 `Full Windows desktop PASS`。本地、自托管与 Windows x64 仅接受此路径。
+
+仅 GitHub 托管的 Windows 11 ARM64 原生作业可单独验证安全拒绝。先核对原生测试和急停用例。原生 SDK 未成功时，只要仍能确认同一活动控制台、默认输入桌面和任务栏归属，就继续采集 x64 对照和原包启动证据。收尾后再判定。两个独立编译的 PE 必须分别通过架构校验，并在同一已核验的 Explorer 和可见任务栏上，各自用窗口句柄和新 GUID 明确得到 NIM_ADD 失败。对照缺失、超时、异类错误、环境变化或矛盾证据均失败。独立执行 `python -B packaging/windows_tray_probe.py` 始终要求成功注册。
+
+托盘日志分列任务栏尺寸、通知区查找、枚举、归属、可见性和矩形。两份记录必须一致。通知区子窗口已确认属于任务栏时，隐藏或矩形尺寸为零可以作为受限环境证据，矩形读取失败则拒绝。若查找未命中，还须同时满足查找无错误、枚举可读、首尾子窗口稳定、存在同进程直属子窗口、枚举中也没有该类。只有这些条件齐全时，归属、可见性与尺寸的缺席标记才有效。此判断仅描述私有子窗口布局，注册结果仍以两组真实 Shell 调用为准。
+
+拒绝验收要求新实例准确报 `ERR_UNAVAILABLE / tray-add`，验证独立指示进程与工作台退出码、无主窗口和 WebView、默认关闭入站、暂停回执与审计链。按所属进程采样 IPv4/IPv6 的 TCP 监听和 UDP 绑定，退出后核对作业清空、实例锁与 IPC 回收，并由仅供测试的 `octact_ci` 校验器认证双向授权簿均为空。端点采样不能证明采样间隔内的瞬时行为，需结合策略、审计和授权状态判定。摘要 `Hosted ARM64 safety refusal PASS only` 仅表示安全拒绝成立。保留本次包散列、smoke.log 和 tray-control.log，不上传该桌面包。Windows ARM64 完整桌面仍须按 Item 261 在实机验收。
+
+模糊测试按目标分别执行 `go test ./core/internal/protocol -run '^$' -fuzz '^FuzzControl$' -fuzztime 10s` 和同参数的 `FuzzChunk`。
 
 ## 依赖与来源
 

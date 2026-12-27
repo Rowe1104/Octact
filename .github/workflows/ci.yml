@@ -37,6 +37,10 @@ jobs:
           go vet -mod=readonly ./...
           go install honnef.co/go/tools/cmd/staticcheck@v0.8.2
           "$(go env GOPATH)/bin/staticcheck" ./...
+      - name: Verify embedded desktop transport offline
+        run: |
+          go vet -tags octact_easytier -mod=readonly ./...
+          go test -tags octact_easytier -mod=readonly -count=1 ./core/internal/transport ./core/internal/runtime ./core/internal/ipc
       - name: Check production dependency graph for all targets
         run: go test -mod=readonly -count=1 -v ./checks
       - name: Race detector on Linux
@@ -56,13 +60,14 @@ jobs:
           - {runner: macos-15-intel, os: darwin, arch: amd64}
           - {runner: macos-15, os: darwin, arch: arm64}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 20
+    timeout-minutes: 30
     defaults:
       run:
         shell: bash
     env:
       GOOS: ${{ matrix.os }}
       GOARCH: ${{ matrix.arch }}
+      PYTHONUTF8: '1'
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
@@ -73,14 +78,20 @@ jobs:
           cache: false
           architecture: ${{ matrix.arch == 'amd64' && 'x64' || 'arm64' }}
       - name: Native tests
+        id: native_tests
         run: |
+          set -eo pipefail
           test "$(go env GOHOSTOS)/$(go env GOHOSTARCH)" = "$GOOS/$GOARCH"
           # The daemon pins its executable directory by exact enumerated names.
           # Keep test binaries out of the Windows profile's 8.3 TEMP path.
           if [[ "$GOOS" == windows ]]; then export GOTMPDIR="$RUNNER_TEMP"; fi
           go mod download
           go mod verify
-          go test -mod=readonly -count=1 -v ./...
+          if [[ "$GOOS/$GOARCH" == windows/arm64 ]]; then
+            go test -mod=readonly -count=1 -v ./... | python -u -B packaging/windows_native_tests.py
+          else
+            go test -mod=readonly -count=1 -v ./...
+          fi
       - name: Build and smoke test
         run: |
           bin=./octact$(go env GOEXE)
@@ -92,6 +103,119 @@ jobs:
           printf '%s\n' "$result"
           [[ "$result" == "Octact "*"$GOOS/$GOARCH go1.27.5 revision=$GITHUB_SHA modified=false protocol=1.0 methods=[\"node.status\",\"node.doctor\",\"node.request_status\",\"exec.run\",\"sync.manifest\",\"sync.apply\",\"log.tail\",\"process.list\",\"process.launch\",\"process.kill\",\"pty.open\",\"pty.write\",\"pty.read\",\"pty.resize\",\"pty.close\",\"tunnel.open\",\"tunnel.list\",\"tunnel.close\",\"gui.windows\",\"gui.snapshot\",\"gui.capture\",\"gui.ocr\",\"gui.wait\",\"gui.act\"]" ]]
           [[ "$("$bin" --version)" == "$result" ]]
+      - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238 # v6.2.0
+        with:
+          node-version: '24.18.0'
+          package-manager-cache: false
+      - name: Build native desktop resources
+        working-directory: desktop
+        run: |
+          corepack pnpm install --frozen-lockfile --ignore-scripts
+          corepack pnpm check
+          corepack pnpm test
+          corepack pnpm native
+      - name: Package desktop and smoke test native views
+        id: desktop_package
+        env:
+          OCTACT_RUNNER: ${{ runner.environment }}
+        run: |
+          set -eo pipefail
+          if [[ "$GOOS" == darwin ]]; then xcrun swiftc --version; fi
+          # Pillow 11.0.0 ships wheels through CPython 3.13. Prefer the
+          # preinstalled 3.12 interpreter without an unpinned upgrade.
+          if [[ "$GOOS" == windows ]]; then
+            if command -v py >/dev/null && py -3.12 -V; then py -3.12 -m venv .desktop-env; else python -m venv .desktop-env; fi
+            py=.desktop-env/Scripts/python.exe
+            curl -fsSLo webview.nupkg https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/1.0.3537.50/microsoft.web.webview2.1.0.3537.50.nupkg
+          else
+            if command -v python3.12 >/dev/null; then python3.12 -m venv .desktop-env; else python3 -m venv .desktop-env; fi
+            py=.desktop-env/bin/python
+          fi
+          "$py" -m pip install --only-binary=:all: Pillow==11.0.0
+          "$py" -B packaging/test_startup_report.py
+          if [[ "$GOOS" == windows ]]; then
+            GOTMPDIR="$RUNNER_TEMP" "$py" -B packaging/test_windows_source.py
+            "$py" -B packaging/test_windows_gate.py
+          fi
+          "$py" -B packaging/desktop.py "$GOOS" "$GOARCH" dist --sha "$GITHUB_SHA" --sdk webview.nupkg
+          if [[ "$GOOS" == linux ]]; then
+            sudo apt-get update
+            sudo apt-get install -y apparmor bubblewrap at-spi2-core xvfb xauth xdotool x11-apps desktop-file-utils libglib2.0-bin python3-gi gir1.2-gtk-4.0 gir1.2-webkit-6.0 fonts-noto-cjk dbus-daemon
+            bash packaging/linux_smoke.sh "$py" | tee dist/smoke.log
+          elif [[ "$GOOS" == darwin ]]; then
+            "$py" -u -B packaging/test_desktop.py | tee dist/smoke.log
+          fi
+      - name: Independent Windows SDK control and packaged desktop
+        id: windows_gate
+        if: ${{ !cancelled() && matrix.os == 'windows' }}
+        timeout-minutes: 5
+        env:
+          OCTACT_ARM_GATE: >-
+            ${{ runner.environment == 'github-hosted' && runner.os == 'Windows' &&
+            runner.arch == 'ARM64' && matrix.runner == 'windows-11-arm' &&
+            matrix.os == 'windows' && matrix.arch == 'arm64' &&
+            steps.native_tests.outcome == 'success' && steps.desktop_package.outcome == 'success' &&
+            'true' || 'false' }}
+          PACKAGE_RESULT: ${{ steps.desktop_package.outcome }}
+        run: |
+          set -eo pipefail
+          mkdir -p dist
+          export TMPDIR="$RUNNER_TEMP"
+          if [[ "$PACKAGE_RESULT" != success ]]; then
+            python -u -B packaging/windows_tray_probe.py | tee dist/tray-control.log
+            exit 1
+          fi
+          .desktop-env/Scripts/python.exe -u -B packaging/test_desktop.py --windows-ci | tee dist/smoke.log
+          test -s dist/tray-control.log && test -s dist/smoke.log || exit 1
+          archive="dist/Octact-desktop-windows-$GOARCH.zip"
+          case "$(tr -d '\r' < "$GITHUB_OUTPUT")" in
+            mode=desktop)
+              test -s "$archive"
+              test -s dist/window-ready.png
+              test -s dist/window-paused.png ;;
+            mode=refusal)
+              test "$OCTACT_ARM_GATE" = true
+              test ! -e "$archive"
+              test ! -e dist/window-ready.png
+              test ! -e dist/window-paused.png ;;
+            *) exit 1 ;;
+          esac
+      - name: Preserve desktop package and verification record
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: desktop-${{ matrix.os }}-${{ matrix.arch }}-${{ github.sha }}
+          if-no-files-found: error
+          retention-days: 7
+          path: |
+            ${{ (matrix.os != 'windows' || matrix.arch != 'arm64' || (steps.windows_gate.outcome == 'success' && steps.windows_gate.outputs.mode == 'desktop')) && 'dist/Octact-desktop-*' || '' }}
+            dist/smoke.log
+            dist/tray-control.log
+            dist/window-ready.png
+            dist/window-paused.png
+      - name: Check native workbench layout at compact and full widths
+        if: ${{ matrix.os == 'linux' && matrix.arch == 'amd64' }}
+        working-directory: desktop
+        run: node test/shell-layout.mjs
+      - name: Windows x64 desktop race gate
+        if: ${{ !cancelled() && matrix.os == 'windows' && matrix.arch == 'amd64' }}
+        timeout-minutes: 9
+        env:
+          CGO_ENABLED: '1'
+          GOTMPDIR: ${{ runner.temp }}
+        run: |
+          set -eo pipefail
+          mkdir -p dist
+          python -B packaging/test_windows_race.py
+          python -u -B packaging/windows_race.py | tee dist/windows-race.log
+      - name: Preserve sanitized Windows race results
+        if: ${{ always() && matrix.os == 'windows' && matrix.arch == 'amd64' }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: windows-race-amd64-${{ github.sha }}
+          if-no-files-found: error
+          retention-days: 7
+          path: dist/windows-race.log
       - name: Require static ELF
         if: matrix.os == 'linux'
         run: |

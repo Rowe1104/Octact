@@ -70,6 +70,8 @@ func VerifyLeaf(chain []*x509.Certificate, now time.Time) (string, error) {
 }
 
 type Peer struct {
+	LAN               bool `json:",omitempty"`
+	Overlay           bool `json:",omitempty"`
 	FP, Name          string
 	Endpoints, Scopes []string
 	Generation        uint64

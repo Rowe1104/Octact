@@ -17,6 +17,8 @@ import (
 )
 
 type Client struct {
+	// ExistingOnly prevents a disconnected desktop from silently launching a background daemon.
+	ExistingOnly bool
 	instance
 	role    ipc.Role
 	mu      sync.Mutex
@@ -71,7 +73,7 @@ func (c *Client) connect(ctx context.Context, ep ports.IPCEndpoint, display func
 	}
 	conn, err := c.local.Dial(ctx, c.id, ep)
 	if err != nil {
-		if ep == ports.EndpointStop {
+		if c.ExistingOnly || ep == ports.EndpointStop {
 			return nil, unavailable
 		}
 		if err = c.ensure(ctx); err != nil {

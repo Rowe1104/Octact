@@ -83,6 +83,7 @@ export function demo() {
     machine("design-mac", "macOS · arm64", 42, null, "ERR_REMOTE_PAUSED"),
   ];
   const self: Result<"readIdentity"> = {
+    indicator: true,
     name: "desk-01",
     os: "Windows",
     enabled: false,
@@ -96,8 +97,19 @@ export function demo() {
   function dispatch(r: Request) {
     pending = pending.filter((p) => Date.parse(p.expires_at) > Date.now());
     switch (r.op) {
+      case "prepareCross":
+      case "waitApplication":
+      case "applicationShown":
+        return true;
       case "readIdentity":
-        return self;
+        return {
+          ...self,
+          valid: true,
+          audit: true,
+          maximum: ["readonly", "sync"],
+          pending: pending[0]?.id ?? "",
+          application: pending[0] ?? null,
+        };
       case "listNodes":
         return nodes;
       case "listPeers":
@@ -162,7 +174,13 @@ export function demo() {
           self.active = null;
         }
         break;
+      case "requestCancelConnect":
+        break;
       case "requestInvite":
+        if (r.args.mode && !self.paused) {
+          self.enabled = true;
+          self.listen = "10.24.8.10:7680";
+        }
         if (!self.enabled || self.paused || pending.length)
           throw Error("ERR_BUSY");
         pending = [
@@ -197,6 +215,9 @@ export function demo() {
         } else peers = peers.filter((item) => item !== p);
         break;
       }
+      case "requestFingerprint":
+      case "requestRoute":
+        throw Error("ERR_UNAVAILABLE");
       case "requestForget": {
         const i = nodes.findIndex((n) => n.name === r.args.target);
         if (i < 0) throw Error("ERR_TARGET_DENIED");

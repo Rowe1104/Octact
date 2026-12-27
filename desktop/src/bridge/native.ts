@@ -93,6 +93,7 @@ export function connect(win: Window, binding: Binding, timeout = 30000) {
       op === "listNodes" ||
       op === "pause" ||
       op === "requestPolicy" ||
+      op === "requestRoute" ||
       op === "requestForget"
     ) {
       version++;
@@ -109,7 +110,11 @@ export function connect(win: Window, binding: Binding, timeout = 30000) {
     return new Promise((resolve, reject) => {
       const timer = setTimeout(
         () => finish("ERR_TIMEOUT"),
-        op.startsWith("request") || exporting ? 300000 : timeout,
+        op.startsWith("request") || exporting
+          ? 300000
+          : op === "readIdentity"
+            ? Math.min(timeout, 5000)
+            : timeout,
       );
       function finish(error?: string, value?: unknown) {
         if (!pending.delete(id)) return;

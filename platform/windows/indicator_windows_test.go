@@ -28,6 +28,28 @@ type launch struct {
 	Parent      int
 }
 
+func TestIndicatorProgressIsBounded(t *testing.T) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	var s webSurface
+	done := make(chan struct{})
+	go func() { s.readBarProgress(r); close(done) }()
+	if _, err = w.Write([]byte{byte(indicatorStop), byte(indicatorSubscribe), byte(indicatorReceipt), 255}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-done:
+		if s.barProgress.Load() != "bar-await-notice" || s.barFailure.Load() != nil {
+			t.Fatal("progress overwrote failure state or accepted trailing data")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("progress reader held open after subscription")
+	}
+}
+
 func TestIndicatorProcess(t *testing.T) {
 	if os.Args[len(os.Args)-1] != "indicator-child" {
 		return

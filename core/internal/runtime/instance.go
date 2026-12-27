@@ -38,12 +38,23 @@ const (
 )
 
 type Config struct {
+	Applications            *Applications
 	Host                    ports.Host
 	Dir, Name, Version      string
 	Headless, ShowIndicator bool
+	OutboundOnly            bool
 	Advertise               []string
 	Indicator               *ipc.Registration
+	// Startup receives fixed stage labels only, never identity or request data.
+	Startup func(string)
 }
+
+func (c Config) stage(name string) {
+	if c.Startup != nil {
+		c.Startup(name)
+	}
+}
+
 type instance struct {
 	Config
 	id      string
@@ -114,6 +125,8 @@ func (v vault) derive(label string) []byte {
 }
 
 type snapshot struct {
+	guest                             *join
+	sharing                           *share
 	rules                             [32]byte
 	defaults, inbound, local, targets []string
 	rotate                            int64
@@ -140,8 +153,11 @@ type daemon struct {
 	view         atomic.Pointer[snapshot]
 	loading      atomic.Bool
 	listener     atomic.Pointer[transport.Listener]
+	connecting   atomic.Pointer[progress]
+	lastPair     atomic.Pointer[pairFailure]
 	gate         atomic.Pointer[ipc.Gate]
-	indicatorPID atomic.Int64
+	indicatorMu  sync.RWMutex
+	indicatorPID int
 	admin        sync.Mutex
 	work         sync.RWMutex
 	syncer       *syncprov.Engine
@@ -205,7 +221,7 @@ func (d *daemon) initialize() error {
 	if err = d.openReceipts(); err != nil {
 		return err
 	}
-	d.stop, err = latch.Open(d.Host, d.path("stop"), latch.Hooks{Cancel: d.fence, ClearQueues: func() { d.cache.clear(); d.blockedAt = time.Now() }, Receipt: d.recordEmergency, AuditPause: func(g uint64) {
+	d.stop, err = latch.Open(d.Host, d.path("stop"), latch.Hooks{Cancel: d.emergency, ClearQueues: func() { d.cache.clear(); d.blockedAt = time.Now() }, Receipt: d.recordEmergency, AuditPause: func(g uint64) {
 		if d.log != nil {
 			_ = d.log.RecordPauseBestEffort(g, policy.ErrPaused)
 		}
@@ -240,16 +256,24 @@ func (d *daemon) pause() {
 func (d *daemon) fence() {
 	if v := d.view.Load(); v != nil {
 		v.cancel()
+		v.guest.close(d)
+		if v.sharing != nil {
+			v.sharing.stop(d)
+		}
 	}
 	d.node.Stop()
 	if l := d.listener.Swap(nil); l != nil {
-		l.Stop()
-		d.workers.Go(l.Wait)
+		if v := d.view.Load(); v != nil && v.sharing != nil && v.sharing.mesh != nil {
+			d.workers.Go(func() { l.Stop(); l.Wait() })
+		} else {
+			l.Stop()
+			d.workers.Go(l.Wait)
+		}
 	}
 }
 func (d *daemon) close() {
 	if d.node != nil {
-		d.fence()
+		d.emergency()
 	}
 	d.workers.Wait()
 	if d.jobs != nil {
@@ -282,8 +306,17 @@ func (d *daemon) probe(ctx context.Context) error {
 	return ipc.ProbeStop(ctx, d.local, c)
 }
 func (d *daemon) register() {
+	if d.OutboundOnly {
+		return
+	}
+	// An inherited launch handle can wake the child before StartIndicator
+	// returns. Publish the PID and gate as a pair before classifying API
+	// connections, including on resume. Stop connections never take this lock.
+	d.indicatorMu.Lock()
+	defer d.indicatorMu.Unlock()
+	// The instance config is also read by other acceptors. Keep it immutable.
+	indicator := d.Indicator
 	if d.ShowIndicator {
-		d.Indicator = nil
 		launcher, ok := d.Host.(ports.IndicatorLauncher)
 		if !ok {
 			return
@@ -292,11 +325,11 @@ func (d *daemon) register() {
 		if err != nil {
 			return
 		}
-		d.Indicator = &ipc.Registration{Credentials: credentials, Verifier: verifier, SessionDone: done}
+		indicator = &ipc.Registration{Credentials: credentials, Verifier: verifier, SessionDone: done}
 	}
 	r := ipc.Registration{Credentials: ports.IndicatorCreds{Generation: 1, Instance: d.id}, SessionDone: d.ctx.Done(), AdminHeadless: d.Headless, NoGraphicalSession: func() bool { return d.Host.Desktop() == "headless" }}
-	if d.Indicator != nil && !d.Headless {
-		r = *d.Indicator
+	if indicator != nil && !d.Headless {
+		r = *indicator
 		r.Credentials.Instance = d.id
 	} else if !d.Headless || !r.NoGraphicalSession() {
 		return
@@ -309,12 +342,22 @@ func (d *daemon) register() {
 	}
 	if g, err := ipc.NewGate(r); err == nil {
 		d.gate.Store(g)
-		d.indicatorPID.Store(int64(r.Credentials.PID))
+		d.indicatorPID = r.Credentials.PID
 	}
 }
+
+func (d *daemon) indicatorFor(pid int) *ipc.Gate {
+	d.indicatorMu.RLock()
+	defer d.indicatorMu.RUnlock()
+	if pid <= 0 || pid != d.indicatorPID {
+		return nil
+	}
+	return d.gate.Load()
+}
+
 func (d *daemon) indicatorReady() bool {
 	g := d.gate.Load()
-	return g != nil && g.Ready()
+	return !d.OutboundOnly && g != nil && g.Ready()
 }
 func (d *daemon) activate() error {
 	v := d.view.Load()
@@ -328,10 +371,16 @@ func (d *daemon) activate() error {
 	if st.Enabled && (!d.indicatorReady() || d.probe(d.ctx) != nil) {
 		return unavailable
 	}
-	if err := d.node.Activate(st.Generation); err != nil {
+	var guest *identity.Peer
+	if v.guest != nil {
+		guest = &v.guest.peer
+	}
+	if err := d.node.ActivateWithGuest(st.Generation, guest); err != nil {
 		return err
 	}
-	if st.Enabled {
+	if v.sharing != nil {
+		d.listener.Store(d.node.ServePrivate(v.ctx, v.sharing.sockets))
+	} else if st.Enabled {
 		l, err := d.node.Listen(v.ctx, st.Listen)
 		if err != nil {
 			d.node.Stop()
@@ -368,6 +417,9 @@ func (d *daemon) validate(raw []byte) (*snapshot, error) {
 // The admin mutex serializes publishers. Stop never waits for this mutex,
 // work, a provider, a disk-backed book or a pending approval.
 func (d *daemon) load(raw []byte, save bool) (err error) {
+	return d.configureShare(raw, save, nil, nil)
+}
+func (d *daemon) configureShare(raw []byte, save bool, s *share, guest *join) (err error) {
 	d.loading.Store(true)
 	defer d.loading.Store(false)
 	d.fence()
@@ -391,7 +443,23 @@ func (d *daemon) load(raw []byte, save bool) (err error) {
 	}
 	// A failed policy parse latches the outer stop. A repaired snapshot
 	// gets a new policy generation but cannot clear that stop.
-	if err = d.pol.Repair(raw); err != nil {
+	effective := raw
+	if guest != nil {
+		v.guest = guest
+		v.pins[guest.peer.Name] = guest.peer
+		effective, err = policy.SetTarget(raw, guest.peer.Name, true)
+		if err != nil {
+			return err
+		}
+	}
+	if s != nil {
+		v.sharing = s
+		effective, err = policy.Edit(raw, &s.addresses[0], "")
+		if err != nil {
+			return err
+		}
+	}
+	if err = d.pol.Repair(effective); err != nil {
 		return err
 	}
 	v.generation = d.pol.Inspect().Generation
@@ -446,8 +514,14 @@ func (d *daemon) Allow(action, name, fp string, scopes []string, epoch, generati
 		peer, ok := v.pins[name]
 		return ok && peer.FP == fp && peer.Generation == generation
 	case "listen":
-		return st.Enabled && st.Listen == name
+		return !d.OutboundOnly && st.Enabled && (st.Listen == name || v.sharing != nil && slices.Contains(v.sharing.addresses, name))
 	case "grant", "approve", "invite", "inbound":
+		if d.OutboundOnly {
+			return false
+		}
+		if v.sharing != nil && action == "inbound" && !v.sharing.authorized(fp) {
+			return false
+		}
 		if !st.Enabled && action != "grant" {
 			return false
 		}

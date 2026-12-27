@@ -65,6 +65,10 @@ Browser capture of the [desktop workbench](desktop/README.md) using built-in sam
 
 ## Reach another machine
 
+The [desktop development package](docs/desktop.md) provides native entry points for Windows, macOS and Linux. Choose **分享本机** on the host. LAN is the default. For separate networks, **跨网** starts embedded EasyTier after consent and may relay through third-party community nodes. Choose **连接主机** on the other device and paste the [single-use invitation](docs/easytier.md). Verify both fingerprints independently. Host approval grants read-only access for this session.
+
+For persistent pairing with the CLI, use these steps.
+
 1. Choose a direction **A → B** on a LAN or existing private network such as EasyTier, Tailscale or WireGuard. Verify both full fingerprints over an independent trusted channel. B checks that the required safety indicator and emergency stop work, listens on a specific private address and issues a single-use read-only invitation.
 2. A runs `octact pair --name bench-b --stdin` in an interactive terminal. B reviews and approves the request. A adds `bench-b` to its local `outbound_targets`, validates the policy and applies it. A can keep inbound connections off. B gains no reverse access. See [pairing and revocation](docs/architecture/local-admin.md).
 3. The examples below assume `octact` is on PATH and use the default instance. For a custom instance, pass the same `--instance-dir` throughout. `hosts` reads the local cache. Use `status` for a live check.
