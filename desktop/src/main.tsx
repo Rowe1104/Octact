@@ -24,7 +24,10 @@ import { Nodes } from "./nodes.tsx";
 import { systemName } from "./system.ts";
 import { Inbound, Policy } from "./management.tsx";
 import { Audit } from "./audit.tsx";
+import { Home, Settings } from "./home.tsx";
+import { Install } from "./prompt.tsx";
 import "./styles.css";
+import "./desk.css";
 
 function WindowButtons() {
   if (
@@ -58,11 +61,12 @@ function WindowButtons() {
 }
 
 const pages = {
-  nodes: "远端节点",
-  inbound: "入站授权",
-  policy: "安全策略",
+  home: "工作台",
+  nodes: "我的主机",
+  inbound: "授权与策略",
   audit: "审计日志",
   updates: "本机更新",
+  settings: "设置",
 };
 type Page = keyof typeof pages;
 function App({
@@ -72,7 +76,14 @@ function App({
   client: Client;
   preview?: ReturnType<typeof demo>;
 }) {
-  const [page, setPage] = useState<Page>("nodes");
+  const [page, setPage] = useState<Page>("home");
+  const [slim, collapse] = useState(false);
+  const [policy, showPolicy] = useState(false);
+  const [mode, choose] = useState<"lan" | "cross">("lan");
+  const [operation, operating] = useState<string>();
+  const deadline = useRef("");
+  const observedPause = useRef(false);
+
   const [light, setLight] = useState(false);
   const [revision, bump] = useState(0);
   const [self, setSelf] = useState<Result<"readIdentity"> | null>(null);
@@ -183,17 +194,46 @@ function App({
             if (!initial) refresh();
           }
           initial = false;
+          if (
+            deadline.current &&
+            !next.network &&
+            !next.paused &&
+            Date.parse(deadline.current) <= Date.now()
+          )
+            notify("邀请已过期 · 请重新生成邀请");
+          deadline.current =
+            next.session && "expires_at" in next.session
+              ? next.session.expires_at
+              : "";
+          if (next.network === "paired" && previousNetwork.current !== "paired")
+            notify("");
+          if (next.network === "lan" || next.network === "cross")
+            choose(next.network);
           previousNetwork.current = next.network ?? "";
           awaiting =
             next.network === "cross" &&
             !next.pending &&
+            !!next.session &&
+            "expires_at" in next.session &&
             next.enabled &&
             !next.paused;
           setSelf(next);
+          if (
+            next.session &&
+            "peer" in next.session &&
+            next.network !== "paired"
+          )
+            notify(
+              next.session.connected
+                ? "正在分享本机 · 本轮只读"
+                : "已批准 · 等待访问方连接",
+            );
           notify((s) => (s.endsWith("安全状态未知") ? "" : s));
           if (next.paused) {
+            if (!observedPause.current) open(null);
             setStop("confirmed");
           } else setStop((s) => (s === "confirmed" ? null : s));
+          observedPause.current = next.paused;
         }
       } catch (e) {
         if (
@@ -235,11 +275,23 @@ function App({
     open(null);
     setStop("pending");
     setBusy(false);
+    operating(undefined);
     notify("正在急停 · 等待回执");
     try {
       await client.call("pause", {});
       setStop("confirmed");
-      setSelf((s) => s && { ...s, active: null, paused: true });
+      setSelf(
+        (s) =>
+          s && {
+            ...s,
+            active: null,
+            network: "",
+            session: null,
+            application: null,
+            pending: "",
+            paused: true,
+          },
+      );
       notify("已急停 · 旧会话已切断");
     } catch (e) {
       setStop("unknown");
@@ -294,6 +346,7 @@ function App({
     }
     open(null);
     setBusy(true);
+    operating(request.op);
     notify(preview ? "模拟申请中" : "等待原生确认");
     try {
       const reply = await client.call(request.op, request.args);
@@ -312,15 +365,19 @@ function App({
         "target" in reply &&
         reply.target
       ) {
-        navigate("nodes", reply.target);
+        const check = await client.call("readIdentity", {});
+        if (current !== epoch.current) return;
+        if (!check.paused && check.network === "paired") navigate("home");
+        else if (request.args.temporary) throw Error("ERR_SESSION_UNAVAILABLE");
+        else if (!check.paused) navigate("nodes", reply.target);
         notify("");
       } else {
         const feedback: Partial<Record<Management["op"], string>> = {
           requestInvite: "等待对端粘贴邀请 · 请核对双方指纹",
-          requestApprove: "已批准本轮访问",
+          requestApprove: "正在回查授权状态",
           requestReject: "已拒绝 · 可以重新生成邀请",
           requestRevoke: "授权已撤销",
-          requestCancelConnect: "已断开 · 可粘贴新邀请",
+          requestCancelConnect: "正在回查连接状态",
           requestForget: "已忘记设备",
           requestServe:
             request.op === "requestServe" && request.args.enabled
@@ -335,6 +392,7 @@ function App({
     } finally {
       if (current === epoch.current) {
         setBusy(false);
+        operating(undefined);
         refresh();
       }
     }
@@ -342,6 +400,7 @@ function App({
   function navigate(p: Page, name = "") {
     if (p === "inbound" && page !== "inbound") refresh();
     setPage(p);
+    showPolicy(false);
     setPick(name);
     setVisit((i) => i + 1);
     main.current?.scrollTo(0, 0);
@@ -356,19 +415,28 @@ function App({
           ? "请核对主机指纹"
           : "";
   async function cancelNetwork() {
+    if (operation === "requestCancelConnect") return;
+    operating("requestCancelConnect");
+    setBusy(true);
     const current = ++epoch.current;
     try {
       await client.call("requestCancelConnect", {});
-      if (current === epoch.current) notify("已取消 · 可重新连接");
+      if (current === epoch.current) notify("已提交断开请求 · 正在回查");
     } catch (e) {
       if (current === epoch.current) notify(panelError(e));
     } finally {
       if (current === epoch.current) {
         setBusy(false);
+        operating(undefined);
         refresh();
       }
     }
   }
+  const sharing =
+    !!self?.session &&
+    "peer" in self.session &&
+    self.network !== "paired" &&
+    !stop;
   const active = self?.active;
   const stopped = !!self && (stop === "confirmed" || self.paused);
   const status =
@@ -382,14 +450,16 @@ function App({
             ? "状态未知"
             : active
               ? "受控中 · " + active.source + " / " + active.action
-              : self.restricted
-                ? "仅出站 · 入站不可用"
-                : self.indicator === false
-                  ? "入站不可用"
-                  : self.enabled
-                    ? "入站已开启"
-                    : "入站关闭";
-  const controlled = !!active && !stopped;
+              : sharing
+                ? "本机分享中 · 本轮只读"
+                : self.restricted
+                  ? "仅出站 · 入站不可用"
+                  : self.indicator === false
+                    ? "入站不可用"
+                    : self.enabled
+                      ? "入站已开启"
+                      : "入站关闭";
+  const controlled = (!!active || sharing) && !stopped;
   const tone = locked
     ? "warn"
     : controlled
@@ -403,7 +473,7 @@ function App({
         <span
           className={
             "dot " +
-            (active && !stopped
+            (controlled
               ? "pulse"
               : self?.enabled && self.indicator !== false && !locked
                 ? "ok"
@@ -442,11 +512,36 @@ function App({
         )
       ) : (
         <button className="stop" disabled={stop === "pending"} onClick={pause}>
-          <Icon id="stop" />
+          <i aria-hidden />
           急停
         </button>
       )}
     </>
+  );
+  function theme() {
+    document.documentElement.classList.toggle("light", !light);
+    setLight(!light);
+  }
+  const glyphs = {
+    home: "home",
+    nodes: "devices",
+    inbound: "shield",
+    audit: "audit",
+    updates: "updates",
+    settings: "cog",
+  } as const;
+  const nav = (p: Page) => (
+    <button
+      key={p}
+      className="navItem"
+      aria-label={pages[p]}
+      title={pages[p]}
+      aria-current={p === page ? "page" : undefined}
+      onClick={() => navigate(p)}
+    >
+      <Icon id={glyphs[p]} />
+      <span>{pages[p]}</span>
+    </button>
   );
   return (
     <ConsoleContext.Provider
@@ -464,95 +559,67 @@ function App({
         simulate: preview?.simulate,
       }}
     >
-      <div className="workbench" data-controlled={controlled}>
-        <aside>
+      <div
+        id="app"
+        className={
+          "workbench " +
+          (light ? "" : "dark ") +
+          (slim ? "slim " : "") +
+          (sharing ? "sharing" : "")
+        }
+        data-controlled={controlled}
+      >
+        <aside id="rail">
           <div className="brand flex">
-            <span className="tile">
-              <Mark />
-            </span>
-            <strong className="text">Octact</strong>
-            <small className="right chip accent" aria-label="界面版本 2">
-              v2
-            </small>
+            <Mark />
+            <span className="text">Octact</span>
           </div>
-          <nav aria-label="工作台">
-            {(Object.keys(pages) as Page[]).map((p) => (
-              <div key={p}>
-                {p === "nodes" || p === "policy" ? (
-                  <div className="caption">
-                    {p === "nodes" ? "连接" : "管理"}
-                  </div>
-                ) : null}
-                <button
-                  className="flat"
-                  aria-label={pages[p]}
-                  title={pages[p]}
-                  aria-current={p === page ? "page" : undefined}
-                  onClick={() => navigate(p)}
-                >
-                  <Icon id={p} />
-                  <span className="text">{pages[p]}</span>
-                  {p === "inbound" && (
-                    <small className={"right chip " + tone}>
-                      {stopped
-                        ? "停"
-                        : locked
-                          ? "?"
-                          : self.indicator === false
-                            ? "不可用"
-                            : self.enabled
-                              ? "开"
-                              : "关"}
-                    </small>
-                  )}
-                  {p === "nodes" && (
-                    <small className="right">{nodes.data?.length}</small>
-                  )}
-                </button>
-              </div>
-            ))}
+          <nav className="navgroup" aria-label="工作台">
+            {nav("home")}
+            {nav("nodes")}
+            {nav("inbound")}
+            {nav("audit")}
           </nav>
-          <div id="recent">
-            <div className="caption">常用节点</div>
-            {nodes.data?.slice(0, 3).map((n) => (
-              <button
-                key={n.name}
-                className="link flat"
-                aria-label={n.name}
-                title={n.name}
-                onClick={() => navigate("nodes", n.name)}
-              >
-                <span
-                  className={"dot " + (n.latency !== null ? "ok" : "meta")}
-                />
-                <span className="alias">{n.name}</span>
-                <code className="right">
-                  {n.latency === null ? "—" : n.latency + "ms"}
-                </code>
-              </button>
-            ))}
-          </div>
+          <div className="grow" />
+          <nav className="navgroup" aria-label="系统">
+            {nav("updates")}
+            {nav("settings")}
+          </nav>
+          <hr />
           <button
-            className="me flex"
+            className="myself me"
             aria-label="查看本机指纹"
             title="查看本机指纹"
             disabled={!!preview || busy || !self}
             onClick={() => void submit({ op: "requestFingerprint", args: {} })}
           >
-            <Icon id="nodes" />
-            <span className="text">
-              {self?.name ?? "未知"}
-              <small>{self ? "本机 · " + systemName(self.os) : "本机"}</small>
+            <span className="pcicon">
+              <Icon id="laptop" />
+              <i className={"led " + (!self || stop ? "off" : "")} />
+            </span>
+            <span className="id">
+              <b>{self?.name ?? "未知"}</b>
+              <small>{self ? systemName(self.os) + " · 本机" : "本机"}</small>
             </span>
           </button>
         </aside>
-        <header className="bar">
-          <span className="meta crumb">工作台　/</span>
+        <header className="bar top">
+          <button
+            className="round toggleNav"
+            aria-expanded={!slim}
+            title={slim ? "展开侧栏" : "收起侧栏"}
+            aria-label={slim ? "展开侧栏" : "收起侧栏"}
+            onClick={() => collapse(!slim)}
+          >
+            <Icon id="collapse" />
+          </button>
+          <span className="mobileBrand">
+            <Mark />
+          </span>
           <h1>{pages[page]}</h1>
-          {preview && <span className="preview">离线原型 · 模拟数据</span>}
           <div className="grow" />
-          {safety()}
-          <div className="flex tools">
+          <Install key={stop ?? "ready"} />
+          <div className="tools flex">
             <Tool id="refresh" title="回查状态" onClick={refresh} />
             <Tool
               id="tray"
@@ -566,12 +633,10 @@ function App({
               id={light ? "moon" : "sun"}
               title="切换主题"
               pressed={light}
-              onClick={() => {
-                document.documentElement.classList.toggle("light", !light);
-                setLight(!light);
-              }}
+              onClick={theme}
             />
           </div>
+          {safety()}
           <WindowButtons />
         </header>
         <main ref={main} tabIndex={-1}>
@@ -587,20 +652,50 @@ function App({
             <p className="empty" role="status">
               正在读取本机状态
             </p>
+          ) : page === "home" ? (
+            <Home
+              identity={self}
+              items={nodes.data}
+              audit={() => navigate("audit")}
+              manage={() => navigate("inbound")}
+              details={(n) => navigate("nodes", n)}
+              cancel={cancelNetwork}
+              progress={progress}
+              mode={mode}
+              choose={choose}
+              message={message}
+              operation={operation}
+            />
           ) : page === "nodes" ? (
             <Nodes
               key={visit}
               items={nodes.data}
               error={nodes.error}
               pick={pick}
-              inbound={() => navigate("inbound")}
+              inbound={() => navigate("home")}
             />
           ) : (
             <div className="sheet">
               {page === "inbound" ? (
-                <Inbound />
-              ) : page === "policy" ? (
-                <Policy />
+                <>
+                  <div className="tabs" role="group" aria-label="管理范围">
+                    <button
+                      aria-pressed={!policy}
+                      onClick={() => showPolicy(false)}
+                    >
+                      入站授权
+                    </button>
+                    <button
+                      aria-pressed={policy}
+                      onClick={() => showPolicy(true)}
+                    >
+                      安全策略
+                    </button>
+                  </div>
+                  {policy ? <Policy /> : <Inbound />}
+                </>
+              ) : page === "settings" ? (
+                <Settings theme={theme} light={light} />
               ) : page === "updates" ? (
                 <section className="card">
                   <Heading
@@ -645,7 +740,24 @@ function App({
           )}
         </main>
         <footer>
-          <span className="accent">{self?.name ?? "本机"}</span>
+          {!controlled && <span className="compactSafety">{status}</span>}
+          {controlled && (
+            <span className="bad">
+              <i className="dot pulse" /> {status}
+            </span>
+          )}
+          {sharing && page !== "home" && (
+            <button
+              className="bad"
+              disabled={busy}
+              onClick={() =>
+                void submit({ op: "requestServe", args: { enabled: false } })
+              }
+            >
+              结束分享
+            </button>
+          )}
+          {preview && <span className="preview">离线原型 · 模拟数据</span>}
           <span id="feedback" role="status">
             {stopped
               ? "已急停 · 旧会话已切断"
@@ -654,7 +766,7 @@ function App({
                 : reading
                   ? "正在读取本机权限…"
                   : self?.pending
-                    ? "收到连接申请 · 请在入站授权核对指纹"
+                    ? "收到连接申请 · 请在工作台核对指纹"
                     : page === "inbound" && self?.maximum == null
                       ? "无法确认入站权限 · 正在重试"
                       : !preview &&
@@ -666,7 +778,7 @@ function App({
                         ? "已连接 · " + measurement.target
                         : progress
                           ? progress
-                          : self?.restricted
+                          : self?.restricted && !message
                             ? "ERR_UNAVAILABLE · 此会话禁止入站与恢复，请在支持独立急停条的桌面重新启动"
                             : self?.valid === false
                               ? "ERR_REMOTE_PAUSED · 请检查策略"
@@ -677,7 +789,7 @@ function App({
                                     ? "ERR_UNAVAILABLE · 独立提示不可用，禁止入站"
                                     : "工作台就绪")}
           </span>
-          {!stopped && progress && (
+          {!stopped && page !== "home" && progress && (
             <button className="flat" onClick={() => void cancelNetwork()}>
               取消连接
             </button>

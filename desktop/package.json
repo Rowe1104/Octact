@@ -8,7 +8,8 @@
     "build": "tsc --noEmit && vite build && node scripts/package.mjs",
     "test": "node --test test/*.test.mjs",
     "native": "tsc --noEmit && vite build --mode native && node scripts/package.mjs && node scripts/native.mjs",
-    "visual": "node test/browser.mjs"
+    "visual": "node test/browser.mjs",
+    "test:workbench": "node test/shell-layout.mjs && node test/workbench.mjs"
   },
   "dependencies": {
     "react": "19.3.1",

@@ -98,10 +98,10 @@ test("nonce/version/source/id, closed envelope, byte bound, duplicate and stale 
   await assert.rejects(failure, /^Error: ERR_REQUEST_CONFLICT$/);
   bridge.dispose();
 });
-test("26 operations, reject foreign methods, extra fields, forged grants, arbitrary endpoints and paths", async () => {
+test("25 operations, reject foreign methods, extra fields, forged grants, arbitrary endpoints and paths", async () => {
   const { win, binding, sent } = fixture();
   const b = connect(win, binding);
-  assert.equal(Object.keys(operations).length, 26);
+  assert.equal(Object.keys(operations).length, 25);
   for (const op of [
     ...Object.keys(operations),
     "__proto__",
@@ -321,4 +321,42 @@ test("pairing failures require fresh invitations and never label refusal as time
     panelError(Error("ERR_AUTH_FAILED"), "requestGrant"),
     /新邀请/,
   );
+});
+
+test("closed session variants reject mixed directions, stale grants and secrets", async () => {
+  const base = {
+    name: "node",
+    os: "linux",
+    enabled: true,
+    paused: false,
+    active: null,
+    listen: null,
+    network: "lan",
+  };
+  const session = { peer: "peer", mode: "lan", connected: true };
+  const expiry = { expires_at: "2026-12-26T00:00:00.000Z" };
+  const read = (value) => {
+    const f = fixture();
+    const b = connect(f.win, f.binding);
+    const result = b.call("readIdentity", {});
+    f.emit({ result: { ...base, ...value } });
+    return result.finally(() => b.dispose());
+  };
+  assert.deepEqual((await read({ session })).session, session);
+  assert.deepEqual((await read({ session: expiry })).session, expiry);
+  for (const value of [
+    { session, paused: true },
+    { session, network: "cross" },
+    { session: { ...session, ...expiry } },
+    { session: { ...session, path: "udp" } },
+    { session: { ...session, uri: "invalid" } },
+    { session: expiry, network: "paired" },
+  ])
+    await assert.rejects(read(value), /ERR_INVALID_REQUEST/);
+  for (const args of [
+    { temporary: false },
+    { temporary: true, uri: "invalid" },
+  ])
+    assert.throws(() => validate({ op: "requestPair", args }));
+  assert.throws(() => validate({ op: "prepareCross", args: {} }));
 });

@@ -43,7 +43,8 @@ try {
           postMessage(raw) {
             const { op, id, nonce } = JSON.parse(raw.slice(1));
             let result;
-            if (op === "pause" && raw.startsWith("S")) {
+            if (op === "readAudit") result = { items: [], next_cursor: null };
+            else if (op === "pause" && raw.startsWith("S")) {
               paused = true;
               result = { paused };
             } else if (op === "readIdentity") {
@@ -76,7 +77,7 @@ try {
   for (const light of [false, true]) {
     await page.goto(url);
     await page
-      .locator("header .safety")
+      .locator("header .safety:visible,footer .compactSafety:visible")
       .filter({ hasText: "入站关闭" })
       .waitFor();
     if (light) await page.getByTitle("切换主题").click();
@@ -85,7 +86,7 @@ try {
       if (phase === "controlled") {
         await page.evaluate(() => (window.controlled = true));
         await page.getByTitle("回查状态").click();
-        await page.locator("header .pulse").waitFor();
+        await page.locator("footer .pulse").waitFor();
       }
       if (paused) {
         await page.locator("header .stop").click();
@@ -103,12 +104,17 @@ try {
           const brand = box(".brand");
           const mark = box(".brand .mark");
           const word = range.getBoundingClientRect();
-          const action = box("header > button");
+          const action = box("header > button.stop,header > button.primary");
           // AppKit's DragStrip covers x=0..320, y=4..48 in content points.
           const safe = [
             ...document.querySelectorAll("header button, header .safety"),
           ].every((el) => {
             const r = el.getBoundingClientRect();
+            if (
+              getComputedStyle(el).display === "none" ||
+              (el.matches(".safety") && r.width <= 1)
+            )
+              return true;
             const hit = document.elementFromPoint(
               r.x + r.width / 2,
               r.y + r.height / 2,
@@ -141,7 +147,9 @@ try {
               get("header").scrollWidth <= get("header").clientWidth,
             safe,
             actionX: action.left,
-            pause: get("header > button").innerText.trim(),
+            pause: get(
+              "header > button.stop,header > button.primary",
+            ).innerText.trim(),
             system: get(".me small").textContent,
           };
         });
@@ -152,7 +160,7 @@ try {
         assert.equal(result.shell, "darwin", label);
         assert.equal(result.light, light, label);
         assert.equal(result.pause, paused ? "本机恢复" : "急停", label);
-        assert.equal(result.system, "本机 · macOS", label);
+        assert.equal(result.system, "macOS · 本机", label);
         console.log("PASS", label);
       }
     }

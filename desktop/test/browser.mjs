@@ -112,6 +112,10 @@ try {
             return;
           }
           send(snapshot);
+        } else if (op === "readAudit") {
+          send({ items: [], next_cursor: null });
+        } else if (op === "applicationShown") {
+          send(true);
         } else if (op === "requestInvite") {
           window.fixture = "pending";
           send({ panel: "closed" });
@@ -168,12 +172,13 @@ try {
     };
   });
   await probe.goto("https://octact.invalid/index.html");
+  await probe.getByTitle("我的主机").click();
   await probe.getByText("正在读取", { exact: true }).waitFor();
   assert.equal(await probe.getByText("连接第一台设备").count(), 0);
   await probe.evaluate(() => (window.fixture = "ok"));
   await probe.getByTitle("回查状态").click();
   await probe.locator(".latency").filter({ hasText: "433 ms" }).waitFor();
-  assert.match(await probe.locator("#recent").innerText(), /433ms/);
+  assert.match(await probe.locator(".machine").first().innerText(), /433 ms/);
   assert.match(await probe.locator("#detail").innerText(), /433 ms/);
   assert.match(await probe.locator("#detail").innerText(), /已连接 · Linux/);
   await probe.evaluate(() => (window.fixture = "busy"));
@@ -182,7 +187,7 @@ try {
   await probe.locator("#detail").getByText("ERR_BUSY").waitFor();
   assert.match(await probe.locator("#detail").innerText(), /中继/);
   await probe.evaluate(() => (window.fixture = "ok"));
-  await probe.locator("#detail").getByText("桌面可用").waitFor();
+  await probe.locator("#detail").getByText("桌面可用 · 权限另计").waitFor();
   await probe.evaluate(() => (window.fixture = "held-status"));
   await probe.getByTitle("回查状态").click();
   await probe.waitForFunction(() => !!window.lateStatus);
@@ -199,7 +204,7 @@ try {
   await probe.evaluate(() => (window.fixture = "empty"));
   await probe.getByText("重新连接").click();
   await probe.getByText("连接第一台设备").waitFor();
-  await probe.getByRole("button", { name: "分享本机", exact: true }).click();
+  await probe.getByTitle("工作台").click();
   const invite = probe.getByRole("button", { name: "生成邀请", exact: true });
   await invite.click();
   await probe
@@ -208,9 +213,9 @@ try {
     .waitFor();
   assert.ok(!(await probe.locator("#feedback").innerText()).includes("粘贴"));
   await probe.getByRole("button", { name: "拒绝", exact: true }).click();
-  await probe.getByRole("button", { name: "申请确认", exact: true }).click();
-  await probe.getByText("无法确认入站权限", { exact: false }).first().waitFor();
-  assert.ok(await invite.isDisabled());
+
+  await probe.getByText("未确认只读权限").waitFor();
+  assert.ok(await probe.getByText("本机分享不可用").isDisabled());
   await probe.evaluate(() => {
     window.fixture = "empty";
   });
@@ -279,7 +284,8 @@ try {
   };
   const load = async () => {
     await page.goto(url);
-    await waitText("header", "离线原型 · 模拟数据");
+    await waitText("footer", "离线原型 · 模拟数据");
+    await navigate("我的主机");
     await waitText("header", "入站关闭");
     await $(".chart").waitFor();
   };
@@ -421,7 +427,7 @@ try {
   await click("近期事件");
   await $("#detail .row").first().waitFor();
   const outbound = await $(".machine").allTextContents();
-  await navigate("入站授权");
+  await navigate("授权与策略");
   await click("编辑授权");
   assert.ok(
     await button("关闭", dialog).evaluate((e) => e === document.activeElement),
@@ -446,7 +452,7 @@ try {
   await confirm();
   await waitText(".peer", "世代 4");
   assert.ok((await $(".peer").first().innerText()).includes("sync"));
-  await navigate("远端节点");
+  await navigate("我的主机");
   assert.deepEqual(await $(".machine").allTextContents(), outbound);
   await navigate("审计日志");
   await click("申请脱敏导出");
@@ -502,7 +508,8 @@ try {
         await waitText("#detail", "ERR_DESKTOP_LOCKED");
         await key("/");
         await capture("error-focus");
-        await navigate("安全策略");
+        await navigate("授权与策略");
+        await click("安全策略");
         await waitText("main", "policy.yaml");
         await waitText(".chip.bad", "**/*.db");
         await waitText(".chip.bad", "**/.env");
@@ -510,16 +517,22 @@ try {
         await navigate("审计日志");
         await $("button.audit").first().waitFor();
         await capture("audit");
-        await navigate("入站授权");
+        await navigate("授权与策略");
         await $(".peer").first().waitFor();
         await capture("inbound");
+        await navigate("工作台");
+        await capture("home");
+        await navigate("设置");
+        await capture("settings");
+        await navigate("工作台");
         assert.equal(
           await button("局域网").getAttribute("aria-pressed"),
           "true",
         );
         await click("跨网");
-        await waitText("main", "第三方 EasyTier");
+        await waitText("main", "第三方公共节点");
         await waitText("main", "可能经中继");
+        await navigate("授权与策略");
         if (
           (await button("高级设置").getAttribute("aria-expanded")) === "false"
         )
@@ -541,7 +554,7 @@ try {
         await capture("grant");
         await key("Escape");
         await click("模拟受控");
-        await waitText("header", "review-mac");
+        await waitText("footer", "review-mac");
         await $(".peer[data-active=true]").waitFor();
         assert.equal(
           await $(".workbench").evaluate(
@@ -552,14 +565,14 @@ try {
         await capture("inbound-controlled");
         await navigate("本机更新");
         await waitText("main", "octact update check");
-        await waitText("header", "review-mac");
+        await waitText("footer", "review-mac");
         assert.ok(await button("检查更新").isDisabled());
         await capture("updates");
-        await navigate("远端节点");
+        await navigate("我的主机");
         await $(".chart").waitFor();
         await capture("controlled");
         assert.equal(
-          await $(".pulse")
+          await $("footer .pulse")
             .first()
             .evaluate((e) => getComputedStyle(e).width),
           "7px",
@@ -582,10 +595,10 @@ try {
         await click("申请恢复");
         await waitText("header", "入站已开启");
         assert.equal(await $(".pulse").count(), 0);
-        await navigate("入站授权");
+        await navigate("授权与策略");
         await waitText("main", "暂无申请");
         await click("模拟受控");
-        await waitText("header", "review-mac");
+        await waitText("footer", "review-mac");
         await click("急停");
         await waitText("header", "已急停");
         await capture("inbound-estop");
@@ -599,11 +612,11 @@ try {
         assert.equal(await $(".pulse").count(), 0);
       }
   await page.emulateMedia({ forcedColors: "active", reducedMotion: "reduce" });
-  await navigate("入站授权");
+  await navigate("授权与策略");
   await click("模拟受控");
-  await $("header .pulse").waitFor();
+  await $("footer .pulse").waitFor();
   assert.equal(
-    await $("header .pulse").evaluate((e) => getComputedStyle(e).animationName),
+    await $("footer .pulse").evaluate((e) => getComputedStyle(e).animationName),
     "none",
   );
   await check("contrast-reduced-motion", true);

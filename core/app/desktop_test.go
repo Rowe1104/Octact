@@ -128,3 +128,17 @@ func TestDesktopResources(t *testing.T) {
 		t.Fatal("tampered")
 	}
 }
+
+func TestTemporaryPairBoundary(t *testing.T) {
+	if !validDesktop("requestPair", p.Object{}) || !validDesktop("requestPair", p.Object{"temporary": true}) {
+		t.Fatal("expected manual and temporary native entry points")
+	}
+	for _, args := range []p.Object{{"temporary": false}, {"temporary": "true"}, {"temporary": true, "uri": "secret"}, {"mode": "cross"}} {
+		if validDesktop("requestPair", args) {
+			t.Fatal("the renderer cannot supply a ticket or select its transport")
+		}
+	}
+	if validDesktop("prepareCross", p.Object{}) {
+		t.Fatal("selecting a tab must not start the overlay")
+	}
+}

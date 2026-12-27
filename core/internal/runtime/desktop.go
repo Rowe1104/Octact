@@ -14,7 +14,6 @@ import (
 	"octact/core/internal/cli"
 	"octact/core/internal/policy"
 	p "octact/core/internal/protocol"
-	"octact/core/internal/transport"
 )
 
 func (c *Client) DesktopName() string { return "node-" + opaque(c.id)[:8] }
@@ -58,6 +57,25 @@ func (d *daemon) workbench() (object, error) {
 	aliases := map[string]string{}
 	for _, name := range slices.Sorted(maps.Keys(peers)) {
 		aliases[peers[name].FP] = name
+	}
+	// Only authenticated, non-secret state may cross the renderer boundary.
+	out["session"] = nil
+	if v := d.view.Load(); v != nil && v.ctx.Err() == nil && !d.paused() {
+		switch {
+		case v.sharing != nil && out["network"] == v.sharing.mode:
+			s := v.sharing
+			if fp := s.approved.Load(); fp != nil {
+				out["session"] = object{"peer": incomingName(*fp, aliases), "connected": d.node.GuestConnected(true), "mode": s.mode}
+			} else {
+				out["session"] = object{"expires_at": timestamp(s.until)}
+			}
+		case v.guest != nil && out["network"] == "paired":
+			route := "lan"
+			if v.guest.mesh != nil {
+				route = "cross"
+			}
+			out["session"] = object{"peer": v.guest.peer.Name, "connected": d.node.GuestConnected(false), "mode": route}
+		}
 	}
 	out["application"] = nil
 	if pending, ok := d.node.Pending(); ok {
@@ -280,11 +298,6 @@ func (w *Workbench) Execute(ctx context.Context, op string, a object) (any, erro
 	case "applicationShown":
 		w.Applications.mark(text(a, "id"), false)
 		return true, nil
-	case "prepareCross":
-		if w.Applications != nil {
-			go transport.WarmOverlay()
-		}
-		return true, nil
 	case "pause":
 		_, e := w.Pause(ctx, cli.PauseRequest{})
 		return object{"paused": true}, e
@@ -312,7 +325,13 @@ func (w *Workbench) Execute(ctx context.Context, op string, a object) (any, erro
 		// Use the same authenticated workbench snapshot for the indicator,
 		// pending approval and inbound ceiling. Do not race a second policy query.
 		summary, _ := r["policy"].(object)
-		return object{"maximum": summary["maximum"], "application": r["application"], "network": r["network"], "restricted": restricted, "configured": s["enabled"], "name": r["name"], "os": r["os"], "active": r["active"], "pending": r["pending"], "listen": s["listen"], "paused": s["paused"], "enabled": indicator && s["paused"] == false && r["listening"] == true && s["enabled"] == true, "indicator": indicator, "valid": s["policy_valid"], "audit": s["audit_ready"]}, nil
+		session, _ := r["session"].(object)
+		if session["mode"] == "cross" && session["connected"] == true && r["network"] == "cross" {
+			if diag, ok := s["cross"].(object); ok {
+				session["path"] = diag["path"]
+			}
+		}
+		return object{"session": r["session"], "maximum": summary["maximum"], "application": r["application"], "network": r["network"], "restricted": restricted, "configured": s["enabled"], "name": r["name"], "os": r["os"], "active": r["active"], "pending": r["pending"], "listen": s["listen"], "paused": s["paused"], "enabled": indicator && s["paused"] == false && r["listening"] == true && s["enabled"] == true, "indicator": indicator, "valid": s["policy_valid"], "audit": s["audit_ready"]}, nil
 	case "listPending", "listPeers":
 		verb := "pending"
 		if op == "listPeers" {

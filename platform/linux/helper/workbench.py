@@ -153,12 +153,12 @@ def frameless(web):
         if not device or window.is_fullscreen():
             return
         zone = edge(x, y)
-        # Only the static brand and heading precede the status and actions.
-        # The guarded width contracts with the CSS rail below 900 px.
+        # A collapsed rail can be only 64 logical pixels wide. Reserve
+        # the brand and an empty band above the toggle and toolbar buttons.
         if zone in edges and button == 1:
             gesture.set_state(Gtk.EventSequenceState.CLAIMED)
             surface.begin_resize(edges[zone], device, button, x, y, stamp)
-        elif y < 48 and x < (320 if window.get_width() > 900 else 110):
+        elif (y < 48 and x < 64) or (y < 12 and x < window.get_width() - 150):
             gesture.set_state(Gtk.EventSequenceState.CLAIMED)
             if button == 3:
                 surface.show_window_menu(gesture.get_current_event())

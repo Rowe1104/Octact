@@ -14,7 +14,7 @@ import {
 } from "./common.tsx";
 
 const labels: Record<string, string> = {
-  OK: "桌面可用",
+  OK: "桌面可用 · 权限另计",
   ERR_BUSY: "桌面忙碌",
   ERR_DESKTOP_LOCKED: "锁屏",
   ERR_HEADLESS_DISPLAY: "无桌面",
@@ -34,7 +34,7 @@ function device(n: Machine) {
 }
 function State({ code }: { code: string }) {
   return code === "OK" ? (
-    <span className="chip ok">桌面可用</span>
+    <span className="chip ok">桌面可用 · 权限另计</span>
   ) : (
     <span className="chip warn">
       {labels[code] ?? "受限"}　<code>{code}</code>

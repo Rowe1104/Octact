@@ -92,6 +92,8 @@ export function connect(win: Window, binding: Binding, timeout = 30000) {
     if (
       op === "listNodes" ||
       op === "pause" ||
+      op === "requestPair" ||
+      op === "requestCancelConnect" ||
       op === "requestPolicy" ||
       op === "requestRoute" ||
       op === "requestForget"

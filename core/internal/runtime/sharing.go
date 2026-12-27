@@ -22,6 +22,7 @@ type approvalTiming struct{ shown, decision atomic.Int64 }
 type share struct {
 	timing    *approvalTiming
 	mode      string
+	until     time.Time
 	addresses []string
 	sockets   []transport.PrivateSocket
 	mesh      transport.Overlay
@@ -274,7 +275,7 @@ func (d *daemon) pairGuest(parent context.Context, name, uri string, prior *snap
 	return object{"node_id": peer.FP, "scopes": peer.Scopes}, nil
 }
 
-const crossWarning = "将联系第三方 EasyTier 共享节点及 STUN 服务，可能经第三方中继。仅限可信双方使用。"
+const crossWarning = "将联系第三方 EasyTier 共享节点及 STUN 服务，可能经第三方中继。第三方可见公网地址、连接时间等元数据。仅限可信双方使用。"
 
 func (d *daemon) Confirm(ctx context.Context, alias string) (string, error) {
 	r, ok := ctx.Value(pinKey{}).(*confirmation)
@@ -282,6 +283,9 @@ func (d *daemon) Confirm(ctx context.Context, alias string) (string, error) {
 		return "", auth
 	}
 	detail := alias + " " + r.pin
+	if r.mode != "manual" {
+		detail = "请通过独立渠道核对双方完整指纹。\n本机 " + d.ids.Fingerprint() + "\n对方 " + detail
+	}
 	if r.mode == "cross" {
 		detail += "\n跨网 · " + crossWarning
 	}
@@ -374,13 +378,15 @@ func (d *daemon) offer(parent context.Context, ch *ipc.Channel, v *snapshot, mod
 		d.admin.Unlock()
 		return nil, syncBusy
 	}
+	// Use the exact whole-second deadline encoded in the signed ticket.
+	t.until = time.Now().Add(5 * time.Minute).Truncate(time.Second)
+	s.until = t.until
 	e = d.configureShare(v.raw, false, s, nil)
 	active := d.view.Load()
 	d.admin.Unlock()
 	if e != nil {
 		return nil, e
 	}
-	t.until = time.Now().Add(5 * time.Minute)
 	grant := []string{"readonly"}
 	show := context.WithValue(context.WithValue(ctx, inviteKey{}, ch), offerKey{}, t)
 	if e = d.node.InviteGuest(show, s.addresses); e != nil || ctx.Err() != nil || active.ctx.Err() != nil {

@@ -47,7 +47,7 @@ export function Modal({
         if (e.nativeEvent.isComposing || e.key !== "Tab") return;
         const focusable = Array.from(
           e.currentTarget.querySelectorAll<HTMLElement>(
-            "button:enabled,input:enabled",
+            "button:enabled,input:enabled,textarea:enabled",
           ),
         );
         const first = focusable[0],

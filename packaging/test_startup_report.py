@@ -13,13 +13,13 @@ class ActionRegionTests(unittest.TestCase):
     def frame(self, mac, stop=False, restore=False, badge=False):
         frame = Image.new("RGB", (320, 200), "#161b22")
         draw = ImageDraw.Draw(frame)
-        x = 266 if mac else 230
+        x = 291 if mac else 254
         if mac:
             draw.rectangle((2, 2, 4, 4), fill="#ff604d")
             draw.rectangle((8, 2, 10, 4), fill="#ffbf20")
         else:
             draw.rectangle((306, 1, 319, 10), fill="#c42b1c")
-        draw.rectangle((180, 110, 210, 118), fill="#00d4ff")
+        draw.rectangle((100, 110, 170, 118), fill="#326adb")
         if stop:
             draw.rectangle((x, 3, x + 18, 6), fill="#be123c")
         if restore:

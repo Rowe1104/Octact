@@ -46,7 +46,6 @@ export function Inbound() {
     const id = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(id);
   }, [pending?.id]);
-  const [mode, choose] = useState<"lan" | "cross">("lan");
   const [advanced, setAdvanced] = useState(false);
   const managed = self?.network === "lan" || self?.network === "cross";
   const enabled = self?.configured ?? self?.enabled;
@@ -55,45 +54,10 @@ export function Inbound() {
   return (
     <>
       <section className="card">
-        {(!enabled || managed) && !self?.paused && (
-          <div className="section">
-            <Heading title={managed ? "更换邀请" : "分享本机"}>
-              <button
-                className="primary"
-                disabled={
-                  busy || !ready || !!pending || !maximum?.includes("readonly")
-                }
-                onClick={() =>
-                  void submit({ op: "requestInvite", args: { mode } })
-                }
-              >
-                {managed ? "重新生成邀请" : "生成邀请"}
-              </button>
-            </Heading>
-            <div className="tabs" role="group" aria-label="连接方式">
-              <button
-                aria-pressed={mode === "lan"}
-                onClick={() => choose("lan")}
-              >
-                局域网
-              </button>
-              <button
-                aria-pressed={mode === "cross"}
-                onClick={() => {
-                  choose("cross");
-                  if (!busy && ready && mode !== "cross")
-                    void client.call("prepareCross", {}).catch(() => {});
-                }}
-              >
-                跨网
-              </button>
-            </div>
-            <p className="meta">
-              {mode === "lan"
-                ? "自动选择本机有线或无线网卡 · 仅本轮只读 · 5 分钟有效"
-                : "使用第三方 EasyTier 共享节点，可能经中继 · 仅本轮只读"}
-            </p>
-          </div>
+        {!enabled && !self?.paused && (
+          <p className="meta">
+            临时分享请前往工作台。手动配对使用下方高级设置。
+          </p>
         )}
         {!enabled && !self?.paused && (
           <button
@@ -105,7 +69,7 @@ export function Inbound() {
           </button>
         )}
         {managed && (
-          <p className="meta">重新生成会结束现有分享。请在下方核对申请。</p>
+          <p className="meta">临时分享仅限本轮只读。请在下方核对申请。</p>
         )}
         {!self?.paused && (enabled || advanced) && (
           <>

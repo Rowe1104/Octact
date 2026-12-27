@@ -26,7 +26,7 @@ def paint_error(image, paused, platform=None):
     # CSS pixels. Keep those controls and the sidebar out of BOTH tests.
     colors = image.convert("RGB").resize((320, 200))
     mac = (platform or sys.platform) == "darwin"
-    left, right = (254, 291) if mac else (175, 262)
+    left, right = (284, 306) if mac else (226, 281)
     action = colors.crop((left, 0, right, 20))
     stop = sum(r > 135 and r > g * 2 and b < 120 for r, g, b in action.getdata())
     restore = [left + i % action.width for i, (r, g, b) in enumerate(action.getdata())
@@ -47,8 +47,10 @@ def paint_error(image, paused, platform=None):
     else:
         if stop <= 15 or len(restore) >= 24:
             return "stop-missing-or-mixed"
-        body = colors.crop((80, 50, 320, 170))
-        if sum(r < 85 and g > 165 and b > 180 for r, g, b in body.getdata()) <= 15:
+        # The enabled blue connect button is present even on an outbound-only
+        # desktop. Exclude the illustration, native controls and share column.
+        body = colors.crop((68, 72, 183, 143))
+        if sum(25 <= r <= 65 and 85 <= g <= 130 and b >= 195 for r, g, b in body.getdata()) <= 80:
             return "pair-action-missing"
     return None
 

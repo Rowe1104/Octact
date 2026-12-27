@@ -12,11 +12,15 @@ pnpm check
 pnpm test
 pnpm build
 pnpm visual
+pnpm native
+pnpm test:workbench
 ```
 
 已准备对应平台的 pnpm 存储后，安装可加 `--offline`。构建从仓库根读取 LICENSE，使用 public 下的品牌标志副本。验证 dist 的 CSP、脚本入口与本地资源，附带第三方许可、文件清单和 SHA-256。清单记录负载，SHA256SUMS.txt 还覆盖清单。分发时需由签名宿主认证清单并逐文件复核。
 
 `pnpm visual` 使用 CHROME_PATH 指定的已安装浏览器，默认 Windows Chrome。脚本仅在测试期间启用随机回环端口，临时配置位于 TEMP，PNG 位于 OCTACT_EVIDENCE/screenshots。缩放由逻辑视口和 DPR 联合模拟。跨平台 WebView、独立托盘、系统权限及读屏需分别实测。
+
+原生资源构建后用 pnpm test:workbench 验证 AppKit 拖动保留区、双主题会话布局、分享与取消、失败和迟到状态。测试只在隔离页面注入桥和剪贴板替身，不连接公共节点，不访问系统剪贴板。普通预览和仓库原型是演示，不能作为原生授权的验收依据。
 
 ## 原生开发包
 
@@ -50,6 +54,7 @@ Windows 和 Linux 主文档的 W 消息使用独立递增序号，逐条验证�
 - `readAudit` 使用 UTC 毫秒区间 [from,to)，结果限匿名字段和 100 条。宿主按 UTC、序号降序，从跨轮转快照读取，并将游标绑定主体、条件与快照。过期必须报错。同一操作的 `export:true` 分支只申请打开本机脱敏导出确认面板，禁带 cursor 或路径。宿主核定范围和目的地，渲染器不接收导出文件。
 - `requestFingerprint` 只在原生窗口显示本机指纹，`requestRoute` 由本机再次确认出站策略。
 - 除直接取消临时组网的 `requestCancelConnect` 外，所有 `request*` 仅打开受信面板，requestPair 成功可额外返回已核对的目标别名供选中。面板返回 `{panel:"closed"}` 或 `{panel:"cancelled"}`。面板关闭不代表操作成功，页面回查状态。宿主负责鉴权、差异、后果与现场确认，并生成幂等关联号。恢复后不续旧会话。
+- 工作台的 requestPair 传 temporary=true，只接受 v2 本轮只读邀请。“我的主机”的普通入口保留手动配对。readIdentity.session 由服务在管理锁内提取，签发中只给出签名时限 expires_at，批准后仅返回别名、方式、认证连接状态。跨网分享方在锁外查询路径并复核代际。没有当前业务路由时不推定直连。出站另用 readStatus 确认。模式选择不调用宿主，原生确认后才加载 EasyTier。
 - `requestInvite` 的可选 mode 仅允许 lan 或 cross。readIdentity 的 network 仅表示组网与审批进度，在线状态依赖真实 readStatus。原生输入仅接受一次性邀请，原生复制按钮由用户触发，禁止页面决定共享节点、密钥或端点。
 - `pause` 独占 stop 通道，立即阻止新业务，回执必须为 `{paused:true}`。八个等待位占满时优先取消一个读取等待。宿主必须独立处理急停并中止旧操作。回执丢失显示未确认，保留原生急停入口。pagehide 取消等待、计时器与订阅，宿主同步撤销文档绑定和未决面板。
 - 原生宿主必须自行禁止导航、子框架、远程资源、下载、新窗口、调试端口与通用宿主对象。任何授权和急停结果都不得以演示验证替代。
