@@ -65,13 +65,13 @@ Windows 使用 `octact_<tag>_windows_<arch>.zip`，其他使用 `octact_<tag>_<g
 
 - 维护者使用本人电脑已有的 GitHub CLI 登录。脚本固定访问 github.com 的 [Rowe1104/Octact](https://github.com/Rowe1104/Octact)，核实 origin、官方仓库 ID、所有者 ID、当前登录身份和管理权限。转移仓库或变更所有者时需先评审发布工具。不要导出令牌、设置令牌环境变量、启用调试输出，或向 Actions 上传个人凭据。
 - main 必须保持受保护，工作流变更需评审。所有者须事先[启用不可变发布](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases)，在本机有权读取[不可变设置](https://docs.github.com/en/rest/repos/repos#check-if-immutable-releases-are-enabled-for-a-repository)、下载工件并创建正式发布及对应标签。任何一步权限不足都停止。限制其他账号、自动化和令牌修改工作流、草稿及标签。
-- 工作流仅用 GitHub 自带的只读权限检查 main、读取 Actions 并构建工件。所有发布写入都使用本机 `gh api`，不需要另建令牌、环境、机密或服务。先核对现有运行与存储额度，禁止擅自开通付费服务。
+- 候选工作流仅用 GitHub 自带的只读权限检查 main、读取 Actions 并构建工件。所有发布写入都使用本机 `gh api`，不需要另建令牌、环境、机密或服务。先核对现有运行与存储额度，禁止擅自开通付费服务。
 
 ## 构建与复核候选包
 
-1. 确认费用与存储额度、仓库设置和授权，排除同一版本与 SHA 的可用工件或在途运行。只由所有者在官方仓库受保护 main 手动运行 **Octact portable candidate**，输入最终主线完整小写 SHA。工作流保持 contents/read 和 actions/read，PR、推送和标签不触发候选。现有 Octact CI 仍对 push 和 PR 生效，标签推送可能产生普通 CI，不能用标签 CI 替代主线检查。
-2. release.yml 的 build 校验 Git 历史、变更记录、受保护 main 最新 push 的 checks 与六个 native 任务，生成原便携七项。desktop 从同一 SHA 按平台运行 pnpm native 和 `python -B packaging/desktop.py SYSTEM ARCH dist --sha SHA --tag vX.Y.Z`，Windows 另传 `--sdk`。完整检出和锁定工具要求与便携版一致，另见[开发依赖](../../desktop/README.md)。测试原生版本、启动、截图、急停和退出。Windows ARM64 托管拒绝测试仍在普通 CI，不进入正式桌面矩阵。
-3. collect 按本次 run、attempt、SHA、目标收取五份工件，复核原生证据、程序与资源哈希、平台、签名后实物 SBOM 和源码。桌面附件为 Windows amd64 ZIP、Linux 和 macOS 各 amd64、arm64 tar.gz、Octact-source-vX.Y.Z.zip 与独立 SHA256SUMS。macOS 将 SBOM 放在 .app 旁以避免重签改变清单所指对象。确认 Windows 与 Linux 未提供应用发行签名、macOS 仅 ad hoc 签名且未公证。核验 [EasyTier 双来源、替换与重建](../easytier.md)、第三方许可和公共节点使用条件。上游 ZIP 字节变化须停下复核，不能自动接受新值。
+1. 确认费用与存储额度、仓库设置和授权，排除同一版本与 SHA 的可用工件或在途运行。只由所有者在官方仓库受保护 main 手动运行 **Octact portable candidate**，输入最终主线完整小写 SHA。工作流保持 contents/read 和 actions/read，PR、推送和标签不触发候选。Octact PR 负责拉取请求，Octact branch feedback 负责普通分支推送，Octact CI 负责 main、标签和合并队列。只有 main push 的七项成功可用于发布核验。
+2. release.yml 的 plan 校验 Git 历史、变更记录、受保护 main 最新 push 的 checks 与六个 native 任务。成功后 build 和 desktop 从同一 SHA 并行启动，使用 plan 的版本。build 生成原便携七项。desktop 按平台运行 pnpm native 和 `python -B packaging/desktop.py SYSTEM ARCH dist --sha SHA --tag vX.Y.Z`，Windows 另传 `--sdk`。完整检出和锁定工具要求与便携版一致，另见[开发依赖](../../desktop/README.md)。测试原生版本、启动、截图、急停和退出。Windows ARM64 托管拒绝测试仍在普通 CI，不进入正式桌面矩阵。
+3. collect 等待 plan、build 和全部 desktop 成功后，按本次 run、attempt、SHA、目标收取五份工件，复核原生证据、程序与资源哈希、平台、签名后实物 SBOM 和源码。桌面附件为 Windows amd64 ZIP、Linux 和 macOS 各 amd64、arm64 tar.gz、Octact-source-vX.Y.Z.zip 与独立 SHA256SUMS。macOS 将 SBOM 放在 .app 旁以避免重签改变清单所指对象。确认 Windows 与 Linux 未提供应用发行签名、macOS 仅 ad hoc 签名且未公证。核验 [EasyTier 双来源、替换与重建](../easytier.md)、第三方许可和公共节点使用条件。上游 ZIP 字节变化须停下复核，不能自动接受新值。
 4. 只接受完整成功的一次运行。记录 run、attempt、SHA、标签和两个作业摘要中的清单 SHA-256。分别下载 portable- 与 desktop- 开头的汇总工件到两个独立空目录，切勿混用同名清单。工件仅保留七天。分别执行以下两行，第一行须与对应作业摘要一致。检查每份清单恰有六条，解包实测各平台入口、升级、失败回退和原目录保留。检查原生五目标的 ready 和 paused 实拍。Linux Xvfb 仅覆盖受限出站。交叉编译不能替代原生验收。
 
 ```sh
@@ -110,6 +110,8 @@ python3 -B packaging/release/publish.py publish "${candidate[@]}" "${ids[@]}" --
 便携版显式设置 make_latest=true。复核 /releases/latest ID、标签、不可变状态、七项资产、两个标签指向同一提交，分别用 gh release verify 与 verify-asset 核验。用旧版隔离副本复验升级、回滚和中断恢复，桌面检查只能引导至新桌面页，不得交叉安装。
 
 ### 故障恢复
+
+- [托管 Mac 未分配补跑](build.md#托管-mac-未分配)只作用于构建作业及平台自动关联的下游，不触发任何发布写入。单项重跑会增加 attempt，未重跑的兄弟作业不生成新一轮工件。collect 不得拼接不同尝试，发布工具继续要求同次双包和所有者身份。机器人或跨 plan 尝试的桌面补跑仅验证原生行为，成功时写入验证摘要，不上传候选工件。collect 在检出和读取工件前明确失败，防止把单项验证通过当成整套候选成功。所有者须重新核对受保护 main、七项 CI 与授权，使用批准的完整 SHA 重新启动完整候选并复核。
 
 - 每次写入前重新读取身份、来源、别名和资产。任何异常立即停止，先核实远端。草稿中断可用原参数重跑 preview 后再 draft，只补缺件，不删除或覆盖。禁止盲目重试公开请求。
 - 桌面已公开时勿再创建或上传。确认不可变桌面、旧 latest 和完整便携草稿后，仅可用原参数与相同 ID 继续最后一步。发现 latest 错位、主线变化、候选过期或重跑、标签冲突、公开后核验异常时停止分发，保留材料并交维护者处置。不可变版本有误需另行发版。

@@ -1,0 +1,30 @@
+name: Set up Go for CI
+description: Cache modules and compilation only within the same CI domain
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-go@4dc6199c7b1a012772edbd06daecab0f50c9053c # v6.1.0
+      with:
+        go-version: '1.27.5'
+        architecture: ${{ runner.arch == 'ARM64' && 'arm64' || 'x64' }}
+        cache: false # Explicit cache below includes the trust domain and both module files.
+    - id: paths
+      shell: bash
+      run: |
+        test -s go.mod && test -s go.sum || exit 1
+        echo "modules=$(go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
+        echo "build=$(go env GOCACHE)" >> "$GITHUB_OUTPUT"
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      if: github.event_name != 'pull_request'
+      with:
+        path: |
+          ${{ steps.paths.outputs.modules }}
+          ${{ steps.paths.outputs.build }}
+        key: go-v2-${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'main' || github.event_name }}-${{ github.ref_type }}-${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-1.27.5-${{ hashFiles('go.mod', 'go.sum') }}
+    - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      if: github.event_name == 'pull_request' && github.base_ref == 'main'
+      with:
+        path: |
+          ${{ steps.paths.outputs.modules }}
+          ${{ steps.paths.outputs.build }}
+        key: go-v2-main-branch-${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-1.27.5-${{ hashFiles('go.mod', 'go.sum') }}

@@ -18,15 +18,16 @@ env:
   PYTHONDONTWRITEBYTECODE: '1'
 
 jobs:
-  build:
+  plan:
     outputs:
       tag: ${{ steps.plan.outputs.tag }}
+      attempt: ${{ steps.plan.outputs.attempt }}
     if: >-
       github.repository == 'Rowe1104/Octact' && github.ref == 'refs/heads/main' &&
       github.ref_protected && inputs.sha == github.sha &&
       github.actor == github.repository_owner && github.triggering_actor == github.actor
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
@@ -37,7 +38,19 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           EXPECTED_SHA: ${{ inputs.sha }}
-        run: python3 packaging/release/publish.py ci
+        run: |
+          python3 packaging/release/publish.py ci
+          echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-go@4dc6199c7b1a012772edbd06daecab0f50c9053c # v6.1.0
         with:
           go-version: '1.27.5'
@@ -56,23 +69,24 @@ jobs:
           corepack pnpm build
       - id: package
         env:
-          TAG: ${{ steps.plan.outputs.tag }}
+          TAG: ${{ needs.plan.outputs.tag }}
         run: |
           go mod download
+          go mod verify
           python3 packaging/release/bundle.py "$RUNNER_TEMP/portable" "$TAG" "$GITHUB_SHA"
           sums=$(sha256sum "$RUNNER_TEMP/portable/SHA256SUMS" | cut -d' ' -f1)
           echo "sums=$sums" >> "$GITHUB_OUTPUT"
           echo "Candidate $TAG at $GITHUB_SHA, run $GITHUB_RUN_ID attempt $GITHUB_RUN_ATTEMPT, SHA256SUMS digest $sums" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
-          name: portable-${{ github.run_id }}-${{ github.run_attempt }}-${{ steps.plan.outputs.tag }}-${{ github.sha }}-${{ steps.package.outputs.sums }}
+          name: portable-${{ github.run_id }}-${{ github.run_attempt }}-${{ needs.plan.outputs.tag }}-${{ github.sha }}-${{ steps.package.outputs.sums }}
           path: ${{ runner.temp }}/portable
           compression-level: 0
           if-no-files-found: error
           retention-days: 7
 
   desktop:
-    needs: build
+    needs: plan
     strategy:
       fail-fast: false
       matrix:
@@ -91,7 +105,7 @@ jobs:
       GOOS: ${{ matrix.os }}
       GOARCH: ${{ matrix.arch }}
       PYTHONUTF8: '1'
-      OCTACT_RELEASE_TAG: ${{ needs.build.outputs.tag }}
+      OCTACT_RELEASE_TAG: ${{ needs.plan.outputs.tag }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
@@ -121,6 +135,7 @@ jobs:
           set -eo pipefail
           test "$(go env GOHOSTOS)/$(go env GOHOSTARCH)" = "$GOOS/$GOARCH"
           go mod download
+          go mod verify
           if [[ "$GOOS" == windows ]]; then
             export GOTMPDIR="$RUNNER_TEMP"
             py -3.12 -m venv "$RUNNER_TEMP/venv"
@@ -144,9 +159,13 @@ jobs:
             grep -Fq 'Full Windows desktop PASS' dist/smoke.log
           fi
           grep -Fq 'window evidence PASS' dist/smoke.log
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+      - name: Report verification-only retry
+        if: github.triggering_actor != github.repository_owner || github.run_attempt != needs.plan.outputs.attempt
+        run: echo 'Native checks passed on retry. Verification only. No candidate artifacts.' >> "$GITHUB_STEP_SUMMARY"
+      - if: github.triggering_actor == github.repository_owner && github.run_attempt == needs.plan.outputs.attempt
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
-          name: native-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}-Octact-desktop-${{ needs.build.outputs.tag }}-${{ matrix.os }}-${{ matrix.arch }}.${{ matrix.ext }}
+          name: native-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}-Octact-desktop-${{ needs.plan.outputs.tag }}-${{ matrix.os }}-${{ matrix.arch }}.${{ matrix.ext }}
           path: |
             dist/Octact-desktop-*
             dist/smoke.log
@@ -157,10 +176,17 @@ jobs:
           retention-days: 7
 
   collect:
-    needs: [build, desktop]
+    needs: [plan, build, desktop]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
+      - name: Reject verification-only retries before collecting artifacts
+        if: github.triggering_actor != github.repository_owner || github.run_attempt != needs.plan.outputs.attempt
+        run: |
+          message="Verification only. No publishable candidate. The owner must verify current main and its CI, obtain approval and start a complete candidate run for the approved SHA."
+          echo "::error::$message"
+          echo "$message" >> "$GITHUB_STEP_SUMMARY"
+          exit 1
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
           fetch-depth: 0
@@ -168,7 +194,7 @@ jobs:
       - id: package
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.build.outputs.tag }}
+          TAG: ${{ needs.plan.outputs.tag }}
         run: |
           python3 packaging/release/desktop_release.py "$RUNNER_TEMP/desktop" "$TAG" "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
           sums=$(sha256sum "$RUNNER_TEMP/desktop/SHA256SUMS" | cut -d' ' -f1)
@@ -176,7 +202,7 @@ jobs:
           echo "Desktop $TAG at $GITHUB_SHA, run $GITHUB_RUN_ID attempt $GITHUB_RUN_ATTEMPT, SHA256SUMS digest $sums" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
-          name: desktop-${{ github.run_id }}-${{ github.run_attempt }}-${{ needs.build.outputs.tag }}-${{ github.sha }}-${{ steps.package.outputs.sums }}
+          name: desktop-${{ github.run_id }}-${{ github.run_attempt }}-${{ needs.plan.outputs.tag }}-${{ github.sha }}-${{ steps.package.outputs.sums }}
           path: ${{ runner.temp }}/desktop
           compression-level: 0
           if-no-files-found: error

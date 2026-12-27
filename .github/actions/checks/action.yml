@@ -1,0 +1,42 @@
+name: Octact checks
+description: Shared checks for PR and protected branch CI
+runs:
+  using: composite
+  steps:
+    - uses: ./.github/actions/go
+    - name: Verify modules and formatting
+      shell: bash
+      run: |
+        go mod download
+        go mod verify
+        go mod tidy -diff
+        files=$(gofmt -l checks core docs/architecture platform packaging/release)
+        if [ -n "$files" ]; then printf '%s\n' "$files"; exit 1; fi
+    - name: Validate offline packaging templates
+      shell: bash
+      run: python3 packaging/validate.py
+    - name: Test release planning, archives and publication gates offline
+      shell: bash
+      run: python3 -B -m unittest discover -s packaging/release -v
+    - name: Test CI routing and retry policy offline
+      shell: bash
+      run: python3 -B -m unittest discover -s .github/ci -v
+    - name: Static analysis
+      shell: bash
+      run: |
+        go vet -mod=readonly ./...
+        go install honnef.co/go/tools/cmd/staticcheck@v0.8.2
+        "$(go env GOPATH)/bin/staticcheck" ./...
+    - name: Verify embedded desktop transport offline
+      shell: bash
+      run: |
+        go vet -tags octact_easytier -mod=readonly ./...
+        go test -tags octact_easytier -mod=readonly -count=1 ./core/internal/transport ./core/internal/runtime ./core/internal/ipc
+    - name: Check production dependency graph for all targets
+      shell: bash
+      run: go test -mod=readonly -count=1 -v ./checks
+    - name: Race detector on Linux
+      env:
+        CGO_ENABLED: '1'
+      shell: bash
+      run: go test -mod=readonly -count=1 -race ./...

@@ -2,6 +2,25 @@
 
 根目录为单一 Go 模块 `octact`。Go 1.26.12 为最低受测补丁，Go 1.27.5 为首选构建器。`go.mod` 的 `toolchain` 指令只表达首选版本。复验时设置 `GOTOOLCHAIN=local`，核对 `go version`，使用指定版本的完整安装目录，禁止自动换版。产品开发版本 `dev`、线协议 `1.0`、JSON-RPC `2.0` 和 MCP 日期独立管理。正式构建另用 `-X octact/core/app.Version=<带 v 的正式标签>` 注入产品版本，并核对成品的 `version` 输出。开发构建只允许[检查更新](updates.md)。
 
+## CI 分流与复验
+
+- [分支反馈](../../.github/workflows/branch.yml)只对普通分支 push 运行 Linux 编译、依赖和策略回归，名称为 `branch-linux`。主干和合并队列不使用该结果。
+- [PR](../../.github/workflows/pr.yml) 按编号分组，新提交自动取消旧运行。重跑不抢占，执行七项检查前再次核对 PR 状态和头、基提交。[主干、标签与合并队列](../../.github/workflows/ci.yml)各自独立。主干保持恰好七项成功，发布工具仍按提交逐项核对。PR 和主干共享 [checks](../../.github/actions/checks/action.yml) 与 [native](../../.github/actions/native/action.yml)。
+- PR 先完整检出合并提交。目标非 main、基准缺少分类器，或合并结果改动 `.github` 时直接跑全量。仅从事件指定的 main 基准提交提取脚本到 runner 临时目录，使用 `python3 -I` 隔离执行。[分类器](../../.github/ci/docs.py)核对双亲、唯一合并基点、PR 文件数及两份完整 Git 差异。仅允许白名单内已有普通 Markdown 文件的内容修改。执行位、链接、增删、重命名、模式变化、混合改动、未知文件或历史不足均跑全量或阻断。桌面帮助、EasyTier 重建说明、发布正文、变更记录、CLI 测试所读接口文档、嵌入资源和契约向量均不豁免。
+- 纯文档执行 UTF-8、换行、冲突标记、行内本地链接及 Markdown 锚点检查。原七项在 Linux 各自核对分类结果，摘要明确记录免跑，不提供原生验收证据。分类异常、校验失败或输出缺失不能通过。代码 PR 在分类后并行跑七项，保留原有原生、静态、竞态、桌面和急停要求。
+
+普通 CI 用固定提交的 `actions/cache` 缓存 Go 模块及编译目录和 pnpm store，按 OS、架构、工具链与依赖文件摘要区分，Go 另分作业。指向 main 的 PR 用 [restore](https://github.com/actions/cache/blob/55cc8345863c7cc4c66a329aec7e433d2d1c52a9/restore/action.yml) 只读请求 main push 的同键缓存。按 [GitHub 引用隔离规则](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching)，主干无法读取 PR 合并引用的缓存。分支、队列和标签写不同键。主干尚未预热、锁文件变化、缓存失效或目标非 main 时，PR 从空缓存构建。禁存身份、机密、node_modules、打包目录和验证结果。无跨域回退键。冷缓存和命中都执行模块下载与校验、冻结安装及对应测试。候选构建禁用缓存。历史提交 `4f19b51` 和 `3ad2828` 分别显式关闭 Go 缓存和 Node 自动缓存，提交说明没有给出具体原因。
+
+### 托管 Mac 未分配
+
+[恢复工作流](../../.github/workflows/retry.yml)仅在默认分支运行，单独授予 Actions 写权限。只检出默认分支对应提交的[判断脚本](../../.github/ci/retry.py)，不用来源分支、产物、缓存或个人令牌。只处理本仓库受保护 main 的 push、同仓库指向 main 且未改 PR 工作流的当前 PR、所有者启动的候选。分支反馈、fork、标签、合并队列及对外发布不自动补跑。
+
+运行须为已结束的 failure。逐项核对工作流身份、首次尝试、当前提交、完整矩阵、GitHub Actions 检查套件、托管标签、取消结论、空 runner 和步骤及明确的未分配注解。排队中、人工取消、并发取消、其他失败、注解冲突、证据缺失或过期均停止。以源 run ID 串行化，提交前回读状态。每次只请求[重跑一个作业及其下游](https://docs.github.com/en/rest/actions/workflow-runs#re-run-a-job-from-a-workflow-run)，201 仅表示受理。仅首次尝试的完成事件可以发起恢复。两个 Mac 均未分配时，同一恢复作业每 30 秒查询一次，最多 40 次。须确认第二次尝试为机器人触发、首项已成功、整轮仍失败。核对[完整作业列表](https://docs.github.com/en/rest/actions/workflow-jobs#list-jobs-for-a-workflow-run-attempt)中的新 ID、沿用结果的执行时间和步骤。仅当另一项仍是原取消记录、检查来源一致且无冲突注解，才对其新 ID 申请补跑。每个原作业至多申请一次，不重跑整个矩阵。
+
+平台没有原子比较 head 后重跑的接口。无需第二次完成事件。双项恢复会额外占用 Linux runner 等待时间。权限不足、服务器未保留原始执行信息或拒绝重跑沿用的作业，都可能使补跑无法完成。遇到拒绝、超时或状态不明，人工核实最新 head、尝试与日志，禁止盲目重试。候选的同次产物限制见[发布指南](releasing.md)。
+
+本地执行 `python3 -B -m unittest discover -s .github/ci -v` 和 `python3 -B -m unittest discover -s packaging/release -v`。前者需要 Git，门禁脚本测试需要 Bash，补跑只使用模拟 API。
+
 ## 桌面临时私网
 
 桌面打包启用 `-tags octact_easytier`。六目标使用 CGO_ENABLED=0。模块 ZIP 的 SHA-256 如下，完整版本和 Go 校验值见 go.mod 与 go.sum。Go 代理可按模块路径下载固定版本，打包前执行 `go mod download` 和 `go mod verify`。组件来源、许可与重建见[临时私网](../easytier.md)。
