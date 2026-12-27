@@ -13,6 +13,32 @@ import {
 } from "./bridge/schema.ts";
 
 const paths = {
+  home: "M3 5a2 2 0 0 1 2-2h4a1 1 0 0 1 1 1v6H3z M14 3h5a2 2 0 0 1 2 2v5h-7z M3 14h7v7H5a2 2 0 0 1-2-2z M14 14h7v5a2 2 0 0 1-2 2h-5z",
+  devices:
+    "M13 16H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v2M6 20h7M9 16v4 M16 10h5a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1h-5a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1M18 18h1",
+  cog: "M10 2h4l.7 2.5 2 .9 2.3-1.2 2.4 3.7-1.9 1.9.3 2.4 2.1 1.4-1.4 4.2-2.7-.1-1.8 1.4-.4 2.5H9l-.6-2.5-2.1-1.5-2.4.5-1.8-4 2-1.8v-2.1L2.4 8l2.1-3.7 2.6 1 2.1-.9z M15.4 12a3.4 3.4 0 1 1-6.8 0 3.4 3.4 0 1 1 6.8 0",
+  clip: "M9 5H5v16h14V5h-4M9 3h6v4H9zM9 12h6m-6 4h4",
+  activity: "M2 12h5l3-8 4 16 3-8h5",
+  share:
+    "M6 10a2.8 2.8 0 1 0 0 5.6A2.8 2.8 0 1 0 6 10ZM18 2a2.7 2.7 0 1 0 0 5.4A2.7 2.7 0 1 0 18 2ZM18 16a2.7 2.7 0 1 0 0 5.4A2.7 2.7 0 1 0 18 16ZM8.5 11.2l7-5M8.5 14l7 3.5",
+  help: "M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0M9.3 9a2.8 2.8 0 1 1 4.3 2.3Q12 12 12 13.6 M12 17v.1",
+  power: "M12 2v10m-5-7a9 9 0 1 0 10 0",
+  spark:
+    "M10 3c1.25 6.3 2.75 7.8 9 9-6.25 1.2-7.75 2.7-9 9-1.2-6.3-2.7-7.8-9-9 6.3-1.2 7.8-2.7 9-9zM19 2v6M16 5h6M19 17v4m-2-2h4",
+  shield:
+    "M12 2 4 5.4V11c0 5.4 3.7 9 8 11 4.3-2 8-5.6 8-11V5.4z M8.5 12l2.3 2.4 4.9-5.2",
+  globe:
+    "M21.5 12a9.5 9.5 0 1 1-19 0 9.5 9.5 0 1 1 19 0M2.5 12h19M12 2.5c5.5 5.1 5.5 13.9 0 19-5.5-5.1-5.5-13.9 0-19z",
+  wifi: "M2 8a16 16 0 0 1 20 0M5 12a11 11 0 0 1 14 0M8 16a6 6 0 0 1 8 0m-4 3v.1",
+  collapse:
+    "M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z M9 4v16",
+  right: "m9 6 6 6-6 6",
+  lock: "M5 11h14v10H5zM8 11V8a4 4 0 0 1 8 0v3M12 15v2",
+  clock: "M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0M12 7v5l3 2",
+  link: "m10 14 4-4m-6 0-3 3a4 4 0 0 0 6 6l3-3m2-2 3-3a4 4 0 0 0-6-6l-3 3",
+  down: "m6 9 6 6 6-6",
+  info: "M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0M12 11v5m0-9v.5",
+
   updates: "M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5",
   refresh: "M20 10a8 8 0 1 0 0 5 M20 4v6h-6",
   moon: "M20 15A9 9 0 0 1 9 4a9 9 0 1 0 11 11Z",
@@ -194,6 +220,7 @@ type ContextData = {
   revision: number;
   sample: (target: string, ms: number | null) => void;
   locked: boolean;
+  stop: "pending" | "unknown" | "confirmed" | null;
   busy: boolean;
   simulate?: (id: string) => void;
   open: (modal: ModalData) => void;
@@ -207,6 +234,31 @@ export function useConsole() {
   if (!ctx) throw Error("ERR_UNAVAILABLE");
   return ctx;
 }
+// Unmount readers on stop. Their in-flight responses then cannot populate
+// a paused view or a later revision after local recovery.
+export function AuditBoundary({ children }: { children: ReactNode }) {
+  const { self, stop } = useConsole();
+  if (self?.paused || stop === "confirmed")
+    return (
+      <div className="empty" role="status">
+        <Icon id="stop" />
+        <h3>急停期间暂停查询</h3>
+        <p>
+          本机恢复后重新查询记录 · <code>ERR_REMOTE_PAUSED</code>
+        </p>
+      </div>
+    );
+  if (stop)
+    return (
+      <div className="empty" role="status">
+        急停状态待确认 · 已暂停查询
+      </div>
+    );
+  if (self?.audit === false)
+    return <ErrorNote message="审计不可用 · ERR_AUDIT" />;
+  return children;
+}
+
 export function useRead<T>(
   load: () => Promise<T>,
   key: string,

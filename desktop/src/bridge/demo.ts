@@ -38,8 +38,7 @@ function peer(name: string, n: number): Peer {
     name,
     scopes: ["readonly"],
     generation: n,
-    fingerprint:
-      "DEMO-" + name.toUpperCase() + "-0123456789ABCDEF0123456789ABCDEF",
+    fingerprint: "DEMO-" + name.toUpperCase().slice(0, 15),
   };
 }
 function sample(i: number, now: number): AuditEntry {
@@ -97,7 +96,6 @@ export function demo() {
   function dispatch(r: Request) {
     pending = pending.filter((p) => Date.parse(p.expires_at) > Date.now());
     switch (r.op) {
-      case "prepareCross":
       case "waitApplication":
       case "applicationShown":
         return true;
@@ -160,6 +158,15 @@ export function demo() {
       }
       case "pause":
         self.paused = true;
+        const temporary = nodes.findIndex((n) => n.temporary);
+        if (temporary >= 0) nodes.splice(temporary, 1);
+        if (self.network) {
+          self.network = "";
+          self.session = null;
+          self.enabled = false;
+          self.listen = null;
+        }
+
         self.active = null;
         pending = [];
         return { paused: true };
@@ -170,15 +177,27 @@ export function demo() {
         self.enabled = r.args.enabled;
         self.listen = self.enabled ? "10.24.8.10:7680" : null;
         if (!self.enabled) {
+          self.network = "";
+          self.session = null;
           pending = [];
           self.active = null;
         }
         break;
       case "requestCancelConnect":
+        if (self.network === "paired") {
+          const i = nodes.findIndex((n) => n.temporary);
+          if (i >= 0) nodes.splice(i, 1);
+          self.network = "";
+          self.session = null;
+        }
         break;
       case "requestInvite":
         if (r.args.mode && !self.paused) {
           self.enabled = true;
+          self.network = r.args.mode;
+          self.session = {
+            expires_at: new Date(Date.now() + 300000).toISOString(),
+          };
           self.listen = "10.24.8.10:7680";
         }
         if (!self.enabled || self.paused || pending.length)
@@ -196,9 +215,21 @@ export function demo() {
       case "requestReject": {
         const p = pending.find((p) => p.id === r.args.id);
         if (!p) throw Error("ERR_PAIR_EXPIRED");
+        if (r.op === "requestReject" && self.network) {
+          self.network = "";
+          self.session = null;
+          self.enabled = false;
+          self.listen = null;
+        }
         if (r.op === "requestApprove") {
           if (peers.length >= 64) throw Error("ERR_LIMIT");
-          peers.push(peer(p.name, serial));
+          if (self.network === "lan" || self.network === "cross") {
+            self.session = {
+              peer: p.name,
+              connected: true,
+              mode: self.network,
+            };
+          } else peers.push(peer(p.name, serial));
         }
         pending = [];
         break;
@@ -226,6 +257,16 @@ export function demo() {
       }
       case "requestPair":
         if (nodes.length >= 64) throw Error("ERR_LIMIT");
+        if (r.args.temporary) {
+          const name = "bench-" + ++serial;
+          nodes.push({
+            ...machine(name, "Linux", 50 + serial, 18),
+            temporary: true,
+          });
+          self.network = "paired";
+          self.session = { peer: name, connected: true, mode: "lan" };
+          break;
+        }
         nodes.push(
           machine(
             "bench-" + ++serial,

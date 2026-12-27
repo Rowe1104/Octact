@@ -321,22 +321,10 @@ button.stop:hover:not(:disabled) {
 }
 
 aside {
-  grid-row: 1/3;
-  display: flex;
-  flex-direction: column;
-  padding: 0 10px 10px;
   overflow: auto;
-  background: var(--rail);
-  border-right: 1px solid var(--line);
 }
 .brand {
-  height: 52px;
   flex: none;
-  padding: 0 6px;
-  border-bottom: 1px solid var(--line);
-  margin-bottom: 8px;
-  font-size: 15px;
-  letter-spacing: -0.03em;
 }
 .tile,
 .device {
@@ -350,11 +338,7 @@ aside {
   border-radius: 7px;
   color: var(--secondary);
 }
-.brand .tile {
-  width: 28px;
-  height: 28px;
-  background: var(--canvas);
-}
+
 .mark,
 .tray-mark {
   width: 24px;
@@ -366,23 +350,12 @@ aside {
   font-size: 12px;
   padding: 10px 8px 4px;
 }
-nav button,
-aside .link {
-  width: 100%;
-  justify-content: flex-start;
-  gap: 9px;
-  margin: 1px 0;
-  padding: 4px 10px;
-  text-align: left;
-  min-height: 34px;
-}
-nav [aria-current="page"],
 .machine[aria-pressed="true"] {
+  border-color: color-mix(in srgb, var(--accent) 28%, var(--line));
   background: var(--selected);
   position: relative;
   color: var(--ink);
 }
-nav [aria-current="page"]::before,
 .machine[aria-pressed="true"]::before {
   content: "";
   position: absolute;
@@ -390,44 +363,6 @@ nav [aria-current="page"]::before,
   background: var(--accent);
   width: 3px;
   border-radius: 2px;
-}
-nav [aria-current="page"] svg,
-.me svg {
-  color: var(--accent);
-}
-aside .chip {
-  font-size: 11px;
-  padding: 0 5px;
-  font-weight: 600;
-}
-#recent {
-  margin: 8px 0 16px;
-}
-aside .link {
-  color: var(--muted);
-  min-height: 28px;
-  font-size: 12px;
-  font-weight: 500;
-}
-#recent .alias {
-  min-width: 0;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-aside .link code {
-  flex: none;
-  max-width: 42%;
-}
-.me {
-  text-align: left;
-  justify-content: flex-start;
-  padding: 9px 10px;
-  margin-top: auto;
-  background: var(--surface);
-  border-radius: 8px;
-  border: 1px solid var(--line);
-  font-weight: 600;
 }
 .bar {
   padding: 8px 16px;
@@ -666,9 +601,6 @@ main {
   border-color: transparent;
   border-radius: 8px;
   margin-bottom: 3px;
-}
-.machine[aria-pressed="true"] {
-  border-color: color-mix(in srgb, var(--accent) 28%, var(--line));
 }
 .machine[aria-pressed="true"] .tile {
   background: var(--canvas);
@@ -971,31 +903,10 @@ fieldset label {
   dl {
     gap: 8px;
   }
-  aside .link,
-  nav button {
-    padding-inline: 7px;
-  }
 }
 @media (max-width: 900px) {
   :root {
     --side: 54px;
-  }
-  aside {
-    padding: 0 5px 8px;
-  }
-  aside .caption,
-  aside small,
-  aside .chip,
-  aside .text,
-  #recent,
-  .crumb {
-    display: none;
-  }
-  nav button,
-  .me,
-  .brand {
-    justify-content: center;
-    padding-inline: 0;
   }
 }
 @media (max-width: 760px) {

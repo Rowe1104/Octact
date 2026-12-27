@@ -100,7 +100,19 @@ func (d *daemon) manage(ctx context.Context, ch *ipc.Channel) (result object, er
 		return nil, ctx.Err()
 	}
 	if verb == "workbench" {
-		return d.workbench()
+		out, err := d.workbench()
+		v := d.view.Load()
+		d.admin.Unlock()
+		locked = false
+		if session, ok := out["session"].(object); ok && out["network"] == "cross" && session["connected"] == true {
+			if diag := d.crossInfo(ctx, v); diag != nil {
+				out["status"].(object)["cross"] = diag
+			}
+			if d.view.Load() != v || d.paused() {
+				return nil, conflict
+			}
+		}
+		return out, err
 	}
 	if verb == "inspect" {
 		out := d.inspect()

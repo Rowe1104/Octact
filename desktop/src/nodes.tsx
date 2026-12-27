@@ -10,11 +10,12 @@ import {
   Rows,
   Tool,
   useConsole,
+  AuditBoundary,
   useRead,
 } from "./common.tsx";
 
 const labels: Record<string, string> = {
-  OK: "桌面可用",
+  OK: "桌面可用 · 权限另计",
   ERR_BUSY: "桌面忙碌",
   ERR_DESKTOP_LOCKED: "锁屏",
   ERR_HEADLESS_DISPLAY: "无桌面",
@@ -34,7 +35,7 @@ function device(n: Machine) {
 }
 function State({ code }: { code: string }) {
   return code === "OK" ? (
-    <span className="chip ok">桌面可用</span>
+    <span className="chip ok">桌面可用 · 权限另计</span>
   ) : (
     <span className="chip warn">
       {labels[code] ?? "受限"}　<code>{code}</code>
@@ -388,7 +389,9 @@ function Detail({ node: n }: { node: Machine }) {
       {tab === 2 ? (
         <section className="card">
           <h3>近期出站事件</h3>
-          <Events node={n} />
+          <AuditBoundary>
+            <Events node={n} />
+          </AuditBoundary>
         </section>
       ) : tab === 1 && enabled ? (
         <Commands node={n} />

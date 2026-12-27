@@ -97,10 +97,12 @@ func validDesktop(op string, a p.Object) bool {
 	id, _ := a["id"].(string)
 	_, boolean := a["enabled"].(bool)
 	switch op {
-	case "prepareCross", "waitApplication", "listNodes", "previewPolicy", "readIdentity", "listPending", "requestCancelConnect", "requestPair", "requestResume", "requestUpdate", "requestFingerprint", "pause":
+	case "waitApplication", "listNodes", "previewPolicy", "readIdentity", "listPending", "requestCancelConnect", "requestResume", "requestUpdate", "requestFingerprint", "pause":
 		return len(a) == 0
 	case "readStatus", "runDoctor", "requestForget", "requestRoute":
 		return target != "local" && p.ValidAlias(target) && (op == "requestRoute" && boolean && exact("target", "enabled") || op != "requestRoute" && exact("target"))
+	case "requestPair":
+		return len(a) == 0 || exact("temporary") && a["temporary"] == true
 	case "requestInvite":
 		return len(a) == 0 || exact("mode") && (a["mode"] == "lan" || a["mode"] == "cross")
 	case "requestServe":

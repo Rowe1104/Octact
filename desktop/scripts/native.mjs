@@ -13,7 +13,7 @@ function asset(suffix) {
 }
 const js = asset(".js"),
   css = asset(".css");
-assert.doesNotMatch(js, /<\/script|DEMO-[a-zA-Z0-9]|模拟主机/i);
+assert.doesNotMatch(js, /<\/script|DEMO-|模拟|离线原型/i);
 assert.doesNotMatch(css, /<\/style/i);
 const init = `(()=>{
  const origin="https://octact.invalid";

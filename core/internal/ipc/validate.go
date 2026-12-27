@@ -164,8 +164,26 @@ func validResult(verb string, r Object) bool {
 		st, ok := r["status"].(Object)
 		routes, list := r["routes"].([]any)
 		pending, hasID := r["pending"].(string)
-		if !ok || !list || !hasID || (pending != "" && !ValidID(pending)) || len(routes) > 64 || !validResult("inspect", st) || !exact(r, "mode", "listening", "status", "pending", "name", "os", "active", "policy", "routes", "network", "application") || !slices.Contains([]string{"", "lan", "cross", "joining", "approval", "paired", "offering"}, str(r, "network")) {
+		if !ok || !list || !hasID || (pending != "" && !ValidID(pending)) || len(routes) > 64 || !validResult("inspect", st) || !exact(r, "mode", "listening", "status", "pending", "name", "os", "active", "policy", "routes", "network", "application", "session") || !slices.Contains([]string{"", "lan", "cross", "joining", "approval", "paired", "offering"}, str(r, "network")) {
 			return false
+		}
+		if r["session"] != nil {
+			row, ok := r["session"].(Object)
+			network := str(r, "network")
+			if !ok || !slices.Contains([]string{"paired", "lan", "cross"}, network) {
+				return false
+			}
+			if exact(row, "expires_at") {
+				if network == "paired" || str(row, "expires_at") == "" {
+					return false
+				}
+			} else {
+				_, connected := row["connected"].(bool)
+				mode := str(row, "mode")
+				if !exact(row, "peer", "connected", "mode") || !connected || !protocol.ValidAlias(str(row, "peer")) || (mode != "lan" && mode != "cross") || network != "paired" && network != mode {
+					return false
+				}
+			}
 		}
 		if pending != "" {
 			row, ok := r["application"].(Object)

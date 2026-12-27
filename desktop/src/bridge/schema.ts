@@ -120,10 +120,7 @@ const scopes = v.pipe(
   v.minLength(1),
   v.check((a) => new Set(a).size === a.length),
 );
-const fingerprint = v.pipe(
-  token,
-  v.check((s) => s.startsWith("DEMO-") || s.length <= 20),
-);
+const fingerprint = v.pipe(token, v.maxLength(20));
 const peer = { id: token, name, scopes, generation, fingerprint };
 const activity = object({ source: name, action: method });
 const application = object({ id: token, name, scopes, expires_at: utc });
@@ -149,12 +146,35 @@ const identity = v.pipe(
         "offering",
       ]),
     ),
+    session: v.optional(
+      v.nullable(
+        v.union([
+          object({ expires_at: utc }),
+          object({
+            peer: name,
+            connected: bool,
+            mode: v.picklist(["lan", "cross"]),
+            path: v.optional(v.picklist(["udp", "relay", "unknown"])),
+          }),
+        ]),
+      ),
+    ),
     maximum: v.optional(v.nullable(scopes)),
     application: v.optional(v.nullable(application)),
     pending: v.optional(v.union([token, v.literal("")])),
     valid: v.optional(bool),
     audit: v.optional(bool),
   }),
+  v.check(
+    (s) =>
+      !s.session ||
+      (!s.paused &&
+        ("expires_at" in s.session
+          ? s.network === "lan" || s.network === "cross"
+          : (s.network === "paired" || s.network === s.session.mode) &&
+            (!s.session.path ||
+              (s.session.connected && s.session.mode === "cross")))),
+  ),
   v.check((s) => !s.active || (s.enabled && !s.paused)),
   v.check((s) => (s.application?.id ?? "") === (s.pending ?? "")),
 );
@@ -237,7 +257,6 @@ export const operations = {
   ],
   readAudit: [auditArgs, v.union([page, panel])],
   previewPolicy: [empty, policy],
-  prepareCross: [empty, bool],
   waitApplication: [empty, bool],
   applicationShown: [byId, bool],
   readIdentity: [empty, identity],
@@ -253,7 +272,7 @@ export const operations = {
   ],
   requestCancelConnect: [empty, panel],
   requestPair: [
-    empty,
+    object({ temporary: v.optional(v.literal(true)) }),
     object({
       panel: v.picklist(["closed", "cancelled"]),
       target: v.optional(target),

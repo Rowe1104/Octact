@@ -7,7 +7,6 @@ import (
 	"time"
 
 	p "octact/core/internal/protocol"
-	"octact/core/internal/transport"
 )
 
 func needsIndicator(op string, a object) bool {
@@ -90,9 +89,6 @@ func (w *Workbench) managePanel(ctx context.Context, op string, a object) (any, 
 			args["mode"] = mode
 			review = "分享本机 · 局域网\n仅在本机私网地址监听。"
 			if mode == "cross" {
-				if w.Applications != nil {
-					go transport.WarmOverlay()
-				}
 				review = "分享本机 · 跨网\n" + crossWarning
 			}
 			review += "\n邀请限用一次，5 分钟内有效。批准后仅本轮只读。新邀请会结束旧分享。"
@@ -111,13 +107,12 @@ func (w *Workbench) managePanel(ctx context.Context, op string, a object) (any, 
 		if e != nil {
 			return nil, e
 		}
-		if t.mode == "cross" {
-			if w.Applications != nil {
-				go transport.WarmOverlay()
-			}
-		}
 		name := "visit-" + opaque(t.pin)[:12]
 		if t.mode == "manual" {
+			if a["temporary"] == true {
+				w.Prompt(ctx, "info", "这是手动配对邀请。请在“我的主机”中连接，配对后需另行放行。")
+				return cancelled, nil
+			}
 			name, ok = input("为出站设备设置别名（小写字母开头，可含数字或短横线）")
 			if !ok {
 				return cancelled, nil
@@ -171,6 +166,13 @@ func (w *Workbench) managePanel(ctx context.Context, op string, a object) (any, 
 			review = fmt.Sprintf("%s？\n%s\n%s\n当前范围 %v", label, name, fp, n["scopes"])
 			if query == "pending" {
 				review += "\n有效期至 " + text(n, "expires_at")
+				if verb == "approve" {
+					me, err := w.admin(ctx, "identity", object{})
+					if err != nil {
+						return nil, err
+					}
+					review += "\n本机 " + text(me, "fp") + "\n请通过独立渠道核对双方完整指纹，确认一致后再批准。"
+				}
 			}
 			if verb == "grant" {
 				review += fmt.Sprintf("\n变更为 %v", a["scopes"])

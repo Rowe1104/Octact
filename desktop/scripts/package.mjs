@@ -64,11 +64,11 @@ for (const path of readdirSync("dist", {
       content,
       /\b(?:eval|fetch|WebSocket|XMLHttpRequest|EventSource|sendBeacon|Function)\s*\(/,
     );
-    // React embeds XML namespaces and diagnostic links as strings.
+    // Only React literals, the native origin and the offline prompt’s release link.
     for (const [url] of content.matchAll(/https?:\/\/[^"'\x60\s]*/g)) {
       assert.match(
         url,
-        /^(?:http:\/\/www\.w3\.org\/(?:1999\/xlink|1999\/xhtml|2000\/svg|1998\/Math\/MathML|XML\/1998\/namespace)|https:\/\/react\.dev\/errors\/|https:\/\/octact\.invalid)$/,
+        /^(?:http:\/\/www\.w3\.org\/(?:1999\/xlink|1999\/xhtml|2000\/svg|1998\/Math\/MathML|XML\/1998\/namespace)|https:\/\/react\.dev\/errors\/|https:\/\/octact\.invalid|https:\/\/github\.com\/Rowe1104\/Octact\/releases\/latest)$/,
       );
     }
   } else if (/\.(?:html|css)$/.test(key))
