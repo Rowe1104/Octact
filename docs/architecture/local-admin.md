@@ -26,9 +26,10 @@
 
 ## 桌面宿主的本机管理扩展
 
-这两项只走经过实例身份验证的 admin 通道，不进入 CLI、节点 RPC 或 MCP。桌面工作台的网络访问仍通过 api 的固定状态和体检方法。
+下列扩展只走经过实例身份验证的 admin 通道，不进入 CLI、节点 RPC 或 MCP。桌面工作台的网络访问仍通过 api 的固定状态和体检方法。
 
-- `workbench {}` 回读 `{status,name,os,pending,active,policy,routes,mode,listening}`。status 与 inspect 同形，pending 为当前申请号或空字符串，active 仅含受控来源与方法，policy 仅含路径、世代、出站目标、权限上限、保护规则、程序列表与读写根。routes 返回别名、已知端点、作用域、放行标志和本机匿名审计主体。mode 区分 desktop、restricted 与 unregistered。listening 回读实际监听对象，只有桌面提示有效、未暂停、已配置开启且正在监听才向页面报告入站开启。受限窗口只允许附加到同样受限、没有监听和提示登记的实例。
+- `workbench {}` 回读 `{status,name,os,pending,active,policy,routes,mode,listening,network,application}`。status 与 inspect 同形，pending 为当前申请号或空字符串，application 为该申请的匿名名称、申请号、范围与到期时间，无待批时为 null。readIdentity 从这次回读同时取得入站权限上限与待批摘要。读失败或换代期间禁用签发和批准。active 仅含受控来源与方法，policy 仅含路径、世代、出站目标、权限上限、保护规则、程序列表与读写根。routes 返回别名、已知端点、作用域、放行标志和本机匿名审计主体。mode 区分 desktop、restricted 与 unregistered。listening 回读实际监听对象，只有桌面提示有效、未暂停、已配置开启且正在监听才向页面报告入站开启。受限窗口只允许附加到同样受限、没有监听和提示登记的实例。
+- `invite {mode}` 仅接受 lan 或 cross，启用只读临时分享，仍经 reveal/shown。workbench 的 network 返回空串或 lan、cross、joining、offering、approval、paired，只描述分享与配对进度。通过 `cancelconnect {}` 取消组网或出站跨网，结束分享走 serve --off。签发与取消分别保留 admin.invite 和 admin.pair 审计。routes 的 temporary 标志指示只读临时路由。v2 邀请在原生面板核验主机指纹时确认仅本轮放行，入站仍需核对完整身份。双方的临时许可只在本轮生效，不写配对簿或 outbound_targets。实际状态成功前不能标为在线。上表中的持久配对和显式放行是 v1 手工模式。
 - `route {name,fp,enabled}` 按当前出站簿复核指纹，确认后仅修改一个 outbound_targets 条目。按 UUIDv7 去重，记入 admin.policy，重新校验并加载。桌面发起 forget 时还要匹配原指纹，revoke 时还要匹配原入站世代。
 
 ## 邀请显示与输入

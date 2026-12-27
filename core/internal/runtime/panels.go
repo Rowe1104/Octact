@@ -4,8 +4,10 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	p "octact/core/internal/protocol"
+	"octact/core/internal/transport"
 )
 
 func needsIndicator(op string, a object) bool {
@@ -80,25 +82,49 @@ func (w *Workbench) managePanel(ctx context.Context, op string, a object) (any, 
 			args["off"] = true
 			review = "关闭入站并断开连接？"
 		}
+	case "requestCancelConnect":
+		verb = "cancelconnect"
 	case "requestInvite":
 		verb = "invite"
+		if mode := text(a, "mode"); mode != "" {
+			args["mode"] = mode
+			review = "分享本机 · 局域网\n仅在本机私网地址监听。"
+			if mode == "cross" {
+				if w.Applications != nil {
+					go transport.WarmOverlay()
+				}
+				review = "分享本机 · 跨网\n" + crossWarning
+			}
+			review += "\n邀请限用一次，5 分钟内有效。批准后仅本轮只读。新邀请会结束旧分享。"
+			break
+		}
 		review = "签发一次性入站邀请？有效期 5 分钟，仅授予 readonly。请在私人环境中查看。"
 		args["grant"] = []string{"readonly"}
 	case "requestPair":
 		verb = "pair"
-		name, ok := input("为出站设备设置别名（小写字母开头，可含数字或短横线）")
-		if !ok {
-			return cancelled, nil
-		}
-		if !p.ValidAlias(name) || name == "local" {
-			return nil, p.ErrParams
-		}
 		uri, ok := w.Prompt(ctx, "secret", "输入对端的一次性邀请。请在下一步核对完整指纹。")
 		if !ok {
 			return cancelled, nil
 		}
-		if !strings.HasPrefix(uri, "octact://pair?") || len(uri) > 2048 {
-			return nil, p.ErrParams
+		uri = strings.TrimSpace(uri)
+		t, e := readTicket(uri, time.Now())
+		if e != nil {
+			return nil, e
+		}
+		if t.mode == "cross" {
+			if w.Applications != nil {
+				go transport.WarmOverlay()
+			}
+		}
+		name := "visit-" + opaque(t.pin)[:12]
+		if t.mode == "manual" {
+			name, ok = input("为出站设备设置别名（小写字母开头，可含数字或短横线）")
+			if !ok {
+				return cancelled, nil
+			}
+			if !p.ValidAlias(name) || name == "local" {
+				return nil, p.ErrParams
+			}
 		}
 		args = object{"name": name, "uri": uri}
 	case "requestApprove", "requestReject", "requestGrant", "requestRevoke", "requestForget", "requestRoute":
@@ -174,7 +200,15 @@ func (w *Workbench) managePanel(ctx context.Context, op string, a object) (any, 
 	default:
 		return nil, p.ErrMethod
 	}
+	if op == "requestRoute" && a["enabled"] == true {
+		review = ""
+	} // daemon performs the native outbound review
 	if review != "" && !confirm(review) {
+		if op == "requestApprove" && ctx.Err() == nil {
+			if _, err := w.admin(ctx, "reject", object{"id": args["id"]}); err != nil {
+				return nil, err
+			}
+		}
 		return cancelled, nil
 	}
 	if ctx.Err() != nil {
@@ -183,6 +217,9 @@ func (w *Workbench) managePanel(ctx context.Context, op string, a object) (any, 
 	_, e := w.admin(ctx, verb, args)
 	if e == nil && verb == "policy" {
 		w.Prompt(ctx, "info", "策略校验通过 · "+text(a, "action"))
+	}
+	if e == nil && verb == "pair" {
+		closed["target"] = args["name"]
 	}
 	return closed, e
 }

@@ -5,7 +5,7 @@
 ## 使用与验证
 
 - [本机实例与运行限制](development/runtime.md) · [配对与吊销](architecture/local-admin.md) · [CLI 示例](cli/SKILL.md) · [MCP 工具和错误码](architecture/interfaces.md) · [排障](install.md#troubleshooting)
-- [工程构建与契约测试](development/build.md) · [六目标 CI](../.github/workflows/ci.yml) · [桌面工作台](../desktop/README.md)。运行结果以对应提交的 CI 记录为准，[桌面版使用指南](desktop.md)介绍原生工作台。普通静态预览仅演示交互。
+- [工程构建与契约测试](development/build.md) · [六目标 CI](../.github/workflows/ci.yml) · [桌面工作台](../desktop/README.md)。运行结果以对应提交的 CI 记录为准，[桌面版使用指南](desktop.md)介绍原生工作台和[局域网与 EasyTier 临时邀请](easytier.md)。普通静态预览仅演示交互。
 
 <a id="maintenance"></a>
 

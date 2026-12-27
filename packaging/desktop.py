@@ -21,6 +21,7 @@ from PIL import Image
 sys.path.insert(0, str(Path(__file__).resolve().parent / "release"))
 from bundle import inventory
 
+DESKTOP_TAG = "octact_easytier"
 SDK = "5ea526bbd728adda0da4d31219267e96460494a427e4894c4e09d9f320f4b9aa"
 
 
@@ -74,7 +75,7 @@ def windows_source(icon, env):
                 '{{range .GoFiles}}{{$.Dir}}/{{.}}{{"\\n"}}{{end}}'
                 '{{range .EmbedFiles}}{{$.Dir}}/{{.}}{{"\\n"}}{{end}}{{end}}')
     files = subprocess.check_output(
-        ["go", "list", "-deps", "-mod=readonly", "-buildvcs=false", "-f", template,
+        ["go", "list", "-deps", "-tags", DESKTOP_TAG, "-mod=readonly", "-buildvcs=false", "-f", template,
          "./platform/windows", "./platform/windows/launcher"], env=env, encoding="utf-8")
     with tempfile.TemporaryDirectory(prefix="octact-build-") as folder:
         module = Path(folder)
@@ -91,7 +92,16 @@ def windows_source(icon, env):
         yield module
 
 
+def verify_easytier():
+    path = subprocess.check_output(["go", "list", "-mod=readonly", "-m", "-f", "{{.Dir}}",
+                                    "github.com/easytier/easytier/easytier-go"], text=True).strip()
+    core = Path(path) / "internal/artifact/easytier_core.wasm"
+    if not path or not core.is_file() or digest(core) != "23184c6e2619e1848e5d682d055911f4625eae77cc35020fcc83df1a4dd792ba":
+        raise ValueError("EasyTier core missing or invalid")
+
+
 def build(args, root):
+    verify_easytier()
     system, arch = args.system, args.arch
     mac, win = system == "darwin", system == "windows"
     home = root / "Octact.app/Contents" if mac else root / "Octact"
@@ -135,7 +145,7 @@ def build(args, root):
     env = {**os.environ, "GOARCH": arch, "GOOS": system, "CGO_ENABLED": "0"}
 
     def compile_go(package, path, link, cwd=None):
-        subprocess.run(["go", "build", "-mod=readonly", "-buildvcs=false", "-trimpath",
+        subprocess.run(["go", "build", "-tags", DESKTOP_TAG, "-mod=readonly", "-buildvcs=false", "-trimpath",
                         "-ldflags", link, "-o", path, package], check=True,
                        env=env, cwd=cwd)
 
@@ -152,6 +162,8 @@ def build(args, root):
                                 Path("desktop/dist/THIRD-PARTY.txt").read_bytes()).items():
         (resources / name).write_bytes(data)
     (resources / "REVISION").write_bytes((args.sha + "\n").encode())
+    shutil.copy("docs/easytier.md", resources / "easytier.md")
+    shutil.copy("packaging/GPL-3.0.txt", resources / "GPL-3.0.txt")
     shutil.copy("docs/desktop.md", resources / "README.md")
     if mac:
         subprocess.run(["codesign", "--force", "--sign", "-", home.parent], check=True)

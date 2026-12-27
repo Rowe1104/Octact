@@ -49,6 +49,7 @@ type Session struct {
 }
 
 func (l *link) hello() (*Session, error) {
+	start := time.Now()
 	ok := false
 	defer func() {
 		if !ok {
@@ -60,7 +61,7 @@ func (l *link) hello() (*Session, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !l.in && p.WriteControl(l.control, raw) != nil {
+	if !l.in && l.writeControl(l.control, raw) != nil {
 		return nil, auth
 	}
 	remote, err := p.ReadControl(l.control)
@@ -71,8 +72,11 @@ func (l *link) hello() (*Session, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !l.valid() || l.in && p.WriteControl(l.control, raw) != nil || l.control.SetDeadline(time.Time{}) != nil {
+	if !l.valid() || l.in && l.writeControl(l.control, raw) != nil || l.control.SetDeadline(time.Time{}) != nil {
 		return nil, auth
+	}
+	if tr := l.trace(); tr != nil {
+		tr.hello.Store(elapsed(start))
 	}
 	hello, _ := p.Decode(p.Hello, remote)
 	s := &Session{remoteOS: hello["os"].(string), link: l, methods: methods, done: make(chan struct{}), writes: make(chan write, 32),
@@ -120,7 +124,7 @@ func (s *Session) writer(dst io.Writer) {
 			if !s.valid() {
 				return
 			}
-			if s.control.SetWriteDeadline(time.Now().Add(stall)) != nil || p.WriteControl(dst, w.raw) != nil {
+			if s.control.SetWriteDeadline(time.Now().Add(stall)) != nil || s.writeControl(dst, w.raw) != nil {
 				// A short header or body corrupts framing. Never retry the request.
 				if w.sent != nil {
 					w.sent.result <- p.ErrStream

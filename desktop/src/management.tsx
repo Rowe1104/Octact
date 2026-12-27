@@ -9,82 +9,178 @@ import {
   useRead,
 } from "./common.tsx";
 export function Inbound() {
-  const { client, self, revision, locked, busy, open, simulate, refresh } =
-    useConsole();
+  const {
+    client,
+    self,
+    revision,
+    locked,
+    busy,
+    open,
+    simulate,
+    refresh,
+    submit,
+  } = useConsole();
   const peers = useRead(
     () => client.call("listPeers", { direction: "inbound" }),
     String(revision),
   );
-  const pending = useRead(
-    () => client.call("listPending", {}),
-    revision + ":" + (self?.pending ?? ""),
-  );
-  const policy = useRead(
-    () => client.call("previewPolicy", {}),
-    String(revision),
-  );
+  const pending = self?.application;
+  const maximum = self?.maximum;
+  useEffect(() => {
+    if (!pending || locked || self?.paused) return;
+    const frame = window.requestAnimationFrame(() => {
+      void client.call("applicationShown", { id: pending.id }).catch(() => {});
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [client, locked, self?.paused, pending?.id]);
+  const ready =
+    !locked &&
+    self?.valid === true &&
+    self.audit === true &&
+    self.indicator === true &&
+    !!maximum;
   const [, setNow] = useState(Date.now);
   const now = Date.now();
   useEffect(() => {
-    if (!pending.data?.length) return;
+    if (!pending) return;
     const id = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(id);
-  }, [pending.data]);
+  }, [pending?.id]);
+  const [mode, choose] = useState<"lan" | "cross">("lan");
+  const [advanced, setAdvanced] = useState(false);
+  const managed = self?.network === "lan" || self?.network === "cross";
   const enabled = self?.configured ?? self?.enabled;
-  const blocked = locked || !self?.enabled || self?.indicator === false;
+  const blocked = !ready || !self?.enabled;
   const toggle = enabled ? "关闭入站" : "开启入站";
-  const maximum = policy.data?.maximum;
   return (
     <>
       <section className="card">
-        <Heading title="允许远端访问本机">
+        {(!enabled || managed) && !self?.paused && (
+          <div className="section">
+            <Heading title={managed ? "更换邀请" : "分享本机"}>
+              <button
+                className="primary"
+                disabled={
+                  busy || !ready || !!pending || !maximum?.includes("readonly")
+                }
+                onClick={() =>
+                  void submit({ op: "requestInvite", args: { mode } })
+                }
+              >
+                {managed ? "重新生成邀请" : "生成邀请"}
+              </button>
+            </Heading>
+            <div className="tabs" role="group" aria-label="连接方式">
+              <button
+                aria-pressed={mode === "lan"}
+                onClick={() => choose("lan")}
+              >
+                局域网
+              </button>
+              <button
+                aria-pressed={mode === "cross"}
+                onClick={() => {
+                  choose("cross");
+                  if (!busy && ready && mode !== "cross")
+                    void client.call("prepareCross", {}).catch(() => {});
+                }}
+              >
+                跨网
+              </button>
+            </div>
+            <p className="meta">
+              {mode === "lan"
+                ? "自动选择本机有线或无线网卡 · 仅本轮只读 · 5 分钟有效"
+                : "使用第三方 EasyTier 共享节点，可能经中继 · 仅本轮只读"}
+            </p>
+          </div>
+        )}
+        {!enabled && !self?.paused && (
           <button
-            className={enabled ? "bad" : "primary"}
-            disabled={
-              busy ||
-              !self ||
-              (!enabled && (locked || self.indicator === false))
-            }
-            onClick={() =>
-              open({
-                title: toggle,
-                danger: !!enabled,
-                body: enabled
-                  ? "清除邀请和待批申请，结束入站会话与租约。"
-                  : "在原生面板确认私网监听地址，允许已授权设备访问本机。",
-                request: { op: "requestServe", args: { enabled: !enabled } },
-              })
-            }
+            className="flat"
+            aria-expanded={advanced}
+            onClick={() => setAdvanced(!advanced)}
           >
-            {toggle}
+            高级设置
           </button>
-        </Heading>
-        <Rows
-          rows={[
-            [
-              "访问方向",
-              <>
-                对端　<span className="accent">→</span>　本机 　
-                <span className="chip neutral">仅入站</span>
-              </>,
-            ],
-            [
-              "私网监听端点",
-              <code>
-                {!self
-                  ? "未知"
-                  : self.paused || !self.enabled || self.indicator === false
-                    ? "未监听"
-                    : (self.listen ?? "未知")}
-              </code>,
-            ],
-            [
-              "本机策略入站权限上限",
-              maximum ? <Chips items={maximum} /> : "未知",
-              "full",
-            ],
-          ]}
-        />
+        )}
+        {managed && (
+          <p className="meta">重新生成会结束现有分享。请在下方核对申请。</p>
+        )}
+        {!self?.paused && (enabled || advanced) && (
+          <>
+            <Heading
+              title={
+                !enabled
+                  ? "手动设置"
+                  : managed
+                    ? self.network === "cross"
+                      ? "跨网分享"
+                      : "局域网分享"
+                    : "允许远端访问本机"
+              }
+            >
+              <button
+                className={enabled ? "bad" : "primary"}
+                disabled={
+                  busy ||
+                  !self ||
+                  (!enabled && (locked || self.indicator === false))
+                }
+                onClick={() =>
+                  managed
+                    ? void submit({
+                        op: "requestServe",
+                        args: { enabled: false },
+                      })
+                    : open({
+                        title: toggle,
+                        danger: !!enabled,
+                        body: enabled
+                          ? "清除邀请和待批申请，结束入站会话与租约。"
+                          : "在原生面板确认私网监听地址，允许已授权设备访问本机。",
+                        request: {
+                          op: "requestServe",
+                          args: { enabled: !enabled },
+                        },
+                      })
+                }
+              >
+                {managed ? "结束分享" : toggle}
+              </button>
+            </Heading>
+            {!managed && (
+              <Rows
+                rows={[
+                  [
+                    "访问方向",
+                    <>
+                      对端　<span className="accent">→</span>　本机 　
+                      <span className="chip neutral">仅入站</span>
+                    </>,
+                  ],
+                  [
+                    "私网监听端点",
+                    <code>
+                      {!self
+                        ? "未知"
+                        : self.paused ||
+                            !self.enabled ||
+                            self.indicator === false
+                          ? "未监听"
+                          : (self.listen ?? "未知")}
+                    </code>,
+                  ],
+                  [
+                    "本机策略入站权限上限",
+                    maximum ? <Chips items={maximum} /> : "未知",
+                    "full",
+                  ],
+                ]}
+              />
+            )}
+          </>
+        )}
         {locked && (
           <p className="note warn">
             {self?.paused ? "ERR_REMOTE_PAUSED · 本机已急停" : "安全状态待确认"}
@@ -93,56 +189,64 @@ export function Inbound() {
         {self?.indicator === false && (!self.paused || self.restricted) && (
           <ErrorNote message="ERR_UNAVAILABLE · 缺少独立急停条，不能开启入站" />
         )}
-        {policy.error && <ErrorNote message={policy.error} />}
+        {!locked && !self?.paused && !ready && self?.indicator !== false && (
+          <div role="alert">
+            无法确认入站权限，正在重试。<button onClick={refresh}>重试</button>
+          </div>
+        )}
+        {ready && !maximum?.includes("readonly") && (
+          <ErrorNote message="策略未允许只读访问" />
+        )}
       </section>
       <section className="card">
         <div className="title">
           <div className="grow">
-            <h3>一次性配对邀请与待批申请 · {pending.data?.length ?? "—"}</h3>
+            <h3>
+              一次性配对邀请与待批申请 ·{" "}
+              {locked && !self?.paused ? "读取中" : pending ? 1 : 0}
+            </h3>
             <small>
-              {!enabled
-                ? "请先开启入站"
-                : simulate
-                  ? "模拟匹配即消费，拒绝或关闭入站均不退码"
-                  : "仅在原生面板显示"}
+              {self?.paused
+                ? "已急停，邀请已失效"
+                : !enabled
+                  ? "生成邀请后，在这里核对并批准申请"
+                  : simulate
+                    ? "模拟匹配即消费，拒绝或关闭入站均不退码"
+                    : "仅在原生面板显示"}
             </small>
           </div>
-          <button
-            className="primary"
-            disabled={
-              busy ||
-              blocked ||
-              !maximum ||
-              !pending.data ||
-              pending.data.some((p) => Date.parse(p.expires_at) > now)
-            }
-            onClick={() =>
-              open({
-                title: "邀请远端访问 " + self?.name,
-                body: (
-                  <>
-                    <p>
-                      最大权限　
-                      <Chips items={maximum ?? []} />
-                    </p>
-                    <p>新邀请将使旧邀请失效。匹配后立即消费，不会退回。</p>
-                  </>
-                ),
-                request: { op: "requestInvite", args: {} },
-              })
-            }
-          >
-            <Icon id="plus" />
-            申请邀请
-          </button>
+          {enabled && !managed && !self?.paused && (
+            <button
+              className="primary"
+              disabled={busy || blocked || !maximum || !!pending}
+              onClick={() =>
+                open({
+                  title: "邀请远端访问 " + self?.name,
+                  body: (
+                    <>
+                      <p>
+                        最大权限　
+                        <Chips items={maximum ?? []} />
+                      </p>
+                      <p>新邀请将使旧邀请失效。匹配后立即消费，不会退回。</p>
+                    </>
+                  ),
+                  request: { op: "requestInvite", args: {} },
+                })
+              }
+            >
+              <Icon id="plus" />
+              申请邀请
+            </button>
+          )}
         </div>
         <div className="section">
-          {pending.error ? (
-            <ErrorNote message={pending.error} />
-          ) : pending.data?.length === 0 ? (
+          {locked && !self?.paused ? (
+            <small>正在读取入站权限…</small>
+          ) : !pending ? (
             <small>暂无申请</small>
           ) : (
-            pending.data?.map((p) => {
+            [pending].map((p) => {
               const remaining = Math.max(
                 0,
                 Math.ceil((Date.parse(p.expires_at) - now) / 1000),
@@ -160,30 +264,21 @@ export function Inbound() {
                   </div>
                   <button
                     className="primary"
-                    disabled={busy || !remaining || blocked}
+                    disabled={
+                      busy ||
+                      !remaining ||
+                      blocked ||
+                      !pending.scopes.every((s) => maximum?.includes(s))
+                    }
                     onClick={() =>
-                      open({
-                        title: "核对 " + p.name + " 的入站申请",
-                        body: (
-                          <>
-                            <p>
-                              对端 {p.name} → 本机　
-                              <Chips items={p.scopes} />
-                            </p>
-                            <p>
-                              仅在原生面板核对完整指纹、截止时间和授权范围。
-                            </p>
-                          </>
-                        ),
-                        request: { op: "requestApprove", args: { id: p.id } },
-                      })
+                      void submit({ op: "requestApprove", args: { id: p.id } })
                     }
                   >
                     核对申请
                   </button>
                   <button
                     className="bad"
-                    disabled={busy || !remaining}
+                    disabled={busy || !remaining || blocked}
                     onClick={() =>
                       open({
                         title: "拒绝 " + p.name,
@@ -204,7 +299,10 @@ export function Inbound() {
       <section className="card">
         <h3>已授权入站设备 · {peers.data?.length ?? "—"}</h3>
         {peers.error ? (
-          <ErrorNote message={peers.error} />
+          <>
+            <ErrorNote message={peers.error} />
+            <button onClick={refresh}>重试设备列表</button>
+          </>
         ) : peers.data?.length === 0 ? (
           <small>暂无设备</small>
         ) : (
@@ -224,7 +322,13 @@ export function Inbound() {
                 {self?.active?.source === p.name && (
                   <span className="chip bad">受控中</span>
                 )}
-                　<span className="chip neutral">世代 {p.generation}</span>　
+                　
+                <span className="chip neutral">
+                  {p.generation >= 2 ** 52
+                    ? "本轮只读"
+                    : "世代 " + p.generation}
+                </span>
+                　
                 <Chips items={p.scopes} />
                 <small className="mono">{p.fingerprint}</small>
               </div>
@@ -246,7 +350,12 @@ export function Inbound() {
                 )}
                 <button
                   disabled={
-                    busy || locked || self?.indicator === false || !maximum
+                    busy ||
+                    locked ||
+                    !ready ||
+                    p.generation >= 2 ** 52 ||
+                    self?.indicator === false ||
+                    !maximum
                   }
                   onClick={() =>
                     open({

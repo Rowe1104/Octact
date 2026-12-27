@@ -61,11 +61,13 @@ $lab = "$HOME\OctactLab"
 
 ![工作台的远端节点页，箭头表示从本机到目标的单向授权](assets/screenshots/nodes.png)
 
-[桌面应用](docs/desktop.md)支持 Windows 图形入口、macOS 应用包和 Linux 桌面入口。构建及验证边界见[桌面开发说明](desktop/README.md)。
+[桌面开发包](docs/desktop.md)提供 Windows、macOS 和 Linux 图形入口。主机点“分享本机”，默认使用局域网。异地连接可选“跨网”，经确认后启用内嵌 EasyTier，第三方共享节点可能中继。另一端点“连接主机”并粘贴邀请，双方核对指纹、主机批准后仅本轮只读。详见[邀请与撤销](docs/easytier.md)。
 
-下图是静态预览的浏览器实拍，节点和地址均为内置模拟数据。[查看急停后的界面](assets/screenshots/paused.png)。静态预览不会控制设备。真实操作使用桌面应用、CLI 或 MCP。
+上图是静态预览的浏览器实拍，节点和地址均为内置模拟数据。[查看急停后的界面](assets/screenshots/paused.png)。静态预览不会控制设备。真实操作使用桌面应用、CLI 或 MCP。
 
 ## 访问另一台机器
+
+以下是手动配置长期配对的 CLI 步骤。桌面临时邀请无需手动设置地址或编辑策略。
 
 1. 在已有局域网或 EasyTier、Tailscale、WireGuard 私网内选定方向 **A → B**。两端经独立可信渠道核对完整指纹。B 确认受控提示和急停可用后，才在指定私网地址监听并签发一次性只读邀请。
 2. A 在交互终端用 `octact pair --name bench-b --stdin` 输入邀请。B 核对申请并批准。A 将 `bench-b` 加入本机 `outbound_targets`，校验并应用策略。A 无需开放入站，B 未获反向权限。详见[配对、撤销与关闭监听](docs/architecture/local-admin.md)。

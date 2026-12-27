@@ -20,7 +20,7 @@ pnpm visual
 
 ## 原生开发包
 
-先在本目录执行 `pnpm native`，再回到仓库根。普通 `pnpm build` 只生成浏览器预览。原生模式移除演示入口，单文档使用 CSP nonce，启动时核验整页 SHA-256。打包使用 Go 1.27.5、Python 3.11+ 和 Pillow 11.0.0 处理仓库品牌图标。输出目录不得有同名包，提交必须对应当前构建源码。
+先在本目录执行 `pnpm native`，再回到仓库根。普通 `pnpm build` 只生成浏览器预览。打包只在桌面版启用[内嵌 EasyTier](../docs/easytier.md)。原生模式移除演示入口，单文档使用 CSP nonce，启动时核验整页 SHA-256。打包使用 Go 1.27.5、Python 3.11+ 和 Pillow 11.0.0 处理仓库品牌图标。输出目录不得有同名包，提交必须对应当前构建源码。
 
 ```sh
 python -B packaging/desktop.py windows amd64 dist --sha <full-commit> --sdk <webview2.nupkg>
@@ -49,7 +49,8 @@ Windows 和 Linux 主文档的 W 消息使用独立递增序号，逐条验证�
 - `listPending`、`listPeers`（仅 inbound）只给出摘要和不透明 id。真实指纹摘要至多 20 字符。申请改权携带设备 id、世代和整组期望作用域，发生冲突后重新读取。完整指纹、配对 URI、秘密、邀请显示和确认都在原生面板处理。`previewPolicy` 仅返回固定策略摘要。
 - `readAudit` 使用 UTC 毫秒区间 [from,to)，结果限匿名字段和 100 条。宿主按 UTC、序号降序，从跨轮转快照读取，并将游标绑定主体、条件与快照。过期必须报错。同一操作的 `export:true` 分支只申请打开本机脱敏导出确认面板，禁带 cursor 或路径。宿主核定范围和目的地，渲染器不接收导出文件。
 - `requestFingerprint` 只在原生窗口显示本机指纹，`requestRoute` 由本机再次确认出站策略。
-- 所有 `request*` 仅打开受信面板，返回 `{panel:"closed"}` 或 `{panel:"cancelled"}`。面板关闭不代表操作成功，页面回查状态。宿主负责鉴权、差异、后果与现场确认，并生成幂等关联号。恢复后不续旧会话。
+- 除直接取消临时组网的 `requestCancelConnect` 外，所有 `request*` 仅打开受信面板，requestPair 成功可额外返回已核对的目标别名供选中。面板返回 `{panel:"closed"}` 或 `{panel:"cancelled"}`。面板关闭不代表操作成功，页面回查状态。宿主负责鉴权、差异、后果与现场确认，并生成幂等关联号。恢复后不续旧会话。
+- `requestInvite` 的可选 mode 仅允许 lan 或 cross。readIdentity 的 network 仅表示组网与审批进度，在线状态依赖真实 readStatus。原生输入仅接受一次性邀请，原生复制按钮由用户触发，禁止页面决定共享节点、密钥或端点。
 - `pause` 独占 stop 通道，立即阻止新业务，回执必须为 `{paused:true}`。八个等待位占满时优先取消一个读取等待。宿主必须独立处理急停并中止旧操作。回执丢失显示未确认，保留原生急停入口。pagehide 取消等待、计时器与订阅，宿主同步撤销文档绑定和未决面板。
 - 原生宿主必须自行禁止导航、子框架、远程资源、下载、新窗口、调试端口与通用宿主对象。任何授权和急停结果都不得以演示验证替代。
 

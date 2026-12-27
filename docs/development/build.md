@@ -2,6 +2,18 @@
 
 根目录为单一 Go 模块 `octact`。Go 1.26.12 为最低受测补丁，Go 1.27.5 为首选构建器。`go.mod` 的 `toolchain` 指令只表达首选版本。复验时设置 `GOTOOLCHAIN=local`，核对 `go version`，使用指定版本的完整安装目录，禁止自动换版。产品开发版本 `dev`、线协议 `1.0`、JSON-RPC `2.0` 和 MCP 日期独立管理。正式构建另用 `-X octact/core/app.Version=<带 v 的正式标签>` 注入产品版本，并核对成品的 `version` 输出。开发构建只允许[检查更新](updates.md)。
 
+## 桌面临时私网
+
+桌面打包启用 `-tags octact_easytier`。六目标使用 CGO_ENABLED=0。模块 ZIP 的 SHA-256 如下，完整版本和 Go 校验值见 go.mod 与 go.sum。Go 代理可按模块路径下载固定版本，打包前执行 `go mod download` 和 `go mod verify`。组件来源、许可与重建见[临时私网](../easytier.md)。
+
+| 模块 | SHA-256 |
+| --- | --- |
+| github.com/easytier/easytier/easytier-go | a496bbb13ebbddff1e559359ca1c13deefc5b5c955823f7c923131a8da78544e |
+| github.com/metacubex/wazero | 4ea3bc1ac53fa76fe697f19f1fa849620029ffd01d38a71620c5801b6bc7e2ce |
+| google.golang.org/protobuf | 10308a9146b8fd78c8d04347e3e4c6a446e44d0d2834d05b64210f2911b0416e |
+
+常规回归用 `go test -tags octact_easytier -count=1 ./...`。仅在明确授权访问公益节点的隔离测试环境设置 OCTACT_TEST_PUBLIC=1 并单独运行 `go test -tags octact_easytier -count=1 -run TestPublicOverlay -v ./core/internal/transport`。该用例发送固定测试字符并回读路由跳数，不能代替异网实机验证。
+
 ## 准备与运行
 
 Windows PowerShell 从根目录执行。示例使用非系统盘，请将工具和构建目录替换为本机路径。只修改本进程环境。先从 [Go 官方下载页](https://go.dev/dl/) 获取对应平台的归档并比对 SHA-256。Windows amd64 的两份 ZIP 如下。
@@ -28,6 +40,8 @@ $env:CGO_ENABLED = '0'
 $env:GOPROXY = 'https://proxy.golang.org'
 go version
 go mod download
+# 桌面打包的许可与 SBOM 清单需要完整模块图，离线前缓存模块元数据。
+go list -mod=readonly -m all
 go mod tidy -diff
 go mod verify
 ```

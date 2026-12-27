@@ -14,6 +14,7 @@ import (
 	"octact/core/internal/cli"
 	"octact/core/internal/policy"
 	p "octact/core/internal/protocol"
+	"octact/core/internal/transport"
 )
 
 func (c *Client) DesktopName() string { return "node-" + opaque(c.id)[:8] }
@@ -52,13 +53,16 @@ func (d *daemon) workbench() (object, error) {
 		mode = "desktop"
 	}
 	out := object{"mode": mode, "listening": d.listener.Load() != nil, "name": "node-" + opaque(d.id)[:8], "os": system, "status": d.inspect(), "pending": "", "active": nil, "policy": nil, "routes": []object{}}
-	if pending, ok := d.node.Pending(); ok {
-		out["pending"] = pending.ID
-	}
+	out["network"] = d.networkState()
 	peers := d.node.Peers(false)
 	aliases := map[string]string{}
 	for _, name := range slices.Sorted(maps.Keys(peers)) {
 		aliases[peers[name].FP] = name
+	}
+	out["application"] = nil
+	if pending, ok := d.node.Pending(); ok {
+		out["pending"] = pending.ID
+		out["application"] = object{"id": pending.ID, "name": incomingName(pending.FP, aliases), "scopes": pending.Scopes, "expires_at": timestamp(pending.Expires)}
 	}
 	d.activity.mu.Lock()
 	if d.activity.count > 0 && mode == "desktop" && out["listening"] == true && !d.paused() && d.indicatorReady() {
@@ -80,7 +84,16 @@ func (d *daemon) workbench() (object, error) {
 	routes := []object{}
 	for _, key := range slices.Sorted(maps.Keys(peers)) {
 		peer := peers[key]
-		routes = append(routes, object{"name": key, "endpoint": strings.Join(peer.Endpoints, ", "), "scopes": peer.Scopes, "enabled": v.pins[key].FP == peer.FP, "subject": d.log.Subject("local/" + d.owner.AccountID + "/" + key)})
+		endpoint := strings.Join(peer.Endpoints, ", ")
+		if v.guest != nil && v.guest.peer.Name == key {
+			endpoint = "局域网 · 本轮只读"
+			if peer.Overlay {
+				endpoint = "EasyTier · 本轮只读"
+			}
+		} else if peer.Overlay {
+			endpoint = "EasyTier · 上次连接已结束"
+		}
+		routes = append(routes, object{"temporary": v.guest != nil && v.guest.peer.Name == key, "name": key, "endpoint": endpoint, "scopes": peer.Scopes, "enabled": v.pins[key].FP == peer.FP, "subject": d.log.Subject("local/" + d.owner.AccountID + "/" + key)})
 	}
 	out["routes"] = routes
 	return out, nil
@@ -95,10 +108,11 @@ type Panel interface {
 type Workbench struct {
 	*Client
 	Panel
-	mu         sync.Mutex
-	authorized map[string]bool
-	history    map[string][]int64
-	revision   uint64
+	mu          sync.Mutex
+	authorized  map[string]bool
+	crossTarget string
+	history     map[string][]int64
+	revision    uint64
 }
 
 func (w *Workbench) admin(ctx context.Context, verb string, a object) (object, error) {
@@ -151,6 +165,7 @@ func (w *Workbench) nodes(ctx context.Context, version uint64) (any, error) {
 		}
 	}
 	allowed := map[string]bool{}
+	cross := ""
 	list := rows(r, "routes")
 	for _, n := range list {
 		name := text(n, "name")
@@ -162,6 +177,9 @@ func (w *Workbench) nodes(ctx context.Context, version uint64) (any, error) {
 			n["state"] = "ERR_REMOTE_PAUSED"
 			if ok {
 				allowed[name] = true
+				if n["temporary"] == true && strings.HasPrefix(text(n, "endpoint"), "EasyTier") {
+					cross = name
+				}
 				n["state"] = "ERR_SESSION_UNAVAILABLE"
 				if h.OS != nil {
 					n["os"] = *h.OS
@@ -176,6 +194,7 @@ func (w *Workbench) nodes(ctx context.Context, version uint64) (any, error) {
 	w.mu.Lock()
 	if version == w.revision {
 		w.authorized = allowed
+		w.crossTarget = cross
 	}
 	w.mu.Unlock()
 	return list, nil
@@ -184,6 +203,7 @@ func (w *Workbench) nodes(ctx context.Context, version uint64) (any, error) {
 func (w *Workbench) probeNode(ctx context.Context, target string, doctor bool) (any, error) {
 	w.mu.Lock()
 	ok := w.authorized[target]
+	version, cross := w.revision, w.crossTarget == target
 	w.mu.Unlock()
 	if !ok {
 		return nil, p.Code("ERR_TARGET_DENIED")
@@ -212,15 +232,29 @@ func (w *Workbench) probeNode(ctx context.Context, target string, doctor bool) (
 		}
 		return object{"state": state, "tcp": report["tcp"], "freeGiB": mib / 1024}, nil
 	}
+	elapsed := time.Since(start).Milliseconds()
+	result := object{"state": state, "os": status["os"]}
+	if cross {
+		result["path"] = "unknown"
+		if info, err := w.admin(ctx, "inspect", object{}); err == nil {
+			if diag, ok := info["cross"].(object); ok {
+				result["path"] = diag["path"]
+			}
+		}
+	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	if version != w.revision || !w.authorized[target] {
+		return nil, policy.ErrRevoked
+	}
 	if w.history == nil {
 		w.history = map[string][]int64{}
 	}
-	history := append(w.history[target], time.Since(start).Milliseconds())
+	history := append(w.history[target], elapsed)
 	history = history[max(0, len(history)-30):]
 	w.history[target] = history
-	return object{"state": state, "history": slices.Clone(history)}, nil
+	result["history"] = slices.Clone(history)
+	return result, nil
 }
 
 func opaque(fp string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(fp)))[:32] }
@@ -228,10 +262,10 @@ func opaque(fp string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(fp
 func (w *Workbench) Execute(ctx context.Context, op string, a object) (any, error) {
 	w.mu.Lock()
 	switch op {
-	case "listNodes", "pause", "requestPolicy", "requestForget", "requestRoute":
+	case "listNodes", "pause", "requestPolicy", "requestForget", "requestRoute", "requestPair", "requestCancelConnect":
 		w.revision++
 		w.authorized = nil
-		if op == "pause" {
+		if op == "pause" || op == "requestPair" || op == "requestCancelConnect" {
 			w.history = nil
 		}
 		if op == "requestForget" || op == "requestRoute" {
@@ -241,6 +275,16 @@ func (w *Workbench) Execute(ctx context.Context, op string, a object) (any, erro
 	version := w.revision
 	w.mu.Unlock()
 	switch op {
+	case "waitApplication":
+		return w.Applications.wait(ctx), nil
+	case "applicationShown":
+		w.Applications.mark(text(a, "id"), false)
+		return true, nil
+	case "prepareCross":
+		if w.Applications != nil {
+			go transport.WarmOverlay()
+		}
+		return true, nil
 	case "pause":
 		_, e := w.Pause(ctx, cli.PauseRequest{})
 		return object{"paused": true}, e
@@ -260,9 +304,15 @@ func (w *Workbench) Execute(ctx context.Context, op string, a object) (any, erro
 			}
 			return r["policy"], nil
 		}
+		if s["paused"] == true || r["pending"] != "" || s["enabled"] == false && r["network"] != "joining" {
+			w.Prompt(ctx, "dismiss", "")
+		}
 		restricted := r["mode"] != "desktop" || w.OutboundOnly
 		indicator := !restricted && s["indicator_ready"] == true
-		return object{"restricted": restricted, "configured": s["enabled"], "name": r["name"], "os": r["os"], "active": r["active"], "pending": r["pending"], "listen": s["listen"], "paused": s["paused"], "enabled": indicator && s["paused"] == false && r["listening"] == true && s["enabled"] == true, "indicator": indicator, "valid": s["policy_valid"], "audit": s["audit_ready"]}, nil
+		// Use the same authenticated workbench snapshot for the indicator,
+		// pending approval and inbound ceiling. Do not race a second policy query.
+		summary, _ := r["policy"].(object)
+		return object{"maximum": summary["maximum"], "application": r["application"], "network": r["network"], "restricted": restricted, "configured": s["enabled"], "name": r["name"], "os": r["os"], "active": r["active"], "pending": r["pending"], "listen": s["listen"], "paused": s["paused"], "enabled": indicator && s["paused"] == false && r["listening"] == true && s["enabled"] == true, "indicator": indicator, "valid": s["policy_valid"], "audit": s["audit_ready"]}, nil
 	case "listPending", "listPeers":
 		verb := "pending"
 		if op == "listPeers" {

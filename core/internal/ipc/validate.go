@@ -122,14 +122,14 @@ func validArgs(verb string, a Object) bool {
 	case "route":
 		_, enabled := a["enabled"].(bool)
 		return exact(a, "name", "fp", "enabled") && name != "local" && protocol.ValidAlias(name) && fp && enabled
-	case "workbench", "identity", "inspect", "pending", "resume":
+	case "cancelconnect", "workbench", "identity", "inspect", "pending", "resume":
 		return len(a) == 0
 	case "peers":
 		return exact(a, "direction") && (a["direction"] == "inbound" || a["direction"] == "outbound")
 	case "serve":
 		return exact(a, "listen") && str(a, "listen") != "" || exact(a, "off") && a["off"] == true
 	case "invite":
-		return len(a) == 0 || exact(a, "grant") && scopes(a["grant"])
+		return len(a) == 0 || exact(a, "grant") && scopes(a["grant"]) || exact(a, "mode") && (a["mode"] == "lan" || a["mode"] == "cross")
 	case "pair":
 		return exact(a, "name", "uri") && name != "local" && ValidTarget(name) && validURI(str(a, "uri"))
 	case "approve":
@@ -164,7 +164,15 @@ func validResult(verb string, r Object) bool {
 		st, ok := r["status"].(Object)
 		routes, list := r["routes"].([]any)
 		pending, hasID := r["pending"].(string)
-		if !ok || !list || !hasID || (pending != "" && !ValidID(pending)) || len(routes) > 64 || !validResult("inspect", st) || !exact(r, "mode", "listening", "status", "pending", "name", "os", "active", "policy", "routes") {
+		if !ok || !list || !hasID || (pending != "" && !ValidID(pending)) || len(routes) > 64 || !validResult("inspect", st) || !exact(r, "mode", "listening", "status", "pending", "name", "os", "active", "policy", "routes", "network", "application") || !slices.Contains([]string{"", "lan", "cross", "joining", "approval", "paired", "offering"}, str(r, "network")) {
+			return false
+		}
+		if pending != "" {
+			row, ok := r["application"].(Object)
+			if !ok || !exact(row, "id", "name", "scopes", "expires_at") || row["id"] != pending || !protocol.ValidAlias(str(row, "name")) || !scopes(row["scopes"]) || str(row, "expires_at") == "" {
+				return false
+			}
+		} else if r["application"] != nil {
 			return false
 		}
 		if _, ok := r["listening"].(bool); !ok || r["mode"] != "restricted" && r["mode"] != "desktop" && r["mode"] != "unregistered" {
@@ -184,7 +192,8 @@ func validResult(verb string, r Object) bool {
 		}
 		for _, v := range routes {
 			row, ok := v.(Object)
-			if !ok || !exact(row, "name", "scopes", "endpoint", "enabled", "subject") {
+			_, temporary := row["temporary"].(bool)
+			if !ok || !temporary || !exact(row, "name", "scopes", "endpoint", "enabled", "subject", "temporary") {
 				return false
 			}
 		}
@@ -192,6 +201,50 @@ func validResult(verb string, r Object) bool {
 	case "identity":
 		return exact(r, "instance", "name", "os", "fp") && ports.ValidInstanceID(str(r, "instance")) && str(r, "name") != "" && str(r, "os") != "" && ValidNonce(str(r, "fp"))
 	case "inspect":
+		if failure, exists := r["last_pair_failure"]; exists {
+			f, ok := failure.(Object)
+			if !ok || !exact(f, "phase", "category", "elapsed_ms", "phase_ms", "dials", "handshakes", "submitted") ||
+				!slices.Contains([]string{"admission", "review", "route", "dial", "tls", "control", "write", "reply", "eof", "verify", "activate"}, str(f, "phase")) ||
+				!slices.Contains([]string{"denied", "cancelled", "timeout", "interrupted", "unreachable", "unavailable"}, str(f, "category")) {
+				return false
+			}
+			for _, k := range []string{"elapsed_ms", "phase_ms", "dials", "handshakes"} {
+				if _, valid := parseExactUint64(f[k]); !valid {
+					return false
+				}
+			}
+			if _, valid := f["submitted"].(bool); !valid || number(f, "dials") > 3 || number(f, "handshakes") > 2 || number(f, "phase_ms") > number(f, "elapsed_ms") {
+				return false
+			}
+			base := make(Object, len(r)-1)
+			for k, v := range r {
+				if k != "last_pair_failure" {
+					base[k] = v
+				}
+			}
+			return validResult("inspect", base)
+		}
+		if diag, exists := r["cross"]; exists {
+			info, ok := diag.(Object)
+			keys := []string{
+				"pair_dial_ms", "pair_tries", "pair_tls_ms", "pair_frame_ms", "pair_reply_ms", "pair_eof_ms", "business_dial_ms", "business_tries", "business_tls_ms", "hello_ms", "stun_requests", "stun_responses", "stun_expired", "punch_controls", "direct_sockets", "punch_writes", "udp_blocked", "shown_ms", "decision_ms",
+				"review_ms", "warm_ms", "nat_known", "dns_ms", "load_ms", "start_ms", "bootstrap_ms", "ready_ms", "resolved", "stun_dns", "stun_answers", "candidates", "pair_ms", "handshake_ms", "first_rpc_ms", "merged"}
+			if !ok || len(info) != len(keys)+1 || !slices.Contains([]string{"unknown", "udp", "relay"}, str(info, "path")) {
+				return false
+			}
+			for _, key := range keys {
+				if _, valid := parseExactUint64(info[key]); !valid {
+					return false
+				}
+			}
+			base := make(Object, len(r)-1)
+			for k, v := range r {
+				if k != "cross" {
+					base[k] = v
+				}
+			}
+			return validResult("inspect", base)
+		}
 		for _, k := range []string{"enabled", "paused", "policy_valid", "audit_ready", "indicator_ready"} {
 			if _, ok := r[k].(bool); !ok {
 				return false

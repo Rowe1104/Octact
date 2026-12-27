@@ -33,6 +33,9 @@ class WindowsSourceTests(unittest.TestCase):
                 windows_resource(root, image, env["GOARCH"])
             icon = root / "icon.syso"
             with windows_source(icon, env) as first:
+                transport = first / "core/internal/transport"
+                self.assertTrue((transport / "easytier.go").is_file())
+                self.assertFalse((transport / "overlay_disabled.go").exists())
                 with self.assertRaises(ExpectedBuildFailure):
                     with windows_source(icon, env) as second:
                         self.assertNotEqual(first, second)

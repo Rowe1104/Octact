@@ -79,12 +79,20 @@ func (s *webSurface) Prompt(ctx context.Context, kind, label string) (string, bo
 		return "", box(s.hwnd, label, 0x134) == 6 && ctx.Err() == nil && defaultDesktop()
 	case "info":
 		return "", box(s.hwnd, label, 0x40) == 1
+	case "dismiss":
+		if old := s.revealCancel.Swap(nil); old != nil {
+			(*old)()
+		}
+		return "", true
 	case "reveal":
+		lifetime, end := context.WithTimeout(s.ctx, 5*time.Minute)
+		if old := s.revealCancel.Swap(&end); old != nil {
+			(*old)()
+		}
 		ready := make(chan bool, 1)
 		go func() {
 			runtime.LockOSThread()
 			defer runtime.UnlockOSThread()
-			lifetime, end := context.WithTimeout(s.ctx, 5*time.Minute)
 			defer end()
 			nativeInput(lifetime, kind, label, ready)
 		}()
@@ -92,6 +100,7 @@ func (s *webSurface) Prompt(ctx context.Context, kind, label string) (string, bo
 		case ok := <-ready:
 			return "", ok
 		case <-ctx.Done():
+			end()
 			return "", false
 		}
 	default:
@@ -102,13 +111,29 @@ func (s *webSurface) Prompt(ctx context.Context, kind, label string) (string, bo
 // A separate thread owns the sensitive edit control. It is never a child
 // of the renderer. Acknowledge reveal only after the control is visible.
 func nativeInput(ctx context.Context, kind, label string, ready chan bool) (string, bool) {
+	return privateInput(ctx, kind, label, ready, copySelection)
+}
+
+// WM_COPY has no success result. Require an actual clipboard change made
+// by this application before reporting success.
+func copySelection(edit uintptr) bool {
+	if !defaultDesktop() {
+		return false
+	}
+	win("SendMessageW", edit, 0xb1, 0, ^uintptr(0))
+	before := win("GetClipboardSequenceNumber")
+	win("SendMessageW", edit, 0x301, 0, 0)
+	return win("GetClipboardSequenceNumber") != before && windowPID(win("GetClipboardOwner")) == windowPID(edit) && win("IsClipboardFormatAvailable", 13) != 0
+}
+
+func privateInput(ctx context.Context, kind, label string, ready chan bool, copyNow func(uintptr) bool) (string, bool) {
 	reveal := kind == "reveal"
 	h := nativeWindow("STATIC", "Octact · 安全输入", 0x80c80000, 140, 160, 640, 268, 0, 0)
 	if h == 0 {
 		return "", false
 	}
 	defer win("DestroyWindow", h)
-	prompt, value := "一次性邀请 · 请通过可信渠道传递，5 分钟内有效", label
+	prompt, value := "一次性邀请 · 5 分钟有效 · 仅通过可信渠道传递", label
 	style := uintptr(0x50810844)
 	if !reveal {
 		prompt, value = label, ""
@@ -125,11 +150,22 @@ func nativeInput(ctx context.Context, kind, label string, ready chan bool) (stri
 		return "", false
 	}
 	if reveal {
-		win("ShowWindow", yes, 0)
+		win("SetWindowTextW", yes, uintptr(unsafe.Pointer(wideText("复制邀请"))))
 	}
 	win("SendMessageW", input, 0xc5, 2048, 0)
+	copyInvite := func() {
+		feedback := "复制失败，请重试"
+		if ctx.Err() == nil && copyNow(input) {
+			feedback = "已复制邀请 · 仅通过可信渠道传递"
+		}
+		win("SetWindowTextW", header, uintptr(unsafe.Pointer(wideText(feedback))))
+	}
 	var done, ok bool
 	restore := subclass(h, func(m nativeMessage) bool {
+		if reveal && m.kind == 0x111 && m.lp == yes && m.wp>>16 == 0 {
+			copyInvite()
+			return true
+		}
 		if m.kind == 0x10 || m.kind == 0x111 && (m.lp == yes || m.lp == no) {
 			done = true
 			ok = m.kind == 0x111 && m.lp == yes
@@ -146,12 +182,36 @@ func nativeInput(ctx context.Context, kind, label string, ready chan bool) (stri
 	win("SetFocus", input)
 	win("UpdateWindow", h)
 	if reveal {
+		win("SendMessageW", input, 0xb1, 0, ^uintptr(0))
 		ready <- visible(h) && visible(input) && win("GetWindowTextLengthW", input) == uintptr(len(label))
 	}
 	for !done && ctx.Err() == nil && visible(h) {
 		var msg nativeMessage
 		if win("PeekMessageW", uintptr(unsafe.Pointer(&msg)), 0, 0, 0, 1) == 0 {
 			time.Sleep(10 * time.Millisecond)
+			continue
+		}
+		if msg.kind == 256 && msg.wp == 9 {
+			order := []uintptr{input, yes, no}
+			step := 1
+			if win("GetKeyState", 16)&0x8000 != 0 {
+				step = 2
+			}
+			for i, item := range order {
+				if win("GetFocus") == item {
+					win("SetFocus", order[(i+step)%3])
+					break
+				}
+			}
+			continue
+		}
+		if msg.kind == 256 && msg.wp == 13 && win("GetFocus") == no {
+			break
+		}
+		if reveal && msg.kind == 256 && msg.wp == 13 {
+			if win("GetFocus") == yes {
+				copyInvite()
+			}
 			continue
 		}
 		if msg.kind == 256 && (msg.wp == 13 || msg.wp == 27) {

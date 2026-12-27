@@ -87,7 +87,15 @@ func Serve(ctx context.Context, c Config) error {
 		case <-ctx.Done():
 			return nil
 		case <-probe.C:
-			if d.listener.Load() != nil {
+			if listener := d.listener.Load(); listener != nil {
+				select {
+				case <-listener.Done():
+					if listener == d.listener.Load() && !d.loading.Load() {
+						d.pause()
+					}
+					continue
+				default:
+				}
 				check, end := context.WithTimeout(ctx, 500*time.Millisecond)
 				err := d.probe(check)
 				end()

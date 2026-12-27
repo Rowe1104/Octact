@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"crypto/ed25519"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -15,7 +16,6 @@ import (
 	"octact/core/internal/latch"
 	"octact/core/internal/policy"
 	p "octact/core/internal/protocol"
-	"octact/core/internal/transport"
 )
 
 type inviteKey struct{}
@@ -26,14 +26,10 @@ func (d *daemon) Reveal(ctx context.Context, uri string) error {
 	if !ok {
 		return auth
 	}
-	return ch.Reveal(ctx, []byte(uri))
-}
-func (d *daemon) Confirm(ctx context.Context, alias string) (string, error) {
-	pin, ok := ctx.Value(pinKey{}).(string)
-	if !ok || !d.Host.Review(ctx, "pair", alias+" "+pin) {
-		return "", auth
+	if t, ok := ctx.Value(offerKey{}).(ticket); ok {
+		uri = t.seal(uri, d.ids.Certificate().PrivateKey.(ed25519.PrivateKey))
 	}
-	return pin, nil
+	return ch.Reveal(ctx, []byte(uri))
 }
 func text(o object, k string) string { s, _ := o[k].(string); return s }
 func scopes(a object, key string) []string {
@@ -48,11 +44,16 @@ func okay() object                 { return object{"ok": true} }
 func timestamp(t time.Time) string { return t.UTC().Format("2006-01-02T15:04:05.000Z") }
 func (d *daemon) inspect() object {
 	st := d.pol.Inspect()
+	var listen any = st.Listen
+	if v := d.view.Load(); v != nil && v.sharing != nil && (d.paused() || v.ctx.Err() != nil) {
+		st.Enabled = false
+		listen = nil // An absent temporary address is nullable, never empty text.
+	}
 	left := int(d.residuals.Load())
 	if d.syncer == nil || !d.syncer.Healthy() {
 		left++
 	}
-	return object{"enabled": st.Enabled, "listen": st.Listen, "paused": d.paused(), "policy_valid": st.Valid && d.view.Load() != nil, "audit_ready": d.ready(), "indicator_ready": d.indicatorReady(), "residual_count": left}
+	return object{"enabled": st.Enabled, "listen": listen, "paused": d.paused(), "policy_valid": st.Valid && d.view.Load() != nil, "audit_ready": d.ready(), "indicator_ready": d.indicatorReady(), "residual_count": left}
 }
 func (d *daemon) permitted(verb string, a object) error {
 	if d.OutboundOnly && (verb == "resume" || verb == "grant" || verb == "approve" || verb == "invite" || verb == "serve" && a["off"] != true) {
@@ -102,7 +103,17 @@ func (d *daemon) manage(ctx context.Context, ch *ipc.Channel) (result object, er
 		return d.workbench()
 	}
 	if verb == "inspect" {
-		return d.inspect(), nil
+		out := d.inspect()
+		v := d.view.Load()
+		d.admin.Unlock()
+		locked = false
+		if failed := d.lastPair.Load(); failed != nil && time.Now().Before(failed.until) {
+			out["last_pair_failure"] = failed.info
+		}
+		if diag := d.crossInfo(ctx, v); diag != nil {
+			out["cross"] = diag
+		}
+		return out, nil
 	}
 	read := verb == "audit" && text(a, "export") == "" || slices.Contains([]string{"identity", "pending", "peers"}, verb) || text(a, "action") == "check"
 	if !read {
@@ -121,6 +132,9 @@ func (d *daemon) manage(ctx context.Context, ch *ipc.Channel) (result object, er
 		}
 	}
 	auditVerb := verb
+	if verb == "cancelconnect" {
+		auditVerb = "pair"
+	}
 	if verb == "route" {
 		auditVerb = "policy"
 	}
@@ -161,6 +175,9 @@ func (d *daemon) manage(ctx context.Context, ch *ipc.Channel) (result object, er
 		}
 		return object{"items": items}, nil
 	case "serve":
+		if v.sharing != nil && a["off"] == true {
+			return okay(), d.load(v.raw, false)
+		}
 		listen := text(a, "listen")
 		if listen != "" && (!d.indicatorReady() || d.probe(ctx) != nil) {
 			return nil, unavailable
@@ -179,7 +196,22 @@ func (d *daemon) manage(ctx context.Context, ch *ipc.Channel) (result object, er
 			return nil, e
 		}
 		return okay(), nil
+	case "cancelconnect":
+		if c := d.connecting.Load(); c != nil {
+			c.cancel()
+		} else if v.guest != nil || v.sharing != nil && v.sharing.approved.Load() == nil {
+			return okay(), d.load(v.raw, false)
+		}
+		return okay(), nil
 	case "invite":
+		if mode := text(a, "mode"); mode != "" {
+			d.admin.Unlock()
+			locked = false
+			return d.offer(ctx, ch, v, mode)
+		}
+		if v.sharing != nil {
+			return nil, syncBusy
+		}
 		grant := scopes(a, "grant")
 		if len(grant) == 0 {
 			grant = v.defaults
@@ -198,26 +230,34 @@ func (d *daemon) manage(ctx context.Context, ch *ipc.Channel) (result object, er
 	case "pair":
 		uri := text(a, "uri")
 		delete(a, "uri")
-		pin, e := transport.InvitePin(uri)
-		if e != nil {
-			return nil, e
-		}
 		d.admin.Unlock()
 		locked = false
-		if e = d.node.Pair(context.WithValue(ctx, pinKey{}, pin), name, uri); e != nil {
-			return nil, e
-		}
-		peer := d.node.Peers(false)[name]
-		if peer.FP != pin {
-			return nil, auth
-		}
-		return object{"node_id": pin, "scopes": peer.Scopes}, nil
+		return d.pairGuest(ctx, name, uri, v)
 	case "approve", "reject":
 		view, ok := d.node.Pending()
 		if !ok || view.ID != text(a, "id") {
 			return nil, auth
 		}
 		e := d.node.Decide(view, fp, verb == "approve")
+		if e == nil && v.sharing != nil && verb == "approve" {
+			v.sharing.approved.Store(&fp)
+			d.Applications.mark(view.ID, true)
+			d.watchGuest(v, true)
+			if m := v.sharing.mesh; m != nil {
+				d.watchPeer(v.ctx, m, func() {
+					d.admin.Lock()
+					defer d.admin.Unlock()
+					if d.view.Load() == v && !d.paused() && d.connecting.Load() == nil {
+						_ = d.load(v.raw, false)
+					}
+				})
+			}
+		}
+		if v.sharing != nil && (verb == "reject" || e != nil) {
+			if err := d.load(v.raw, false); err != nil {
+				return nil, err
+			}
+		}
 		if verb == "reject" && e == auth {
 			e = nil
 		}
@@ -241,10 +281,20 @@ func (d *daemon) manage(ctx context.Context, ch *ipc.Channel) (result object, er
 		if gen, ok := a["generation"].(json.Number); ok && gen.String() != strconv.FormatUint(d.node.Peers(true)[fp].Generation, 10) {
 			return nil, conflict
 		}
+		temporary := v != nil && v.sharing != nil && v.sharing.authorized(fp)
+		if temporary {
+			// Stop can already have cleared the transient grant. Never fall
+			// through to removing a persistent peer with the same pin.
+			v.sharing.approved.Store(nil)
+			return okay(), d.load(v.raw, false)
+		}
 		return okay(), d.node.Revoke(fp)
 	case "forget":
 		if fp != "" && d.node.Peers(false)[name].FP != fp {
 			return nil, conflict
+		}
+		if v.guest != nil && v.guest.peer.Name == name {
+			return okay(), d.load(v.raw, false)
 		}
 		raw, e := policy.Edit(v.raw, nil, name)
 		if e != nil {
@@ -258,6 +308,12 @@ func (d *daemon) manage(ctx context.Context, ch *ipc.Channel) (result object, er
 	case "route":
 		if v == nil || d.node.Peers(false)[name].FP != fp {
 			return nil, conflict
+		}
+		if v.guest != nil && v.guest.peer.Name == name {
+			if a["enabled"] != false {
+				return nil, conflict
+			}
+			return okay(), d.load(v.raw, false)
 		}
 		raw, e := policy.SetTarget(v.raw, name, a["enabled"] == true)
 		if e != nil {
@@ -312,7 +368,19 @@ func (d *daemon) manage(ctx context.Context, ch *ipc.Channel) (result object, er
 		if d.log.CheckWritable() != nil {
 			return nil, audit.ErrAudit
 		}
+		if v.sharing != nil || v.guest != nil {
+			if e := d.pol.Repair(v.raw); e != nil {
+				return nil, e
+			}
+		}
 		next := *v
+		next.sharing = nil
+		if next.guest != nil {
+			next.pins = maps.Clone(v.pins)
+			delete(next.pins, next.guest.peer.Name)
+			next.guest = nil
+		}
+		next.generation = d.pol.Inspect().Generation
 		next.ctx, next.cancel = context.WithCancel(d.ctx)
 		d.view.Store(&next)
 		checks := latch.Checks{NoResiduals: d.residuals.Load() == 0, NoQuarantinedRoots: true, PolicyValid: d.pol.Inspect().Valid, AuditWritable: true, LocalAdminConfirmed: true, IndependentStopReady: true}

@@ -197,6 +197,7 @@ type ContextData = {
   busy: boolean;
   simulate?: (id: string) => void;
   open: (modal: ModalData) => void;
+  submit: (request: Management) => Promise<void>;
   notify: (message: string) => void;
   refresh: () => void;
 };

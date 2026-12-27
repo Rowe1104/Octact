@@ -97,17 +97,19 @@ func validDesktop(op string, a p.Object) bool {
 	id, _ := a["id"].(string)
 	_, boolean := a["enabled"].(bool)
 	switch op {
-	case "listNodes", "previewPolicy", "readIdentity", "listPending", "requestInvite", "requestPair", "requestResume", "requestUpdate", "requestFingerprint", "pause":
+	case "prepareCross", "waitApplication", "listNodes", "previewPolicy", "readIdentity", "listPending", "requestCancelConnect", "requestPair", "requestResume", "requestUpdate", "requestFingerprint", "pause":
 		return len(a) == 0
 	case "readStatus", "runDoctor", "requestForget", "requestRoute":
 		return target != "local" && p.ValidAlias(target) && (op == "requestRoute" && boolean && exact("target", "enabled") || op != "requestRoute" && exact("target"))
+	case "requestInvite":
+		return len(a) == 0 || exact("mode") && (a["mode"] == "lan" || a["mode"] == "cross")
 	case "requestServe":
 		return exact("enabled") && boolean
 	case "listPeers":
 		return exact("direction") && a["direction"] == "inbound"
 	case "requestPolicy":
 		return exact("action") && (a["action"] == "check" || a["action"] == "apply")
-	case "requestApprove", "requestReject":
+	case "applicationShown", "requestApprove", "requestReject":
 		return exact("id") && opaqueID.MatchString(id)
 	case "requestGrant", "requestRevoke":
 		gen, ok := a["generation"].(json.Number)
@@ -250,7 +252,7 @@ func (d *document) receive(ctx context.Context, s Surface, line string) {
 			defer d.stop.Unlock()
 		}
 		budget := 29 * time.Second
-		if strings.HasPrefix(op, "request") || a["export"] == true {
+		if strings.HasPrefix(op, "request") && op != "requestCancelConnect" || a["export"] == true {
 			if !d.panel.TryLock() {
 				reply(nil, p.Code("ERR_BUSY"))
 				return
@@ -292,7 +294,7 @@ func Desktop(h ports.Host, s Surface, dir, folder string) error {
 	defer cancel()
 	// A local client needs a valid bootstrap alias but never starts a service.
 	// Bind the advertised name to the authenticated account and instance below.
-	cfg := node.Config{Host: h, Dir: dir, Name: "workbench", Version: Version, ShowIndicator: true}
+	cfg := node.Config{Applications: new(node.Applications), Host: h, Dir: dir, Name: "workbench", Version: Version, ShowIndicator: true}
 	if reporter, ok := s.(interface{ StartupStage(string) }); ok {
 		cfg.Startup = reporter.StartupStage
 		cfg.Startup("client-config")
@@ -345,6 +347,9 @@ func Desktop(h ports.Host, s Surface, dir, folder string) error {
 		}
 	}
 ready:
+	if end == nil {
+		c.Applications = nil
+	} // A different process owns the service and its compiler cache.
 	if cfg.Startup != nil {
 		cfg.Startup("admin-authenticated")
 	}

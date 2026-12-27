@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"octact/core/ports"
@@ -22,11 +23,12 @@ import (
 // Surface commands and native results travel on private inherited pipes.
 // The secret panel and bar run separately from the WebKit process.
 type Surface struct {
-	Exe, Dir   string
-	Args       []string
-	stdin      *os.File
-	lifetime   context.Context
-	Restricted bool
+	revealCancel atomic.Pointer[context.CancelFunc]
+	Exe, Dir     string
+	Args         []string
+	stdin        *os.File
+	lifetime     context.Context
+	Restricted   bool
 }
 
 func (s *Surface) OutboundOnly() bool { return s.Restricted }
@@ -108,11 +110,22 @@ func (s *Surface) Run(ctx context.Context, html []byte, receive func(string)) er
 func (s *Surface) Window(action string) { _ = send(s.stdin, []byte("window:"+action)) }
 func (s *Surface) Deliver(value string) { _ = send(s.stdin, []byte(value)) }
 func (s *Surface) Prompt(ctx context.Context, kind, label string) (string, bool) {
+	if kind == "dismiss" || kind == "reveal" {
+		if old := s.revealCancel.Swap(nil); old != nil {
+			(*old)()
+		}
+		if kind == "dismiss" {
+			return "", true
+		}
+	}
 	lifetime := ctx
 	if kind == "reveal" {
 		lifetime = s.lifetime
 	}
 	c, end := context.WithTimeout(lifetime, 5*time.Minute)
+	if kind == "reveal" {
+		s.revealCancel.Store(&end)
+	}
 	w, r, proc, e := s.start(c, kind)
 	if e != nil {
 		end()

@@ -15,6 +15,7 @@ import {
 
 const labels: Record<string, string> = {
   OK: "桌面可用",
+  ERR_BUSY: "桌面忙碌",
   ERR_DESKTOP_LOCKED: "锁屏",
   ERR_HEADLESS_DISPLAY: "无桌面",
   ERR_OS_PERMISSION_REQUIRED: "未授予系统权限",
@@ -51,7 +52,7 @@ export function Nodes({
   error?: string;
   pick: string;
 }) {
-  const { locked, busy, open, revision } = useConsole();
+  const { locked, busy, submit, revision } = useConsole();
   const [query, setQuery] = useState("");
   const [selected, select] = useState(pick);
   const composing = useRef(false);
@@ -71,11 +72,7 @@ export function Nodes({
     );
   }
   function addPeer() {
-    open({
-      title: "配对远端 · 仅出站",
-      body: "在原生面板输入邀请并核对完整指纹。配对后仍需单独放行出站目标。",
-      request: { op: "requestPair", args: {} },
-    });
+    void submit({ op: "requestPair", args: {} });
   }
   return (
     <div className="split">
@@ -105,11 +102,28 @@ export function Nodes({
           </label>
           <Tool
             id="plus"
-            title="配对远端"
+            title="粘贴邀请"
             disabled={locked || busy}
             onClick={addPeer}
           />
         </div>
+        {items && items.length > 0 && (
+          <div className="flex">
+            <button
+              onClick={inbound}
+              disabled={busy || !!items?.some((n) => n.temporary)}
+            >
+              分享本机
+            </button>
+            <button
+              className="primary"
+              disabled={busy || locked}
+              onClick={addPeer}
+            >
+              连接主机
+            </button>
+          </div>
+        )}
         <div className="caption">已配对　/　仅出站（{found.length}）</div>
         {found.map((n) => (
           <button
@@ -160,7 +174,7 @@ export function Nodes({
         <section className="first-run">
           <Mark />
           <h2>连接第一台设备</h2>
-          <p className="meta">从对端获取一次性邀请，核对指纹后单独放行。</p>
+          <p className="meta">粘贴一次性邀请，核对双方指纹。</p>
           <div className="flex">
             <button
               className="primary"
@@ -168,9 +182,12 @@ export function Nodes({
               onClick={addPeer}
             >
               <Icon id="plus" />
-              配对远端
+              连接主机
             </button>
-            <button onClick={inbound}>管理入站授权</button>
+            <button onClick={inbound}>
+              <Icon id="inbound" />
+              分享本机
+            </button>
           </div>
         </section>
       )}
@@ -179,16 +196,35 @@ export function Nodes({
   );
 }
 function Detail({ node: n }: { node: Machine }) {
-  const { self, client, locked, busy, open, sample } = useConsole();
+  const { self, client, locked, busy, open, sample, submit } = useConsole();
   const [tab, setTab] = useState(0);
   const [checking, setChecking] = useState(false);
   const mounted = useRef<HTMLDivElement>(null);
   const canRead = n.allowed && !locked && n.state !== "ERR_TARGET_DENIED";
   const args = { target: n.name };
+  const [probe, nextProbe] = useState(0);
+  const retries = useRef(0);
   const status = useRead(
     async () => (canRead ? client.call("readStatus", args) : null),
-    String(canRead),
+    String(canRead) + ":" + probe,
   );
+  // Schedule only after settlement. A slow status must never overlap its
+  // own poll, and an old target must not schedule work for a new grant.
+  useEffect(() => {
+    if (!canRead || (!status.data && !status.error)) return;
+    const busy = (status.error ?? status.data?.state) === "ERR_BUSY";
+    if (!busy) retries.current = 0;
+    const fast = busy && retries.current < 3;
+    if (!fast && !n.temporary) return;
+    const timer = window.setTimeout(
+      () => {
+        if (fast) retries.current++;
+        nextProbe((i) => i + 1);
+      },
+      fast ? 700 * 2 ** retries.current : 15000,
+    );
+    return () => window.clearTimeout(timer);
+  }, [canRead, n.temporary, status.data, status.error]);
   const state = !n.allowed
     ? "ERR_TARGET_DENIED"
     : (status.error ?? status.data?.state ?? n.state);
@@ -247,7 +283,13 @@ function Detail({ node: n }: { node: Machine }) {
           <div className="grow">
             <h2>{n.name}</h2>
             <small>
-              {systemName(n.os)} · <code>{n.subject}</code>
+              {live && <span className="ok">已连接 · </span>}
+              {live && status.data?.os
+                ? systemName(status.data.os)
+                : n.os === "未知"
+                  ? "系统待识别"
+                  : systemName(n.os)}{" "}
+              · <code>{n.subject}</code>
             </small>
           </div>
           <button
@@ -258,38 +300,51 @@ function Detail({ node: n }: { node: Machine }) {
             <Icon id="check" />
             {checking ? "体检中" : "体检"}
           </button>
-          {self?.indicator !== undefined && (
+          {n.temporary ? (
             <button
-              className="flat"
               disabled={busy || locked}
               onClick={() =>
+                void submit({ op: "requestCancelConnect", args: {} })
+              }
+            >
+              断开连接
+            </button>
+          ) : (
+            self?.indicator !== undefined && (
+              <button
+                className="flat"
+                disabled={busy || locked}
+                onClick={() =>
+                  open({
+                    title: n.allowed ? "取消出站放行" : "放行出站目标",
+                    body: n.name + " · 仅改变本机出站策略，不授予入站权限。",
+                    request: {
+                      op: "requestRoute",
+                      args: { ...args, enabled: !n.allowed },
+                    },
+                  })
+                }
+              >
+                {n.allowed ? "取消放行" : "放行"}
+              </button>
+            )
+          )}
+          {!n.temporary && (
+            <button
+              className="flat"
+              disabled={busy}
+              onClick={() =>
                 open({
-                  title: n.allowed ? "取消出站放行" : "放行出站目标",
-                  body: n.name + " · 仅改变本机出站策略，不授予入站权限。",
-                  request: {
-                    op: "requestRoute",
-                    args: { ...args, enabled: !n.allowed },
-                  },
+                  title: "忘记 " + n.name,
+                  body: "移除出站记录和目标放行项，结束该方向的会话。入站授权保持不变。",
+                  request: { op: "requestForget", args },
+                  danger: true,
                 })
               }
             >
-              {n.allowed ? "取消放行" : "放行"}
+              忘记
             </button>
           )}
-          <button
-            className="flat"
-            disabled={busy}
-            onClick={() =>
-              open({
-                title: "忘记 " + n.name,
-                body: "移除出站记录和目标放行项，结束该方向的会话。入站授权保持不变。",
-                request: { op: "requestForget", args },
-                danger: true,
-              })
-            }
-          >
-            忘记
-          </button>
         </div>
         <div className={"topology " + (live ? "accent" : "warn")}>
           <span className="flex mono">
@@ -298,7 +353,7 @@ function Detail({ node: n }: { node: Machine }) {
           </span>
           <span className="route">
             <span className={"chip " + (live ? "accent" : "warn")}>
-              {live ? "单向直达 · 仅出站" : "出站受限"}
+              {live ? "已连接 · 仅出站" : "出站受限"}
             </span>
           </span>
           <span className="flex mono">
@@ -341,7 +396,22 @@ function Detail({ node: n }: { node: Machine }) {
         <>
           <Rows
             rows={[
-              ["私网端点", <code>{n.endpoint}</code>],
+              [
+                "私网端点",
+                <code>
+                  {n.endpoint}
+                  {live &&
+                    status.data?.path &&
+                    " · " +
+                      (
+                        {
+                          udp: "UDP 直连",
+                          relay: "中继",
+                          unknown: "路径未知",
+                        } as const
+                      )[status.data.path]}
+                </code>,
+              ],
               [
                 "连通状态",
                 live ? (
@@ -360,7 +430,15 @@ function Detail({ node: n }: { node: Machine }) {
               ["桌面能力", <State code={state} />],
               [
                 "远端授予作用域",
-                n.scopes && n.allowed ? <Chips items={n.scopes} /> : "未知",
+                n.scopes && n.allowed ? (
+                  n.scopes.length === 1 && n.scopes[0] === "readonly" ? (
+                    "只读"
+                  ) : (
+                    <Chips items={n.scopes} />
+                  )
+                ) : (
+                  "未确认"
+                ),
               ],
             ]}
           />

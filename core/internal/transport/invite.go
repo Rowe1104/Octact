@@ -15,11 +15,12 @@ import (
 )
 
 type invitation struct {
-	digest [32]byte
-	scopes []string
-	until  time.Time
-	shown  bool
-	hide   context.CancelFunc
+	temporary bool
+	digest    [32]byte
+	scopes    []string
+	until     time.Time
+	shown     bool
+	hide      context.CancelFunc
 }
 type tombstone struct {
 	code   p.Code
@@ -67,6 +68,12 @@ func (n *Node) Withdraw() {
 }
 
 func (n *Node) Invite(ctx context.Context, eps, scopes []string) error {
+	return n.issue(ctx, eps, scopes, false)
+}
+func (n *Node) InviteGuest(ctx context.Context, eps []string) error {
+	return n.issue(ctx, eps, []string{"readonly"}, true)
+}
+func (n *Node) issue(ctx context.Context, eps, scopes []string, temporary bool) error {
 	if len(eps) < 1 || len(eps) > 4 || !validScopes(scopes) {
 		return p.ErrParams
 	}
@@ -92,7 +99,7 @@ func (n *Node) Invite(ctx context.Context, eps, scopes []string) error {
 	tok := randomID()
 	start := n.now()
 	show, cancel := context.WithTimeout(ctx, 5*time.Second)
-	i := &invitation{hide: cancel, digest: sha256.Sum256([]byte(tok)), scopes: slices.Clone(scopes), until: start.Add(300 * time.Second)}
+	i := &invitation{temporary: temporary, hide: cancel, digest: sha256.Sum256([]byte(tok)), scopes: slices.Clone(scopes), until: start.Add(300 * time.Second)}
 	n.invite = i
 	n.mu.Unlock()
 	q.Set("tok", tok)
@@ -214,9 +221,18 @@ type Pending struct {
 }
 
 type approval struct {
+	temporary bool
 	Pending
 	ctx    context.Context
 	result chan error
+}
+
+// Offering is false after a consumed invitation loses its approval channel.
+func (n *Node) Offering() bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.sweep()
+	return n.invite != nil || n.pending != nil
 }
 
 func (n *Node) Pending() (Pending, bool) {
@@ -244,7 +260,7 @@ func (n *Node) consume(ctx context.Context, fp string, payload p.Object, deadlin
 		return nil, auth
 	}
 	n.burn(used)
-	if _, ok := n.in.Peers[fp]; ok || fp == n.store.Fingerprint() || ctx.Err() != nil {
+	if _, ok := n.in.Peers[fp]; !i.temporary && ok || n.tempIn != nil || i.temporary && !ok && len(n.in.Peers) >= 64 || fp == n.store.Fingerprint() || ctx.Err() != nil {
 		return nil, auth
 	}
 	if deadline.After(i.until) {
@@ -253,7 +269,7 @@ func (n *Node) consume(ctx context.Context, fp string, payload p.Object, deadlin
 	if !n.now().Before(deadline) {
 		return nil, timeout
 	}
-	a := &approval{Pending: Pending{randomID(), fp, payload["client_name"].(string), payload["client_os"].(string), i.scopes, n.epoch, deadline}, ctx: ctx, result: make(chan error, 1)}
+	a := &approval{temporary: i.temporary, Pending: Pending{randomID(), fp, payload["client_name"].(string), payload["client_os"].(string), i.scopes, n.epoch, deadline}, ctx: ctx, result: make(chan error, 1)}
 	n.pending = a
 	return a, nil
 }
@@ -284,6 +300,13 @@ func (n *Node) Decide(view Pending, independentFP string, approve bool) error {
 	case !approve || a.ctx.Err() != nil || a.Epoch != n.epoch || view.Epoch != a.Epoch || independentFP != a.FP || view.FP != a.FP ||
 		view.Name != a.Name || view.OS != a.OS || !slices.Equal(view.Scopes, a.Scopes) || !n.allowed("approve", r):
 		err = auth
+	case a.temporary:
+		if n.tempIn != nil || !slices.Equal(a.Scopes, []string{"readonly"}) {
+			err = auth
+			break
+		}
+		r.Generation = temporaryGeneration()
+		n.tempIn = &r
 	default:
 		err = n.persist(true, a.FP, r, func() bool {
 			return n.pending == a && a.ctx.Err() == nil && n.now().Before(a.Expires) && n.allowed("approve", r)

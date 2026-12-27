@@ -38,12 +38,38 @@ func (n *Node) Peers(in bool) map[string]identity.Peer {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	out := maps.Clone(n.book(in).Peers)
+	if in && n.tempIn != nil {
+		out[n.tempIn.FP] = *n.tempIn
+	}
+	if !in && n.tempOut != nil {
+		out[n.tempOut.Name] = *n.tempOut
+	}
 	for k, v := range out {
 		v.Scopes = slices.Clone(v.Scopes)
 		v.Endpoints = slices.Clone(v.Endpoints)
 		out[k] = v
 	}
 	return out
+}
+
+// GuestConnected observes authenticated business leases only. A successful
+// pairing reply alone cannot keep a lost or abandoned share alive.
+func (n *Node) GuestConnected(in bool) bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	peer := n.tempOut
+	if in {
+		peer = n.tempIn
+	}
+	if peer == nil {
+		return false
+	}
+	for l := range n.active {
+		if !l.pair && l.in == in && l.peer.Generation == peer.Generation && l.peer.FP == peer.FP && l.validLocked() {
+			return true
+		}
+	}
+	return false
 }
 
 // Grant fences exactly one peer before any storage wait. Recovery selects
@@ -53,6 +79,9 @@ func (n *Node) Grant(fp string, g uint64, scopes []string, shrink bool) (uint64,
 	defer n.commit.Unlock()
 	n.mu.Lock()
 	defer n.mu.Unlock()
+	if n.tempIn != nil && n.tempIn.FP == fp {
+		return 0, denied
+	}
 	old, ok := n.in.Peers[fp]
 	if !ok {
 		return 0, auth
@@ -120,9 +149,9 @@ func (s *Session) OS() string   { return s.remoteOS }
 func (s *Session) Active() bool { return s.valid() }
 
 type Listener struct {
-	tcp    *net.TCPListener
-	cancel context.CancelFunc
-	done   chan struct{}
+	sockets []net.Listener
+	cancel  context.CancelFunc
+	done    chan struct{}
 }
 
 func (n *Node) Listen(parent context.Context, address string) (*Listener, error) {
@@ -134,30 +163,43 @@ func (n *Node) Listen(parent context.Context, address string) (*Listener, error)
 	if err != nil {
 		return nil, unreachable
 	}
-	ctx, cancel := context.WithCancel(parent)
-	l := &Listener{tcp, cancel, make(chan struct{})}
-	go func() {
-		var wg sync.WaitGroup
-		defer close(l.done)
-		defer wg.Wait()
-		defer cancel()
-		context.AfterFunc(ctx, func() { tcp.Close() })
-		for {
-			c, e := tcp.AcceptTCP()
-			if e != nil {
-				return
-			}
-			wg.Go(func() {
-				if s, _ := n.Accept(ctx, c); s != nil {
-					<-s.Done()
-				}
-			})
-		}
-	}()
-	return l, nil
+	return n.ServePrivate(parent, []net.Listener{tcp}), nil
 }
-func (l *Listener) Stop() { l.cancel(); l.tcp.Close() }
-func (l *Listener) Wait() { <-l.done }
+
+// ServePrivate owns already bound sockets. Each accepted connection still
+// passes endpoint checks, policy, mutual TLS and the admission budgets.
+func (n *Node) ServePrivate(parent context.Context, sockets []net.Listener) *Listener {
+	ctx, cancel := context.WithCancel(parent)
+	l := &Listener{sockets, cancel, make(chan struct{})}
+	var wg sync.WaitGroup
+	for _, socket := range sockets {
+		wg.Go(func() {
+			defer cancel()
+			context.AfterFunc(ctx, func() { socket.Close() })
+			for {
+				c, e := socket.Accept()
+				if e != nil {
+					return
+				}
+				wg.Go(func() {
+					if s, _ := n.Accept(ctx, c); s != nil {
+						<-s.Done()
+					}
+				})
+			}
+		})
+	}
+	go func() { wg.Wait(); close(l.done) }()
+	return l
+}
+func (l *Listener) Stop() {
+	l.cancel()
+	for _, socket := range l.sockets {
+		socket.Close()
+	}
+}
+func (l *Listener) Done() <-chan struct{} { return l.done }
+func (l *Listener) Wait()                 { <-l.done }
 
 func Probe(ctx context.Context, address string) (string, error) {
 	ep, e := endpoint(address)

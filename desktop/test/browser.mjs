@@ -83,15 +83,45 @@ try {
           );
         if (op === "readIdentity") {
           if (window.fixture === "lost") throw Error();
-          send({
+          const gated = window.fixture === "gated";
+          const pending = window.fixture === "pending";
+          const snapshot = {
+            valid: true,
+            audit: true,
+            maximum: gated ? null : ["readonly"],
+            network: pending ? "lan" : "",
+            pending: pending ? "guest-test" : "",
+            application: pending
+              ? {
+                  id: "guest-test",
+                  name: "controller",
+                  scopes: ["readonly"],
+                  expires_at: new Date(Date.now() + 90000).toISOString(),
+                }
+              : null,
             name: "node-1234",
             os: "windows",
-            enabled: false,
+            enabled: pending,
             paused: false,
             listen: null,
             active: null,
             indicator: true,
-          });
+          };
+          if (window.fixture === "hold") {
+            window.stale = () => send({ ...snapshot, maximum: null });
+            return;
+          }
+          send(snapshot);
+        } else if (op === "requestInvite") {
+          window.fixture = "pending";
+          send({ panel: "closed" });
+        } else if (op === "requestReject") {
+          window.fixture = "gated";
+          send({ panel: "closed" });
+        } else if (op === "listPeers") {
+          send([]);
+        } else if (op === "previewPolicy" || op === "listPending") {
+          window.unexpectedRead = op;
         } else if (op === "listNodes") {
           if (window.fixture === "loading") return;
           send(
@@ -110,8 +140,20 @@ try {
                   },
                 ],
           );
-        } else if (op === "readStatus") send({ state: "OK", history: [433] });
-        else throw Error();
+        } else if (op === "readStatus") {
+          if (window.fixture === "busy") {
+            window.count = (window.count ?? 0) + 1;
+            send({
+              state: "ERR_BUSY",
+              os: "linux",
+              path: "relay",
+              history: [433],
+            });
+          } else if (window.fixture === "held-status") {
+            window.lateStatus = () =>
+              send({ state: "OK", os: "linux", path: "udp", history: [999] });
+          } else send({ state: "OK", os: "linux", history: [433] });
+        } else throw Error();
       },
     };
     window.octact = {
@@ -133,11 +175,23 @@ try {
   await probe.locator(".latency").filter({ hasText: "433 ms" }).waitFor();
   assert.match(await probe.locator("#recent").innerText(), /433ms/);
   assert.match(await probe.locator("#detail").innerText(), /433 ms/);
+  assert.match(await probe.locator("#detail").innerText(), /已连接 · Linux/);
+  await probe.evaluate(() => (window.fixture = "busy"));
+  await probe.getByTitle("回查状态").click();
+  await probe.waitForFunction(() => window.count === 2);
+  await probe.locator("#detail").getByText("ERR_BUSY").waitFor();
+  assert.match(await probe.locator("#detail").innerText(), /中继/);
+  await probe.evaluate(() => (window.fixture = "ok"));
+  await probe.locator("#detail").getByText("桌面可用").waitFor();
+  await probe.evaluate(() => (window.fixture = "held-status"));
+  await probe.getByTitle("回查状态").click();
+  await probe.waitForFunction(() => !!window.lateStatus);
   await probe.evaluate(() => (window.fixture = "lost"));
   await probe.getByText("本机服务不可用", { exact: true }).waitFor();
+  await probe.evaluate(() => window.lateStatus());
   assert.doesNotMatch(
     await probe.locator("body").innerText(),
-    /尚未配对|连接第一台设备|bench-test|在线|433/,
+    /尚未配对|连接第一台设备|bench-test|在线|433|999|UDP 直连/,
   );
   assert.ok(
     await probe.getByRole("button", { name: "急停", exact: true }).isEnabled(),
@@ -145,6 +199,51 @@ try {
   await probe.evaluate(() => (window.fixture = "empty"));
   await probe.getByText("重新连接").click();
   await probe.getByText("连接第一台设备").waitFor();
+  await probe.getByRole("button", { name: "分享本机", exact: true }).click();
+  const invite = probe.getByRole("button", { name: "生成邀请", exact: true });
+  await invite.click();
+  await probe
+    .locator("#feedback")
+    .filter({ hasText: "收到连接申请" })
+    .waitFor();
+  assert.ok(!(await probe.locator("#feedback").innerText()).includes("粘贴"));
+  await probe.getByRole("button", { name: "拒绝", exact: true }).click();
+  await probe.getByRole("button", { name: "申请确认", exact: true }).click();
+  await probe.getByText("无法确认入站权限", { exact: false }).first().waitFor();
+  assert.ok(await invite.isDisabled());
+  await probe.evaluate(() => {
+    window.fixture = "empty";
+  });
+  await probe.waitForFunction(() =>
+    [...document.querySelectorAll("button")].some(
+      (b) => b.textContent.trim() === "生成邀请" && !b.disabled,
+    ),
+  );
+  // Overlap an obsolete identity read and the next revision. Never use an
+  // older approval while the next snapshot is in flight.
+  await probe.evaluate(() => {
+    window.fixture = "hold";
+  });
+  await probe.getByTitle("回查状态").click();
+  await probe.waitForFunction(() => !!window.stale);
+  assert.ok(await invite.isDisabled());
+  assert.match(await probe.locator("#feedback").innerText(), /正在读取/);
+  await probe.evaluate(() => {
+    window.fixture = "empty";
+  });
+  await probe.getByTitle("回查状态").click();
+  await probe.waitForFunction(() =>
+    [...document.querySelectorAll("button")].some(
+      (b) => b.textContent.trim() === "生成邀请" && !b.disabled,
+    ),
+  );
+  await probe.evaluate(() => window.stale());
+  await probe.waitForTimeout(100);
+  assert.ok(await invite.isEnabled());
+  assert.equal(await probe.evaluate(() => window.unexpectedRead), undefined);
+  console.log(
+    "PASS pending status, fail closed, automatic recovery, stale snapshot ignored",
+  );
   await probe.close();
   console.log(
     "PASS loading, unified RPC measurement, owner loss and fresh empty result",
@@ -273,7 +372,7 @@ try {
     await $("#search").evaluate((e) => e === document.activeElement),
     false,
   );
-  await waitText(".topology", "单向直达 · 仅出站");
+  await waitText(".topology", "已连接 · 仅出站");
   assert.deepEqual(await $(".stats span").allTextContents(), [
     "最新 12 ms",
     "最小 9 ms",
@@ -414,6 +513,17 @@ try {
         await navigate("入站授权");
         await $(".peer").first().waitFor();
         await capture("inbound");
+        assert.equal(
+          await button("局域网").getAttribute("aria-pressed"),
+          "true",
+        );
+        await click("跨网");
+        await waitText("main", "第三方 EasyTier");
+        await waitText("main", "可能经中继");
+        if (
+          (await button("高级设置").getAttribute("aria-expanded")) === "false"
+        )
+          await click("高级设置");
         await click("开启入站");
         await confirm();
         await waitText("header", "入站已开启");
@@ -479,7 +589,8 @@ try {
         await click("急停");
         await waitText("header", "已急停");
         await capture("inbound-estop");
-        assert.ok(await button("申请邀请").isDisabled());
+        assert.equal(await button("申请邀请").count(), 0);
+        assert.equal(await button("关闭入站").count(), 0);
         await click("安全概览");
         await button("本机恢复", dialog).click();
         await waitText("dialog", "不会续接旧会话");

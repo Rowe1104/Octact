@@ -37,6 +37,10 @@ jobs:
           go vet -mod=readonly ./...
           go install honnef.co/go/tools/cmd/staticcheck@v0.8.2
           "$(go env GOPATH)/bin/staticcheck" ./...
+      - name: Verify embedded desktop transport offline
+        run: |
+          go vet -tags octact_easytier -mod=readonly ./...
+          go test -tags octact_easytier -mod=readonly -count=1 ./core/internal/transport ./core/internal/runtime ./core/internal/ipc
       - name: Check production dependency graph for all targets
         run: go test -mod=readonly -count=1 -v ./checks
       - name: Race detector on Linux

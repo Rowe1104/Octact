@@ -103,10 +103,26 @@ func (d *daemon) session(ctx context.Context, v *snapshot, alias string) (*trans
 	r.session = session
 	r.system = session.OS()
 	r.latency = time.Since(start).Milliseconds()
+	if g := v.guest; g != nil && g.peer.Name == alias {
+		g.status.handshake.CompareAndSwap(0, max(int64(1), r.latency))
+	}
 	return session, nil
 }
 
+func shareableStatus(req object) bool {
+	params, ok := req["params"].(object)
+	payload, empty := params["payload"].(object)
+	return req["method"] == "node.status" && ok && empty && len(payload) == 0 && params["request_id"] == nil
+}
+
 func (d *daemon) forward(ctx context.Context, v *snapshot, alias string, req object, s stream) (object, error) {
+	if g := v.guest; g != nil && g.peer.Name == alias && shareableStatus(req) && owner(ctx) == nil {
+		return g.status.read(ctx, v.ctx, func() (object, error) { return d.sendRemote(ctx, v, alias, req, s) })
+	}
+	return d.sendRemote(ctx, v, alias, req, s)
+}
+
+func (d *daemon) sendRemote(ctx context.Context, v *snapshot, alias string, req object, s stream) (object, error) {
 	session, e := d.session(ctx, v, alias)
 	if e != nil {
 		return nil, e
@@ -157,7 +173,11 @@ func (d *daemon) forward(ctx context.Context, v *snapshot, alias string, req obj
 			}
 		}
 	}
+	start := time.Now()
 	response, e := session.Call(ctx, outbound, transfer)
+	if g := v.guest; g != nil && g.peer.Name == alias && req["method"] == "node.status" && e == nil && response["error"] == nil {
+		g.status.firstRPC.CompareAndSwap(0, max(int64(1), time.Since(start).Milliseconds()))
+	}
 	if e != nil {
 		return nil, e
 	}

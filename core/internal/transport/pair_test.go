@@ -313,7 +313,7 @@ func TestPairReplyRequiresEnd(t *testing.T) {
 		done := make(chan error, 1)
 		go func() {
 			defer client.Close()
-			_, err := readPairReply(client, time.Now().Add(firstWait))
+			_, err := readPairReply(client, time.Now().Add(firstWait), nil, time.Now(), nil)
 			done <- err
 		}()
 		if err := p.WriteControl(server, []byte("{}")); err != nil {

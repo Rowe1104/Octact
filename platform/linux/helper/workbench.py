@@ -10,7 +10,7 @@ try:
     import gi
     gi.require_version("Gtk", "4.0")
     gi.require_version("Gdk", "4.0")
-    from gi.repository import Gdk, Gio, GLib, Gtk
+    from gi.repository import Gdk, Gio, GLib, Gtk, GObject
 except (ImportError, ValueError):
     sys.exit("ERR_UNAVAILABLE · GTK4 / PyGObject")
 
@@ -94,12 +94,26 @@ def panel(kind, label):
     cancel = Gtk.Button(label="关闭")
     cancel.connect("clicked", lambda *_: loop.quit())
     buttons.append(cancel)
+    if reveal:
+        copy = Gtk.Button(label="复制邀请")
+        feedback = Gtk.Label(label="")
+        def copy_invite(_):
+            try:
+                value = GObject.Value(GObject.TYPE_STRING, entry.get_text())
+                provider = Gdk.ContentProvider.new_for_value(value)
+                copied = window.get_clipboard().set_content(provider)
+            except Exception:
+                copied = False
+            feedback.set_label("已复制，请保持窗口打开直到粘贴" if copied else "复制失败，请重试")
+        copy.connect("clicked", copy_invite)
+        buttons.append(copy)
+        box.append(feedback)
     if not reveal:
         approve = Gtk.Button(label="确认")
         approve.connect("clicked", lambda *_: (emit("ok:" + encode(entry.get_text())), loop.quit()))
         buttons.append(approve)
     window.present()
-    cancel.grab_focus()
+    (entry if kind in ("input", "secret") else cancel).grab_focus()
     if reveal:
         def shown():
             if not window.get_mapped() or not entry.get_mapped():
@@ -285,7 +299,10 @@ def bar():
         sys.exit("ERR_UNAVAILABLE")
     gi.require_version("GdkX11", "4.0")
     from gi.repository import GdkX11
-    bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
+    try:
+        bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
+    except GLib.Error:
+        sys.exit("ERR_SESSION_UNAVAILABLE")
 
     def session_safe():
         try:

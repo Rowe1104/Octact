@@ -264,6 +264,20 @@ final class Controller: NSObject, NSWindowDelegate, WKNavigationDelegate,
     }
 }
 
+final class InvitationCopy: NSObject {
+    let field: NSTextField
+    let feedback = NSTextField(labelWithString: "")
+    init(field: NSTextField) { self.field = field; super.init() }
+
+    @objc func copyInvitation(_ sender: NSButton) {
+        guard sessionSafe() else { feedback.stringValue = "复制失败，请重试"; return }
+        let board = NSPasteboard.general
+        board.clearContents()
+        feedback.stringValue = board.setString(field.stringValue, forType: .string)
+            ? "已复制邀请" : "复制失败，请重试"
+    }
+}
+
 func panel() {
     let alert = NSAlert()
     let content = input()
@@ -273,12 +287,26 @@ func panel() {
     alert.addButton(withTitle: "关闭")
     if !reveal { alert.addButton(withTitle: "确认") }
     let field: NSTextField = mode == "secret" ? NSSecureTextField() : NSTextField()
+    let copier = InvitationCopy(field: field)
     if reveal || mode == "secret" || mode == "input" {
         field.frame = NSRect(x: 0, y: 0, width: 480, height: 28)
         field.isEditable = !reveal
         field.isSelectable = true
-        if reveal { field.stringValue = content }
-        alert.accessoryView = field
+        if reveal {
+            field.stringValue = content
+            let button = NSButton(title: "复制邀请", target: copier, action: #selector(InvitationCopy.copyInvitation(_:)))
+            button.keyEquivalent = "c"
+            button.keyEquivalentModifierMask = [.command]
+            let stack = NSStackView(views: [field, button, copier.feedback])
+            stack.orientation = .vertical
+            stack.alignment = .leading
+            field.widthAnchor.constraint(equalToConstant: 480).isActive = true
+            stack.frame = NSRect(x: 0, y: 0, width: 480, height: 100)
+            alert.accessoryView = stack
+        } else {
+            alert.accessoryView = field
+            alert.window.initialFirstResponder = field
+        }
     }
     if reveal {
         alert.window.sharingType = .none
@@ -287,7 +315,8 @@ func panel() {
         guard alert.window.isVisible, sessionSafe() else { exit(1) }
         emit("shown")
     }
-    if alert.runModal() == .alertSecondButtonReturn && sessionSafe() {
+    let response = withExtendedLifetime(copier) { alert.runModal() }
+    if !reveal && response == .alertSecondButtonReturn && sessionSafe() {
         emit("ok:" + Data(field.stringValue.utf8).base64EncodedString())
     }
     exit(0)

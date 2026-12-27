@@ -55,7 +55,7 @@ func (s *slots) take(ip string, total, perIP int) (func(), error) {
 
 type link struct {
 	*lease
-	tcp     *net.TCPConn
+	tcp     net.Conn
 	mux     *yamux.Session
 	control *yamux.Stream
 }
@@ -102,7 +102,7 @@ func (c boundedConn) Write(b []byte) (int, error) {
 	return c.Conn.Write(b)
 }
 
-func (n *Node) open(ctx context.Context, tcp *net.TCPConn, in, pair bool, r identity.Peer) (*link, error) {
+func (n *Node) open(ctx context.Context, tcp net.Conn, in, pair bool, r identity.Peer) (*link, error) {
 	success := false
 	defer func() {
 		if !success {
@@ -132,7 +132,7 @@ func (n *Node) open(ctx context.Context, tcp *net.TCPConn, in, pair bool, r iden
 				r.FP = fp
 			} else {
 				n.mu.Lock()
-				r = n.in.Peers[fp]
+				r, _ = n.lookup(true, fp)
 				n.mu.Unlock()
 			}
 		}
@@ -149,6 +149,8 @@ func (n *Node) open(ctx context.Context, tcp *net.TCPConn, in, pair bool, r iden
 		}
 	}()
 	var conn *tls.Conn
+	var progress *PairProgress
+	var reader *handshakeReader
 	if in {
 		n.mu.Lock()
 		allow := n.allowed("listen", identity.Peer{Name: local.String()})
@@ -191,17 +193,39 @@ func (n *Node) open(ctx context.Context, tcp *net.TCPConn, in, pair bool, r iden
 		if pair {
 			proto = pairALPN
 		}
-		conn = tls.Client(tcp, n.config(proto, check))
+		var stream net.Conn = tcp
+		if pair && r.Overlay {
+			progress = pairProgress(ctx)
+			if progress != nil {
+				progress.stage("tls")
+				progress.handshakes++
+				reader = &handshakeReader{Conn: tcp}
+				stream = reader
+			}
+		}
+		conn = tls.Client(stream, n.config(proto, check))
 	}
 	hs, cancel := context.WithTimeout(ctx, firstWait)
 	defer cancel()
+	startTLS := time.Now()
 	handshakeErr := conn.HandshakeContext(hs)
+	if c, ok := tcp.(*overlayConn); ok && c.trace != nil {
+		c.trace.tls.Add(elapsed(startTLS))
+	}
 	if admissionErr != nil {
 		return nil, admissionErr
+	}
+	if progress != nil && handshakeErr != nil {
+		if timedOut(handshakeErr) {
+			// No response bytes, certificate check or application write on this socket.
+			progress.silent = hs.Err() == context.DeadlineExceeded && ctx.Err() == nil && !reader.received && l == nil
+		}
+		return nil, pairIO(ctx, handshakeErr)
 	}
 	if handshakeErr != nil || l == nil || !l.valid() {
 		return nil, auth
 	}
+	progress.stage("control")
 	context.AfterFunc(l.ctx, func() { tcp.Close() })
 	cfg := yamux.DefaultConfig()
 	if in && !pair {
@@ -231,11 +255,29 @@ func (n *Node) open(ctx context.Context, tcp *net.TCPConn, in, pair bool, r iden
 	if in {
 		control, err = mux.AcceptStreamWithContext(first)
 	} else {
-		control, err = mux.OpenStream()
+		// OpenStream has no context parameter. Bound its synchronous write by
+		// the existing first-frame deadline on the outgoing temporary link.
+		if progress != nil {
+			disarm := context.AfterFunc(first, func() { tcp.Close() })
+			control, err = mux.OpenStream()
+			if !disarm() {
+				err = first.Err()
+			}
+		} else {
+			control, err = mux.OpenStream()
+		}
 	}
-	if err != nil || control.StreamID() != 1 || control.SetDeadline(deadline) != nil {
+	if err == nil && control != nil && control.StreamID() == 1 {
+		err = control.SetDeadline(deadline)
+	} else if err == nil {
+		err = p.ErrStream
+	}
+	if err != nil {
 		tcp.Close()
 		mux.Close()
+		if progress != nil && (timedOut(err) || ctx.Err() != nil) {
+			return nil, pairIO(ctx, err)
+		}
 		// A TLS 1.3 client may receive the final peer rejection while opening
 		// stream 1. Until hello completes there is no authenticated RPC stream.
 		if !in && !pair {
@@ -249,13 +291,54 @@ func (n *Node) open(ctx context.Context, tcp *net.TCPConn, in, pair bool, r iden
 
 func (n *Node) dial(ctx context.Context, r identity.Peer, pair bool) (*link, error) {
 	var d = net.Dialer{Timeout: 2 * time.Second}
+	var lan LANHost
+	if r.LAN {
+		provider, ok := n.gate.(interface{ LAN() LANHost })
+		if !ok || provider.LAN() == nil {
+			return nil, unreachable
+		}
+		lan = provider.LAN()
+	}
 	for _, ep := range n.candidates(r) {
 		a, err := endpoint(ep)
 		if err != nil {
 			return nil, auth
 		}
+		if r.LAN {
+			local, ok := lanSource(lan, a.Addr())
+			if !ok {
+				continue
+			}
+			d.LocalAddr = &net.TCPAddr{IP: local.AsSlice()}
+		}
 		start := time.Now()
-		conn, err := d.DialContext(ctx, "tcp", a.String())
+		var conn net.Conn
+		if r.Overlay {
+			dialer, ok := n.gate.(interface {
+				DialOverlay(context.Context, string, string, string) (net.Conn, error)
+			})
+			if !ok {
+				return nil, unreachable
+			}
+			if t := pairProgress(ctx); pair && t != nil {
+				t.stage("dial")
+				if t.dials >= maxPairDials || !time.Now().Before(t.dialUntil) {
+					return nil, unreachable
+				}
+				t.dials++
+				trial, stop := context.WithDeadline(ctx, t.dialUntil)
+				conn, err = dialer.DialOverlay(trial, r.Name, r.FP, a.String())
+				if err == nil && trial.Err() != nil {
+					conn.Close()
+					err = trial.Err()
+				}
+				stop()
+			} else {
+				conn, err = dialer.DialOverlay(ctx, r.Name, r.FP, a.String())
+			}
+		} else {
+			conn, err = d.DialContext(ctx, "tcp", a.String())
+		}
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
@@ -265,7 +348,7 @@ func (n *Node) dial(ctx context.Context, r identity.Peer, pair bool) (*link, err
 			n.mu.Unlock()
 			continue
 		}
-		l, err := n.open(ctx, conn.(*net.TCPConn), false, pair, r)
+		l, err := n.open(ctx, conn, false, pair, r)
 		if err == nil {
 			n.remember(r.FP, ep, time.Since(start))
 		}
@@ -276,7 +359,7 @@ func (n *Node) dial(ctx context.Context, r identity.Peer, pair bool) (*link, err
 
 // Accept takes ownership of one already accepted private TCP connection.
 // Pairing never returns a session. On success the caller owns the session.
-func (n *Node) Accept(ctx context.Context, tcp *net.TCPConn) (*Session, error) {
+func (n *Node) Accept(ctx context.Context, tcp net.Conn) (*Session, error) {
 	ctx, done, err := n.begin(ctx)
 	if err != nil {
 		tcp.Close()
@@ -301,7 +384,7 @@ func (n *Node) Connect(ctx context.Context, alias string) (*Session, error) {
 
 func (n *Node) dialSession(ctx context.Context, alias string) (*Session, error) {
 	n.mu.Lock()
-	r, ok := n.out.Peers[alias]
+	r, ok := n.lookup(false, alias)
 	allow := ok && n.allowed("outbound", r)
 	n.mu.Unlock()
 	if !allow {

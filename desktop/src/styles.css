@@ -409,6 +409,12 @@ aside .link {
   font-size: 12px;
   font-weight: 500;
 }
+#recent .alias {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
 aside .link code {
   flex: none;
   max-width: 42%;

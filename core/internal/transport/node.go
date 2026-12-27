@@ -58,6 +58,9 @@ type Node struct {
 	commit          sync.Mutex
 	writing, fault  bool
 	in, out         identity.Book
+	// Temporary peers are scoped to one activation. Never put these in a
+	// book, including its journal or rollback snapshots.
+	tempIn, tempOut *identity.Peer
 	active          map[*lease]bool
 	invite          *invitation
 	pending         *approval
@@ -86,7 +89,9 @@ func New(s *identity.Store, g Gate, name string, now func() time.Time) (*Node, e
 
 // Activate is called by the local owner only, after policy validation.
 // Stop precedes pause, shutdown, disable or policy replacement.
-func (n *Node) Activate(epoch uint64) error {
+func (n *Node) Activate(epoch uint64) error { return n.ActivateWithGuest(epoch, nil) }
+
+func (n *Node) ActivateWithGuest(epoch uint64, guest *identity.Peer) error {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if n.fault {
@@ -97,6 +102,16 @@ func (n *Node) Activate(epoch uint64) error {
 	}
 	if epoch == 0 || n.epoch != 0 || !n.gate.Allow("activate", n.name, n.store.Fingerprint(), nil, epoch, 0) {
 		return auth
+	}
+	if guest != nil {
+		_, occupied := n.out.Peers[guest.Name]
+		if occupied || len(n.out.Peers) >= 64 || guest.FP == "" || guest.Generation == 0 || guest.LAN == guest.Overlay || !slices.Equal(guest.Scopes, []string{"readonly"}) {
+			return auth
+		}
+		candidate := *guest
+		candidate.Endpoints = slices.Clone(guest.Endpoints)
+		candidate.Scopes = slices.Clone(guest.Scopes)
+		n.tempOut = &candidate
 	}
 	n.operations = make(map[*operation]struct{})
 	n.epoch = epoch
@@ -109,6 +124,7 @@ func (n *Node) Stop() {
 }
 func (n *Node) stop() {
 	n.epoch = 0
+	n.tempIn, n.tempOut = nil, nil
 	for op := range n.operations {
 		op.cancel()
 	}
@@ -178,6 +194,17 @@ func endpoint(v string) (netip.AddrPort, error) {
 
 func (n *Node) allowed(action string, r identity.Peer) bool {
 	return n.epoch != 0 && n.gate.Allow(action, r.Name, r.FP, slices.Clone(r.Scopes), n.epoch, r.Generation)
+}
+
+func (n *Node) lookup(in bool, key string) (identity.Peer, bool) {
+	if in && n.tempIn != nil && n.tempIn.FP == key {
+		return *n.tempIn, true
+	}
+	if !in && n.tempOut != nil && n.tempOut.Name == key {
+		return *n.tempOut, true
+	}
+	r, ok := n.book(in).Peers[key]
+	return r, ok
 }
 
 func (n *Node) book(in bool) *identity.Book {
@@ -284,6 +311,19 @@ func (n *Node) remove(in bool, key string) error {
 	defer n.commit.Unlock()
 	n.mu.Lock()
 	defer n.mu.Unlock()
+	if in && n.tempIn != nil && n.tempIn.FP == key || !in && n.tempOut != nil && n.tempOut.Name == key {
+		for l := range n.active {
+			if l.in == in && (in && l.peer.FP == key || !in && l.peer.Name == key) {
+				l.cancel()
+			}
+		}
+		if in {
+			n.tempIn = nil
+		} else {
+			n.tempOut = nil
+		}
+		return nil
+	}
 	r, ok := n.book(in).Peers[key]
 	op := "forget"
 	if in {
@@ -345,6 +385,6 @@ func (l *lease) validLocked() bool {
 	if l.in {
 		key, op = l.peer.FP, "inbound"
 	}
-	r, ok := n.book(l.in).Peers[key]
+	r, ok := n.lookup(l.in, key)
 	return ok && r.Generation == l.peer.Generation && r.FP == l.peer.FP && n.allowed(op, r)
 }

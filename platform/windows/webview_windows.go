@@ -65,6 +65,7 @@ var webCallbacks = [4]uintptr{
 func (s *webSurface) StartupStage(value string) { s.stage.Store(value) }
 
 type webSurface struct {
+	revealCancel          atomic.Pointer[context.CancelFunc]
 	barFailure            atomic.Value
 	barProgress           atomic.Value
 	stage                 atomic.Value
