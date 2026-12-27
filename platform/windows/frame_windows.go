@@ -7,9 +7,7 @@ import (
 
 // Register a real top-level class so the default static-control renderer
 // cannot paint a second copy of the title when a modal disables its owner.
-func workbenchWindow() uintptr {
-	module, _, _ := kernel.NewProc("GetModuleHandleW").Call()
-	name := wideText("Octact.Workbench")
+func registerTopLevel(module uintptr, name *uint16) bool {
 	var class struct {
 		size, style                        uint32
 		proc                               uintptr
@@ -26,7 +24,13 @@ func workbenchWindow() uintptr {
 	class.cursor = win("LoadCursorW", 0, 32512)
 	class.icon = win("LoadIconW", module, 1)
 	class.smallIcon = class.icon
-	if win("RegisterClassExW", uintptr(unsafe.Pointer(&class))) == 0 {
+	return win("RegisterClassExW", uintptr(unsafe.Pointer(&class))) != 0
+}
+
+func workbenchWindow() uintptr {
+	module, _, _ := kernel.NewProc("GetModuleHandleW").Call(0)
+	name := wideText("Octact.Workbench")
+	if !registerTopLevel(module, name) {
 		return 0
 	}
 	title := wideText("Octact · 私网工作台")

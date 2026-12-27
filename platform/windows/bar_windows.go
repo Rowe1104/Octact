@@ -296,10 +296,31 @@ func runIndicator() (err error) {
 	}
 	defer unhook()
 	var tray trayIcon
+	defer tray.remove()
+	startup := func(wait time.Duration) indicatorExit {
+		if result := pumpIndicator(urgent, wait); result != 0 {
+			return result
+		}
+		if !visible(bar) {
+			return indicatorVisible
+		}
+		return 0
+	}
+	abort := func() error {
+		if phase == indicatorStop {
+			return stopNow(ctx, stop)
+		}
+		return os.ErrPermission
+	}
 	progress(indicatorTray)
 	// Explorer can still be registering the notification area at login.
-	// Registration must succeed before subscribing or allowing any dispatch.
+	// Service the STA before registration and throughout the existing retry
+	// budget. Neither a working queue nor TaskbarCreated proves registration.
+	var wait time.Duration
 	for attempt := 0; ; attempt++ {
+		if phase = startup(wait); phase != 0 {
+			return abort()
+		}
 		phase = tray.show(receiver, false)
 		if phase == 0 {
 			break
@@ -311,23 +332,29 @@ func runIndicator() (err error) {
 		if attempt >= 9 || (phase != indicatorTray && phase != indicatorNoTaskbar && phase != indicatorTrayTimeout) {
 			return os.ErrPermission
 		}
-		time.Sleep(100 * time.Millisecond)
+		wait = 100 * time.Millisecond
 	}
-	defer tray.remove()
-	phase = indicatorWatch
-	progress(phase)
+	progress(indicatorWatch)
 	var link *app.LocalLink
+	wait = 0
 	for range 40 {
+		if phase = startup(wait); phase != 0 {
+			return abort()
+		}
+		phase = indicatorWatch
 		link, e = connect(ports.EndpointAPI)
 		if e == nil {
 			break
 		}
-		time.Sleep(25 * time.Millisecond)
+		wait = 25 * time.Millisecond
 	}
 	if e != nil {
 		return e
 	}
 	defer link.Close()
+	if phase = startup(0); phase != 0 {
+		return abort()
+	}
 	phase = indicatorSubscribe
 	progress(phase)
 	sub, e := link.Call(map[string]any{"op": "watch", "id": "bar"})
@@ -405,17 +432,8 @@ func runIndicator() (err error) {
 				}
 			}
 		case <-tick.C:
-			var msg nativeMessage
-			for {
-				ok := win("PeekMessageW", uintptr(unsafe.Pointer(&msg)), 0, 0, 0, 1)
-				if ok == 0 {
-					break
-				}
-				if stopEvent(msg) {
-					return stopNow(ctx, stop)
-				}
-				win("TranslateMessage", uintptr(unsafe.Pointer(&msg)))
-				win("DispatchMessageW", uintptr(unsafe.Pointer(&msg)))
+			if result := pumpIndicator(urgent, 0); result != 0 {
+				return stopNow(ctx, stop)
 			}
 			if !visible(bar) {
 				return os.ErrPermission
@@ -426,6 +444,49 @@ func runIndicator() (err error) {
 				}
 				nextPulse = time.Now().Add(500 * time.Millisecond)
 			}
+		}
+	}
+}
+
+// pumpIndicator runs only on the indicator's locked STA. PeekMessage can
+// dispatch a synchronous callback even when it returns FALSE. Check the
+// stop latch after both forms of dispatch, before waiting or doing more work.
+func pumpIndicator(urgent <-chan struct{}, wait time.Duration) indicatorExit {
+	const (
+		allInput  = 0x04ff // QS_ALLINPUT
+		available = 4      // MWMO_INPUTAVAILABLE
+	)
+	deadline := time.Now().Add(wait)
+	for {
+		select {
+		case <-urgent:
+			return indicatorStop
+		default:
+		}
+		var msg nativeMessage
+		pending := win("PeekMessageW", uintptr(unsafe.Pointer(&msg)), 0, 0, 0, 1)
+		select {
+		case <-urgent:
+			return indicatorStop
+		default:
+		}
+		if pending != 0 {
+			if stopEvent(msg) {
+				return indicatorStop
+			}
+			win("TranslateMessage", uintptr(unsafe.Pointer(&msg)))
+			win("DispatchMessageW", uintptr(unsafe.Pointer(&msg)))
+			continue
+		}
+		left := time.Until(deadline)
+		if left <= 0 {
+			return 0
+		}
+		ms := uintptr((left + time.Millisecond - 1) / time.Millisecond)
+		switch uint32(win("MsgWaitForMultipleObjectsEx", 0, 0, ms, allInput, available)) {
+		case 0, 258: // queue activity or WAIT_TIMEOUT, drain once more
+		default:
+			return indicatorWindow
 		}
 	}
 }

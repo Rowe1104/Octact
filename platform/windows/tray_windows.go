@@ -120,10 +120,26 @@ func trayImage(controlled bool) (uintptr, indicatorExit) {
 	return icon, 0
 }
 
+// Use an application-owned top-level class with the executable's icon.
+// A message-only window would miss the Shell's TaskbarCreated broadcast.
+const trayClassName = "Octact.Notification"
+
+var trayModule = sync.OnceValue(func() uintptr {
+	module, _, _ := kernel.NewProc("GetModuleHandleW").Call(0)
+	if module == 0 || !registerTopLevel(module, wideText(trayClassName)) {
+		return 0
+	}
+	return module
+})
+
 func trayReceiver() uintptr {
-	return win("CreateWindowExW", 0, uintptr(unsafe.Pointer(wideText("STATIC"))),
-		uintptr(unsafe.Pointer(wideText("Octact"))), 0x80000000, // WS_POPUP, not visible
-		0, 0, 0, 0, 0, 0, 0, 0)
+	module := trayModule()
+	if module == 0 {
+		return 0
+	}
+	return win("CreateWindowExW", 0, uintptr(unsafe.Pointer(wideText(trayClassName))),
+		uintptr(unsafe.Pointer(wideText("Octact"))), 0x00cf0000, // WS_OVERLAPPEDWINDOW, hidden
+		0, 0, 32, 32, 0, 0, module, 0)
 }
 
 func (t *trayIcon) notify(op uintptr) (bool, error) {

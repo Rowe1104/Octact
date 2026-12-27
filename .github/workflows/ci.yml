@@ -135,6 +135,9 @@ jobs:
             sudo apt-get install -y apparmor bubblewrap at-spi2-core xvfb xauth xdotool x11-apps desktop-file-utils libglib2.0-bin python3-gi gir1.2-gtk-4.0 gir1.2-webkit-6.0 fonts-noto-cjk dbus-daemon
             bash packaging/linux_smoke.sh "$py" | tee dist/smoke.log
           else
+            # Stage both Shell clients under the job's disposable full path,
+            # outside the profile TEMP alias. Keep the Unicode smoke prefix.
+            if [[ "$GOOS" == windows ]]; then export TMPDIR="$RUNNER_TEMP"; fi
             "$py" -u -B packaging/test_desktop.py | tee dist/smoke.log
           fi
       - name: Independent Windows SDK notification area control
@@ -143,7 +146,7 @@ jobs:
         run: |
           set -eo pipefail
           mkdir -p dist
-          python -u -B packaging/windows_tray_probe.py | tee dist/tray-control.log
+          TMPDIR="$RUNNER_TEMP" python -u -B packaging/windows_tray_probe.py | tee dist/tray-control.log
       - name: Preserve desktop package and verification record
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0

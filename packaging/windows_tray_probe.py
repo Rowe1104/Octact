@@ -41,9 +41,26 @@ def build(folder, arch):
     raise RuntimeError("Windows SDK control build failed or wrong PE architecture")
 
 
-if __name__ == "__main__":
+def run(arch, hosted):
     with tempfile.TemporaryDirectory(prefix="octact-tray-") as temp:
-        exe = build(Path(temp), os.environ["GOARCH"])
-        result = subprocess.run([exe], timeout=20, stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        exe = build(Path(temp).resolve(), arch)
+        args = [exe, "--hosted"] if hosted else [exe]
+        result = subprocess.run(args, timeout=20, stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         print("tray control exit", result.returncode)
-        raise SystemExit(result.returncode)
+        return result.returncode
+
+
+def main():
+    arch = os.environ["GOARCH"]
+    hosted = os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
+    native = run(arch, hosted)
+    if hosted and arch == "arm64" and native == 3:
+        # Same logged-in Shell, independent SDK client under x64 emulation.
+        # This comparison cannot replace or rescue the failed native run.
+        print("tray diagnostic only: amd64 on arm64, native control FAILED", flush=True)
+        run("amd64", hosted)
+    return native
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
