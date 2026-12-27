@@ -60,6 +60,9 @@ func Run(p ports.Platform, args []string, stdout, stderr io.Writer) int {
 		return 50
 	}
 	if len(args) != 0 && args[0] == "update" {
+		if DesktopHash != "" || NativeHash != "" {
+			return update.Desktop(ctx, h, Version, args[1:], stdout, stderr)
+		}
 		return update.Run(ctx, h, Version, args[1:], stdout, stderr)
 	}
 	lock, err := update.Guard(h)

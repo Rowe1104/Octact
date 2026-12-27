@@ -7,7 +7,7 @@
 
 Check Windows, Linux and macOS nodes, read approved logs and sync directories over your existing private network. The same program serves CLI and stdio MCP clients. Each target grants access separately, with inbound connections off by default.
 
-**Early portable release.** The workbench is an offline preview. Cross-OS and native desktop validation is pending. Review [support and limitations](#support-and-limitations) before use.
+**[Download the native desktop app v0.2.0](https://github.com/Rowe1104/Octact/releases/tag/desktop-v0.2.0)** · [Portable CLI and MCP](https://github.com/Rowe1104/Octact/releases/latest). The portable web page is a preview. Windows ARM64 is portable only. Review [support and limitations](#support-and-limitations) before use.
 
 ## Quick start
 
@@ -65,7 +65,7 @@ Browser capture of the [desktop workbench](desktop/README.md) using built-in sam
 
 ## Reach another machine
 
-The [desktop development package](docs/desktop.md) provides native entry points for Windows, macOS and Linux. Choose **分享本机** on the host. LAN is the default. For separate networks, **跨网** starts embedded EasyTier after consent and may relay through third-party community nodes. Choose **连接主机** on the other device and paste the [single-use invitation](docs/easytier.md). Verify both fingerprints independently. Host approval grants read-only access for this session.
+The [desktop package](docs/desktop.md) provides native entry points for Windows, macOS and Linux. Choose **分享本机** on the host. LAN is the default. For separate networks, **跨网** starts embedded EasyTier after consent and may relay through third-party community nodes. Choose **连接主机** on the other device and paste the [single-use invitation](docs/easytier.md). Verify both fingerprints independently. Host approval grants read-only access for this session.
 
 For persistent pairing with the CLI, use these steps.
 

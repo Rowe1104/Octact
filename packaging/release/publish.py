@@ -1,7 +1,8 @@
 """Read-only Actions candidate checks and explicitly authorized local gh operations."""
 import argparse
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from io import BytesIO
+from pathlib import Path
 import json
 import os
 import re
@@ -9,6 +10,7 @@ import stat
 import subprocess
 import zipfile
 
+import desktop_release
 from bundle import TARGETS, digest, filename, sums, unique
 from version import REPO, STABLE, checked_notes, git, plan, require
 
@@ -108,6 +110,7 @@ class Candidate:
     run: int
     attempt: int
     checksum: str
+    desktop: bool = False
 
     def __post_init__(self):
         require(STABLE.fullmatch(self.tag) and re.fullmatch("[0-9a-f]{40}", self.sha)
@@ -115,8 +118,13 @@ class Candidate:
                 "expected tag, full SHA, run ID, attempt and reviewed SHA256SUMS digest")
 
     @property
+    def label(self):
+        return ("desktop-" if self.desktop else "") + self.tag
+
+    @property
     def name(self):
-        return f"portable-{self.run}-{self.attempt}-{self.tag}-{self.sha}-{self.checksum}"
+        kind = "desktop" if self.desktop else "portable"
+        return f"{kind}-{self.run}-{self.attempt}-{self.tag}-{self.sha}-{self.checksum}"
 
     def artifact(self):
         workflow = api("/actions/workflows/release.yml")
@@ -141,7 +149,7 @@ class Candidate:
         artifact_id, checksum, size = artifact
         data = api(f"/actions/artifacts/{artifact_id}/zip", binary=True)
         require(len(data) == size and checksum == "sha256:" + digest(data), "artifact ZIP changed")
-        names = {filename(self.tag, *target) for target in TARGETS}
+        names = desktop_release.names(self.tag) if self.desktop else {filename(self.tag, *target) for target in TARGETS}
         files = {}
         with zipfile.ZipFile(BytesIO(data)) as src:
             members = src.infolist()
@@ -155,12 +163,15 @@ class Candidate:
                 files[name] = src.read(entry)
         require(digest(files["SHA256SUMS"]) == self.checksum and
                 sums({k: files[k] for k in names}) == files["SHA256SUMS"], "unreviewed or altered packages")
+        if self.desktop:
+            desktop_release.verify(files, self.tag, self.sha)
         return files
 
 
-def gate(candidate, previous):
+def gate(candidates, previous):
     identity()
-    artifact = candidate.artifact()
+    candidate, desktop = candidates
+    artifacts = [item.artifact() for item in candidates]
     main_ci(candidate.sha)
     require(api("/immutable-releases")["enabled"] is True, "immutable releases required")
     refs = api("/git/matching-refs/tags/v")
@@ -168,21 +179,30 @@ def gate(candidate, previous):
     stable = {tuple(map(int, m.groups())): t for t in tags if (m := STABLE.fullmatch(t))}
     require((stable[max(stable)] if stable else None) == previous and candidate.tag not in tags,
             "remote tags changed, fetch and review")
-    if previous:
-        last = api("/releases/tags/" + previous)
-        require(last["immutable"] is True and not last["prerelease"] and not last["draft"]
-                and api("/git/ref/tags/" + previous)["object"]["sha"] == git("rev-parse", "refs/tags/" + previous),
-                "previous stable release mismatch")
-    matches = []
+    require(previous, "dual release requires an existing portable latest")
+    last = api("/releases/latest")
+    require(api("/releases/tags/" + previous)["id"] == last["id"] and last["tag_name"] == previous and last["immutable"] is True and not last["prerelease"]
+            and not last["draft"] and api("/git/ref/tags/" + previous)["object"]["sha"] ==
+            git("rev-parse", "refs/tags/" + previous), "previous latest mismatch")
+    matches = {}
     page = 1
     while True:
         rows = api(f"/releases?per_page=100&page={page}")
-        matches.extend(row for row in rows if row["tag_name"] == candidate.tag)
+        for row in rows:
+            tag = row["tag_name"]
+            if tag in (candidate.label, desktop.label):
+                require(tag not in matches, "ambiguous release")
+                matches[tag] = row
         if len(rows) < 100:
             break
         page += 1
-    require(len(matches) <= 1 and all(row["draft"] for row in matches), "ambiguous or public release")
-    return artifact, matches[0]["id"] if matches else None
+    require(matches.get(candidate.label, {}).get("draft", True), "portable already published")
+    public = not matches.get(desktop.label, {}).get("draft", True)
+    refs = api("/git/matching-refs/tags/" + desktop.label)
+    require(not refs or (public and len(refs) == 1 and refs[0]["ref"] == "refs/tags/" + desktop.label
+                         and refs[0]["object"]["type"] == "commit" and refs[0]["object"]["sha"] == candidate.sha), "desktop tag conflict")
+    require(bool(refs) == public, "desktop publication incomplete")
+    return artifacts, [matches.get(c.label, {}).get("id") for c in candidates], public
 
 
 def validate(rid, metadata, assets):
@@ -200,43 +220,66 @@ def validate(rid, metadata, assets):
     return assets.keys() - seen
 
 
-def release(mode, candidate, notes, previous, draft_id):
-    artifact, rid = gate(candidate, previous)
-    assets = candidate.download(artifact)
-    tag = candidate.tag
-    binding = f"<!-- {candidate.name} artifact={artifact[0]} {artifact[1]} -->"
-    metadata = {"tag_name": tag, "target_commitish": candidate.sha, "name": "Octact " + tag,
-                "body": notes + "\n\n" + binding, "draft": True, "prerelease": False}
-    print("Verified", candidate.name, "artifact", artifact[0])
-    if mode == "preview":
-        if rid is not None:
-            print("Draft", rid, "missing", sorted(validate(rid, metadata, assets)))
-        return
-    require(mode in ("draft", "publish"), "unknown operation")
-    if mode == "draft" and rid is None:
-        require(gate(candidate, previous) == (artifact, None), "candidate or draft changed")
-        rid = api("/releases", "POST", metadata)["id"]
-    require(rid and (mode == "draft" or rid == draft_id), "missing or wrong draft ID")
-    # Never reuse a previous gate decision for a subsequent write.
+def release(mode, candidate, desktop_sums, notes, previous, ids=None):
+    require(not candidate.desktop, "expected portable candidate")
+    candidates = [candidate, replace(candidate, desktop=True, checksum=desktop_sums)]
+    artifacts, found, public = gate(candidates, previous)
+    assets = [c.download(a) for c, a in zip(candidates, artifacts)]
+    binding = "\n".join(f"<!-- {c.name} artifact={a[0]} {a[1]} -->" for c, a in zip(candidates, artifacts))
+    metadata = []
+    for c in candidates:
+        body = notes
+        if c.desktop:
+            body = (Path(__file__).with_name("desktop.md").read_text(encoding="utf-8").replace("{tag}", c.tag)
+                    + f"\n[源码 {c.sha}](https://github.com/{REPO}/tree/{c.sha})")
+        metadata.append({"tag_name": c.label, "target_commitish": c.sha, "name": "Octact " + c.label,
+                         "body": body + "\n\n" + binding, "draft": True, "prerelease": False})
+        print("Verified", c.name)
+    require(mode in ("preview", "draft", "publish-desktop", "publish"), "unknown operation")
+    if mode.startswith("publish"):
+        require(found == ids and all(found) and public == (mode == "publish"), "wrong drafts or publication order")
+    if mode == "draft":
+        require(not public, "desktop already published")
     attempted = set()
     while True:
-        require(gate(candidate, previous) == (artifact, rid), "candidate or draft changed")
-        missing = validate(rid, metadata, assets)
-        if not missing:
+        # Repeat all origin and asset checks before each write, including after interruptions.
+        require(gate(candidates, previous) == (artifacts, found, public), "candidate or release changed")
+        pending = []
+        for i, rid in enumerate(found):
+            expected = metadata[i]
+            if i == 1 and public:
+                expected = {**expected, "draft": False, "immutable": True}
+            missing = validate(rid, expected, assets[i]) if rid else set(assets[i])
+            require(not (i == 1 and public and missing), "incomplete published desktop")
+            if missing:
+                pending.append((i, min(missing) if rid else None))
+            if mode == "preview":
+                print(candidates[i].label, rid, "missing", sorted(missing), metadata[i]["body"])
+        if mode == "preview":
+            return
+        if not pending:
             break
-        require(mode == "draft", "incomplete draft")
-        name = min(missing)
-        require(name not in attempted, "upload not confirmed, inspect the draft before retrying")
-        attempted.add(name)
-        api(f"/releases/{rid}/assets?name={name}", "POST", assets[name])
+        require(mode == "draft", "incomplete drafts")
+        i, name = pending[0]
+        require((i, name) not in attempted, "write not confirmed, inspect remote state")
+        attempted.add((i, name))
+        if name is None:
+            found[i] = api("/releases", "POST", metadata[i])["id"]
+        else:
+            api(f"/releases/{found[i]}/assets?name={name}", "POST", assets[i][name])
     if mode == "draft":
-        print("Verified draft", rid)
+        print("Verified drafts (portable, desktop)", *found)
         return
-    api(f"/releases/{rid}", "PATCH", {"draft": False, "make_latest": "true"})
+    i = 1 if mode == "publish-desktop" else 0
+    rid, tag = found[i], candidates[i].label
+    api(f"/releases/{rid}", "PATCH", {"draft": False, "make_latest": "false" if i else "true"})
     ref = api("/git/ref/tags/" + tag)["object"]
     require(ref["type"] == "commit" and ref["sha"] == candidate.sha, "published tag mismatch")
-    require(not validate(rid, {**metadata, "draft": False, "immutable": True}, assets),
+    require(not validate(rid, {**metadata[i], "draft": False, "immutable": True}, assets[i]),
             "incomplete publication")
+    latest = api("/releases/latest")
+    require(latest["immutable"] is True and latest["tag_name"] == (previous if i else tag)
+            and (i or latest["id"] == rid), "unexpected latest, stop distribution")
     print(f"Verified https://github.com/{REPO}/releases/tag/{tag}")
 
 
@@ -244,16 +287,18 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_subparsers(dest="mode", required=True)
     modes.add_parser("ci")
-    for mode in ("preview", "draft", "publish"):
+    for mode in ("preview", "draft", "publish-desktop", "publish"):
         sub = modes.add_parser(mode)
         sub.add_argument("--tag", required=True)
         sub.add_argument("--sha", required=True)
         sub.add_argument("--run", type=int, required=True)
         sub.add_argument("--attempt", type=int, required=True)
         sub.add_argument("--sums", required=True)
+        sub.add_argument("--desktop-sums", required=True)
         if mode != "preview":
             sub.add_argument("--confirm", action="store_true", required=True)
-        if mode == "publish":
+        if mode.startswith("publish"):
+            sub.add_argument("--desktop-id", type=int, required=True)
             sub.add_argument("--draft-id", type=int, required=True)
     args = parser.parse_args()
     if args.mode == "ci":
@@ -262,7 +307,10 @@ def main():
     local_only(os.environ)
     candidate = Candidate(args.tag, args.sha, args.run, args.attempt, args.sums)
     notes = checked_notes(candidate.tag, candidate.sha)
-    release(args.mode, candidate, notes, plan()[0], getattr(args, "draft_id", None))
+    require(f"https://github.com/{REPO}/releases/tag/desktop-{candidate.tag})" in notes.splitlines()[0],
+            "first line must link the matching desktop release")
+    ids = [args.draft_id, args.desktop_id] if args.mode.startswith("publish") else None
+    release(args.mode, candidate, args.desktop_sums, notes, plan()[0], ids)
 
 
 if __name__ == "__main__":

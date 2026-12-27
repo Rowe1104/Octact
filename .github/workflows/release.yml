@@ -19,6 +19,8 @@ env:
 
 jobs:
   build:
+    outputs:
+      tag: ${{ steps.plan.outputs.tag }}
     if: >-
       github.repository == 'Rowe1104/Octact' && github.ref == 'refs/heads/main' &&
       github.ref_protected && inputs.sha == github.sha &&
@@ -65,6 +67,117 @@ jobs:
         with:
           name: portable-${{ github.run_id }}-${{ github.run_attempt }}-${{ steps.plan.outputs.tag }}-${{ github.sha }}-${{ steps.package.outputs.sums }}
           path: ${{ runner.temp }}/portable
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+
+  desktop:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: windows-2025, os: windows, arch: amd64, ext: zip}
+          - {runner: ubuntu-24.04, os: linux, arch: amd64, ext: tar.gz}
+          - {runner: ubuntu-24.04-arm, os: linux, arch: arm64, ext: tar.gz}
+          - {runner: macos-15-intel, os: darwin, arch: amd64, ext: tar.gz}
+          - {runner: macos-15, os: darwin, arch: arm64, ext: tar.gz}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      GOOS: ${{ matrix.os }}
+      GOARCH: ${{ matrix.arch }}
+      PYTHONUTF8: '1'
+      OCTACT_RELEASE_TAG: ${{ needs.build.outputs.tag }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@4dc6199c7b1a012772edbd06daecab0f50c9053c # v6.1.0
+        with:
+          go-version: '1.27.5'
+          cache: false
+          architecture: ${{ matrix.arch == 'amd64' && 'x64' || 'arm64' }}
+      - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238 # v6.2.0
+        with:
+          node-version: '24.18.0'
+          package-manager-cache: false
+      - name: Build native workbench
+        working-directory: desktop
+        run: |
+          test ! -e dist
+          test "$(corepack pnpm --version)" = 12.26.0
+          corepack pnpm install --frozen-lockfile --ignore-scripts
+          corepack pnpm native
+          if [[ "$GOOS/$GOARCH" == linux/amd64 ]]; then corepack pnpm test:workbench; fi
+      - name: Verify native release and emergency stop
+        env:
+          OCTACT_RUNNER: ${{ runner.environment }}
+        run: |
+          set -eo pipefail
+          test "$(go env GOHOSTOS)/$(go env GOHOSTARCH)" = "$GOOS/$GOARCH"
+          go mod download
+          if [[ "$GOOS" == windows ]]; then
+            export GOTMPDIR="$RUNNER_TEMP"
+            py -3.12 -m venv "$RUNNER_TEMP/venv"
+            py="$RUNNER_TEMP/venv/Scripts/python.exe"
+            curl -fsSLo "$RUNNER_TEMP/webview.nupkg" https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/1.0.3537.50/microsoft.web.webview2.1.0.3537.50.nupkg
+          else
+            python3.12 -m venv "$RUNNER_TEMP/venv"
+            py="$RUNNER_TEMP/venv/bin/python"
+          fi
+          "$py" -m pip install --only-binary=:all: Pillow==11.0.0
+          "$py" -B packaging/desktop.py "$GOOS" "$GOARCH" dist --sha "$GITHUB_SHA" --sdk "$RUNNER_TEMP/webview.nupkg" --tag "$OCTACT_RELEASE_TAG"
+          if [[ "$GOOS" == linux ]]; then
+            sudo apt-get update
+            sudo apt-get install -y apparmor bubblewrap at-spi2-core xvfb xauth xdotool x11-apps desktop-file-utils libglib2.0-bin python3-gi gir1.2-gtk-4.0 gir1.2-webkit-6.0 fonts-noto-cjk dbus-daemon
+            bash packaging/linux_smoke.sh "$py" | tee dist/smoke.log
+          elif [[ "$GOOS" == darwin ]]; then
+            "$py" -u -B packaging/test_desktop.py | tee dist/smoke.log
+          else
+            export TMPDIR="$RUNNER_TEMP"
+            "$py" -u -B packaging/test_desktop.py --windows-ci | tee dist/smoke.log
+            grep -Fq 'Full Windows desktop PASS' dist/smoke.log
+          fi
+          grep -Fq 'window evidence PASS' dist/smoke.log
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: native-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}-Octact-desktop-${{ needs.build.outputs.tag }}-${{ matrix.os }}-${{ matrix.arch }}.${{ matrix.ext }}
+          path: |
+            dist/Octact-desktop-*
+            dist/smoke.log
+            dist/tray-control.log
+            dist/window-*.png
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  collect:
+    needs: [build, desktop]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: package
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.build.outputs.tag }}
+        run: |
+          python3 packaging/release/desktop_release.py "$RUNNER_TEMP/desktop" "$TAG" "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
+          sums=$(sha256sum "$RUNNER_TEMP/desktop/SHA256SUMS" | cut -d' ' -f1)
+          echo "sums=$sums" >> "$GITHUB_OUTPUT"
+          echo "Desktop $TAG at $GITHUB_SHA, run $GITHUB_RUN_ID attempt $GITHUB_RUN_ATTEMPT, SHA256SUMS digest $sums" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: desktop-${{ github.run_id }}-${{ github.run_attempt }}-${{ needs.build.outputs.tag }}-${{ github.sha }}-${{ steps.package.outputs.sums }}
+          path: ${{ runner.temp }}/desktop
           compression-level: 0
           if-no-files-found: error
           retention-days: 7

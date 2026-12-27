@@ -53,11 +53,11 @@ type nativePanels struct {
 }
 
 func (n nativePanels) Update(ctx context.Context) error {
-	if _, yes := n.Prompt(ctx, "confirm", "当前版本 "+Version+" · 连接 GitHub 检查 Octact 正式版？"); !yes {
+	if _, yes := n.Prompt(ctx, "confirm", "当前版本 "+Version+" · 连接 GitHub 检查 Octact 桌面版？"); !yes {
 		return p.Code("ERR_CANCELLED")
 	}
 	var msg bytes.Buffer
-	code := update.Run(ctx, n.host, Version, []string{"check"}, &msg, &msg)
+	code := update.Desktop(ctx, n.host, Version, []string{"check"}, &msg, &msg)
 	n.Prompt(ctx, "info", msg.String())
 	if code != 0 {
 		return p.Code("ERR_UNAVAILABLE")

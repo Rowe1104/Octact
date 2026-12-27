@@ -2,24 +2,40 @@
 
 [中文首页](../README.md) · [English home](../README.en.md) · [GitHub Releases](https://github.com/Rowe1104/Octact/releases)
 
-只从官方发布页下载同一版本的 `SHA256SUMS` 和一个压缩包。将示例标签 `v0.1.0` 换成实际发布标签。没有对应资产时请[从源码构建](development/build.md)。
+## 桌面版 · Native app
 
-Get one archive and `SHA256SUMS` from the same official release. Replace the example tag `v0.1.0` with the published tag. If no asset is available, [build from source](development/build.md).
+[桌面下载 / Desktop v0.2.0](https://github.com/Rowe1104/Octact/releases/tag/desktop-v0.2.0) · [启动条件与使用说明](desktop.md)
+
+| 系统 | 文件名 |
+| --- | --- |
+| Windows x64 | `Octact-desktop-v0.2.0-windows-amd64.zip` |
+| Linux x64 / ARM64 | `Octact-desktop-v0.2.0-linux-amd64.tar.gz` / `Octact-desktop-v0.2.0-linux-arm64.tar.gz` |
+| macOS Intel / Apple silicon | `Octact-desktop-v0.2.0-darwin-amd64.tar.gz` / `Octact-desktop-v0.2.0-darwin-arm64.tar.gz` |
+
+Windows ARM64 桌面版仍待实机验收。核对桌面发布的不可变标记，下载同页的 SHA256SUMS 和所需文件。用 PowerShell `Get-FileHash -Algorithm SHA256 文件名`、Linux `sha256sum 文件名` 或 macOS `shasum -a 256 文件名`，逐位比对清单内唯一同名行的摘要。匹配后完整解压到本人私有的新目录。Windows 和 Linux 未提供应用发行签名，macOS 仅 ad hoc 签名且未经公证。遇系统拦截时停止，不关闭系统防护。
+
+Use the checksum list from the **desktop** release, verify the exact filename and SHA-256, then extract into a new private folder. Start OctactDesktop.exe, Octact.app or Octact.desktop. There is no Windows ARM64 desktop build. No publisher signature or Apple notarization is provided. Keep system protections enabled.
+
+## 便携版 · Portable CLI and MCP
+
+只从官方发布页下载同一版本的 `SHA256SUMS` 和一个压缩包。将示例标签 `v0.2.0` 换成实际发布标签。没有对应资产时请[从源码构建](development/build.md)。
+
+Get one archive and `SHA256SUMS` from the same official release. Replace the example tag `v0.2.0` with the published tag. If no asset is available, [build from source](development/build.md).
 
 **x86-64 · amd64**
 
 ```text
-octact_v0.1.0_windows_amd64.zip
-octact_v0.1.0_linux_amd64.tar.gz
-octact_v0.1.0_darwin_amd64.tar.gz
+octact_v0.2.0_windows_amd64.zip
+octact_v0.2.0_linux_amd64.tar.gz
+octact_v0.2.0_darwin_amd64.tar.gz
 ```
 
 **ARM64 · arm64**
 
 ```text
-octact_v0.1.0_windows_arm64.zip
-octact_v0.1.0_linux_arm64.tar.gz
-octact_v0.1.0_darwin_arm64.tar.gz
+octact_v0.2.0_windows_arm64.zip
+octact_v0.2.0_linux_arm64.tar.gz
+octact_v0.2.0_darwin_arm64.tar.gz
 ```
 
 macOS 请选 `darwin`。For macOS, choose `darwin`.
@@ -28,7 +44,7 @@ macOS 请选 `darwin`。For macOS, choose `darwin`.
 
 Run the examples from a private download directory. Check the official repository, immutable release marker and tag. The scripts create a new installation under your home directory. Make sure only you can write there. Avoid shared, synced or temporary locations. Stop on a checksum mismatch or an existing destination. Never run a partial extraction.
 
-[桌面开发包](desktop.md)提供独立图形入口。以下是便携核心包的说明。
+[桌面版](desktop.md)提供独立图形入口。以下是便携核心包的说明。
 
 完整保留程序、`LICENSE`、`THIRD_PARTY_NOTICES.txt`、`SBOM.json`、`OCTACT-MANIFEST.sha256` 和 `desktop/`。便携包不安装系统服务，静态工作台只供预览。
 
@@ -41,7 +57,7 @@ Keep the executable, license, notices, SBOM, manifest and `desktop/` together. N
 ```powershell
 & {
     $ErrorActionPreference = 'Stop'
-    $tag = 'v0.1.0'
+    $tag = 'v0.2.0'
     $arch = 'amd64'
     $file = "octact_${tag}_windows_${arch}.zip"
     $dest = Join-Path $HOME "octact-$tag"
@@ -65,7 +81,7 @@ Set `os` to `linux` or `darwin` and select `arch`. If macOS blocks launch, stop 
 (
     set -eu
     umask 077
-    tag=v0.1.0
+    tag=v0.2.0
     os=linux
     arch=amd64
     file="octact_${tag}_${os}_${arch}.tar.gz"
@@ -87,9 +103,9 @@ Set `os` to `linux` or `darwin` and select `arch`. If macOS blocks launch, stop 
 
 ## 本机只读体验 · Local check
 
-在两个终端分别运行 `cd "$HOME/octact-v0.1.0"`，按实际标签调整。程序、实例、数据根和密钥目录彼此独立。Windows 使用当前用户的 DPAPI，按[首页示例](../README.md#快速体验)操作。
+在两个终端分别运行 `cd "$HOME/octact-v0.2.0"`，按实际标签调整。程序、实例、数据根和密钥目录彼此独立。Windows 使用当前用户的 DPAPI，按[首页示例](../README.md#快速体验)操作。
 
-Run `cd "$HOME/octact-v0.1.0"` in both terminals, adjusting the tag as needed. Keep the installation, instance, data roots and keys separate. Windows uses per-user DPAPI. Follow the [Windows example](../README.en.md#quick-start).
+Run `cd "$HOME/octact-v0.2.0"` in both terminals, adjusting the tag as needed. Keep the installation, instance, data roots and keys separate. Windows uses per-user DPAPI. Follow the [Windows example](../README.en.md#quick-start).
 
 Linux 和 macOS 需要 32 字节二进制随机密钥，文件归运行用户所有，权限为 0600。以下仅供首次创建，目录已存在时停止。后续启动须沿用原密钥。
 

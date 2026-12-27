@@ -716,9 +716,7 @@ function App({
                 <Settings theme={theme} light={light} />
               ) : page === "updates" ? (
                 <section className="card">
-                  <Heading
-                    title={preview ? "Octact 便携版" : "Octact 桌面开发版"}
-                  >
+                  <Heading title={preview ? "Octact 便携版" : "Octact 桌面版"}>
                     <button
                       className="primary"
                       disabled={!!preview || busy || !self || controlled}
@@ -736,10 +734,12 @@ function App({
                         "安装方式",
                         preview
                           ? "本机确认后下载并校验"
-                          : "开发版仅检查，另行解压新版",
+                          : "仅检查，另行下载到新目录",
                       ],
                       ["检查版本", <code>octact update check</code>],
-                      ["便携版更新", <code>octact update apply</code>],
+                      preview
+                        ? ["便携版更新", <code>octact update apply</code>]
+                        : ["桌面版安装", "完整解压，保留原安装"],
                     ]}
                   />
                   {preview && (

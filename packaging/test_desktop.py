@@ -498,7 +498,8 @@ if __name__ == "__main__":
         raise RuntimeError("assertions are required")
     if any(Path("dist").glob("window-*.png")):
         raise RuntimeError("use a fresh evidence directory")
-    name = "Octact-desktop-" + os.environ["GOOS"] + "-" + os.environ["GOARCH"]
+    version = os.environ.get("OCTACT_RELEASE_TAG", "")
+    name = "Octact-desktop-" + (version + "-" if version else "") + os.environ["GOOS"] + "-" + os.environ["GOARCH"]
     package = Path("dist") / (name + (".zip" if os.name == "nt" else ".tar.gz"))
     revision = os.environ["GITHUB_SHA"]
     digest = hashlib.sha256(package.read_bytes()).hexdigest()
