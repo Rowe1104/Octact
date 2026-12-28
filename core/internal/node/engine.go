@@ -501,21 +501,23 @@ func (e *Engine) handlePeer(w http.ResponseWriter, r *http.Request) {
 
 func (e *Engine) handlePeerStatus(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
-	code := ""
-	defer func() {
-		e.log.Record(audit.DirectionInbound, e.peerSource(r), "local", "host_status", time.Since(start), code)
-	}()
+	source := e.peerSource(r)
 	v, err := e.localStatus()
 	if err != nil {
-		code = "ERR_STATUS"
+		e.log.Record(audit.DirectionInbound, source, "local", "host_status", time.Since(start), "ERR_STATUS")
 		w.WriteHeader(http.StatusInternalServerError)
 		return
 	}
+	raw, err := json.Marshal(v)
+	if err != nil {
+		e.log.Record(audit.DirectionInbound, source, "local", "host_status", time.Since(start), "ERR_IO")
+		w.WriteHeader(http.StatusInternalServerError)
+		return
+	}
+	e.log.Record(audit.DirectionInbound, source, "local", "host_status", time.Since(start), "")
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
-	if json.NewEncoder(w).Encode(v) != nil {
-		code = "ERR_IO"
-	}
+	_, _ = w.Write(append(raw, '\n'))
 }
 
 func isRemoteCallable(action string) bool {
@@ -535,35 +537,42 @@ func (e *Engine) handlePeerRPC(w http.ResponseWriter, r *http.Request) {
 	action, _ := strings.CutPrefix(r.URL.Path, "/v2/rpc/")
 	start := time.Now()
 	source := e.peerSource(r)
-	code := ""
-	defer func() {
-		e.log.Record(audit.DirectionInbound, source, "local", action, time.Since(start), code)
-	}()
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	if !isRemoteCallable(action) || strings.Contains(action, "/") {
-		code = "ERR_UNKNOWN_METHOD"
+		code := "ERR_UNKNOWN_METHOD"
+		e.log.Record(audit.DirectionInbound, source, "local", action, time.Since(start), code)
 		w.WriteHeader(http.StatusBadRequest)
 		_ = json.NewEncoder(w).Encode(map[string]string{"error_code": code})
 		return
 	}
 	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 16<<20))
 	if err != nil || !utf8.Valid(data) || !json.Valid(data) {
-		code = "ERR_INVALID_PARAMS"
+		code := "ERR_INVALID_PARAMS"
+		e.log.Record(audit.DirectionInbound, source, "local", action, time.Since(start), code)
 		w.WriteHeader(http.StatusBadRequest)
 		_ = json.NewEncoder(w).Encode(map[string]string{"error_code": code})
 		return
 	}
 	v, err := e.executeLocal(r.Context(), action, data)
 	if err != nil {
-		code = err.Error()
+		code := err.Error()
+		e.log.Record(audit.DirectionInbound, source, "local", action, time.Since(start), code)
 		w.WriteHeader(http.StatusBadRequest)
 		_ = json.NewEncoder(w).Encode(map[string]string{"error_code": code})
 		return
 	}
-	if json.NewEncoder(w).Encode(v) != nil {
-		code = "ERR_IO"
+	raw, err := json.Marshal(v)
+	if err != nil {
+		code := "ERR_IO"
+		e.log.Record(audit.DirectionInbound, source, "local", action, time.Since(start), code)
+		w.WriteHeader(http.StatusInternalServerError)
+		_ = json.NewEncoder(w).Encode(map[string]string{"error_code": code})
+		return
 	}
+	// Persist inbound audit synchronously before writing response bytes.
+	e.log.Record(audit.DirectionInbound, source, "local", action, time.Since(start), "")
+	_, _ = w.Write(append(raw, '\n'))
 }
 
 func pinnedTLSConfig(pin string) *tls.Config {

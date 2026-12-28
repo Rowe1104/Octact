@@ -93,3 +93,25 @@ func TestIntegrationSummariesRedactUntrustedMetadata(t *testing.T) {
 		}
 	}
 }
+
+func TestJournalNonUTCTimezoneAcrossUTCMidnight(t *testing.T) {
+	j := NewJournal(t.TempDir())
+	pst := time.FixedZone("UTC-8", -8*3600)
+	t1 := time.Date(2026, 12, 27, 15, 59, 59, 0, pst) // 2026-12-27T23:59:59Z
+	t2 := time.Date(2026, 12, 27, 20, 41, 0, 0, pst)  // 2026-12-28T04:41:00Z
+	now := t1
+	j.now = func() time.Time { return now }
+	j.Record(DirectionLocal, "mcp", "local", "hosts_list", 0, "")
+	now = t2
+	j.Record(DirectionLocal, "mcp", "local", "exec", 0, "")
+
+	for _, name := range []string{"audit-2026-12-27.jsonl", "audit-2026-12-28.jsonl"} {
+		if _, err := os.Stat(filepath.Join(j.dir, name)); err != nil {
+			t.Fatalf("expected UTC-dated journal file %s: %v", name, err)
+		}
+	}
+	got, err := j.Query(Filter{Limit: 10})
+	if err != nil || len(got) != 2 || got[0].Action != "exec" || got[1].Action != "hosts_list" {
+		t.Fatalf("unexpected cross-UTC-midnight query result: %+v (%v)", got, err)
+	}
+}

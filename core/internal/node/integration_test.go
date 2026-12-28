@@ -113,16 +113,22 @@ func TestStreamableHTTP(t *testing.T) {
 			t.Fatal(reply)
 		}
 	}
-	for body, want := range map[string]string{
-		`{"method":"tools/call","params":{"name":"shutdown"}}`:                             "-32602",
-		`{"method":"resources/read","params":{"uri":"octact://hosts"}}`:                    "has_display",
-		`{"method":"resources/read","params":{"uri":"octact://host/local/info"}}`:          "memory_bytes",
-		`{"method":"resources/read","params":{"uri":"octact://audit/recent"}}`:             "summary",
-		`{"method":"prompts/get","params":{"name":"multi_host_health_check"}}`:             "host_status",
-		`{"method":"tools/call","params":{"name":"exec","arguments":{"command":"hello"}}}`: "ok:hello",
+	// Use an ordered slice instead of a map so audited operations deterministically
+	// precede octact://audit/recent rather than racing randomized Go map iteration.
+	for _, tc := range []struct {
+		body string
+		want string
+	}{
+		{`{"method":"tools/call","params":{"name":"shutdown"}}`, "-32602"},
+		{`{"method":"resources/read","params":{"uri":"octact://audit/recent"}}`, `"text":"[]"`},
+		{`{"method":"resources/read","params":{"uri":"octact://hosts"}}`, "has_display"},
+		{`{"method":"resources/read","params":{"uri":"octact://host/local/info"}}`, "memory_bytes"},
+		{`{"method":"prompts/get","params":{"name":"multi_host_health_check"}}`, "host_status"},
+		{`{"method":"tools/call","params":{"name":"exec","arguments":{"command":"hello"}}}`, "ok:hello"},
+		{`{"method":"resources/read","params":{"uri":"octact://audit/recent"}}`, "summary"},
 	} {
-		reply := request("POST", `{"jsonrpc":"2.0","id":3,`+body[1:], rt.Token, "", mcp.Version, 200)
-		if !strings.Contains(reply, want) || strings.Contains(reply, rt.Token) {
+		reply := request("POST", `{"jsonrpc":"2.0","id":3,`+tc.body[1:], rt.Token, "", mcp.Version, 200)
+		if !strings.Contains(reply, tc.want) || strings.Contains(reply, rt.Token) {
 			t.Fatal(reply)
 		}
 	}
