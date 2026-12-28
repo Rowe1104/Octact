@@ -13,6 +13,8 @@ function createDemo(): Call {
     (name, i) => ({
       name,
       id: name.toLowerCase().replace(" ", "-"),
+      config_path: "/demo/" + name + "/mcp.json",
+      skills_dir: "/demo/" + name + "/skills",
       detected: i !== 4,
       mcp_installed: i < 3,
       skills_installed: i < 2,
@@ -31,6 +33,7 @@ function createDemo(): Call {
     ["octact-remote-ops", "进程与日志排查", "process_list", "log_tail"],
   ].map(([name, description, list, detail]) => ({
     name,
+    title: description,
     description,
     content: [
       "---",
@@ -224,11 +227,27 @@ function createDemo(): Call {
         return integration;
       case "setup_apply":
       case "setup_remove": {
-        const client = clients.find((c) => c.id === a.agent);
-        if (!client?.detected) throw Error("ERR_UNAVAILABLE");
-        client.mcp_installed = op === "setup_apply" && !!a.install_mcp;
-        client.skills_installed = op === "setup_apply" && !!a.install_skills;
-        return { ok: true };
+        const selected = clients.filter(
+          (c) => a.agent === "all" || c.id === a.agent,
+        );
+        if (!selected.length) throw Error("ERR_INVALID_PARAMS");
+        return {
+          results: selected.map((client) => {
+            const install = op === "setup_apply";
+            client.mcp_installed =
+              install && (!!a.install_mcp || client.mcp_installed);
+            client.skills_installed =
+              install && (!!a.install_skills || client.skills_installed);
+            return {
+              id: client.id,
+              agent: client.id,
+              installed: install,
+              backup_path: "",
+              skills_written: install && a.install_skills ? skills.length : 0,
+              error: "",
+            };
+          }),
+        };
       }
       case "audit_query":
       case "audit_export": {

@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { connect } from "../src/bridge/native.ts";
-import { toolGroups, parse } from "../src/bridge/schema.ts";
+import { checkSetup, toolGroups, parse } from "../src/bridge/schema.ts";
 import { demo } from "../src/bridge/demo.ts";
 
 const origin = "https://octact.invalid";
@@ -165,4 +165,27 @@ test("client install and removal update both statuses", async () => {
     assert.equal(client.mcp_installed, install);
     assert.equal(client.skills_installed, install);
   }
+});
+
+test("setup inspects all five client results and rejects partial success", async () => {
+  const data = await demo("setup_apply", {
+    agent: "all",
+    install_mcp: true,
+    install_skills: true,
+  });
+  assert.equal(data.results.length, 5);
+  checkSetup(data, "all", true);
+  assert.throws(
+    () => checkSetup({ results: data.results.slice(0, 4) }, "all", true),
+    /ERR_SETUP/,
+  );
+  data.results[1].error = "ERR_CONFIG";
+  data.results[4].error = "ERR_IO";
+  assert.throws(
+    () => checkSetup(data, "all", true),
+    /claude-code.*ERR_CONFIG.*antigravity.*ERR_IO/,
+  );
+  const removed = await demo("setup_remove", { agent: "all" });
+  checkSetup(removed, "all", false);
+  assert.throws(() => parse("setup_apply", { ok: true }), /ERR_LOCAL_API/);
 });

@@ -78,6 +78,8 @@ try {
                     {
                       id: "orca",
                       name: "Orca",
+                      config_path: "/demo/mcp.json",
+                      skills_dir: "/demo/skills",
                       detected: true,
                       mcp_installed: false,
                       skills_installed: false,
@@ -88,7 +90,14 @@ try {
                 },
             setup_apply: {
               results: [
-                { agent: "orca", installed: false, error: "ERR_CONFIG_WRITE" },
+                {
+                  id: "orca",
+                  backup_path: "",
+                  skills_written: 0,
+                  agent: "orca",
+                  installed: false,
+                  error: "ERR_CONFIG_WRITE",
+                },
               ],
             },
           };
@@ -107,7 +116,7 @@ try {
       if (shell === "windows") window.chrome.webview = runtime;
       else window.octactFrame = runtime;
     }, shell);
-    await page.goto(address);
+    await page.goto(address, { timeout: 30000 });
     await page.getByText("本机服务运行中").waitFor();
     await page.getByTitle("切换浅色").click();
     await page.getByTitle("切换深色").waitFor();

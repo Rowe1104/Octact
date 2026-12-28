@@ -77,7 +77,7 @@ try {
       },
     }),
   );
-  await page.goto(url);
+  await page.goto(url, { timeout: 30000 });
   const button = (name) => page.getByRole("button", { name, exact: true });
   const click = (name) => button(name).click();
   async function shot(name) {

@@ -41,6 +41,7 @@ const entry = v.union([
   str,
   v.looseObject({
     name: str,
+    title: v.optional(str),
     description: v.optional(str),
     uri: v.optional(str),
     content: v.optional(str),
@@ -65,6 +66,8 @@ const integration = v.object({
         id: str,
         name: str,
         error: v.optional(str),
+        config_path: str,
+        skills_dir: str,
         detected: bool,
         mcp_installed: bool,
         skills_installed: bool,
@@ -74,15 +77,46 @@ const integration = v.object({
   ),
 });
 const ok = v.object({ ok: v.literal(true) });
-const setup = v.union([
-  ok,
-  v.object({
-    results: v.pipe(
-      v.array(v.looseObject({ agent: str, error: str, installed: bool })),
-      v.minLength(1),
+const setup = v.object({
+  results: v.pipe(
+    v.array(
+      v.object({
+        id: str,
+        agent: str,
+        installed: bool,
+        backup_path: str,
+        skills_written: num,
+        error: str,
+      }),
     ),
-  }),
-]);
+    v.minLength(1),
+  ),
+});
+export function checkSetup(
+  response: v.InferOutput<typeof setup>,
+  agent: string,
+  install: boolean,
+) {
+  const failures = response.results.filter(
+    (r) => r.error || r.installed !== install || r.id !== r.agent,
+  );
+  if (failures.length)
+    throw Error(
+      failures
+        .map((r) => r.agent + " · " + (r.error || "ERR_SETUP"))
+        .join(" / "),
+    );
+  const ids = new Set(response.results.map((r) => r.agent));
+  const expected =
+    agent === "all"
+      ? ["orca", "claude-code", "codex", "cursor", "antigravity"]
+      : [agent];
+  if (
+    response.results.length !== expected.length ||
+    expected.some((id) => !ids.has(id))
+  )
+    throw Error("ERR_SETUP");
+}
 export const results = {
   hosts_list: v.array(host),
   host_status: status,

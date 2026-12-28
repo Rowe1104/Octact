@@ -1,6 +1,6 @@
 import { useState, useEffect } from "react";
 import { api, Btn, Copy, Icon, Modal, useAction } from "./common.tsx";
-import { toolGroups, type Integration } from "./bridge/schema.ts";
+import { checkSetup, toolGroups, type Integration } from "./bridge/schema.ts";
 
 type Client = Integration["clients"][number];
 function installed(label: string, value: boolean) {
@@ -34,11 +34,7 @@ export function IntegrationPage() {
           })
         : await api("setup_remove", { agent });
       await load();
-      if ("results" in response) {
-        const result = response.results.find((r) => r.agent === agent);
-        if (!result || result.error || result.installed !== install)
-          throw Error(result?.error || "ERR_SETUP");
-      }
+      checkSetup(response, agent, install);
       notify(client.name + (install ? " 已完成安装" : " 已移除"));
     });
   }
