@@ -116,32 +116,38 @@ func TestTransferIntegrityAndCancel(t *testing.T) {
 }
 
 func TestTransferRollback(t *testing.T) {
-	root := t.TempDir()
-	if err := os.WriteFile(filepath.Join(root, "old"), []byte("old"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	r, err := os.OpenRoot(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	b := transferBatch{root: r}
+	for _, mode := range []int64{0600, 0400} {
+		t.Run(strconv.FormatInt(mode, 8), func(t *testing.T) {
+			root := t.TempDir()
+			if err := os.WriteFile(filepath.Join(root, "old"), []byte("old"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			r, err := os.OpenRoot(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			b := transferBatch{root: r}
 
-	for _, name := range []string{"old", "new", "last"} {
-		if err := b.stage(t.Context(), name, &tar.Header{Size: 3, Mode: 0600}, strings.NewReader("new")); err != nil {
-			t.Fatal(err)
-		}
-	}
-	// Force the last rename to fail after two successful replacements.
-	b.files[2].name = filepath.Join("absent", "last")
-	err = b.publish(t.Context())
-	b.cleanup()
-	if err == nil {
-		t.Fatal("unexpected success")
-	}
-	items, _ := os.ReadDir(root)
-	v, _ := os.ReadFile(filepath.Join(root, "old"))
-	if string(v) != "old" || len(items) != 1 {
-		t.Fatalf("rollback: %q %v", v, items)
+			for _, name := range []string{"old", "new", "last"} {
+				if err := b.stage(t.Context(), name, &tar.Header{Size: 3, Mode: mode}, strings.NewReader("new")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// Force the last rename to fail after two successful replacements.
+			b.files[2].name = filepath.Join("absent", "last")
+			err = b.publish(t.Context())
+			if e := b.cleanup(); e != nil {
+				t.Fatal(e)
+			}
+			if err == nil {
+				t.Fatal("unexpected success")
+			}
+			items, _ := os.ReadDir(root)
+			v, _ := os.ReadFile(filepath.Join(root, "old"))
+			if string(v) != "old" || len(items) != 1 {
+				t.Fatalf("rollback: %q %v", v, items)
+			}
+		})
 	}
 }
 

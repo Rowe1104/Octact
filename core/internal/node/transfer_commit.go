@@ -31,20 +31,28 @@ type transferBatch struct {
 	dirs  []string
 }
 
-func (b *transferBatch) cleanup() {
+func (b *transferBatch) cleanup() (err error) {
 	for _, f := range b.files {
 		if f.temp != "" {
 			// A failed rename may leave a read-only staged file on Windows.
-			if st, err := b.root.Lstat(f.temp); err == nil && os.SameFile(st, f.info) {
-				b.root.Chmod(f.temp, 0600)
-				b.root.Remove(f.temp)
+			st, e := b.root.Lstat(f.temp)
+			if os.IsNotExist(e) {
+				continue
+			}
+			if e != nil || !os.SameFile(st, f.info) || b.root.Chmod(f.temp, 0600) != nil || b.root.Remove(f.temp) != nil {
+				err = protocol.ErrIO
 			}
 		}
 	}
 	for i := len(b.dirs) - 1; i >= 0; i-- {
-		b.root.Remove(b.dirs[i])
+		if e := b.root.Remove(b.dirs[i]); e != nil && !os.IsNotExist(e) {
+			err = protocol.ErrIO
+		}
 	}
-	b.root.Close()
+	if b.root.Close() != nil {
+		err = protocol.ErrIO
+	}
+	return err
 }
 
 func (b *transferBatch) mkdir(name string, mode fs.FileMode) error {
@@ -116,13 +124,18 @@ func (b *transferBatch) publish(ctx context.Context) (err error) {
 					err = protocol.ErrIO
 					continue
 				}
+				// On Windows a read-only destination blocks both replacement and
+				// removal. Only change the file we just identified as our own.
+				if b.root.Chmod(f.name, 0600) != nil {
+					err = protocol.ErrIO
+					continue
+				}
 				if f.backup != "" {
 					if b.root.Rename(f.backup, f.name) != nil {
 						err = protocol.ErrIO
 					}
-				} else {
-					b.root.Chmod(f.name, 0600)
-					b.root.Remove(f.name)
+				} else if b.root.Remove(f.name) != nil {
+					err = protocol.ErrIO
 				}
 			} else if f.backup != "" {
 				if b.root.Remove(f.backup) != nil {
@@ -180,8 +193,8 @@ func (b *transferBatch) publish(ctx context.Context) (err error) {
 	return nil
 }
 
-func receiveTar(ctx context.Context, dst string, tree bool, r io.Reader) (transferStats, error) {
-	stats := transferStats{IsDir: tree}
+func receiveTar(ctx context.Context, dst string, tree bool, r io.Reader) (stats transferStats, resultErr error) {
+	stats = transferStats{IsDir: tree}
 	dst = filepath.Clean(dst)
 	parent, base := filepath.Dir(dst), filepath.Base(dst)
 	if st, err := os.Lstat(dst); err == nil && st.IsDir() {
@@ -195,7 +208,11 @@ func receiveTar(ctx context.Context, dst string, tree bool, r io.Reader) (transf
 		return stats, protocol.ErrIO
 	}
 	b := transferBatch{root: root}
-	defer b.cleanup()
+	defer func() {
+		if err := b.cleanup(); err != nil {
+			resultErr = err
+		}
+	}()
 	if tree && b.mkdir(base, 0755) != nil {
 		return stats, protocol.ErrIO
 	}
