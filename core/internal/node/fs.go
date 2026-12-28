@@ -735,10 +735,22 @@ func (e *Engine) handleStreamFS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	controller := http.NewResponseController(w)
-	ctx, watch := watchTransfer(r.Context(), transferIdle, func() {
+	parent := r.Context()
+	if r.Method == "GET" {
+		// A peer can half-close the request while still reading the response.
+		// net/http cancels the request context then, but a blocked Write may
+		// outlive it. Keep the idle deadline armed until the handler returns.
+		parent = context.WithoutCancel(parent)
+	}
+	ctx, watch := watchTransfer(parent, transferIdle, func() {
 		// Closing a context alone cannot interrupt a server-side body Read.
 		if r.Method == "GET" {
 			_ = controller.SetWriteDeadline(time.Now())
+			// A pending TLS write may outlive the deadline on Windows.
+			// Only abort this expired HTTP/1 response, never the shared mesh.
+			if c, ok := parent.Value(peerConnKey{}).(io.Closer); ok && r.ProtoMajor == 1 {
+				_ = c.Close()
+			}
 		} else {
 			_ = controller.SetReadDeadline(time.Now())
 		}

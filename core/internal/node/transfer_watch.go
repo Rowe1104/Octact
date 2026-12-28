@@ -3,6 +3,7 @@ package node
 import (
 	"context"
 	"io"
+	"net"
 	"sync/atomic"
 	"time"
 
@@ -12,6 +13,12 @@ import (
 // Bound a stall, not total transfer duration. A slow stream that is still
 // advancing must be able to run longer than the idle budget.
 const transferIdle = 30 * time.Second
+
+type peerConnKey struct{}
+
+func peerConnContext(ctx context.Context, conn net.Conn) context.Context {
+	return context.WithValue(ctx, peerConnKey{}, conn)
+}
 
 type transferWatch struct {
 	since  time.Time

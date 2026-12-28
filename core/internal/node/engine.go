@@ -241,6 +241,7 @@ func (e *Engine) Start(parent context.Context) error {
 		IdleTimeout:       60 * time.Second,
 		MaxHeaderBytes:    16384,
 		ConnState:         e.track,
+		ConnContext:       peerConnContext,
 		BaseContext:       func(net.Listener) context.Context { return ctx },
 		TLSNextProto:      make(map[string]func(*http.Server, *tls.Conn, http.Handler)),
 	}

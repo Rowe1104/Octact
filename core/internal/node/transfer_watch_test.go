@@ -6,6 +6,9 @@ import (
 	"encoding/json"
 	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"testing"
@@ -149,4 +152,74 @@ func TestTransferEOFEndsIdleWatch(t *testing.T) {
 			t.Fatal("commit no longer cancellable")
 		}
 	})
+}
+
+type downloadWriter struct {
+	*httptest.ResponseRecorder
+	cancel  context.CancelFunc
+	delay   time.Duration
+	expired chan struct{}
+}
+
+func (w *downloadWriter) Write(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	w.cancel() // the peer has finished sending its request
+	select {
+	case <-w.expired:
+		return 0, os.ErrDeadlineExceeded
+	case <-time.After(w.delay):
+		return w.ResponseRecorder.Write(p)
+	}
+}
+
+func (w *downloadWriter) SetWriteDeadline(when time.Time) error {
+	if !when.After(time.Now()) {
+		close(w.expired)
+	}
+	return nil
+}
+
+// A peer can half-close its request and either keep reading or disappear.
+func TestTransferGETAfterRequestHalfClose(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		delay       time.Duration
+		wantTimeout bool
+	}{{"stalled", transferIdle + time.Second, true}, {"reading", transferIdle * 2 / 3, false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := New(fixture{}, t.TempDir(), "test")
+			p := filepath.Join(t.TempDir(), "source")
+			if err := os.WriteFile(p, make([]byte, 1<<16), 0600); err != nil {
+				t.Fatal(err)
+			}
+			synctest.Test(t, func(t *testing.T) {
+				conn, peer := net.Pipe()
+				defer conn.Close()
+				defer peer.Close()
+				ctx, cancel := context.WithCancel(peerConnContext(t.Context(), conn))
+				defer cancel()
+				req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/v2/stream/fs?path="+url.QueryEscape(p), nil)
+				w := &downloadWriter{httptest.NewRecorder(), cancel, tc.delay, make(chan struct{})}
+				e.handleStreamFS(w, req)
+				if closed := conn.SetWriteDeadline(time.Time{}) != nil; closed != tc.wantTimeout {
+					t.Fatalf("connection closed = %v, want %v", closed, tc.wantTimeout)
+				}
+				select {
+				case <-w.expired:
+					if !tc.wantTimeout {
+						t.Fatal("interrupted a progressing response")
+					}
+				default:
+					if tc.wantTimeout {
+						t.Fatal("write deadline lost after request cancellation")
+					}
+					if w.Body.Len() < 1<<16 {
+						t.Fatal("short response")
+					}
+				}
+			})
+		})
+	}
 }
