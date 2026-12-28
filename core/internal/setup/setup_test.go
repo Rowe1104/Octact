@@ -201,3 +201,54 @@ func TestPreserveLocalEdits(t *testing.T) {
 		t.Fatal(removed, err)
 	}
 }
+
+func TestInstanceDirPreservedInMCPConfigs(t *testing.T) {
+	m := sandbox(t)
+	m.InstanceDir = filepath.Join(m.Home, "custom-instance")
+
+	status := m.Status("http://127.0.0.1:9999/v2/mcp")
+	cmd := status["mcp_command"].([]string)
+	if len(cmd) != 4 || cmd[0] != m.Binary || cmd[1] != "mcp" || cmd[2] != "--instance-dir" || cmd[3] != m.InstanceDir {
+		t.Fatalf("unexpected mcp_command: %v", cmd)
+	}
+	if !strings.Contains(status["mcp_json_snippet"].(string), "--instance-dir") || !strings.Contains(status["mcp_toml_snippet"].(string), "--instance-dir") {
+		t.Fatalf("snippets missing --instance-dir: json=%s toml=%s", status["mcp_json_snippet"], status["mcp_toml_snippet"])
+	}
+
+	// Install for both JSON (cursor) and TOML (codex).
+	for _, idx := range []int{2, 3} {
+		c := m.List()[idx]
+		initial := "{}"
+		if c.ID == "codex" {
+			initial = ""
+		}
+		put(t, c.ConfigPath, initial)
+		res, err := m.Change(Request{Agent: c.ID, InstallMCP: true}, false)
+		if err != nil || len(res.Results) != 1 || res.Results[0].Error != "" || !res.Results[0].Installed {
+			t.Fatalf("%s install failed: %+v %v", c.ID, res, err)
+		}
+		if !m.List()[idx].MCPInstalled {
+			t.Fatalf("%s expected MCPInstalled=true for matching InstanceDir", c.ID)
+		}
+		if !strings.Contains(get(t, c.ConfigPath), "--instance-dir") {
+			t.Fatalf("%s config missing --instance-dir: %s", c.ID, get(t, c.ConfigPath))
+		}
+		// A manager for the default instance or a different instance must NOT report this entry as installed.
+		other := m
+		other.InstanceDir = ""
+		if other.List()[idx].MCPInstalled {
+			t.Fatalf("%s default manager wrongly matched custom InstanceDir entry", c.ID)
+		}
+		other.InstanceDir = filepath.Join(m.Home, "other-instance")
+		if other.List()[idx].MCPInstalled {
+			t.Fatalf("%s different InstanceDir manager wrongly matched custom entry", c.ID)
+		}
+		// Removal restores clean state.
+		if _, err := m.Change(Request{Agent: c.ID}, true); err != nil {
+			t.Fatal(err)
+		}
+		if m.List()[idx].MCPInstalled {
+			t.Fatalf("%s still installed after remove", c.ID)
+		}
+	}
+}

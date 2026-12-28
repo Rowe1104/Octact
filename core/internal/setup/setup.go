@@ -15,8 +15,8 @@ import (
 )
 
 type Manager struct {
-	Home, Binary        string
-	codex, claude, orca string
+	Home, Binary, InstanceDir string
+	codex, claude, orca       string
 }
 
 type Client struct {
@@ -144,7 +144,8 @@ func (m Manager) Prompt() string {
 func (m Manager) Status(url string) map[string]any {
 	tools, res, prompts := mcp.Catalog()
 	snippet, _ := json.MarshalIndent(map[string]any{"mcpServers": map[string]any{"octact": m.entry()}}, "", "  ")
-	return map[string]any{"binary_path": m.Binary, "mcp_command": []string{m.Binary, "mcp"}, "mcp_http_url": url,
+	cmd := append([]string{m.Binary}, m.args()...)
+	return map[string]any{"binary_path": m.Binary, "mcp_command": cmd, "mcp_http_url": url,
 		"ai_install_prompt": m.Prompt(), "mcp_json_snippet": string(snippet), "mcp_toml_snippet": m.toml(),
 		"tools": tools, "resources": res, "prompts": prompts, "skills": skills.All(), "clients": m.List()}
 }
@@ -152,7 +153,7 @@ func (m Manager) Status(url string) map[string]any {
 func (m Manager) Change(req Request, remove bool) (Response, error) {
 	lock.Lock()
 	defer lock.Unlock()
-	if !filepath.IsAbs(m.Home) || !filepath.IsAbs(m.Binary) || !remove && !req.InstallMCP && !req.InstallSkills {
+	if !filepath.IsAbs(m.Home) || !filepath.IsAbs(m.Binary) || m.InstanceDir != "" && (!filepath.IsAbs(m.InstanceDir) || filepath.Clean(m.InstanceDir) != m.InstanceDir) || !remove && !req.InstallMCP && !req.InstallSkills {
 		return Response{}, ErrParams
 	}
 	var response Response

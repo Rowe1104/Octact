@@ -141,6 +141,12 @@ func (e *Engine) handleProcessStart(data json.RawMessage) (any, error) {
 	if req.Command == "" && len(req.Argv) == 0 || req.Command != "" && len(req.Argv) > 0 {
 		return nil, protocol.ErrParams
 	}
+	e.mu.Lock()
+	if e.closing {
+		e.mu.Unlock()
+		return nil, protocol.ErrUnavailable
+	}
+	e.mu.Unlock()
 	proc, err := e.native.StartProcess(ports.ProcessRequest{
 		Command: req.Command,
 		Argv:    req.Argv,
@@ -160,6 +166,11 @@ func (e *Engine) handleProcessStart(data json.RawMessage) (any, error) {
 	id := fmt.Sprintf("proc_%d", e.seq.Add(1))
 	mp := newManagedProc(id, label, req.Cwd, proc)
 	e.mu.Lock()
+	if e.closing {
+		e.mu.Unlock()
+		_ = mp.killIfRunning(true)
+		return nil, protocol.ErrUnavailable
+	}
 	e.procs[id] = mp
 	e.mu.Unlock()
 	return result{
@@ -458,6 +469,12 @@ func (e *Engine) handlePTYOpen(data json.RawMessage) (any, error) {
 	if rows > 500 || cols > 500 {
 		return nil, protocol.ErrParams
 	}
+	e.mu.Lock()
+	if e.closing {
+		e.mu.Unlock()
+		return nil, protocol.ErrUnavailable
+	}
+	e.mu.Unlock()
 	sess, err := e.native.OpenPTY(ports.PTYRequest{
 		Command: req.Command,
 		Argv:    req.Argv,
@@ -472,8 +489,13 @@ func (e *Engine) handlePTYOpen(data json.RawMessage) (any, error) {
 		return nil, protocol.Code("ERR_PTY_OPEN")
 	}
 	id := fmt.Sprintf("pty_%d", e.seq.Add(1))
-	mp := newManagedPTY(id, sess)
 	e.mu.Lock()
+	if e.closing {
+		e.mu.Unlock()
+		_ = sess.Close()
+		return nil, protocol.ErrUnavailable
+	}
+	mp := newManagedPTY(id, sess)
 	e.ptys[id] = mp
 	e.mu.Unlock()
 	return result{"pty_id": id, "pid": sess.PID(), "rows": rows, "cols": cols}, nil

@@ -14,6 +14,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -46,6 +47,7 @@ type Engine struct {
 	addr    string
 
 	mu       sync.Mutex
+	closing  bool
 	sockets  map[net.Conn]struct{}
 	hijacked map[net.Conn]struct{}
 	cache    map[string]*peerClient
@@ -312,6 +314,7 @@ func (e *Engine) Start(parent context.Context) error {
 
 func (e *Engine) closeAllResources() {
 	e.mu.Lock()
+	e.closing = true
 	procs := make([]*managedProc, 0, len(e.procs))
 	for _, p := range e.procs {
 		procs = append(procs, p)
@@ -375,6 +378,11 @@ func (e *Engine) track(c net.Conn, state http.ConnState) {
 
 func (e *Engine) trackHijacked(c net.Conn) func() {
 	e.mu.Lock()
+	if e.closing {
+		e.mu.Unlock()
+		_ = c.Close()
+		return func() {}
+	}
 	e.hijacked[c] = struct{}{}
 	e.mu.Unlock()
 	return func() {
@@ -1139,6 +1147,7 @@ func (e *Engine) dispatch(ctx context.Context, source, action string, data json.
 		if err != nil {
 			return nil, config.ErrInvalid
 		}
+		m.InstanceDir = e.setupInstanceDir()
 		return m.Status(localapi.MCPURL(ctx)), nil
 	case "setup_apply", "setup_remove":
 		var req setup.Request
@@ -1157,6 +1166,7 @@ func (e *Engine) dispatch(ctx context.Context, source, action string, data json.
 		if err != nil {
 			return nil, config.ErrInvalid
 		}
+		m.InstanceDir = e.setupInstanceDir()
 		return m.Change(req, action == "setup_remove")
 
 	case "shutdown":
@@ -1230,6 +1240,19 @@ func (e *Engine) evictPeer(nodeID string) {
 	for _, t := range drop {
 		t.close()
 	}
+}
+
+func (e *Engine) setupInstanceDir() string {
+	dir := filepath.Clean(e.dir)
+	if dir == "" || !filepath.IsAbs(dir) {
+		return ""
+	}
+	if def, err := config.DefaultHome(); err == nil {
+		if runtime.GOOS == "windows" && strings.EqualFold(dir, def) || dir == def {
+			return ""
+		}
+	}
+	return dir
 }
 
 func decodeStrict(data json.RawMessage, dst any) error {

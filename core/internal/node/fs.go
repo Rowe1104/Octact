@@ -3,9 +3,12 @@ package node
 import (
 	"archive/tar"
 	"bufio"
+	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"net/http"
@@ -15,6 +18,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf16"
 
 	"octact/core/internal/audit"
 	"octact/core/internal/config"
@@ -175,16 +179,22 @@ func (e *Engine) handleFSRead(data json.RawMessage) (any, error) {
 		}
 		var out strings.Builder
 		actualEnd := startLine - 1
+		hasLine := false
 		for i := startLine; i <= endLine && i <= total; i++ {
 			line := allLines[i-1]
-			if out.Len()+len(line)+1 > limit {
+			sep := 0
+			if hasLine {
+				sep = 1
+			}
+			if out.Len()+len(line)+sep > limit {
 				truncated = true
 				break
 			}
-			if out.Len() > 0 {
+			if hasLine {
 				out.WriteByte('\n')
 			}
 			out.WriteString(line)
+			hasLine = true
 			actualEnd = i
 		}
 		return result{
@@ -290,6 +300,74 @@ func (e *Engine) handleFSWrite(data json.RawMessage) (any, error) {
 	return result{"path": target, "bytes_written": n, "mode": mode}, nil
 }
 
+func detectBOM(header []byte) (encoding string, bomLen int) {
+	switch {
+	case len(header) >= 3 && header[0] == 0xef && header[1] == 0xbb && header[2] == 0xbf:
+		return "utf8", 3
+	case len(header) >= 2 && header[0] == 0xff && header[1] == 0xfe:
+		return "utf16le", 2
+	case len(header) >= 2 && header[0] == 0xfe && header[1] == 0xff:
+		return "utf16be", 2
+	default:
+		return "", 0
+	}
+}
+
+func decodeUTF16Lossless(raw []byte, littleEndian, dropLeadingLowSurrogate bool) string {
+	if len(raw)%2 != 0 {
+		raw = raw[:len(raw)-1]
+	}
+	if len(raw) == 0 {
+		return ""
+	}
+	readU16 := func(b []byte) uint16 {
+		if littleEndian {
+			return binary.LittleEndian.Uint16(b)
+		}
+		return binary.BigEndian.Uint16(b)
+	}
+	if dropLeadingLowSurrogate && len(raw) >= 2 {
+		if u := readU16(raw[:2]); u >= 0xDC00 && u <= 0xDFFF {
+			raw = raw[2:]
+		}
+	}
+	if len(raw) == 0 {
+		return ""
+	}
+	encName := "utf16be"
+	if littleEndian {
+		encName = "utf16le"
+	}
+	if dec, err := protocol.NewTextDecoder(encName); err == nil {
+		if out, err := dec.Push(raw, true); err == nil {
+			return string(out)
+		}
+	}
+	var b strings.Builder
+	b.Grow(len(raw))
+	for i := 0; i+1 < len(raw); i += 2 {
+		u := readU16(raw[i : i+2])
+		if u >= 0xD800 && u <= 0xDBFF {
+			if i+3 < len(raw) {
+				u2 := readU16(raw[i+2 : i+4])
+				if u2 >= 0xDC00 && u2 <= 0xDFFF {
+					b.WriteRune(utf16.DecodeRune(rune(u), rune(u2)))
+					i += 2
+					continue
+				}
+			}
+			fmt.Fprintf(&b, `\u%04x`, u)
+			continue
+		}
+		if u >= 0xDC00 && u <= 0xDFFF {
+			fmt.Fprintf(&b, `\u%04x`, u)
+			continue
+		}
+		b.WriteRune(rune(u))
+	}
+	return b.String()
+}
+
 func (e *Engine) handleLogTail(data json.RawMessage) (any, error) {
 	var req struct {
 		Host    string `json:"host"`
@@ -329,37 +407,78 @@ func (e *Engine) handleLogTail(data json.RawMessage) (any, error) {
 	if err != nil || info.IsDir() {
 		return nil, protocol.ErrParams
 	}
+	var head [3]byte
+	hn, _ := io.ReadFull(f, head[:])
+	encName, bomLen := detectBOM(head[:hn])
+
 	truncated := false
+	offset := int64(bomLen)
 	if info.Size() > maxLogTailScan {
-		if _, err := f.Seek(info.Size()-maxLogTailScan, io.SeekStart); err != nil {
-			return nil, protocol.ErrIO
+		offset = info.Size() - maxLogTailScan
+		if offset < int64(bomLen) {
+			offset = int64(bomLen)
+		}
+		if encName == "utf16le" || encName == "utf16be" {
+			if (offset-int64(bomLen))%2 != 0 {
+				offset++
+			}
 		}
 		truncated = true
 	}
-	scan := bufio.NewScanner(f)
-	scan.Buffer(make([]byte, 64<<10), 1<<20)
-	if truncated {
-		// Discard partial first line after seek.
-		scan.Scan()
+	if _, err := f.Seek(offset, io.SeekStart); err != nil {
+		return nil, protocol.ErrIO
 	}
+
 	ring := make([]string, limit)
 	count := 0
-	for scan.Scan() {
-		line := protocol.DecodeConsole(scan.Bytes())
+	pushLine := func(line string) {
 		if req.Pattern != "" {
 			if re != nil {
 				if !re.MatchString(line) {
-					continue
+					return
 				}
 			} else if !strings.Contains(line, req.Pattern) {
-				continue
+				return
 			}
 		}
 		ring[count%limit] = line
 		count++
 	}
-	if err := scan.Err(); err != nil {
-		return nil, protocol.ErrIO
+
+	if encName == "utf16le" || encName == "utf16be" {
+		raw, err := io.ReadAll(io.LimitReader(f, maxLogTailScan))
+		if err != nil {
+			return nil, protocol.ErrIO
+		}
+		text := decodeUTF16Lossless(raw, encName == "utf16le", truncated)
+		text = strings.ReplaceAll(text, "\r\n", "\n")
+		if truncated {
+			if idx := strings.IndexByte(text, '\n'); idx >= 0 {
+				text = text[idx+1:]
+			} else {
+				text = ""
+			}
+		}
+		text = strings.TrimSuffix(text, "\n")
+		if text != "" {
+			for _, line := range strings.Split(text, "\n") {
+				pushLine(line)
+			}
+		}
+	} else {
+		scan := bufio.NewScanner(f)
+		scan.Buffer(make([]byte, 64<<10), 1<<20)
+		if truncated {
+			// Discard partial first line after seek.
+			scan.Scan()
+		}
+		for scan.Scan() {
+			rawLine := bytes.TrimSuffix(scan.Bytes(), []byte{'\r'})
+			pushLine(protocol.DecodeConsole(rawLine))
+		}
+		if err := scan.Err(); err != nil {
+			return nil, protocol.ErrIO
+		}
 	}
 	out := make([]string, 0, min(count, limit))
 	start := 0
@@ -460,11 +579,15 @@ func writeTarSource(srcPath string, w io.Writer) (transferStats, error) {
 		}
 		return stats, nil
 	}
-	err = filepath.WalkDir(srcPath, func(p string, d fs.DirEntry, walkErr error) error {
+	walkRoot := srcPath
+	if resolved, err := evalSymlinks(srcPath); err == nil {
+		walkRoot = resolved
+	}
+	err = filepath.WalkDir(walkRoot, func(p string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
-		rel, err := filepath.Rel(srcPath, p)
+		rel, err := filepath.Rel(walkRoot, p)
 		if err != nil || rel == "." {
 			return err
 		}

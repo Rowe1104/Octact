@@ -78,13 +78,7 @@ var DefaultRelayPeers = []string{
 	"tcp://dreamlife.indevs.in:11010",
 }
 
-func Home() (string, error) {
-	if d := os.Getenv("OCTACT_HOME"); d != "" {
-		if !filepath.IsAbs(d) {
-			return "", ErrInvalid
-		}
-		return filepath.Clean(d), nil
-	}
+func DefaultHome() (string, error) {
 	d, err := os.UserConfigDir()
 	if err != nil {
 		return "", err
@@ -93,7 +87,17 @@ func Home() (string, error) {
 	if runtime.GOOS == "windows" {
 		name = "Octact"
 	}
-	return filepath.Join(d, name), nil
+	return filepath.Clean(filepath.Join(d, name)), nil
+}
+
+func Home() (string, error) {
+	if d := os.Getenv("OCTACT_HOME"); d != "" {
+		if !filepath.IsAbs(d) {
+			return "", ErrInvalid
+		}
+		return filepath.Clean(d), nil
+	}
+	return DefaultHome()
 }
 
 func Secret() string {

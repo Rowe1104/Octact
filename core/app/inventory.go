@@ -6,6 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"path/filepath"
+	"runtime"
+	"strings"
 	"time"
 
 	"octact/core/internal/cli"
@@ -16,9 +19,29 @@ import (
 	"octact/core/ports"
 )
 
+func sameCleanPath(a, b string) bool {
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(a, b)
+	}
+	return a == b
+}
+
 func runV2(ctx context.Context, h ports.Host, args []string, in io.ReadCloser, out io.Writer) error {
 	if args[0] == "setup" {
 		return runSetup(args[1:], out)
+	}
+	if args[0] == "mcp" {
+		if len(args) == 3 && args[1] == "--instance-dir" && filepath.IsAbs(args[2]) && filepath.Clean(args[2]) == args[2] {
+			return node.New(h, args[2], Version).ServeMCP(ctx, in, out)
+		}
+		if len(args) != 1 {
+			return errors.New("ERR_INVALID_PARAMS")
+		}
+		dir, err := config.Home()
+		if err != nil {
+			return err
+		}
+		return node.New(h, dir, Version).ServeMCP(ctx, in, out)
 	}
 	dir, err := config.Home()
 	if err != nil {
@@ -37,12 +60,6 @@ func runV2(ctx context.Context, h ports.Host, args []string, in io.ReadCloser, o
 		deadline, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
 		return engine.Stop(deadline)
-
-	case "mcp":
-		if len(args) != 1 {
-			return errors.New("ERR_INVALID_PARAMS")
-		}
-		return node.New(h, dir, Version).ServeMCP(ctx, in, out)
 
 	case "v2":
 		c, err := localapi.Client(h, dir)
@@ -76,6 +93,11 @@ func runSetup(args []string, out io.Writer) error {
 	m, err := setup.Current()
 	if err != nil {
 		return err
+	}
+	if dir, err := config.Home(); err == nil {
+		if def, err := config.DefaultHome(); err != nil || !sameCleanPath(dir, def) {
+			m.InstanceDir = dir
+		}
 	}
 	switch mode {
 	case "--list":

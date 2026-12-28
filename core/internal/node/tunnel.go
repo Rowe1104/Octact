@@ -81,6 +81,12 @@ func (e *Engine) handleTunnelOpen(ctx context.Context, data json.RawMessage) (an
 	if err != nil {
 		return nil, "", err
 	}
+	e.mu.Lock()
+	if e.closing {
+		e.mu.Unlock()
+		return nil, "", protocol.ErrUnavailable
+	}
+	e.mu.Unlock()
 	// Always bind strictly to local loopback 127.0.0.1.
 	ln, err := net.Listen("tcp4", "127.0.0.1:"+strconv.Itoa(req.LocalPort))
 	if err != nil {
@@ -108,6 +114,12 @@ func (e *Engine) handleTunnelOpen(ctx context.Context, data json.RawMessage) (an
 		conns:      make(map[net.Conn]struct{}),
 	}
 	e.mu.Lock()
+	if e.closing {
+		e.mu.Unlock()
+		tcancel()
+		_ = ln.Close()
+		return nil, "", protocol.ErrUnavailable
+	}
 	e.tunnels[id] = t
 	e.mu.Unlock()
 

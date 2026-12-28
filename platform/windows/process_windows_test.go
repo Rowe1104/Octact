@@ -2,6 +2,7 @@ package main
 
 import (
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -75,5 +76,53 @@ func TestWindowsProcessAndConPTY(t *testing.T) {
 	}
 	if !strings.Contains(collected, "CONPTY_OK") {
 		t.Fatalf("ConPTY missing CONPTY_OK: %q", collected)
+	}
+}
+
+func TestWindowsPTYCloseDoesNotTerminateReapedJob(t *testing.T) {
+	origTerm := ptyTerminateJob
+	var termCalls atomic.Int32
+	ptyTerminateJob = func(job uintptr) {
+		termCalls.Add(1)
+		origTerm(job)
+	}
+	t.Cleanup(func() { ptyTerminateJob = origTerm })
+
+	p := platform{}
+	sess, err := p.OpenPTY(ports.PTYRequest{
+		Command: "exit /b 0",
+		Rows:    24,
+		Cols:    80,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cp := sess.(*conPTY)
+	select {
+	case <-cp.Done():
+	case <-time.After(5 * time.Second):
+		_ = sess.Close()
+		t.Fatal("ConPTY exit timed out")
+	}
+	select {
+	case <-cp.closed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("ConPTY cleanup timed out")
+	}
+	cp.mu.Lock()
+	jobAfterExit := cp.job
+	cp.mu.Unlock()
+	if jobAfterExit != 0 {
+		t.Fatalf("expected job handle to be zeroed after exit cleanup, got %v", jobAfterExit)
+	}
+	beforeClose := termCalls.Load()
+	if err := sess.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := sess.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if got := termCalls.Load(); got != beforeClose {
+		t.Fatalf("Close terminated job handle after natural exit cleanup: before=%d after=%d", beforeClose, got)
 	}
 }

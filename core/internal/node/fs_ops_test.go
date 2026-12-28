@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"io/fs"
 	"net"
@@ -16,6 +17,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf16"
 	"unicode/utf8"
 
 	"octact/core/internal/config"
@@ -752,5 +754,243 @@ func TestProcessListPropagatesSystemEnumerationError(t *testing.T) {
 	}
 	if _, err := client.Call(t.Context(), "cli", "process_list", json.RawMessage(`{"filter":"nginx"}`)); err == nil || err.Error() != "ERR_IO" {
 		t.Fatalf("expected ERR_IO when filtered ListOSProcesses fails, got %v", err)
+	}
+}
+
+func TestFSReadPreservesLeadingBlankLines(t *testing.T) {
+	_, api, _ := launch(t)
+	p := filepath.Join(t.TempDir(), "blank.txt")
+	if err := os.WriteFile(p, []byte("\n\nhello\nworld\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		start, end int
+		want       string
+	}{
+		{1, 3, "\n\nhello"},
+		{2, 3, "\nhello"},
+		{1, 2, "\n"},
+		{3, 4, "hello\nworld"},
+	} {
+		res := callJSON(t, api, "fs_read", map[string]any{
+			"path":       p,
+			"start_line": tc.start,
+			"end_line":   tc.end,
+		})
+		if got := res["content"].(string); got != tc.want {
+			t.Fatalf("lines %d..%d: got %q, want %q", tc.start, tc.end, got, tc.want)
+		}
+	}
+}
+
+func encodeUTF16WithBOM(s string, littleEndian bool) []byte {
+	units := utf16.Encode([]rune(s))
+	out := make([]byte, 2+len(units)*2)
+	if littleEndian {
+		out[0], out[1] = 0xff, 0xfe
+		for i, u := range units {
+			binary.LittleEndian.PutUint16(out[2+i*2:], u)
+		}
+	} else {
+		out[0], out[1] = 0xfe, 0xff
+		for i, u := range units {
+			binary.BigEndian.PutUint16(out[2+i*2:], u)
+		}
+	}
+	return out
+}
+
+func TestLogTailDecodesUTF16BOMBeforeLineSplitting(t *testing.T) {
+	_, api, _ := launch(t)
+	dir := t.TempDir()
+
+	// Part 1: UTF-16LE and UTF-16BE multiline logs with Chinese and regex matching.
+	sample := "line1 正常\r\nline2 error-42 告警\r\nline3 done\r\n"
+	for _, tc := range []struct {
+		name string
+		le   bool
+	}{
+		{"utf16le.log", true},
+		{"utf16be.log", false},
+	} {
+		p := filepath.Join(dir, tc.name)
+		if err := os.WriteFile(p, encodeUTF16WithBOM(sample, tc.le), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		res := callJSON(t, api, "log_tail", map[string]any{
+			"path":    p,
+			"lines":   10,
+			"pattern": `error-\d+.*告警`,
+			"regex":   true,
+		})
+		lines := res["lines"].([]any)
+		if len(lines) != 1 || lines[0].(string) != "line2 error-42 告警" {
+			t.Fatalf("%s: unexpected lines: %v", tc.name, res)
+		}
+		if strings.ContainsRune(lines[0].(string), utf8.RuneError) || strings.Contains(lines[0].(string), "\x00") {
+			t.Fatalf("%s: corrupted line: %q", tc.name, lines[0].(string))
+		}
+	}
+
+	// Part 2: Large UTF-16LE log (> 4 MiB maxLogTailScan) exercises aligned tail seek.
+	bigPath := filepath.Join(dir, "big-utf16le.log")
+	var sb strings.Builder
+	// ~2.1M ASCII chars -> ~4.2 MiB UTF-16LE > 4 MiB maxLogTailScan.
+	chunk := strings.Repeat("A", 1023) + "\n"
+	for i := 0; i < 2200; i++ {
+		sb.WriteString(chunk)
+	}
+	sb.WriteString("tail-marker 中文-99\r\n")
+	if err := os.WriteFile(bigPath, encodeUTF16WithBOM(sb.String(), true), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res := callJSON(t, api, "log_tail", map[string]any{
+		"path":    bigPath,
+		"lines":   5,
+		"pattern": "中文-99",
+	})
+	lines := res["lines"].([]any)
+	if res["truncated"] != true || len(lines) != 1 || lines[0].(string) != "tail-marker 中文-99" {
+		t.Fatalf("large UTF-16LE log_tail mismatch: %v", res)
+	}
+}
+
+func TestFSTransferResolvesSymlinkedSourceDirectory(t *testing.T) {
+	root := t.TempDir()
+	realDir := filepath.Join(root, "real-src")
+	if err := os.MkdirAll(filepath.Join(realDir, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(realDir, "sub", "hello.txt"), []byte("via-symlink-root"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Deterministic cross-platform check via evalSymlinks hook + real symlink when OS allows.
+	linkPath := filepath.Join(root, "link-src")
+	if err := os.Symlink(realDir, linkPath); err == nil {
+		var buf bytes.Buffer
+		stats, err := writeTarSource(linkPath, &buf)
+		if err != nil || stats.Files != 1 {
+			t.Fatalf("real symlink root writeTarSource: stats=%+v err=%v", stats, err)
+		}
+		dst := filepath.Join(root, "dst-real-symlink")
+		extStats, err := extractTarDest(dst, true, bytes.NewReader(buf.Bytes()))
+		if err != nil || extStats.Files != 1 {
+			t.Fatalf("real symlink root extractTarDest: stats=%+v err=%v", extStats, err)
+		}
+		got, err := os.ReadFile(filepath.Join(dst, "sub", "hello.txt"))
+		if err != nil || string(got) != "via-symlink-root" {
+			t.Fatalf("real symlink root content mismatch: %q (%v)", string(got), err)
+		}
+	} else if runtime.GOOS != "windows" {
+		t.Fatalf("os.Symlink failed: %v", err)
+	}
+
+	stubLink := filepath.Join(root, "stub-empty-dir")
+	if err := os.MkdirAll(stubLink, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	origEval := evalSymlinks
+	evalSymlinks = func(p string) (string, error) {
+		if filepath.Clean(p) == filepath.Clean(stubLink) {
+			return realDir, nil
+		}
+		return origEval(p)
+	}
+	var buf bytes.Buffer
+	stats, err := writeTarSource(stubLink, &buf)
+	evalSymlinks = origEval
+	if err != nil || stats.Files != 1 {
+		t.Fatalf("evalSymlinks root writeTarSource: stats=%+v err=%v", stats, err)
+	}
+}
+
+type blockingCreateHost struct {
+	fixture
+	procEntered chan struct{}
+	procRelease chan struct{}
+	ptyEntered  chan struct{}
+	ptyRelease  chan struct{}
+	createdProc *trackedManagedProc
+	createdPTY  *fakePTY
+}
+
+func (h *blockingCreateHost) StartProcess(ports.ProcessRequest) (ports.ManagedProcess, error) {
+	close(h.procEntered)
+	<-h.procRelease
+	return h.createdProc, nil
+}
+
+func (h *blockingCreateHost) OpenPTY(ports.PTYRequest) (ports.PTYSession, error) {
+	close(h.ptyEntered)
+	<-h.ptyRelease
+	return h.createdPTY, nil
+}
+
+func TestEngineClosingRejectsAndCleansUpConcurrentResourceRegistration(t *testing.T) {
+	proc := newTrackedManagedProc(8801)
+	pty := newFakePTY(8802)
+	host := &blockingCreateHost{
+		procEntered: make(chan struct{}),
+		procRelease: make(chan struct{}),
+		ptyEntered:  make(chan struct{}),
+		ptyRelease:  make(chan struct{}),
+		createdProc: proc,
+		createdPTY:  pty,
+	}
+
+	e := New(host, t.TempDir(), "test")
+	e.ctx = t.Context()
+
+	procErrCh := make(chan error, 1)
+	go func() {
+		_, err := e.handleProcessStart(json.RawMessage(`{"command":"sleep 10"}`))
+		procErrCh <- err
+	}()
+	ptyErrCh := make(chan error, 1)
+	go func() {
+		_, err := e.handlePTYOpen(json.RawMessage(`{}`))
+		ptyErrCh <- err
+	}()
+
+	<-host.procEntered
+	<-host.ptyEntered
+
+	// Trigger shutdown cleanup while both creations are in flight.
+	e.closeAllResources()
+	close(host.procRelease)
+	close(host.ptyRelease)
+
+	if err := <-procErrCh; err != protocol.ErrUnavailable {
+		t.Fatalf("expected ERR_UNAVAILABLE for racing process_start, got %v", err)
+	}
+	if err := <-ptyErrCh; err != protocol.ErrUnavailable {
+		t.Fatalf("expected ERR_UNAVAILABLE for racing pty_open, got %v", err)
+	}
+	if proc.killCount.Load() != 1 || proc.Running() {
+		t.Fatalf("racing process was not immediately killed: kills=%d running=%v", proc.killCount.Load(), proc.Running())
+	}
+	select {
+	case <-pty.Done():
+	default:
+		t.Fatal("racing PTY was not immediately closed")
+	}
+
+	e.mu.Lock()
+	procCount, ptyCount, tunCount := len(e.procs), len(e.ptys), len(e.tunnels)
+	e.mu.Unlock()
+	if procCount != 0 || ptyCount != 0 || tunCount != 0 {
+		t.Fatalf("closed engine leaked resources: procs=%d ptys=%d tunnels=%d", procCount, ptyCount, tunCount)
+	}
+
+	// Subsequent calls after closing must immediately reject with ERR_UNAVAILABLE.
+	if _, err := e.handleProcessStart(json.RawMessage(`{"command":"echo hi"}`)); err != protocol.ErrUnavailable {
+		t.Fatalf("post-close process_start got %v", err)
+	}
+	if _, err := e.handlePTYOpen(json.RawMessage(`{}`)); err != protocol.ErrUnavailable {
+		t.Fatalf("post-close pty_open got %v", err)
+	}
+	if _, _, err := e.handleTunnelOpen(t.Context(), json.RawMessage(`{"remote_addr":"127.0.0.1:80"}`)); err != protocol.ErrUnavailable {
+		t.Fatalf("post-close tunnel_open got %v", err)
 	}
 }

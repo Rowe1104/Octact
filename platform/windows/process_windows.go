@@ -68,7 +68,7 @@ func (p *winManagedProcess) Done() <-chan struct{} { return p.done }
 
 func (p *winManagedProcess) Kill(_ bool) error {
 	p.mu.Lock()
-	if p.closed || p.exited.Load() {
+	if p.closed || p.job == 0 || p.exited.Load() {
 		p.mu.Unlock()
 		<-p.done
 		return nil

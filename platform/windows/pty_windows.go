@@ -12,9 +12,10 @@ import (
 )
 
 var (
-	newConsole    = kernel.NewProc("CreatePseudoConsole")
-	resizeConsole = kernel.NewProc("ResizePseudoConsole")
-	closeConsole  = kernel.NewProc("ClosePseudoConsole")
+	newConsole      = kernel.NewProc("CreatePseudoConsole")
+	resizeConsole   = kernel.NewProc("ResizePseudoConsole")
+	closeConsole    = kernel.NewProc("ClosePseudoConsole")
+	ptyTerminateJob = terminateJobTree
 )
 
 var _ ports.PTYManager = platform{}
@@ -109,21 +110,33 @@ func (platform) OpenPTY(req ports.PTYRequest) (ports.PTYSession, error) {
 		syscall.CloseHandle(syscall.Handle(job))
 		return nil, e
 	}
-	t.process = pi.Process
+	proc := pi.Process
+	t.process = proc
 	t.pid = int(pi.ProcessId)
 
 	go func() {
-		_, _ = syscall.WaitForSingleObject(t.process, syscall.INFINITE)
+		_, _ = syscall.WaitForSingleObject(proc, syscall.INFINITE)
 		close(t.done)
 		t.mu.Lock()
 		h := t.console
 		t.console = 0
+		jobHandle := t.job
+		t.job = 0
+		procHandle := t.process
+		t.process = 0
 		t.mu.Unlock()
+		if jobHandle != 0 {
+			ptyTerminateJob(uintptr(jobHandle))
+		}
 		if h != 0 {
 			closeConsole.Call(h)
 		}
-		syscall.CloseHandle(t.process)
-		syscall.CloseHandle(t.job)
+		if procHandle != 0 {
+			syscall.CloseHandle(procHandle)
+		}
+		if jobHandle != 0 {
+			syscall.CloseHandle(jobHandle)
+		}
 		close(t.closed)
 	}()
 	return t, nil
@@ -131,6 +144,14 @@ func (platform) OpenPTY(req ports.PTYRequest) (ports.PTYSession, error) {
 
 func (t *conPTY) PID() int              { return t.pid }
 func (t *conPTY) Done() <-chan struct{} { return t.done }
+
+func (t *conPTY) terminateJob() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.job != 0 {
+		ptyTerminateJob(uintptr(t.job))
+	}
+}
 
 func (t *conPTY) Resize(s ports.PTYSize) error {
 	t.mu.Lock()
@@ -157,10 +178,14 @@ func (t *conPTY) Write(p []byte) (int, error) { return t.in.Write(p) }
 func (t *conPTY) Close() error {
 	var err error
 	t.once.Do(func() {
-		terminateJobTree(uintptr(t.job))
-		err = t.in.Close()
-		if e := t.out.Close(); err == nil {
-			err = e
+		t.terminateJob()
+		if t.in != nil {
+			err = t.in.Close()
+		}
+		if t.out != nil {
+			if e := t.out.Close(); err == nil {
+				err = e
+			}
 		}
 		select {
 		case <-t.closed:

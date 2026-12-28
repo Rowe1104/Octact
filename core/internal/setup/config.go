@@ -13,13 +13,30 @@ import (
 
 var errConfig = errors.New("invalid or unsupported client configuration")
 
+func (m Manager) args() []string {
+	if m.InstanceDir != "" {
+		return []string{"mcp", "--instance-dir", m.InstanceDir}
+	}
+	return []string{"mcp"}
+}
+
+func (m Manager) argsAny() []any {
+	raw := m.args()
+	out := make([]any, len(raw))
+	for i, v := range raw {
+		out[i] = v
+	}
+	return out
+}
+
 func (m Manager) entry() map[string]any {
-	return map[string]any{"command": m.Binary, "args": []string{"mcp"}}
+	return map[string]any{"command": m.Binary, "args": m.args()}
 }
 func (m Manager) toml() string {
 	// JSON string escaping also produces a TOML basic string for executable paths.
 	bin, _ := json.Marshal(m.Binary)
-	return "[mcp_servers.octact]\ncommand = " + string(bin) + "\nargs = [\"mcp\"]\n"
+	args, _ := json.Marshal(m.args())
+	return "[mcp_servers.octact]\ncommand = " + string(bin) + "\nargs = " + string(args) + "\n"
 }
 
 // Return the original bytes, an optional replacement and current install state.
@@ -93,7 +110,7 @@ func (m Manager) patchJSON(data []byte, remove bool) ([]byte, bool, error) {
 		Args     []string
 		Disabled bool
 	}
-	installed := found && json.Unmarshal(prev, &cfg) == nil && cfg.Command == m.Binary && reflect.DeepEqual(cfg.Args, []string{"mcp"}) && !cfg.Disabled
+	installed := found && json.Unmarshal(prev, &cfg) == nil && cfg.Command == m.Binary && reflect.DeepEqual(cfg.Args, m.args()) && !cfg.Disabled
 	if remove && !found || !remove && installed {
 		return nil, installed, nil
 	}
@@ -133,13 +150,13 @@ func (m Manager) patchTOML(data []byte, remove bool) ([]byte, bool, error) {
 	}
 	prev, found := servers["octact"]
 	cfg, _ := prev.(map[string]any)
-	installed := cfg["command"] == m.Binary && cfg["enabled"] != false && reflect.DeepEqual(cfg["args"], []any{"mcp"})
+	installed := cfg["command"] == m.Binary && cfg["enabled"] != false && reflect.DeepEqual(cfg["args"], m.argsAny())
 	if remove && !found || !remove && installed {
 		return nil, installed, nil
 	}
 	delete(servers, "octact")
 	if !remove {
-		servers["octact"] = map[string]any{"command": m.Binary, "args": []any{"mcp"}}
+		servers["octact"] = map[string]any{"command": m.Binary, "args": m.argsAny()}
 	}
 	// Preserve comments and formatting for conventional table syntax. Never
 	// trust text matching alone: parse the candidate and compare every value.
