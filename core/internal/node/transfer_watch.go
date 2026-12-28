@@ -32,9 +32,17 @@ func watchTransfer(parent context.Context, idle time.Duration, interrupt func())
 			case <-ctx.Done():
 				return
 			case <-timer.C:
-				remaining := idle - time.Since(w.since) + time.Duration(w.last.Load())
+				last := w.last.Load()
+				if last < 0 {
+					return
+				}
+				remaining := idle - time.Since(w.since) + time.Duration(last)
 				if remaining > 0 {
 					timer.Reset(remaining)
+					continue
+				}
+				if !w.last.CompareAndSwap(last, -1) {
+					timer.Reset(time.Nanosecond)
 					continue
 				}
 				cancel(protocol.ErrTimeout)
@@ -60,7 +68,11 @@ type watchedBody struct {
 
 func (r watchedBody) Read(p []byte) (int, error) {
 	n, err := r.ReadCloser.Read(p)
-	if n > 0 {
+	if err == io.EOF {
+		// All payload has been consumed. Publication and its receipt are
+		// cancellable by the caller, but no further body progress is expected.
+		r.watch.last.Store(-1)
+	} else if n > 0 {
 		r.watch.last.Store(int64(time.Since(r.watch.since)))
 	}
 	return n, err

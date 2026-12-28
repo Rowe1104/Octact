@@ -797,7 +797,7 @@ func (e *Engine) openRemoteFSReader(ctx context.Context, h config.Host, remotePa
 	}
 	req.Header.Set("Authorization", "Bearer "+h.Token)
 	req.Header.Set("X-Octact-Peer", e.store.Settings().NodeID)
-	res, err := pc.tr.RoundTrip(req)
+	res, err := pc.roundTrip(req)
 	if errors.Is(err, errAuth) {
 		return nil, false, errAuth
 	}
@@ -833,7 +833,7 @@ func (e *Engine) pushRemoteFSStream(ctx context.Context, h config.Host, remotePa
 	req.Header.Set("Content-Type", "application/x-tar")
 	req.Header.Set("Authorization", "Bearer "+h.Token)
 	req.Header.Set("X-Octact-Peer", e.store.Settings().NodeID)
-	res, err := pc.tr.RoundTrip(req)
+	res, err := pc.roundTrip(req)
 	if errors.Is(err, errAuth) {
 		return transferStats{}, errAuth
 	}
@@ -862,6 +862,21 @@ func (e *Engine) pushRemoteFSStream(ctx context.Context, h config.Host, remotePa
 		return transferStats{}, protocol.ErrIO
 	}
 	return stats, nil
+}
+
+// writeTarSource normalizes both source and pipe errors to ERR_IO. Remember
+// a downstream close separately so it cannot hide a dial or TLS failure.
+type uploadPipe struct {
+	*io.PipeWriter
+	broken bool
+}
+
+func (p *uploadPipe) Write(b []byte) (int, error) {
+	n, err := p.PipeWriter.Write(b)
+	if err != nil {
+		p.broken = true
+	}
+	return n, err
 }
 
 func (e *Engine) handleFSTransfer(ctx context.Context, data json.RawMessage) (resultValue any, targetID string, resultErr error) {
@@ -951,15 +966,10 @@ func (e *Engine) handleFSTransfer(ctx context.Context, data json.RawMessage) (re
 		pr, pw := io.Pipe()
 		writeDone := make(chan error, 1)
 		go func() {
-			// Coalesce tar headers, padding and short files before crossing the
-			// synchronous pipe. A downstream close must not mask a failed dial.
-			out := bufio.NewWriterSize(pw, 64<<10)
-			_, sourceErr := writeTarSource(req.FromPath, out)
-			flushErr := out.Flush()
-			if flushErr != nil {
-				_ = pw.CloseWithError(flushErr)
-				writeDone <- nil // the transport owns this error
-				return
+			out := uploadPipe{PipeWriter: pw}
+			_, sourceErr := writeTarSource(req.FromPath, &out)
+			if out.broken {
+				sourceErr = nil
 			}
 			_ = pw.CloseWithError(sourceErr)
 			writeDone <- sourceErr
@@ -969,7 +979,6 @@ func (e *Engine) handleFSTransfer(ctx context.Context, data json.RawMessage) (re
 		if writeErr := <-writeDone; writeErr != nil {
 			return nil, auditHost, writeErr
 		}
-
 		if err != nil {
 			return nil, auditHost, err
 		}

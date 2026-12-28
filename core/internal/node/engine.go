@@ -603,6 +603,18 @@ func pinnedTLSConfig(pin string) *tls.Config {
 	}
 }
 
+// net/http detaches a pool dial from the request's cancellation. A mesh
+// handshake can otherwise outlive the operation that requested it. Keep the
+// initiating attempt cancellable until a connection (new or idle) serves it.
+type peerDialKey struct{}
+
+func (pc *peerClient) roundTrip(req *http.Request) (*http.Response, error) {
+	attempt, cancel := context.WithCancel(req.Context())
+	defer cancel()
+	ctx := context.WithValue(req.Context(), peerDialKey{}, attempt)
+	return pc.tr.RoundTrip(req.WithContext(ctx))
+}
+
 func (e *Engine) getPeerClient(h config.Host) *peerClient {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -623,6 +635,16 @@ func (e *Engine) getPeerClient(h config.Host) *peerClient {
 		DisableCompression:     true,
 		ForceAttemptHTTP2:      false,
 		DialTLSContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			if owner, ok := ctx.Value(peerDialKey{}).(context.Context); ok {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithCancel(ctx)
+				defer cancel()
+				stop := context.AfterFunc(owner, cancel)
+				defer stop()
+				if owner.Err() != nil {
+					return nil, owner.Err()
+				}
+			}
 			raw, mode, err := e.dialer.Dial(ctx, h)
 			if err != nil {
 				return nil, err
@@ -712,7 +734,7 @@ func (e *Engine) remoteStatus(parent context.Context, h config.Host) (Status, st
 	}
 	req.Header.Set("Authorization", "Bearer "+h.Token)
 	req.Header.Set("X-Octact-Peer", e.store.Settings().NodeID)
-	res, err := pc.tr.RoundTrip(req)
+	res, err := pc.roundTrip(req)
 	if errors.Is(err, errAuth) {
 		return Status{}, "", errAuth
 	}
@@ -744,7 +766,7 @@ func (e *Engine) callRemoteRPC(ctx context.Context, h config.Host, action string
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+h.Token)
 	req.Header.Set("X-Octact-Peer", e.store.Settings().NodeID)
-	res, err := pc.tr.RoundTrip(req)
+	res, err := pc.roundTrip(req)
 	if errors.Is(err, errAuth) {
 		return nil, errAuth
 	}
