@@ -44,7 +44,6 @@ func TestBuildMeshTOMLAndRelayResolution(t *testing.T) {
 		`uri="tcp://192.0.2.5:12000"`,
 		`uri="udp://198.51.100.20:11011"`,
 		`enable_encryption=true`,
-		`latency_first=true`,
 	} {
 		if !strings.Contains(toml, want) {
 			t.Errorf("missing %s in TOML:\n%s", want, toml)
@@ -297,5 +296,42 @@ func TestMeshSupervisorConcurrentForeignDialReusesFirstInstance(t *testing.T) {
 	}
 	if second.dials.Load() != concurrency {
 		t.Fatalf("expected all %d dials on replacement mesh, got %d", concurrency, second.dials.Load())
+	}
+}
+
+func TestMeshSupervisorWaitsForSameNetwork(t *testing.T) {
+	sup := NewMeshSupervisor(t.Context(), config.NodeID([]byte("local")), nil)
+	defer sup.Close()
+	started := make(chan struct{})
+	var opens atomic.Int32
+	sup.openFn = func(ctx context.Context, _ MeshConfig) (*Mesh, error) {
+		if opens.Add(1) == 1 {
+			close(started)
+		}
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	cfg := MeshConfig{MeshName: "sandbox", MeshSecret: config.Secret(), IPv4: "10.79.67.2"}
+	sup.Start(true, cfg)
+	<-started
+	host := config.Host{MeshName: cfg.MeshName, MeshSecret: cfg.MeshSecret, MeshIP: "10.79.67.3"}
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	if _, err := sup.DialMesh(ctx, host); err == nil {
+		t.Fatal("unexpected connection")
+	}
+	if opens.Load() != 1 {
+		t.Fatalf("same network started %d instances", opens.Load())
+	}
+	finished := make(chan error, 1)
+	go func() { _, err := sup.DialMesh(t.Context(), host); finished <- err }()
+	sup.Close()
+	select {
+	case err := <-finished:
+		if err == nil {
+			t.Fatal("connected after shutdown")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("dial hung after shutdown")
 	}
 }

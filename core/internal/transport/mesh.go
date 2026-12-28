@@ -24,9 +24,10 @@ import (
 )
 
 const (
-	coreHash       = "23184c6e2619e1848e5d682d055911f4625eae77cc35020fcc83df1a4dd792ba"
-	VirtualPort    = 7680
-	LANDialTimeout = 1500 * time.Millisecond
+	coreHash        = "23184c6e2619e1848e5d682d055911f4625eae77cc35020fcc83df1a4dd792ba"
+	VirtualPort     = 7680
+	LANDialTimeout  = 1500 * time.Millisecond
+	meshDialTimeout = 8 * time.Second
 )
 
 type MeshConfig struct {
@@ -198,7 +199,6 @@ func buildMeshTOML(cfg MeshConfig, peers []resolvedPeer) string {
 	}
 	b.WriteString(`[flags]
 enable_encryption=true
-latency_first=true
 relay_network_whitelist=""
 relay_all_peer_rpc=false
 disable_relay_data=false
@@ -285,7 +285,7 @@ func (m *Mesh) Dial(ctx context.Context, targetIP string, port int) (net.Conn, e
 		return m.dialFn(ctx, targetIP, port)
 	}
 	addr := net.JoinHostPort(targetIP, strconv.Itoa(port))
-	dialCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	dialCtx, cancel := context.WithTimeout(ctx, meshDialTimeout)
 	defer cancel()
 	var lastErr error
 	for attempt := 0; attempt < 5; attempt++ {
@@ -337,21 +337,22 @@ type meshOpenCall struct {
 // background without ever blocking LAN listener startup, and caches on-demand
 // client meshes for foreign single-host connection codes.
 type MeshSupervisor struct {
-	mu        sync.Mutex
-	parent    context.Context
-	runCtx    context.Context
-	cancel    context.CancelFunc
-	done      chan struct{}
-	wg        sync.WaitGroup
-	gen       uint64
-	enabled   bool
-	cfg       MeshConfig
-	localID   string
-	onAccept  func(net.Conn)
-	primary   *Mesh
-	connected atomic.Bool
-	clients   map[string]*Mesh         // key: meshName + "\x00" + meshSecret
-	opening   map[string]*meshOpenCall // singleflight in-flight client mesh opens
+	mu           sync.Mutex
+	parent       context.Context
+	runCtx       context.Context
+	cancel       context.CancelFunc
+	done         chan struct{}
+	wg           sync.WaitGroup
+	gen          uint64
+	enabled      bool
+	cfg          MeshConfig
+	localID      string
+	onAccept     func(net.Conn)
+	primary      *Mesh
+	primaryReady chan struct{}
+	connected    atomic.Bool
+	clients      map[string]*Mesh         // key: meshName + "\x00" + meshSecret
+	opening      map[string]*meshOpenCall // singleflight in-flight client mesh opens
 
 	// Injectable hooks for unit tests.
 	openFn func(context.Context, MeshConfig) (*Mesh, error)
@@ -390,6 +391,7 @@ func (s *MeshSupervisor) Start(enabled bool, cfg MeshConfig) {
 	s.runCtx = ctx
 	s.cancel = cancel
 	s.done = done
+	s.primaryReady = make(chan struct{})
 	go s.runPrimary(ctx, cfg, done)
 }
 
@@ -420,6 +422,7 @@ func (s *MeshSupervisor) runPrimary(ctx context.Context, cfg MeshConfig, done ch
 		}
 		s.mu.Lock()
 		s.primary = m
+		close(s.primaryReady)
 		s.mu.Unlock()
 		s.connected.Store(true)
 		backoff = 2 * time.Second
@@ -444,6 +447,7 @@ func (s *MeshSupervisor) runPrimary(ctx context.Context, cfg MeshConfig, done ch
 		s.mu.Lock()
 		if s.primary == m {
 			s.primary = nil
+			s.primaryReady = make(chan struct{})
 		}
 		s.mu.Unlock()
 		_ = ln.Close()
@@ -471,9 +475,29 @@ func (s *MeshSupervisor) DialMesh(ctx context.Context, h config.Host) (net.Conn,
 		s.mu.Unlock()
 		return nil, p.ErrUnreachable
 	}
-	if s.primary != nil && s.cfg.MeshName == h.MeshName && s.cfg.MeshSecret == h.MeshSecret {
-		m := s.primary
+	if s.cfg.MeshName == h.MeshName && s.cfg.MeshSecret == h.MeshSecret {
+		// A second instance during startup advertises another route for
+		// this node. Wait for the primary within the same dial budget.
+		run, ready, m := s.runCtx, s.primaryReady, s.primary
 		s.mu.Unlock()
+		if m == nil {
+			wait, cancel := context.WithTimeout(ctx, meshDialTimeout)
+			defer cancel()
+			select {
+			case <-wait.Done():
+				return nil, p.ErrUnreachable
+			case <-run.Done():
+				return nil, p.ErrCancelled
+			case <-ready:
+			}
+			s.mu.Lock()
+			m = s.primary
+			s.mu.Unlock()
+			if run.Err() != nil || m == nil {
+				return nil, p.ErrUnreachable
+			}
+			ctx = wait
+		}
 		return m.Dial(ctx, h.MeshIP, VirtualPort)
 	}
 	key := h.MeshName + "\x00" + h.MeshSecret
