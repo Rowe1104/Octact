@@ -5,6 +5,7 @@ import {
   type ReactNode,
   type ButtonHTMLAttributes,
 } from "react";
+import { createPortal } from "react-dom";
 import { demo } from "./bridge/demo.ts";
 import { connect } from "./bridge/native.ts";
 export const native = import.meta.env.MODE === "native";
@@ -66,11 +67,15 @@ export function Brand() {
     >
       <path
         d="M102 64A38 38 0 1 1 64 26"
-        stroke="currentColor"
+        stroke="var(--outer)"
         strokeWidth="11"
       />
-      <path d="M84 64A20 20 0 1 1 64 44" stroke="#7C8B9E" strokeWidth="9" />
-      <g fill="#22D3EE">
+      <path
+        d="M84 64A20 20 0 1 1 64 44"
+        stroke="var(--inner)"
+        strokeWidth="9"
+      />
+      <g fill="var(--dot)">
         <circle cx="64" cy="64" r="6.5" />
         <circle cx="92" cy="36" r="10.5" />
       </g>
@@ -98,11 +103,15 @@ export function Modal({
   children,
   close,
   drawer = false,
+  busy = false,
+  wide = false,
 }: {
   title: string;
   children: ReactNode;
   close: () => void;
   drawer?: boolean;
+  busy?: boolean;
+  wide?: boolean;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => {
@@ -114,15 +123,26 @@ export function Modal({
     <dialog
       aria-label={title}
       ref={ref}
-      className={drawer ? "drawer" : ""}
+      className={drawer ? "drawer" + (wide ? " wide" : "") : ""}
+      onClick={(e) => {
+        if (e.target !== e.currentTarget || busy) return;
+        const r = e.currentTarget.getBoundingClientRect();
+        if (
+          e.clientX < r.left ||
+          e.clientX >= r.right ||
+          e.clientY < r.top ||
+          e.clientY >= r.bottom
+        )
+          close();
+      }}
       onCancel={(e) => {
         e.preventDefault();
-        close();
+        if (!busy) close();
       }}
     >
       <div className="between">
         <h2>{title}</h2>
-        <Btn title="关闭" icon="close" onClick={close} />
+        <Btn title="关闭" disabled={busy} icon="close" onClick={close} />
       </div>
       {children}
     </dialog>
@@ -156,7 +176,9 @@ export function Copy({
     try {
       const text = typeof value === "function" ? await value() : value!;
       try {
-        await navigator.clipboard.writeText(text);
+        if (native && document.documentElement.dataset.shell === "linux")
+          await api("clipboard_write", { text });
+        else await navigator.clipboard.writeText(text);
         set("已复制");
         setTimeout(() => set(""), 1800);
       } catch {
@@ -164,8 +186,8 @@ export function Copy({
         set("");
       }
     } catch (e) {
-      set(describe(e));
-      setTimeout(() => set(""), 3500);
+      set("");
+      toast(describe(e));
     }
   }
   return (
@@ -208,5 +230,65 @@ export function useAction() {
       set(false);
     }
   }
-  return { busy, run, error: error && <p role="alert">{error}</p> };
+  return {
+    busy,
+    run,
+    clear: () => fail(""),
+    error: error && (
+      <Banner alert close={() => fail("")}>
+        {error}
+      </Banner>
+    ),
+  };
+}
+
+export function Toolbar({ children }: { children: ReactNode }) {
+  const [el, set] = useState<Element | null>(null);
+  useEffect(() => set(document.querySelector("header .toolbar")), []);
+  return el ? createPortal(children, el) : null;
+}
+export function Banner({
+  alert,
+  children,
+  close,
+}: {
+  alert?: boolean;
+  children: ReactNode;
+  close: () => void;
+}) {
+  return (
+    <div className="banner between" role={alert ? "alert" : "status"}>
+      <div>{children}</div>
+      <Btn icon="close" title="关闭提示" onClick={close} />
+    </div>
+  );
+}
+export function toast(message: string) {
+  window.dispatchEvent(new CustomEvent("notice", { detail: message }));
+}
+export function Toast() {
+  const [text, set] = useState("");
+  useEffect(() => {
+    let timer: number;
+    const listener = (e: Event) => {
+      set((e as CustomEvent<string>).detail);
+      clearTimeout(timer);
+      timer = window.setTimeout(() => set(""), 4000);
+    };
+    window.addEventListener("notice", listener);
+    return () => {
+      window.removeEventListener("notice", listener);
+      clearTimeout(timer);
+    };
+  }, []);
+  return text
+    ? createPortal(
+        <div className="toast">
+          <Banner alert close={() => set("")}>
+            {text}
+          </Banner>
+        </div>,
+        document.querySelector("dialog[open]:last-of-type") ?? document.body,
+      )
+    : null;
 }

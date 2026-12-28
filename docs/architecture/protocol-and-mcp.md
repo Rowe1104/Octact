@@ -30,7 +30,9 @@ octact v2 log_tail '{"host":"build-linux","path":"/srv/app/run.log","lines":20}'
 | 图形会话 | `gui_windows`、`gui_snapshot`、`gui_capture`、`gui_act` | — | 先枚举 `window`，读取控件或图像，再按 `action` 操作并复查 |
 | 审计 | `audit_query` | `audit_export` | 按主机、方向、动作和时间过滤，导出 `format` 取 `jsonl` 或 `csv` |
 
-集成版另外提供 `/v2/setup_apply`（`agent`、`install_mcp`、`install_skills`）与 `/v2/setup_remove`（`agent`），以及 MCP 传输入口 `/v2/mcp`。合计 34 个路径。实际构建可用 `octact version` 查看登记项，MCP 参数以 `tools/list` 的 inputSchema 为准。
+集成版另外提供 `/v2/setup_apply`（`agent`、`install_mcp`、`install_skills`）与 `/v2/setup_remove`（`agent`），以及 MCP 传输入口 `/v2/mcp`。合计 34 个通用路径。实际构建可用 `octact version` 查看登记项，MCP 参数以 `tools/list` 的 inputSchema 为准。
+
+桌面另有两个本机鉴权入口，均要求显式的 UI 来源，不向 CLI、MCP 或远端提供。用户点击显示或复制时，`/v2/mesh_credentials` 以空对象取回网络名和同网密钥。常规 settings 仅提供密钥是否存在、默认中继、活动连接数和重启标记等非秘密信息。`/v2/hosts_update` 要求已有 node_id，并仅接受 alias 或同指纹的新 code 二者之一。两项操作都只审计动作与结果，不记录参数或响应。成功的 UI 本地 settings、integration_status、audit_query 读取不产生审计事件。桌面查询和导出均可传布尔值 only_failures、hide_probes，默认关闭。
 
 ## 文件传输完成条件
 

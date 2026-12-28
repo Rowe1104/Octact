@@ -472,6 +472,33 @@ func (s *Store) addResolved(h Host, alias string) (Host, error) {
 	return h, nil
 }
 
+// UpdateHost changes an existing record under the same lock as Delete.
+// Never accept credentials for a different certificate or revive a removed host.
+func (s *Store) UpdateHost(id, alias, code string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if (alias == "") == (code == "") {
+		return ErrInvalid
+	}
+	for _, h := range s.hosts {
+		if h.NodeID != id {
+			continue
+		}
+		if code != "" {
+			next, err := Parse(code)
+			if err != nil || next.NodeID != id {
+				return ErrInvalid
+			}
+			next.Alias = h.Alias
+			h = next
+		} else {
+			h.Alias = alias
+		}
+		return s.put(h)
+	}
+	return ErrInvalid
+}
+
 func (s *Store) Put(h Host) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

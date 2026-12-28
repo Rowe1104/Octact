@@ -104,7 +104,7 @@ func (m Manager) clients() []Client {
 	o := Client{ID: "orca", Name: "Orca", ConfigPath: orca, SkillsDir: shared, Detected: orca != "" || exists(home(".orca")) || exists(shared)}
 	if orca == "" {
 		o.ConfigPath = home(".orca/mcp.json")
-		o.Error = "Orca MCP config not found. Checked ~/.orca/{mcp.json,mcp_config.json}, ~/.config/orca/mcp.json. Set OCTACT_ORCA_MCP_CONFIG to an absolute path or import the snippet in Orca Settings → MCP servers."
+		o.Error = "未找到 Orca MCP 配置。已检查 ~/.orca/mcp.json、~/.orca/mcp_config.json 和 ~/.config/orca/mcp.json。请将 OCTACT_ORCA_MCP_CONFIG 设为配置文件绝对路径，或在 Orca 设置的 MCP 服务器中导入下方 JSON。"
 	}
 	return []Client{o,
 		{ID: "claude-code", Name: "Claude Code", ConfigPath: claudeJSON, SkillsDir: filepath.Join(claude, "skills"), Detected: exists(claudeJSON) || exists(claude)},
@@ -138,7 +138,7 @@ func (m Manager) List() []Client {
 }
 
 func (m Manager) Prompt() string {
-	return fmt.Sprintf("使用可执行文件 \"%s\" 接入 Octact。\n运行 setup --list 确认当前客户端 ID 和配置路径。\n运行 setup --agent <ID> 安装 MCP 与内置技能。\n重载客户端，调用 hosts_list（ping=true）并报告在线主机。", m.Binary)
+	return fmt.Sprintf("使用可执行文件 \"%s\" 接入 Octact。\n运行 setup --list 确认当前客户端 ID 和配置路径。\n运行 setup --agent <ID> 安装 MCP 与内置技能。\n重载客户端，调用 hosts_list（ping=true）并报告在线主机。\n请用中文汇总安装结果。", m.Binary)
 }
 
 func (m Manager) Status(url string) map[string]any {

@@ -11,6 +11,7 @@ type Runtime = {
   nonce: string;
   addr: string;
   token: string;
+  theme?: string;
   postMessage: (text: string) => void;
 };
 declare global {
@@ -67,9 +68,11 @@ export function connect(
       throw Error("ERR_INVALID_REQUEST");
     const id = String(++seq);
     const url =
-      op === "check_update"
-        ? "window:check-update"
-        : "http://" + addr + "/v2/" + op;
+      op === "clipboard_write"
+        ? "window:clipboard"
+        : op === "check_update"
+          ? "window:check-update"
+          : "http://" + addr + "/v2/" + op;
     const message = JSON.stringify({
       v: 1,
       nonce,
@@ -81,7 +84,10 @@ export function connect(
     if (new TextEncoder().encode(message).length > 65535)
       throw Error("ERR_LIMIT");
     return new Promise<Result<K>>((resolve, reject) => {
-      const timer = setTimeout(() => pending.get(id)?.("ERR_TIMEOUT"), timeout);
+      const timer = setTimeout(
+        () => pending.get(id)?.("ERR_TIMEOUT"),
+        op === "clipboard_write" ? Math.min(timeout, 2500) : timeout,
+      );
       pending.set(id, (err, data) => {
         clearTimeout(timer);
         pending.delete(id);
