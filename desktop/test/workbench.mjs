@@ -72,7 +72,10 @@ try {
             mcp: {
               jsonrpc: "2.0",
               id: 1,
-              result: { isError: false, content: [{ type: "text", text: "[]" }] },
+              result: {
+                isError: false,
+                content: [{ type: "text", text: "[]" }],
+              },
             },
             settings,
             settings_update: { ...settings, ...m.args },
@@ -149,7 +152,10 @@ try {
       "close",
     ]);
     assert.ok(events.includes("light"));
-    assert.deepEqual(events.find((e) => e[0] === "mcp"), ["mcp", {}]);
+    assert.deepEqual(
+      events.find((e) => e[0] === "mcp"),
+      ["mcp", {}],
+    );
     assert.deepEqual(events.find((e) => e[0] === "setup_apply")[1], {
       agent: "orca",
       install_mcp: true,

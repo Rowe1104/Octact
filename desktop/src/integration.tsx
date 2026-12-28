@@ -1,6 +1,11 @@
 import { useState, useEffect } from "react";
 import { api, Btn, Copy, Icon, Modal, useAction } from "./common.tsx";
-import { checkSetup, parse, toolGroups, type Integration } from "./bridge/schema.ts";
+import {
+  checkSetup,
+  parse,
+  toolGroups,
+  type Integration,
+} from "./bridge/schema.ts";
 
 type Client = Integration["clients"][number];
 function installed(label: string, value: boolean) {
