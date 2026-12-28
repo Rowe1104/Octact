@@ -2,7 +2,7 @@
 import ast
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 import re
 import shutil
 import subprocess
@@ -20,6 +20,38 @@ def workflow(name):
 
 
 class Routing(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("bash"), "Bash required for Go setup")
+    def test_go_cache_paths_survive_nested_post(self):
+        # Follow the real entry points. Main and PR share nested actions,
+        # whereas branch feedback calls the Go action directly.
+        setup = "uses: ./.github/actions/go"
+        self.assertIn(setup, workflow("branch"))
+        for job in ("checks", "native"):
+            for entry in ("ci", "pr"):
+                body = workflow(entry).split(f"\n  {job}:\n")[1].split("\n  native:")[0]
+                self.assertIn(f"uses: ./.github/actions/{job}", body)
+            action = Path(f".github/actions/{job}/action.yml").read_text(encoding="utf-8")
+            self.assertLess(action.index(setup), action.index("go mod download"))
+
+        go = Path(".github/actions/go/action.yml").read_text(encoding="utf-8")
+        # At save time the inner step outputs are gone. Only runner.temp
+        # should be needed to resolve either cache action's path list.
+        save, restore = re.findall(r"^        path: \|\n((?:          .+\n)+)", go, re.M)
+        self.assertNotIn("steps.", save)
+        self.assertEqual(save, restore)
+        script, = re.findall(r"^      run: \|\n((?:        .+\n)+)", go, re.M)
+        for root, path in [(r"D:\a\_temp", PureWindowsPath), ("/home/runner/work/_temp", PurePosixPath),
+                           ("/Users/runner/work/a b/_temp", PurePosixPath)]:
+            with self.subTest(root=root), tempfile.TemporaryDirectory() as tmp:
+                output = Path(tmp, "env")
+                env = dict(os.environ, RUNNER_TEMP=root, GITHUB_ENV=str(output))
+                subprocess.run(["bash", "-eo", "pipefail", "-c", textwrap.dedent(script)], env=env, check=True)
+                values = dict(line.split("=", 1) for line in output.read_text().splitlines())
+                paths = [path(line.strip().replace("${{ runner.temp }}", root)) for line in save.splitlines()]
+                self.assertEqual(paths, [path(values["GOMODCACHE"]), path(values["GOCACHE"])])
+                self.assertEqual(len(set(paths)), 2)
+                self.assertTrue(all(p.is_absolute() and p.parent == path(root) for p in paths))
+
     def test_required_contexts_and_labels(self):
         module = ast.parse(Path("packaging/release/publish.py").read_bytes())
         required, = [ast.literal_eval(n.value) for n in module.body
