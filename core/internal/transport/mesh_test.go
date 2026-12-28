@@ -335,3 +335,73 @@ func TestMeshSupervisorWaitsForSameNetwork(t *testing.T) {
 		t.Fatal("dial hung after shutdown")
 	}
 }
+
+func TestMeshSupervisorFailedForeignDialPreservesLiveStream(t *testing.T) {
+	for _, name := range []string{"cancel", "cancel-idle", "offline-peer"} {
+		t.Run(name, func(t *testing.T) {
+			sup := NewMeshSupervisor(t.Context(), config.NodeID([]byte("local")), nil)
+			var opened atomic.Int32
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			live, peer := net.Pipe()
+			defer peer.Close()
+			sup.openFn = func(run context.Context, cfg MeshConfig) (*Mesh, error) {
+				if cfg.MeshName == "local" {
+					<-run.Done()
+					return nil, run.Err()
+				}
+				first := opened.Add(1) == 1
+				return &Mesh{dialFn: func(call context.Context, ip string, port int) (net.Conn, error) {
+					if ip == "10.79.67.8" {
+						return live, nil
+					}
+					if strings.HasPrefix(name, "cancel") {
+						cancel()
+						return nil, context.Canceled
+					}
+					return nil, errors.New("peer offline")
+				}, closeFn: func() error {
+					if first {
+						return live.Close()
+					}
+					return nil
+				}}, nil
+			}
+			sup.Start(true, MeshConfig{MeshName: "local", MeshSecret: config.Secret()})
+			defer sup.Close()
+			host := config.Host{MeshName: "foreign", MeshSecret: config.Secret(), MeshIP: "10.79.67.8"}
+			c, err := sup.DialMesh(t.Context(), host)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer c.Close()
+			if name == "cancel-idle" {
+				_ = c.Close()
+				_ = c.Close()
+			}
+			host.MeshIP = "10.79.67.9"
+			if _, err := sup.DialMesh(ctx, host); err == nil {
+				t.Fatal("unexpected connection")
+			}
+			sup.wg.Wait()
+			if n := opened.Load(); n != 1 {
+				t.Errorf("failed dial opened %d instances", n)
+			}
+			if name == "cancel-idle" {
+				sup.mu.Lock()
+				refs := sup.clients[host.MeshName+"\x00"+host.MeshSecret].clientConns
+				sup.mu.Unlock()
+				if refs != 0 {
+					t.Fatalf("unbalanced connection count after repeated close: %d", refs)
+				}
+				return
+			}
+			_ = c.SetReadDeadline(time.Now().Add(time.Second))
+			go func() { _, _ = peer.Write([]byte{42}) }()
+			var b [1]byte
+			if n, e := c.Read(b[:]); n != 1 || e != nil || b[0] != 42 {
+				t.Fatalf("live stream lost: %d %v", n, e)
+			}
+		})
+	}
+}

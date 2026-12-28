@@ -217,12 +217,13 @@ enabled=true
 // Mesh wraps a live embedded EasyTier WASM instance capable of both listening
 // for inbound virtual connections and dialing any peer IPv4 on the same mesh.
 type Mesh struct {
-	cfg     MeshConfig
-	host    *et.Host
-	node    *et.Instance
-	once    sync.Once
-	dialFn  func(ctx context.Context, targetIP string, port int) (net.Conn, error)
-	closeFn func() error
+	cfg         MeshConfig
+	host        *et.Host
+	node        *et.Instance
+	once        sync.Once
+	dialFn      func(ctx context.Context, targetIP string, port int) (net.Conn, error)
+	closeFn     func() error
+	clientConns int // foreign client connections, protected by MeshSupervisor.mu
 }
 
 func OpenMesh(ctx context.Context, cfg MeshConfig) (*Mesh, error) {
@@ -505,15 +506,49 @@ func (s *MeshSupervisor) DialMesh(ctx context.Context, h config.Host) (net.Conn,
 	s.mu.Unlock()
 
 	if cached != nil {
-		if c, err := cached.Dial(ctx, h.MeshIP, VirtualPort); err == nil {
-			return c, nil
+		c, err := s.dialClient(ctx, cached, key, h.MeshIP)
+		if err == nil || ctx.Err() != nil {
+			return c, err
 		}
 	}
 	m, err := s.getOrOpenClientMesh(ctx, h, key, cached)
 	if err != nil {
 		return nil, err
 	}
-	return m.Dial(ctx, h.MeshIP, VirtualPort)
+	return s.dialClient(ctx, m, key, h.MeshIP)
+}
+
+type clientConn struct {
+	net.Conn
+	release func()
+}
+
+func (c *clientConn) Close() error {
+	err := c.Conn.Close()
+	c.release()
+	return err
+}
+
+// Count successful dials only. Concurrent failed dials can still share one
+// replacement, while an unrelated live connection protects its transport.
+func (s *MeshSupervisor) dialClient(ctx context.Context, m *Mesh, key, ip string) (net.Conn, error) {
+	c, err := m.Dial(ctx, ip, VirtualPort)
+	if err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	if s.clients[key] != m || ctx.Err() != nil || s.runCtx == nil {
+		s.mu.Unlock()
+		_ = c.Close()
+		return nil, p.ErrCancelled
+	}
+	m.clientConns++
+	s.mu.Unlock()
+	return &clientConn{Conn: c, release: sync.OnceFunc(func() {
+		s.mu.Lock()
+		m.clientConns--
+		s.mu.Unlock()
+	})}, nil
 }
 
 func (s *MeshSupervisor) getOrOpenClientMesh(ctx context.Context, h config.Host, key string, stale *Mesh) (*Mesh, error) {
@@ -525,6 +560,14 @@ func (s *MeshSupervisor) getOrOpenClientMesh(ctx context.Context, h config.Host,
 	if cur := s.clients[key]; cur != nil && cur != stale {
 		s.mu.Unlock()
 		return cur, nil
+	}
+	if ctx.Err() != nil {
+		s.mu.Unlock()
+		return nil, p.ErrCancelled
+	}
+	if stale != nil && stale.clientConns > 0 {
+		s.mu.Unlock()
+		return nil, p.ErrUnreachable
 	}
 	call := s.opening[key]
 	if call == nil {
@@ -551,7 +594,7 @@ func (s *MeshSupervisor) getOrOpenClientMesh(ctx context.Context, h config.Host,
 			} else if s.gen != startGen || !s.enabled || s.parent.Err() != nil {
 				toClose = m
 				call.err = p.ErrCancelled
-			} else if existing := s.clients[key]; existing != nil && existing != stale {
+			} else if existing := s.clients[key]; existing != nil && (existing != stale || existing.clientConns > 0) {
 				toClose = m
 				call.mesh = existing
 			} else {
