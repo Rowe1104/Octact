@@ -46,17 +46,18 @@ type Engine struct {
 	dialer  *transport.PeerDialer
 	addr    string
 
-	mu       sync.Mutex
-	closing  bool
-	sockets  map[net.Conn]struct{}
-	hijacked map[net.Conn]struct{}
-	cache    map[string]*peerClient
-	procs    map[string]*managedProc
-	ptys     map[string]*managedPTY
-	tunnels  map[string]*activeTunnel
-	gui      ports.Desktop
-	guiOnce  sync.Once
-	seq      atomic.Uint64
+	mu        sync.Mutex
+	closing   bool
+	transfers sync.WaitGroup
+	sockets   map[net.Conn]struct{}
+	hijacked  map[net.Conn]struct{}
+	cache     map[string]*peerClient
+	procs     map[string]*managedProc
+	ptys      map[string]*managedPTY
+	tunnels   map[string]*activeTunnel
+	gui       ports.Desktop
+	guiOnce   sync.Once
+	seq       atomic.Uint64
 
 	lifecycle sync.Mutex
 	ctx       context.Context
@@ -301,6 +302,7 @@ func (e *Engine) Start(parent context.Context) error {
 			e.mesh.Close()
 		}
 		b := e.api.Close(deadline)
+		e.transfers.Wait()
 		e.mu.Lock()
 		for _, c := range e.cache {
 			c.tr.CloseIdleConnections()

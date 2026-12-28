@@ -32,6 +32,10 @@ octact v2 log_tail '{"host":"build-linux","path":"/srv/app/run.log","lines":20}'
 
 集成版另外提供 `/v2/setup_apply`（`agent`、`install_mcp`、`install_skills`）与 `/v2/setup_remove`（`agent`），以及 MCP 传输入口 `/v2/mcp`。合计 34 个路径。实际构建可用 `octact version` 查看登记项，MCP 参数以 `tools/list` 的 inputSchema 为准。
 
+## 文件传输完成条件
+
+接收端先在各目标文件同目录暂存。核对文件长度、归档完成标记、两个零块和传输结束后，逐文件原子替换。发送端在标记的 PAX 字段 OCTACT.sha256 中携带按顺序拼接的文件内容摘要。接收端校验该字段，兼容没有该字段的旧版标记。目录合并不是文件系统级的整体原子事务。覆盖多文件目录时需要同卷硬链接支持以便回滚，符号链接目标不予覆盖。请预留暂存空间，升级实际接收方才能获得保护。若提交后回执丢失，应先回读目的文件和摘要。
+
 ## MCP 传输与发现
 
 - **stdio** 由客户端以绝对路径启动 `octact mcp`。标准输入输出承载逐行 JSON-RPC 2.0，诊断与协议输出分离。节点运行时复用本机 API。无节点时可在 stdio 会话中直接使用本机主机记录快照，不启动对外监听。优先使用 `octact setup` 配置。
