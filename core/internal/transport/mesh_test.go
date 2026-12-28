@@ -405,3 +405,69 @@ func TestMeshSupervisorFailedForeignDialPreservesLiveStream(t *testing.T) {
 		})
 	}
 }
+
+func TestAdaptiveRelayUsesCurrentSystemMapping(t *testing.T) {
+	old := netip.MustParseAddr("198.18.1.5")
+	changed := netip.MustParseAddr("198.18.2.9")
+	var calls int
+	current := old
+	s := meshSockets{allowed: []resolvedPeer{{Scheme: "tcp", Hostname: "bootstrap.example", IP: old, Port: 11010}}, lookup: func(ctx context.Context, network, name string) ([]netip.Addr, error) {
+		calls++
+		if network != "ip4" || name != "bootstrap.example" {
+			t.Fatal("unapproved name")
+		}
+		if !current.IsValid() {
+			return nil, net.ErrClosed
+		}
+		return []netip.Addr{current}, nil
+	}}
+	if ap, err := s.relayTarget(t.Context(), old, 11010); err != nil || ap.Addr() != old {
+		t.Fatal("mapped address rejected")
+	}
+	current = changed
+	if ap, err := s.relayTarget(t.Context(), old, 11010); err != nil || ap.Addr() != changed {
+		t.Fatal("stale resolution", ap, err)
+	}
+	current = netip.Addr{}
+	if _, err := s.relayTarget(t.Context(), old, 11010); err == nil {
+		t.Fatal("reused stale mapping")
+	}
+	if _, err := s.relayTarget(t.Context(), changed, 11010); err == nil {
+		t.Fatal("unapproved connector")
+	}
+	if _, err := s.relayTarget(t.Context(), old, 11012); err == nil || calls != 3 {
+		t.Fatal("unapproved port or DNS lookup")
+	}
+}
+func TestAdaptiveMeshRefreshProtectsActiveConnection(t *testing.T) {
+	s := NewMeshSupervisor(t.Context(), config.NodeID([]byte("local")), nil)
+	var starts, closed atomic.Int32
+	s.openFn = func(ctx context.Context, c MeshConfig) (*Mesh, error) {
+		starts.Add(1)
+		return &Mesh{cfg: c, dialFn: func(context.Context, string, int) (net.Conn, error) { a, b := net.Pipe(); b.Close(); return a, nil }, closeFn: func() error { closed.Add(1); return nil }}, nil
+	}
+	s.StartClient(MeshConfig{})
+	defer s.Close()
+	h := config.Host{NodeID: "target", MeshName: "group", MeshSecret: config.Secret(), MeshIP: "10.79.67.2"}
+	c, err := s.DialMesh(t.Context(), h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.RefreshIdle(config.Host{})
+	if closed.Load() != 0 {
+		t.Fatal("active instance was closed")
+	}
+	c.Close()
+	s.RefreshIdle(h)
+	if closed.Load() != 1 {
+		t.Fatal("idle instance not released")
+	}
+	next, err := s.DialMesh(t.Context(), h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer next.Close()
+	if starts.Load() != 2 {
+		t.Fatal("did not reconstruct after network change")
+	}
+}
