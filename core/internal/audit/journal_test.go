@@ -71,3 +71,25 @@ func TestJournalWriteFailureIsDiagnostic(t *testing.T) {
 		t.Fatal(got, err)
 	}
 }
+
+func TestIntegrationSummariesRedactUntrustedMetadata(t *testing.T) {
+	j := NewJournal(t.TempDir())
+	const secret = "octact://connect?tok=PRIVATE"
+	for action, summary := range map[string]string{
+		"setup_apply":  "安装客户端接入",
+		"setup_remove": "移除客户端接入",
+		"mcp":          "调用 MCP",
+	} {
+		j.Record(DirectionLocal, secret, secret, action, 0, secret)
+		got, err := j.Query(Filter{Action: action})
+		if err != nil || len(got) != 1 || got[0].Summary != summary || got[0].ErrorCode != "ERR_INTERNAL" {
+			t.Fatalf("%s: unexpected event or error: %v %v", action, got, err)
+		}
+	}
+	for _, format := range []string{"jsonl", "csv"} {
+		data, err := j.Export(Filter{}, format)
+		if err != nil || strings.Contains(data, "PRIVATE") || strings.Contains(data, "octact://") {
+			t.Fatalf("%s: redaction failed: %v", format, err)
+		}
+	}
+}
