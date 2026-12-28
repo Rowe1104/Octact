@@ -77,6 +77,27 @@ func TestFSTransferPropagatesMidStreamSourceError(t *testing.T) {
 		}
 		defer ln.Close()
 
+		// Listen can succeed even when the filesystem exposes only a regular
+		// placeholder. Verify the walk will encounter a socket after the file.
+		st, err := os.Lstat(sockPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		entries, err := os.ReadDir(srcDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(entries) != 2 || entries[0].Name() != "00-first.txt" || entries[1].Name() != "z.sock" {
+			t.Fatalf("unexpected source fixture entries: %v", entries)
+		}
+		listed, err := entries[1].Info()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st.Mode()&os.ModeSocket == 0 || listed.Mode()&os.ModeSocket == 0 {
+			t.Fatalf("invalid unix socket fixture %q: Lstat=%v, directory entry=%v", sockPath, st.Mode(), listed.Mode())
+		}
+
 		cases := []struct {
 			name     string
 			fromHost string
