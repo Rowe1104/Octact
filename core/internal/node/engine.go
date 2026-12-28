@@ -337,7 +337,7 @@ func (e *Engine) closeAllResources() {
 		_ = c.Close()
 	}
 	for _, p := range procs {
-		_ = p.proc.Kill(true)
+		_ = p.killIfRunning(true)
 	}
 	for _, t := range ptys {
 		t.close()

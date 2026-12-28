@@ -37,20 +37,19 @@ func (platform) OpenPTY(req ports.PTYRequest) (ports.PTYSession, error) {
 	if newConsole.Find() != nil || resizeConsole.Find() != nil || closeConsole.Find() != nil {
 		return nil, os.ErrInvalid
 	}
+	dir, err := resolveCwd(req.Cwd)
+	if err != nil {
+		return nil, err
+	}
 	var exePath, cmdLine string
-	var err error
 	if req.Command == "" && len(req.Argv) == 0 {
 		exePath = defaultWinShell()
 		cmdLine = syscall.EscapeArg(exePath)
 	} else {
-		exePath, cmdLine, err = buildWinCommand(req.Command, req.Argv)
+		exePath, cmdLine, err = buildWinCommand(req.Command, req.Argv, dir)
 		if err != nil {
 			return nil, err
 		}
-	}
-	dir, err := resolveCwd(req.Cwd)
-	if err != nil {
-		return nil, err
 	}
 	env := buildWinEnvBlock(nil)
 	job, err := newKillOnCloseJob()

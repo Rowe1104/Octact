@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/netip"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -147,4 +148,153 @@ func TestMeshSupervisorNonBlockingOfflineRetry(t *testing.T) {
 		t.Fatalf("expected async retry with connected=false, attempts=%d connected=%v", attempts.Load(), sup.Connected())
 	}
 	sup.Close()
+}
+
+func TestMeshSupervisorConcurrentForeignDialReusesFirstInstance(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	sup := NewMeshSupervisor(ctx, config.NodeID([]byte("local")), nil)
+	primarySecret := config.Secret()
+	foreignSecret := config.Secret()
+
+	type fakeMeshRecord struct {
+		mesh   *Mesh
+		closed atomic.Bool
+		dials  atomic.Int32
+		fail   atomic.Bool
+	}
+
+	var mu sync.Mutex
+	var foreignMeshes []*fakeMeshRecord
+	openGate := make(chan struct{})
+	firstEntered := make(chan struct{}, 1)
+
+	sup.openFn = func(openCtx context.Context, cfg MeshConfig) (*Mesh, error) {
+		if cfg.MeshName == "primary-mesh" {
+			// Keep primary offline so only foreign mesh dialing is exercised.
+			<-openCtx.Done()
+			return nil, openCtx.Err()
+		}
+		select {
+		case firstEntered <- struct{}{}:
+		default:
+		}
+		select {
+		case <-openGate:
+		case <-openCtx.Done():
+			return nil, openCtx.Err()
+		}
+		rec := &fakeMeshRecord{}
+		rec.mesh = &Mesh{
+			cfg: cfg,
+			dialFn: func(_ context.Context, _ string, _ int) (net.Conn, error) {
+				if rec.closed.Load() {
+					return nil, net.ErrClosed
+				}
+				if rec.fail.Load() {
+					return nil, errors.New("stale mesh")
+				}
+				rec.dials.Add(1)
+				a, b := net.Pipe()
+				_ = b.Close()
+				return a, nil
+			},
+			closeFn: func() error {
+				rec.closed.Store(true)
+				return nil
+			},
+		}
+		mu.Lock()
+		foreignMeshes = append(foreignMeshes, rec)
+		mu.Unlock()
+		return rec.mesh, nil
+	}
+
+	sup.Start(true, MeshConfig{
+		Hostname:   "local",
+		MeshName:   "primary-mesh",
+		MeshSecret: primarySecret,
+		IPv4:       "10.79.67.2",
+	})
+	defer sup.Close()
+
+	foreignHost := config.Host{
+		Alias:      "remote-foreign",
+		NodeID:     config.NodeID([]byte("remote-foreign")),
+		MeshName:   "foreign-mesh",
+		MeshSecret: foreignSecret,
+		MeshIP:     "10.79.67.55",
+	}
+
+	const concurrency = 6
+	var wg sync.WaitGroup
+	errs := make(chan error, concurrency)
+	for i := 0; i < concurrency; i++ {
+		wg.Go(func() {
+			c, err := sup.DialMesh(t.Context(), foreignHost)
+			if err != nil {
+				errs <- err
+				return
+			}
+			_ = c.Close()
+		})
+	}
+	<-firstEntered
+	time.Sleep(30 * time.Millisecond)
+	close(openGate)
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("concurrent DialMesh failed: %v", err)
+	}
+
+	mu.Lock()
+	created := len(foreignMeshes)
+	first := foreignMeshes[0]
+	mu.Unlock()
+	if created != 1 {
+		t.Fatalf("expected 1 singleflight foreign mesh open, got %d", created)
+	}
+	if first.closed.Load() {
+		t.Fatal("active first foreign mesh instance was closed during concurrent dial")
+	}
+	if first.dials.Load() != concurrency {
+		t.Fatalf("expected all %d concurrent dials on shared instance, got %d", concurrency, first.dials.Load())
+	}
+
+	// Simulate stale cached mesh failing under concurrent fallback: must replace once and keep replacement alive.
+	first.fail.Store(true)
+	errs2 := make(chan error, concurrency)
+	for i := 0; i < concurrency; i++ {
+		wg.Go(func() {
+			c, err := sup.DialMesh(t.Context(), foreignHost)
+			if err != nil {
+				errs2 <- err
+				return
+			}
+			_ = c.Close()
+		})
+	}
+	wg.Wait()
+	close(errs2)
+	for err := range errs2 {
+		t.Fatalf("concurrent reconnect DialMesh failed: %v", err)
+	}
+	mu.Lock()
+	totalCreated := len(foreignMeshes)
+	second := foreignMeshes[1]
+	mu.Unlock()
+	if totalCreated != 2 {
+		t.Fatalf("expected exactly 1 replacement mesh open, total=%d", totalCreated)
+	}
+	if !first.closed.Load() {
+		t.Fatal("stale replaced mesh should be closed")
+	}
+	if second.closed.Load() {
+		t.Fatal("active replacement mesh must not be closed by concurrent dialers")
+	}
+	if second.dials.Load() != concurrency {
+		t.Fatalf("expected all %d dials on replacement mesh, got %d", concurrency, second.dials.Load())
+	}
 }

@@ -367,10 +367,43 @@ func (e *Engine) handleLogTail(data json.RawMessage) (any, error) {
 
 // Streaming tar helpers for fs_transfer (supports single file & recursive directory).
 
+const tarCompleteMarker = "/.octact-transfer-complete"
+
+var chmodFile = os.Chmod
+
 type transferStats struct {
 	Files int   `json:"files"`
 	Bytes int64 `json:"bytes"`
 	IsDir bool  `json:"is_dir"`
+}
+
+func safeFileMode(hdrMode int64) fs.FileMode {
+	mode := fs.FileMode(hdrMode) & 0o777
+	if mode == 0 {
+		return 0o644
+	}
+	return mode
+}
+
+func safeDirMode(hdrMode int64) fs.FileMode {
+	mode := fs.FileMode(hdrMode) & 0o777
+	if mode == 0 {
+		return 0o755
+	}
+	return mode | 0o700
+}
+
+func writeTarCompleteMarker(tw *tar.Writer) error {
+	return tw.WriteHeader(&tar.Header{
+		Name:     tarCompleteMarker,
+		Mode:     0o644,
+		Size:     0,
+		Typeflag: tar.TypeReg,
+	})
+}
+
+func isTarCompleteMarker(hdr *tar.Header) bool {
+	return hdr != nil && hdr.Name == tarCompleteMarker && hdr.Typeflag == tar.TypeReg && hdr.Size == 0
 }
 
 func writeTarSource(srcPath string, w io.Writer) (transferStats, error) {
@@ -385,16 +418,21 @@ func writeTarSource(srcPath string, w io.Writer) (transferStats, error) {
 	tw := tar.NewWriter(w)
 	stats := transferStats{IsDir: info.IsDir()}
 	if !info.IsDir() {
-		hdr, err := tar.FileInfoHeader(info, "")
-		if err != nil {
-			return stats, protocol.ErrIO
-		}
-		hdr.Name = filepath.Base(srcPath)
-		if err := tw.WriteHeader(hdr); err != nil {
+		if !info.Mode().IsRegular() {
 			return stats, protocol.ErrIO
 		}
 		f, err := os.Open(srcPath)
 		if err != nil {
+			return stats, protocol.ErrIO
+		}
+		hdr, err := tar.FileInfoHeader(info, "")
+		if err != nil {
+			_ = f.Close()
+			return stats, protocol.ErrIO
+		}
+		hdr.Name = filepath.Base(srcPath)
+		if err := tw.WriteHeader(hdr); err != nil {
+			_ = f.Close()
 			return stats, protocol.ErrIO
 		}
 		n, err := io.Copy(tw, f)
@@ -404,6 +442,9 @@ func writeTarSource(srcPath string, w io.Writer) (transferStats, error) {
 		}
 		stats.Files = 1
 		stats.Bytes = n
+		if err := writeTarCompleteMarker(tw); err != nil {
+			return stats, protocol.ErrIO
+		}
 		if err := tw.Close(); err != nil {
 			return stats, protocol.ErrIO
 		}
@@ -424,6 +465,9 @@ func writeTarSource(srcPath string, w io.Writer) (transferStats, error) {
 		if err != nil {
 			return err
 		}
+		if !st.IsDir() && !st.Mode().IsRegular() {
+			return protocol.ErrIO
+		}
 		hdr, err := tar.FileInfoHeader(st, "")
 		if err != nil {
 			return err
@@ -431,15 +475,14 @@ func writeTarSource(srcPath string, w io.Writer) (transferStats, error) {
 		hdr.Name = filepath.ToSlash(rel)
 		if d.IsDir() {
 			hdr.Name += "/"
-		}
-		if err := tw.WriteHeader(hdr); err != nil {
-			return err
-		}
-		if d.IsDir() {
-			return nil
+			return tw.WriteHeader(hdr)
 		}
 		f, err := os.Open(p)
 		if err != nil {
+			return err
+		}
+		if err := tw.WriteHeader(hdr); err != nil {
+			_ = f.Close()
 			return err
 		}
 		n, err := io.Copy(tw, f)
@@ -452,7 +495,9 @@ func writeTarSource(srcPath string, w io.Writer) (transferStats, error) {
 		return nil
 	})
 	if err != nil {
-		_ = tw.Close()
+		return stats, protocol.ErrIO
+	}
+	if err := writeTarCompleteMarker(tw); err != nil {
 		return stats, protocol.ErrIO
 	}
 	if err := tw.Close(); err != nil {
@@ -469,13 +514,67 @@ func safeRelPath(name string) (string, error) {
 	return cleaned, nil
 }
 
+func extractTarFile(target string, hdr *tar.Header, r io.Reader) (int64, error) {
+	finalMode := safeFileMode(hdr.Mode)
+	createMode := finalMode | 0o200
+	f, err := os.OpenFile(target, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, createMode)
+	if err != nil {
+		return 0, protocol.ErrIO
+	}
+	n, err := io.Copy(f, r)
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return n, protocol.ErrIO
+	}
+	if err := chmodFile(target, finalMode); err != nil {
+		return n, protocol.ErrIO
+	}
+	return n, nil
+}
+
+func validateLocalTransferTarget(srcPath, dstPath string, srcInfo fs.FileInfo) error {
+	srcClean := filepath.Clean(srcPath)
+	dstClean := filepath.Clean(dstPath)
+	if !srcInfo.IsDir() {
+		if dstInfo, err := os.Stat(dstClean); err == nil {
+			if dstInfo.IsDir() {
+				actualDst := filepath.Join(dstClean, filepath.Base(srcClean))
+				if targetInfo, err := os.Stat(actualDst); err == nil && os.SameFile(srcInfo, targetInfo) {
+					return protocol.ErrParams
+				}
+			} else if os.SameFile(srcInfo, dstInfo) {
+				return protocol.ErrParams
+			}
+		}
+		return nil
+	}
+	absDst, err := filepath.Abs(dstClean)
+	if err != nil {
+		return protocol.ErrParams
+	}
+	cur := absDst
+	for {
+		if st, err := os.Stat(cur); err == nil && os.SameFile(srcInfo, st) {
+			return protocol.ErrParams
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			break
+		}
+		cur = parent
+	}
+	return nil
+}
+
 func extractTarDest(dstPath string, isDir bool, r io.Reader) (transferStats, error) {
 	dstPath = filepath.Clean(dstPath)
 	tr := tar.NewReader(r)
 	stats := transferStats{IsDir: isDir}
 	if !isDir {
 		hdr, err := tr.Next()
-		if err != nil {
+		if err != nil || isTarCompleteMarker(hdr) || hdr.Typeflag != tar.TypeReg {
 			return stats, protocol.ErrIO
 		}
 		target := dstPath
@@ -486,27 +585,28 @@ func extractTarDest(dstPath string, isDir bool, r io.Reader) (transferStats, err
 			}
 			target = filepath.Join(dstPath, base)
 		}
-		if err := os.MkdirAll(filepath.Dir(target), 0755); err != nil {
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 			return stats, protocol.ErrIO
 		}
-		f, err := os.OpenFile(target, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0644)
+		n, err := extractTarFile(target, hdr, tr)
 		if err != nil {
-			return stats, protocol.ErrIO
-		}
-		n, err := io.Copy(f, tr)
-		if closeErr := f.Close(); err == nil {
-			err = closeErr
-		}
-		if err != nil {
-			return stats, protocol.ErrIO
+			return stats, err
 		}
 		stats.Files = 1
 		stats.Bytes = n
+		marker, err := tr.Next()
+		if err != nil || !isTarCompleteMarker(marker) {
+			return stats, protocol.ErrIO
+		}
+		if _, err := tr.Next(); !errors.Is(err, io.EOF) {
+			return stats, protocol.ErrIO
+		}
 		return stats, nil
 	}
-	if err := os.MkdirAll(dstPath, 0755); err != nil {
+	if err := os.MkdirAll(dstPath, 0o755); err != nil {
 		return stats, protocol.ErrIO
 	}
+	completed := false
 	for {
 		hdr, err := tr.Next()
 		if errors.Is(err, io.EOF) {
@@ -515,13 +615,20 @@ func extractTarDest(dstPath string, isDir bool, r io.Reader) (transferStats, err
 		if err != nil {
 			return stats, protocol.ErrIO
 		}
+		if isTarCompleteMarker(hdr) {
+			completed = true
+			if _, err := tr.Next(); !errors.Is(err, io.EOF) {
+				return stats, protocol.ErrIO
+			}
+			break
+		}
 		rel, err := safeRelPath(hdr.Name)
 		if err != nil {
 			return stats, err
 		}
 		target := filepath.Join(dstPath, rel)
 		if hdr.Typeflag == tar.TypeDir {
-			if err := os.MkdirAll(target, 0755); err != nil {
+			if err := os.MkdirAll(target, safeDirMode(hdr.Mode)); err != nil {
 				return stats, protocol.ErrIO
 			}
 			continue
@@ -529,22 +636,18 @@ func extractTarDest(dstPath string, isDir bool, r io.Reader) (transferStats, err
 		if hdr.Typeflag != tar.TypeReg {
 			continue
 		}
-		if err := os.MkdirAll(filepath.Dir(target), 0755); err != nil {
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 			return stats, protocol.ErrIO
 		}
-		f, err := os.OpenFile(target, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0644)
+		n, err := extractTarFile(target, hdr, tr)
 		if err != nil {
-			return stats, protocol.ErrIO
-		}
-		n, err := io.Copy(f, tr)
-		if closeErr := f.Close(); err == nil {
-			err = closeErr
-		}
-		if err != nil {
-			return stats, protocol.ErrIO
+			return stats, err
 		}
 		stats.Files++
 		stats.Bytes += n
+	}
+	if !completed {
+		return stats, protocol.ErrIO
 	}
 	return stats, nil
 }
@@ -710,14 +813,19 @@ func (e *Engine) handleFSTransfer(ctx context.Context, data json.RawMessage) (an
 			}
 			return nil, auditHost, protocol.ErrIO
 		}
+		if err := validateLocalTransferTarget(req.FromPath, req.ToPath, info); err != nil {
+			return nil, auditHost, err
+		}
 		pr, pw := io.Pipe()
-		var writeErr error
+		writeDone := make(chan error, 1)
 		go func() {
-			_, writeErr = writeTarSource(req.FromPath, pw)
-			_ = pw.CloseWithError(writeErr)
+			_, werr := writeTarSource(req.FromPath, pw)
+			_ = pw.CloseWithError(werr)
+			writeDone <- werr
 		}()
 		stats, err = extractTarDest(req.ToPath, info.IsDir(), pr)
 		_ = pr.Close()
+		writeErr := <-writeDone
 		if err != nil {
 			return nil, auditHost, err
 		}
@@ -734,12 +842,18 @@ func (e *Engine) handleFSTransfer(ctx context.Context, data json.RawMessage) (an
 			return nil, auditHost, protocol.ErrIO
 		}
 		pr, pw := io.Pipe()
+		writeDone := make(chan error, 1)
 		go func() {
 			_, werr := writeTarSource(req.FromPath, pw)
 			_ = pw.CloseWithError(werr)
+			writeDone <- werr
 		}()
 		stats, err = e.pushRemoteFSStream(ctx, dstHost, req.ToPath, info.IsDir(), pr)
 		_ = pr.Close()
+		writeErr := <-writeDone
+		if writeErr != nil {
+			return nil, auditHost, writeErr
+		}
 		if err != nil {
 			return nil, auditHost, err
 		}
@@ -756,6 +870,9 @@ func (e *Engine) handleFSTransfer(ctx context.Context, data json.RawMessage) (an
 		}
 
 	case !srcLocal && !dstLocal:
+		if srcHost.NodeID == dstHost.NodeID && filepath.Clean(req.FromPath) == filepath.Clean(req.ToPath) {
+			return nil, auditHost, protocol.ErrParams
+		}
 		// Pure streaming relay: Remote A -> local pipe -> Remote B without full-file buffering.
 		rc, isDir, err := e.openRemoteFSReader(ctx, srcHost, req.FromPath)
 		if err != nil {

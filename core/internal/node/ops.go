@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"octact/core/internal/protocol"
 	"octact/core/ports"
@@ -78,6 +79,52 @@ type managedProc struct {
 	cwd       string
 	startedAt time.Time
 	proc      ports.ManagedProcess
+	mu        sync.Mutex
+	exited    bool
+}
+
+func newManagedProc(id, command, cwd string, proc ports.ManagedProcess) *managedProc {
+	mp := &managedProc{
+		id:        id,
+		command:   command,
+		cwd:       cwd,
+		startedAt: time.Now().UTC(),
+		proc:      proc,
+	}
+	go func() {
+		<-proc.Done()
+		mp.mu.Lock()
+		mp.exited = true
+		mp.mu.Unlock()
+	}()
+	return mp
+}
+
+func (mp *managedProc) running() bool {
+	mp.mu.Lock()
+	defer mp.mu.Unlock()
+	if mp.exited {
+		return false
+	}
+	if !mp.proc.Running() {
+		mp.exited = true
+		return false
+	}
+	return true
+}
+
+func (mp *managedProc) killIfRunning(force bool) error {
+	mp.mu.Lock()
+	defer mp.mu.Unlock()
+	if mp.exited || !mp.proc.Running() {
+		mp.exited = true
+		return nil
+	}
+	err := mp.proc.Kill(force)
+	if err == nil {
+		mp.exited = true
+	}
+	return err
 }
 
 func (e *Engine) handleProcessStart(data json.RawMessage) (any, error) {
@@ -111,13 +158,7 @@ func (e *Engine) handleProcessStart(data json.RawMessage) (any, error) {
 		label = strings.Join(req.Argv, " ")
 	}
 	id := fmt.Sprintf("proc_%d", e.seq.Add(1))
-	mp := &managedProc{
-		id:        id,
-		command:   label,
-		cwd:       req.Cwd,
-		startedAt: time.Now().UTC(),
-		proc:      proc,
-	}
+	mp := newManagedProc(id, label, req.Cwd, proc)
 	e.mu.Lock()
 	e.procs[id] = mp
 	e.mu.Unlock()
@@ -150,7 +191,7 @@ func (e *Engine) handleProcessList(data json.RawMessage) (any, error) {
 			"pid":        mp.proc.PID(),
 			"command":    mp.command,
 			"cwd":        mp.cwd,
-			"running":    mp.proc.Running(),
+			"running":    mp.running(),
 			"started_at": mp.startedAt.Format(time.RFC3339),
 			"output":     protocol.DecodeConsole(mp.proc.Output()),
 		}
@@ -216,7 +257,7 @@ func (e *Engine) handleProcessKill(data json.RawMessage) (any, error) {
 	if !ok {
 		if pid, err := strconv.Atoi(key); err == nil {
 			for _, candidate := range e.procs {
-				if candidate.proc.PID() == pid {
+				if candidate.proc.PID() == pid && candidate.running() {
 					mp = candidate
 					ok = true
 					break
@@ -226,7 +267,7 @@ func (e *Engine) handleProcessKill(data json.RawMessage) (any, error) {
 	}
 	e.mu.Unlock()
 	if ok {
-		if err := mp.proc.Kill(req.Force); err != nil {
+		if err := mp.killIfRunning(req.Force); err != nil {
 			return nil, protocol.Code("ERR_PROCESS_KILL")
 		}
 		return result{"ok": true, "process_id": mp.id, "pid": mp.proc.PID()}, nil
@@ -244,13 +285,14 @@ func (e *Engine) handleProcessKill(data json.RawMessage) (any, error) {
 // Interactive PTY management
 
 type managedPTY struct {
-	id     string
-	sess   ports.PTYSession
-	mu     sync.Mutex
-	buf    []byte
-	closed bool
-	notify chan struct{}
-	once   sync.Once
+	id      string
+	sess    ports.PTYSession
+	mu      sync.Mutex
+	buf     []byte
+	pending []byte
+	closed  bool
+	notify  chan struct{}
+	once    sync.Once
 }
 
 func newManagedPTY(id string, sess ports.PTYSession) *managedPTY {
@@ -279,6 +321,7 @@ func (m *managedPTY) pump() {
 			m.buf = append(m.buf, tmp[:n]...)
 			if len(m.buf) > maxPTYBufferBytes {
 				m.buf = m.buf[len(m.buf)-maxPTYBufferBytes:]
+				m.pending = nil
 			}
 			m.mu.Unlock()
 			m.signal()
@@ -293,11 +336,81 @@ func (m *managedPTY) pump() {
 	}
 }
 
+func isIncompleteUTF8Prefix(tail []byte) bool {
+	switch len(tail) {
+	case 1:
+		b0 := tail[0]
+		return b0 >= 0xC2 && b0 <= 0xF4
+	case 2:
+		b0, b1 := tail[0], tail[1]
+		switch {
+		case b0 == 0xE0:
+			return b1 >= 0xA0 && b1 <= 0xBF
+		case b0 == 0xED:
+			return b1 >= 0x80 && b1 <= 0x9F
+		case (b0 >= 0xE1 && b0 <= 0xEC) || (b0 >= 0xEE && b0 <= 0xEF):
+			return b1 >= 0x80 && b1 <= 0xBF
+		case b0 == 0xF0:
+			return b1 >= 0x90 && b1 <= 0xBF
+		case b0 >= 0xF1 && b0 <= 0xF3:
+			return b1 >= 0x80 && b1 <= 0xBF
+		case b0 == 0xF4:
+			return b1 >= 0x80 && b1 <= 0x8F
+		}
+	case 3:
+		b0, b1, b2 := tail[0], tail[1], tail[2]
+		if b2 < 0x80 || b2 > 0xBF {
+			return false
+		}
+		switch {
+		case b0 == 0xF0:
+			return b1 >= 0x90 && b1 <= 0xBF
+		case b0 >= 0xF1 && b0 <= 0xF3:
+			return b1 >= 0x80 && b1 <= 0xBF
+		case b0 == 0xF4:
+			return b1 >= 0x80 && b1 <= 0x8F
+		}
+	}
+	return false
+}
+
+func splitTrailingIncompleteUTF8(raw []byte) (complete, remainder []byte) {
+	n := len(raw)
+	if n == 0 || raw[n-1] < 0x80 {
+		return raw, nil
+	}
+	limit := max(0, n-3)
+	for start := n - 1; start >= limit; start-- {
+		if raw[start]&0xC0 == 0x80 {
+			continue
+		}
+		tail := raw[start:]
+		if isIncompleteUTF8Prefix(tail) && utf8.Valid(raw[:start]) {
+			return raw[:start], tail
+		}
+		break
+	}
+	return raw, nil
+}
+
 func (m *managedPTY) drain() (string, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	raw := m.buf
+	var raw []byte
+	if len(m.pending) > 0 {
+		raw = append(m.pending, m.buf...)
+		m.pending = nil
+	} else {
+		raw = m.buf
+	}
 	m.buf = nil
+	if !m.closed {
+		var rem []byte
+		raw, rem = splitTrailingIncompleteUTF8(raw)
+		if len(rem) > 0 {
+			m.pending = append([]byte(nil), rem...)
+		}
+	}
 	return protocol.DecodeConsole(raw), m.closed
 }
 

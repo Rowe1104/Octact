@@ -7,8 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"syscall"
+	"time"
 
 	"golang.org/x/sys/unix"
 	"octact/core/ports"
@@ -40,48 +40,142 @@ func (r *ringBuffer) Bytes() []byte {
 	return out
 }
 
-type unixManagedProcess struct {
-	leader   *os.Process
-	pid      int
-	done     chan struct{}
-	exited   atomic.Bool
-	exitCode atomic.Int32
-	ring     *ringBuffer
-	stopOnce sync.Once
+func waitLeaderNoReap(pid int) error {
+	for {
+		var info unix.Siginfo
+		err := unix.Waitid(unix.P_PID, pid, &info, unix.WEXITED|unix.WNOWAIT, nil)
+		if err == unix.EINTR {
+			continue
+		}
+		return err
+	}
 }
 
-func (p *unixManagedProcess) PID() int      { return p.pid }
-func (p *unixManagedProcess) Running() bool { return !p.exited.Load() }
+type unixManagedProcess struct {
+	pid        int
+	done       chan struct{}
+	ring       *ringBuffer
+	mu         sync.Mutex
+	exited     bool
+	reaped     bool
+	exitCode   int
+	waitNoReap func() error
+	killGroup  func(sig syscall.Signal) error
+	waitReap   func() (int, error)
+	grace      time.Duration
+}
+
+func newUnixManagedProcess(
+	pid int,
+	ring *ringBuffer,
+	waitNoReap func() error,
+	killGroup func(syscall.Signal) error,
+	waitReap func() (int, error),
+) *unixManagedProcess {
+	if ring == nil {
+		ring = &ringBuffer{max: 64 << 10}
+	}
+	mp := &unixManagedProcess{
+		pid:        pid,
+		done:       make(chan struct{}),
+		ring:       ring,
+		waitNoReap: waitNoReap,
+		killGroup:  killGroup,
+		waitReap:   waitReap,
+		grace:      300 * time.Millisecond,
+	}
+	go mp.monitor()
+	return mp
+}
+
+func (p *unixManagedProcess) monitor() {
+	defer close(p.done)
+	if p.waitNoReap != nil {
+		_ = p.waitNoReap()
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.reaped {
+		return
+	}
+	// Leader is still unreaped, so its PID/PGID cannot be reused while we clean up descendants.
+	if p.killGroup != nil {
+		_ = p.killGroup(unix.SIGKILL)
+	}
+	if p.waitReap != nil {
+		if code, err := p.waitReap(); err == nil {
+			p.exitCode = code
+		}
+	}
+	p.reaped = true
+	p.exited = true
+}
+
+func (p *unixManagedProcess) PID() int { return p.pid }
+
+func (p *unixManagedProcess) Running() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return !p.exited
+}
+
 func (p *unixManagedProcess) ExitCode() (int, bool) {
-	if !p.exited.Load() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !p.exited {
 		return 0, false
 	}
-	return int(p.exitCode.Load()), true
+	return p.exitCode, true
 }
+
 func (p *unixManagedProcess) Output() []byte        { return p.ring.Bytes() }
 func (p *unixManagedProcess) Done() <-chan struct{} { return p.done }
 
 func (p *unixManagedProcess) Kill(force bool) error {
-	sig := unix.SIGTERM
-	if force {
-		sig = unix.SIGKILL
-	}
-	p.stopOnce.Do(func() {
-		_ = unix.Kill(-p.pid, sig)
-		if !force {
-			_ = unix.Kill(-p.pid, unix.SIGKILL)
-		}
+	p.mu.Lock()
+	if p.reaped || p.exited {
+		p.mu.Unlock()
 		<-p.done
-	})
+		return nil
+	}
+	if force {
+		if p.killGroup != nil {
+			_ = p.killGroup(unix.SIGKILL)
+		}
+		p.mu.Unlock()
+		<-p.done
+		return nil
+	}
+	if p.killGroup != nil {
+		_ = p.killGroup(unix.SIGTERM)
+	}
+	grace := p.grace
+	p.mu.Unlock()
+
+	if grace <= 0 {
+		grace = 300 * time.Millisecond
+	}
+	select {
+	case <-p.done:
+		return nil
+	case <-time.After(grace):
+	}
+
+	p.mu.Lock()
+	if !p.reaped && !p.exited && p.killGroup != nil {
+		_ = p.killGroup(unix.SIGKILL)
+	}
+	p.mu.Unlock()
+	<-p.done
 	return nil
 }
 
 func (platform) StartProcess(req ports.ProcessRequest) (ports.ManagedProcess, error) {
-	exePath, args, err := buildUnixCommand(req.Command, req.Argv)
+	dir, err := resolveUnixCwd(req.Cwd)
 	if err != nil {
 		return nil, err
 	}
-	dir, err := resolveUnixCwd(req.Cwd)
+	exePath, args, err := buildUnixCommand(req.Command, req.Argv, dir)
 	if err != nil {
 		return nil, err
 	}
@@ -105,25 +199,25 @@ func (platform) StartProcess(req ports.ProcessRequest) (ports.ManagedProcess, er
 		r.Close()
 		return nil, err
 	}
-	mp := &unixManagedProcess{
-		leader: proc,
-		pid:    proc.Pid,
-		done:   make(chan struct{}),
-		ring:   &ringBuffer{max: 64 << 10},
-	}
+	ring := &ringBuffer{max: 64 << 10}
 	go func() {
 		defer r.Close()
-		_, _ = io.Copy(mp.ring, r)
+		_, _ = io.Copy(ring, r)
 	}()
-	go func() {
-		state, _ := proc.Wait()
-		_ = unix.Kill(-mp.pid, unix.SIGKILL)
-		if state != nil {
-			mp.exitCode.Store(int32(state.ExitCode()))
-		}
-		mp.exited.Store(true)
-		close(mp.done)
-	}()
+	pid := proc.Pid
+	mp := newUnixManagedProcess(
+		pid,
+		ring,
+		func() error { return waitLeaderNoReap(pid) },
+		func(sig syscall.Signal) error { return unix.Kill(-pid, sig) },
+		func() (int, error) {
+			state, err := proc.Wait()
+			if err != nil || state == nil {
+				return -1, err
+			}
+			return state.ExitCode(), nil
+		},
+	)
 	return mp, nil
 }
 

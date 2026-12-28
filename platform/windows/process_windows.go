@@ -39,6 +39,7 @@ func (r *ringBuffer) Bytes() []byte {
 }
 
 type winManagedProcess struct {
+	mu       sync.Mutex
 	job      syscall.Handle
 	process  syscall.Handle
 	pid      int
@@ -46,7 +47,7 @@ type winManagedProcess struct {
 	exited   atomic.Bool
 	exitCode atomic.Int32
 	ring     *ringBuffer
-	stopOnce sync.Once
+	closed   bool
 }
 
 func (p *winManagedProcess) PID() int { return p.pid }
@@ -65,19 +66,25 @@ func (p *winManagedProcess) Output() []byte { return p.ring.Bytes() }
 func (p *winManagedProcess) Done() <-chan struct{} { return p.done }
 
 func (p *winManagedProcess) Kill(_ bool) error {
-	p.stopOnce.Do(func() {
-		terminateJobTree(uintptr(p.job))
+	p.mu.Lock()
+	if p.closed || p.exited.Load() {
+		p.mu.Unlock()
 		<-p.done
-	})
+		return nil
+	}
+	job := p.job
+	terminateJobTree(uintptr(job))
+	p.mu.Unlock()
+	<-p.done
 	return nil
 }
 
 func (platform) StartProcess(req ports.ProcessRequest) (ports.ManagedProcess, error) {
-	exePath, cmdLine, err := buildWinCommand(req.Command, req.Argv)
+	dir, err := resolveCwd(req.Cwd)
 	if err != nil {
 		return nil, err
 	}
-	dir, err := resolveCwd(req.Cwd)
+	exePath, cmdLine, err := buildWinCommand(req.Command, req.Argv, dir)
 	if err != nil {
 		return nil, err
 	}
@@ -131,11 +138,22 @@ func (platform) StartProcess(req ports.ProcessRequest) (ports.ManagedProcess, er
 		_, _ = syscall.WaitForSingleObject(mp.process, syscall.INFINITE)
 		var code uint32
 		_ = syscall.GetExitCodeProcess(mp.process, &code)
+		mp.mu.Lock()
 		mp.exitCode.Store(int32(code))
 		mp.exited.Store(true)
+		mp.closed = true
+		procHandle := mp.process
+		jobHandle := mp.job
+		mp.process = 0
+		mp.job = 0
+		mp.mu.Unlock()
 		close(mp.done)
-		syscall.CloseHandle(mp.process)
-		syscall.CloseHandle(mp.job)
+		if procHandle != 0 {
+			syscall.CloseHandle(procHandle)
+		}
+		if jobHandle != 0 {
+			syscall.CloseHandle(jobHandle)
+		}
 	}()
 	return mp, nil
 }

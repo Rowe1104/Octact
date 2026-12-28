@@ -216,10 +216,12 @@ enabled=true
 // Mesh wraps a live embedded EasyTier WASM instance capable of both listening
 // for inbound virtual connections and dialing any peer IPv4 on the same mesh.
 type Mesh struct {
-	cfg  MeshConfig
-	host *et.Host
-	node *et.Instance
-	once sync.Once
+	cfg     MeshConfig
+	host    *et.Host
+	node    *et.Instance
+	once    sync.Once
+	dialFn  func(ctx context.Context, targetIP string, port int) (net.Conn, error)
+	closeFn func() error
 }
 
 func OpenMesh(ctx context.Context, cfg MeshConfig) (*Mesh, error) {
@@ -278,6 +280,9 @@ func (m *Mesh) Dial(ctx context.Context, targetIP string, port int) (net.Conn, e
 	if port <= 0 {
 		port = VirtualPort
 	}
+	if m.dialFn != nil {
+		return m.dialFn(ctx, targetIP, port)
+	}
 	addr := net.JoinHostPort(targetIP, strconv.Itoa(port))
 	dialCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
@@ -308,6 +313,10 @@ func (m *Mesh) Dial(ctx context.Context, targetIP string, port int) (net.Conn, e
 func (m *Mesh) Close() error {
 	var err error
 	m.once.Do(func() {
+		if m.closeFn != nil {
+			err = m.closeFn()
+			return
+		}
 		if m.host != nil {
 			ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
 			defer cancel()
@@ -317,21 +326,31 @@ func (m *Mesh) Close() error {
 	return err
 }
 
+type meshOpenCall struct {
+	done chan struct{}
+	mesh *Mesh
+	err  error
+}
+
 // MeshSupervisor runs the node's primary EasyTier mesh asynchronously in the
 // background without ever blocking LAN listener startup, and caches on-demand
 // client meshes for foreign single-host connection codes.
 type MeshSupervisor struct {
 	mu        sync.Mutex
 	parent    context.Context
+	runCtx    context.Context
 	cancel    context.CancelFunc
 	done      chan struct{}
+	wg        sync.WaitGroup
+	gen       uint64
 	enabled   bool
 	cfg       MeshConfig
 	localID   string
 	onAccept  func(net.Conn)
 	primary   *Mesh
 	connected atomic.Bool
-	clients   map[string]*Mesh // key: meshName + "\x00" + meshSecret
+	clients   map[string]*Mesh         // key: meshName + "\x00" + meshSecret
+	opening   map[string]*meshOpenCall // singleflight in-flight client mesh opens
 
 	// Injectable hooks for unit tests.
 	openFn func(context.Context, MeshConfig) (*Mesh, error)
@@ -343,6 +362,7 @@ func NewMeshSupervisor(parent context.Context, localID string, onAccept func(net
 		localID:  localID,
 		onAccept: onAccept,
 		clients:  make(map[string]*Mesh),
+		opening:  make(map[string]*meshOpenCall),
 		openFn:   OpenMesh,
 	}
 }
@@ -366,6 +386,7 @@ func (s *MeshSupervisor) Start(enabled bool, cfg MeshConfig) {
 	}
 	ctx, cancel := context.WithCancel(s.parent)
 	done := make(chan struct{})
+	s.runCtx = ctx
 	s.cancel = cancel
 	s.done = done
 	go s.runPrimary(ctx, cfg, done)
@@ -441,8 +462,11 @@ func (s *MeshSupervisor) DialMesh(ctx context.Context, h config.Host) (net.Conn,
 	if h.MeshName == "" || h.MeshSecret == "" || h.MeshIP == "" {
 		return nil, p.ErrUnreachable
 	}
+	if ctx.Err() != nil {
+		return nil, p.ErrCancelled
+	}
 	s.mu.Lock()
-	if !s.enabled {
+	if !s.enabled || s.runCtx == nil {
 		s.mu.Unlock()
 		return nil, p.ErrUnreachable
 	}
@@ -453,8 +477,6 @@ func (s *MeshSupervisor) DialMesh(ctx context.Context, h config.Host) (net.Conn,
 	}
 	key := h.MeshName + "\x00" + h.MeshSecret
 	cached := s.clients[key]
-	relayPeers := slices.Clone(s.cfg.RelayPeers)
-	hostname := s.cfg.Hostname
 	s.mu.Unlock()
 
 	if cached != nil {
@@ -462,43 +484,96 @@ func (s *MeshSupervisor) DialMesh(ctx context.Context, h config.Host) (net.Conn,
 			return c, nil
 		}
 	}
-	clientCfg := MeshConfig{
-		Hostname:   hostname,
-		MeshName:   h.MeshName,
-		MeshSecret: h.MeshSecret,
-		IPv4:       config.DeterministicMeshIP(s.localID, h.MeshIP),
-		RelayPeers: relayPeers,
-	}
-	m, err := s.openFn(ctx, clientCfg)
+	m, err := s.getOrOpenClientMesh(ctx, h, key, cached)
 	if err != nil {
-		return nil, p.ErrUnreachable
+		return nil, err
 	}
-	s.mu.Lock()
-	if s.parent.Err() != nil {
-		s.mu.Unlock()
-		_ = m.Close()
-		return nil, p.ErrCancelled
-	}
-	if old := s.clients[key]; old != nil {
-		_ = old.Close()
-	}
-	s.clients[key] = m
-	s.mu.Unlock()
 	return m.Dial(ctx, h.MeshIP, VirtualPort)
 }
 
+func (s *MeshSupervisor) getOrOpenClientMesh(ctx context.Context, h config.Host, key string, stale *Mesh) (*Mesh, error) {
+	s.mu.Lock()
+	if !s.enabled || s.runCtx == nil || s.parent.Err() != nil {
+		s.mu.Unlock()
+		return nil, p.ErrUnreachable
+	}
+	if cur := s.clients[key]; cur != nil && cur != stale {
+		s.mu.Unlock()
+		return cur, nil
+	}
+	call := s.opening[key]
+	if call == nil {
+		call = &meshOpenCall{done: make(chan struct{})}
+		s.opening[key] = call
+		runCtx := s.runCtx
+		startGen := s.gen
+		clientCfg := MeshConfig{
+			Hostname:   s.cfg.Hostname,
+			MeshName:   h.MeshName,
+			MeshSecret: h.MeshSecret,
+			IPv4:       config.DeterministicMeshIP(s.localID, h.MeshIP),
+			RelayPeers: slices.Clone(s.cfg.RelayPeers),
+		}
+		openFn := s.openFn
+		s.wg.Add(1)
+		go func() {
+			defer s.wg.Done()
+			m, err := openFn(runCtx, clientCfg)
+			var toClose *Mesh
+			s.mu.Lock()
+			if err != nil {
+				call.err = p.ErrUnreachable
+			} else if s.gen != startGen || !s.enabled || s.parent.Err() != nil {
+				toClose = m
+				call.err = p.ErrCancelled
+			} else if existing := s.clients[key]; existing != nil && existing != stale {
+				toClose = m
+				call.mesh = existing
+			} else {
+				if existing != nil {
+					toClose = existing
+				}
+				s.clients[key] = m
+				call.mesh = m
+			}
+			if s.opening[key] == call {
+				delete(s.opening, key)
+			}
+			close(call.done)
+			s.mu.Unlock()
+			if toClose != nil {
+				_ = toClose.Close()
+			}
+		}()
+	}
+	s.mu.Unlock()
+
+	select {
+	case <-call.done:
+		if call.err != nil {
+			return nil, call.err
+		}
+		return call.mesh, nil
+	case <-ctx.Done():
+		return nil, p.ErrCancelled
+	}
+}
+
 func (s *MeshSupervisor) stopLocked() {
+	s.gen++
 	if s.cancel != nil {
 		s.cancel()
-		done := s.done
-		s.cancel = nil
-		s.done = nil
-		s.mu.Unlock()
-		if done != nil {
-			<-done
-		}
-		s.mu.Lock()
 	}
+	done := s.done
+	s.cancel = nil
+	s.done = nil
+	s.runCtx = nil
+	s.mu.Unlock()
+	if done != nil {
+		<-done
+	}
+	s.wg.Wait()
+	s.mu.Lock()
 	if s.primary != nil {
 		_ = s.primary.Close()
 		s.primary = nil

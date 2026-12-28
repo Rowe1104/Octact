@@ -31,17 +31,21 @@ var (
 	resumeThread   = kernel.NewProc("ResumeThread")
 )
 
-func resolveWinExe(name string) (string, error) {
+func resolveWinExe(name, dir string) (string, error) {
 	if name == "" {
 		return "", errors.New("ERR_INVALID_PARAMS")
 	}
 	if strings.ContainsAny(name, `/\`) {
-		if info, err := os.Stat(name); err == nil && !info.IsDir() {
-			return filepath.Abs(name)
+		cand := name
+		if !filepath.IsAbs(cand) && dir != "" {
+			cand = filepath.Join(dir, cand)
 		}
-		if filepath.Ext(name) == "" {
-			if info, err := os.Stat(name + ".exe"); err == nil && !info.IsDir() {
-				return filepath.Abs(name + ".exe")
+		if info, err := os.Stat(cand); err == nil && !info.IsDir() {
+			return filepath.Abs(cand)
+		}
+		if filepath.Ext(cand) == "" {
+			if info, err := os.Stat(cand + ".exe"); err == nil && !info.IsDir() {
+				return filepath.Abs(cand + ".exe")
 			}
 		}
 		return "", errors.New("ERR_NOT_FOUND")
@@ -50,12 +54,15 @@ func resolveWinExe(name string) (string, error) {
 	if filepath.Ext(name) == "" {
 		exts = []string{".exe", ".cmd", ".bat", ".com"}
 	}
-	for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
-		if dir == "" {
+	for _, pdir := range filepath.SplitList(os.Getenv("PATH")) {
+		if pdir == "" {
 			continue
 		}
+		if pdir == "." && dir != "" {
+			pdir = dir
+		}
 		for _, ext := range exts {
-			cand := filepath.Join(dir, name+ext)
+			cand := filepath.Join(pdir, name+ext)
 			if info, err := os.Stat(cand); err == nil && !info.IsDir() {
 				return filepath.Abs(cand)
 			}
@@ -76,7 +83,7 @@ func defaultWinShell() string {
 	return `C:\Windows\System32\cmd.exe`
 }
 
-func buildWinCommand(command string, argv []string) (exePath string, cmdLine string, err error) {
+func buildWinCommand(command string, argv []string, dir string) (exePath string, cmdLine string, err error) {
 	if command != "" {
 		shell := defaultWinShell()
 		return shell, syscall.EscapeArg(shell) + ` /d /s /c "` + command + `"`, nil
@@ -84,7 +91,7 @@ func buildWinCommand(command string, argv []string) (exePath string, cmdLine str
 	if len(argv) == 0 {
 		return "", "", errors.New("ERR_INVALID_PARAMS")
 	}
-	exePath, err = resolveWinExe(argv[0])
+	exePath, err = resolveWinExe(argv[0], dir)
 	if err != nil {
 		return "", "", err
 	}
@@ -286,11 +293,11 @@ func terminateJobTree(job uintptr) {
 
 func (platform) Exec(ctx context.Context, req ports.ExecRequest) (ports.ExecResult, error) {
 	var out ports.ExecResult
-	exePath, cmdLine, err := buildWinCommand(req.Command, req.Argv)
+	dir, err := resolveCwd(req.Cwd)
 	if err != nil {
 		return out, err
 	}
-	dir, err := resolveCwd(req.Cwd)
+	exePath, cmdLine, err := buildWinCommand(req.Command, req.Argv, dir)
 	if err != nil {
 		return out, err
 	}

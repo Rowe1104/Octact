@@ -19,6 +19,8 @@ type unixPTY struct {
 	pid    int
 	master *os.File
 	done   chan struct{}
+	mu     sync.Mutex
+	reaped bool
 	once   sync.Once
 }
 
@@ -50,7 +52,11 @@ func (t *unixPTY) Write(data []byte) (int, error) { return t.master.Write(data) 
 func (t *unixPTY) Close() error {
 	var err error
 	t.once.Do(func() {
-		_ = unix.Kill(-t.pid, unix.SIGKILL)
+		t.mu.Lock()
+		if !t.reaped {
+			_ = unix.Kill(-t.pid, unix.SIGKILL)
+		}
+		t.mu.Unlock()
 		err = t.master.Close()
 		<-t.done
 	})
@@ -69,9 +75,12 @@ func slaveName(fd int) (string, error) {
 }
 
 func (platform) OpenPTY(req ports.PTYRequest) (ports.PTYSession, error) {
+	dir, err := resolveUnixCwd(req.Cwd)
+	if err != nil {
+		return nil, err
+	}
 	var exePath string
 	var args []string
-	var err error
 	if req.Command == "" && len(req.Argv) == 0 {
 		shell := os.Getenv("SHELL")
 		if shell == "" {
@@ -80,14 +89,10 @@ func (platform) OpenPTY(req ports.PTYRequest) (ports.PTYSession, error) {
 		exePath = shell
 		args = []string{shell}
 	} else {
-		exePath, args, err = buildUnixCommand(req.Command, req.Argv)
+		exePath, args, err = buildUnixCommand(req.Command, req.Argv, dir)
 		if err != nil {
 			return nil, err
 		}
-	}
-	dir, err := resolveUnixCwd(req.Cwd)
-	if err != nil {
-		return nil, err
 	}
 	const flags = unix.O_RDWR | unix.O_NOCTTY | unix.O_CLOEXEC
 	fd, err := unix.Open("/dev/ptmx", flags|unix.O_NONBLOCK, 0)
@@ -133,9 +138,15 @@ func (platform) OpenPTY(req ports.PTYRequest) (ports.PTYSession, error) {
 	t.leader = proc
 	t.pid = proc.Pid
 	go func() {
-		_, _ = proc.Wait()
-		_ = unix.Kill(-t.pid, unix.SIGKILL)
-		close(t.done)
+		defer close(t.done)
+		_ = waitLeaderNoReap(t.pid)
+		t.mu.Lock()
+		if !t.reaped {
+			_ = unix.Kill(-t.pid, unix.SIGKILL)
+			_, _ = proc.Wait()
+			t.reaped = true
+		}
+		t.mu.Unlock()
 	}()
 	return t, nil
 }

@@ -18,14 +18,18 @@ import (
 
 var _ ports.Executor = platform{}
 
-func lookPathUnix(name string) (string, error) {
+func lookPathUnix(name, dir string) (string, error) {
 	if name == "" {
 		return "", errors.New("ERR_INVALID_PARAMS")
 	}
 	if strings.Contains(name, "/") {
-		st, err := os.Stat(name)
+		cand := name
+		if !filepath.IsAbs(cand) && dir != "" {
+			cand = filepath.Join(dir, cand)
+		}
+		st, err := os.Stat(cand)
 		if err == nil && !st.IsDir() && st.Mode()&0111 != 0 {
-			return filepath.Abs(name)
+			return filepath.Abs(cand)
 		}
 		return "", errors.New("ERR_NOT_FOUND")
 	}
@@ -33,11 +37,15 @@ func lookPathUnix(name string) (string, error) {
 	if pathEnv == "" {
 		pathEnv = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 	}
-	for _, dir := range filepath.SplitList(pathEnv) {
-		if dir == "" {
-			dir = "."
+	for _, pdir := range filepath.SplitList(pathEnv) {
+		if pdir == "" || pdir == "." {
+			if dir != "" {
+				pdir = dir
+			} else {
+				pdir = "."
+			}
 		}
-		cand := filepath.Join(dir, name)
+		cand := filepath.Join(pdir, name)
 		if st, err := os.Stat(cand); err == nil && !st.IsDir() && st.Mode()&0111 != 0 {
 			return filepath.Abs(cand)
 		}
@@ -45,14 +53,14 @@ func lookPathUnix(name string) (string, error) {
 	return "", errors.New("ERR_NOT_FOUND")
 }
 
-func buildUnixCommand(command string, argv []string) (exePath string, args []string, err error) {
+func buildUnixCommand(command string, argv []string, dir string) (exePath string, args []string, err error) {
 	if command != "" {
 		return "/bin/sh", []string{"/bin/sh", "-c", command}, nil
 	}
 	if len(argv) == 0 {
 		return "", nil, errors.New("ERR_INVALID_PARAMS")
 	}
-	exePath, err = lookPathUnix(argv[0])
+	exePath, err = lookPathUnix(argv[0], dir)
 	if err != nil {
 		return "", nil, err
 	}
@@ -122,11 +130,11 @@ func (w *cappedWriter) Write(p []byte) (int, error) {
 
 func (platform) Exec(ctx context.Context, req ports.ExecRequest) (ports.ExecResult, error) {
 	var out ports.ExecResult
-	exePath, args, err := buildUnixCommand(req.Command, req.Argv)
+	dir, err := resolveUnixCwd(req.Cwd)
 	if err != nil {
 		return out, err
 	}
-	dir, err := resolveUnixCwd(req.Cwd)
+	exePath, args, err := buildUnixCommand(req.Command, req.Argv, dir)
 	if err != nil {
 		return out, err
 	}
