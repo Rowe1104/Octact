@@ -1,246 +1,239 @@
-import { useState } from "react";
-import { safeParse } from "valibot";
-import { period } from "./bridge/audit.ts";
-import {
-  codes,
-  filters,
-  errorText,
-  type Args,
-  type AuditEntry,
-  type AuditPage,
-} from "./bridge/schema.ts";
-import { ErrorNote, Heading, Rows, useConsole, useRead } from "./common.tsx";
+import { Fragment, useState, useEffect, useMemo } from "react";
+import { api, Btn, describe, Icon, useAction } from "./common.tsx";
+import type { Audit, Host } from "./bridge/schema.ts";
 
-const directions = { local: "• 本机", inbound: "← 入站", outbound: "→ 出站" };
-const labels = {
-  from: "起始 UTC（含）",
-  to: "结束 UTC（不含）",
-  direction: "方向",
-  subject: "匿名主体",
-  method: "方法名",
-  request_id: "request_id",
-  result: "结果",
-};
-type Field = keyof typeof labels;
-const fields = Object.keys(labels) as Field[];
-function EventRow({ row }: { row: AuditEntry }) {
-  const { open } = useConsole();
-  const direction = (
-    <span
-      className={
-        row.direction === "local"
-          ? "meta"
-          : row.direction === "outbound"
-            ? "accent"
-            : "warn"
-      }
-    >
-      {directions[row.direction]}
-    </span>
-  );
-  const result = (
-    <code className={"chip " + (row.result === "OK" ? "ok" : "bad")}>
-      {row.result}
-    </code>
-  );
-  return (
-    <button
-      className="audit mono"
-      onClick={() =>
-        open({
-          title: "审计详情 · " + row.seq,
-          body: (
-            <Rows
-              rows={[
-                ["时间 UTC", <code>{row.utc}</code>],
-                ["方向", direction],
-                ["方法", row.method],
-                ["耗时", row.duration + " ms"],
-                ["结果", result, "full"],
-                ["匿名主体", <code>{row.subject}</code>, "full"],
-                ["request_id", <code>{row.request_id || "—"}</code>, "full"],
-              ]}
-            />
-          ),
-        })
-      }
-    >
-      <span>
-        {row.utc.slice(0, 10)}
-        <small>{row.utc.slice(11, -1)}</small>
-      </span>
-      {direction}
-      <span>{row.subject}</span>
-      <span>{row.method}</span>
-      <span>{result}</span>
-      <span>{row.duration} ms</span>
-    </button>
-  );
+const labels = { local: "本机", inbound: "入站", outbound: "出站" };
+const periods = ["1 小时", "24 小时", "7 天", "全部"];
+function filter(
+  period: number,
+  host: string,
+  direction: string,
+  query: string,
+) {
+  const hours = [1, 24, 168, 0][period],
+    now = Date.now();
+  return {
+    host,
+    direction,
+    query,
+    limit: 2000,
+    until: new Date(now).toISOString(),
+    ...(hours && {
+      since: new Date(now - hours * 3600000).toISOString(),
+    }),
+  };
 }
-export function Audit() {
-  const { client, revision, notify, simulate } = useConsole();
-  const [query, setQuery] = useState<Args<"readAudit">>(() => period());
-  const [cursors, move] = useState<string[]>([]);
-  // Keep the first page tied to its snapshot when navigating back without a cursor.
-  const [first, saveFirst] = useState<{ revision: number; page: AuditPage }>();
-  const [serial, rerun] = useState(0);
-  const [dirty, setDirty] = useState(false);
-  const [exporting, setExporting] = useState(false);
-  const [invalid, setInvalid] = useState<{ field: Field; why: string }>();
-  const { data, error } = useRead(
-    () =>
-      !cursors.length && first?.revision === revision
-        ? Promise.resolve(first.page)
-        : client.call(
-            "readAudit",
-            cursors.length ? { ...query, cursor: cursors.at(-1) } : query,
-          ),
-    JSON.stringify([query, cursors, serial, revision]),
+export function AuditPage({ hosts }: { hosts: Host[] }) {
+  const [rows, set] = useState<Audit[]>([]),
+    [detail, open] = useState(""),
+    [period, choose] = useState(1),
+    [host, target] = useState(""),
+    [direction, select] = useState(""),
+    [query, search] = useState(""),
+    [revision, refresh] = useState(0);
+  const [loading, load] = useState(true),
+    [message, notify] = useState(""),
+    [error, fail] = useState("");
+  const { busy, run, error: exportError } = useAction();
+  // Reuse the same time bounds for export, excluding the query's own audit event.
+  const applied = useMemo(
+    () => filter(period, host, direction, query),
+    [period, host, direction, query, revision],
   );
-  const page = data && "items" in data ? data : null;
-  function submit(form: HTMLFormElement) {
-    const values = new FormData(form);
-    const q: Record<string, string> = {};
-    function reject(field: Field, why: string) {
-      setInvalid({ field, why });
-      form.querySelector<HTMLElement>("[name=" + field + "]")?.focus();
-    }
-    for (const key of fields) {
-      const value = String(values.get(key) ?? "").trim();
-      if (value || key === "from" || key === "to") {
-        if (!safeParse(filters[key], value).success)
-          return reject(
-            key,
-            key === "from" || key === "to"
-              ? "使用 UTC 毫秒格式，如 2026-01-01T00:00:00.000Z"
-              : key === "subject"
-                ? "使用 sub_ 加 16 位小写十六进制数"
-                : key === "request_id"
-                  ? "请输入 UUIDv7 或审计关联号"
-                  : "字段格式无效",
-          );
-        q[key] = value;
-      }
-    }
-    if (q.from >= q.to) return reject("to", "结束时间须晚于起始时间");
-    setDirty(false);
-    setInvalid(undefined);
-    move([]);
-    saveFirst(undefined);
-    setQuery({ ...q, from: q.from, to: q.to });
-    rerun((n) => n + 1);
+  useEffect(() => {
+    let ignore = false;
+    load(true);
+    open("");
+    fail("");
+    notify("");
+    const timer = setTimeout(
+      () => {
+        api("audit_query", applied)
+          .then((data) => {
+            if (!ignore) set(data);
+          })
+          .catch((e) => {
+            if (!ignore) {
+              set([]);
+              fail(describe(e));
+            }
+          })
+          .finally(() => {
+            if (!ignore) load(false);
+          });
+      },
+      applied.query ? 300 : 0,
+    );
+    return () => {
+      ignore = true;
+      clearTimeout(timer);
+    };
+  }, [applied]);
+  function name(id: string) {
+    if (id === "local") return "本机";
+    return hosts.find((h) => h.node_id === id)?.alias || id.slice(0, 10);
   }
-  async function requestExport() {
-    setExporting(true);
-    try {
-      const r = await client.call("readAudit", { ...query, export: true });
-      if ("panel" in r)
-        notify(
-          r.panel === "cancelled"
-            ? "导出已取消"
-            : import.meta.env.MODE !== "native" && simulate
-              ? "模拟脱敏导出申请 · 未写入文件"
-              : "导出申请已处理 · 请在原生面板核对",
-        );
-    } catch (e) {
-      notify(errorText(e) + " · 导出结果待回查");
-    } finally {
-      setExporting(false);
+  function route(row: Audit) {
+    if (row.direction === "inbound")
+      return name(row.source.replace(/^remote:/, "")) + " → 本机";
+    if (row.direction === "outbound") return "本机 → " + name(row.host);
+    return row.source.toUpperCase() + " → 本机";
+  }
+  async function download(format: string) {
+    const report = await api("audit_export", {
+      ...applied,
+      format,
+    });
+    if ("path" in report) {
+      notify("已保存至 " + report.path);
+      return;
     }
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(
+      new Blob([report.content], { type: "text/plain;charset=utf-8" }),
+    );
+    a.download = "octact-audit." + format;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   }
   return (
     <>
-      <section className="card">
-        <Heading title="本机审计日志">
-          <button
-            disabled={dirty || !page || exporting}
-            title={dirty ? "请先检索当前条件" : "按已检索条件申请导出"}
-            onClick={requestExport}
-          >
-            申请脱敏导出
-          </button>
-        </Heading>
-        <form
-          className="filters"
-          onChange={() => setDirty(true)}
-          autoComplete="off"
-          onSubmit={(e) => {
-            e.preventDefault();
-            submit(e.currentTarget);
-          }}
-        >
-          {fields.map((key) => (
-            <label key={key}>
-              {labels[key]}
-              {key === "direction" || key === "result" ? (
-                <select name={key}>
-                  <option value="">全部</option>
-                  {key === "direction"
-                    ? Object.entries(directions).map(([v, k]) => (
-                        <option key={v} value={v}>
-                          {k}
-                        </option>
-                      ))
-                    : ["OK", ...Object.keys(codes)].map((k) => (
-                        <option key={k}>{k}</option>
-                      ))}
-                </select>
-              ) : (
-                <input
-                  className="mono"
-                  name={key}
-                  defaultValue={query[key]}
-                  aria-invalid={invalid?.field === key}
-                />
-              )}
-              {invalid?.field === key && (
-                <small role="alert" className="bad">
-                  {invalid.why}
-                </small>
-              )}
-            </label>
-          ))}
-          <button className="primary" disabled={!data && !error}>
-            检索
-          </button>
-        </form>
-      </section>
-      <div className="actions">
-        <small className="grow">
-          第 {cursors.length + 1} 页　·　{page?.items.length ?? 0} 条　·　UTC
-          倒序
-        </small>
-        <button
-          disabled={!cursors.length || (!data && !error)}
-          onClick={() => move(cursors.slice(0, -1))}
-        >
-          上一页
-        </button>
-        <button
-          disabled={!page?.next_cursor}
-          onClick={() => {
-            if (!page?.next_cursor) return;
-            if (!cursors.length) saveFirst({ revision, page });
-            move([...cursors, page.next_cursor]);
-          }}
-        >
-          下一页
-        </button>
-      </div>
-      <section className="table">
-        <div className="audit meta">
-          {["时间 UTC", "方向", "匿名主体", "方法", "结果", "耗时"].map((k) => (
-            <span key={k}>{k}</span>
+      <div className="between">
+        <div className="segment">
+          {periods.map((value, i) => (
+            <button
+              key={value}
+              aria-pressed={i === period}
+              onClick={() => choose(i)}
+            >
+              {value}
+            </button>
           ))}
         </div>
-        {error ? (
-          <ErrorNote message={error} />
-        ) : page?.items.length ? (
-          page.items.map((row) => <EventRow key={row.seq} row={row} />)
-        ) : (
-          <p className="empty">{page ? "暂无匹配记录" : "正在读取"}</p>
+        <div className="row">
+          {["jsonl", "csv"].map((f) => (
+            <Btn
+              key={f}
+              className="outline"
+              icon="download"
+              disabled={busy || loading || !!error}
+              onClick={() => run(() => download(f))}
+            >
+              导出 {f.toUpperCase()}
+            </Btn>
+          ))}
+        </div>
+      </div>
+      <div className="row filters">
+        <select
+          aria-label="主机"
+          value={host}
+          onChange={(e) => target(e.target.value)}
+        >
+          <option value="">全部主机</option>
+          {hosts.map((h) => (
+            <option
+              key={h.node_id}
+              value={h.connection === "local" ? "local" : h.node_id}
+            >
+              {h.connection === "local" ? "本机" : h.alias}
+            </option>
+          ))}
+        </select>
+        <select
+          aria-label="方向"
+          value={direction}
+          onChange={(e) => select(e.target.value)}
+        >
+          <option value="">全部方向</option>
+          {Object.entries(labels).map(([value, text]) => (
+            <option key={value} value={value}>
+              {text}
+            </option>
+          ))}
+        </select>
+        <input
+          type="search"
+          value={query}
+          onChange={(e) => search(e.target.value)}
+          aria-label="关键词"
+          placeholder="搜索动作、摘要或错误码"
+        />
+        <Btn
+          icon="refresh"
+          title="刷新日志"
+          onClick={() => refresh(revision + 1)}
+        />
+      </div>
+      {message && <p role="status">{message}</p>}
+      {error && <p role="alert">{error}</p>}
+      {exportError}
+      <div className="panel ledger" aria-busy={loading}>
+        <table>
+          <thead>
+            <tr>
+              {[
+                "本地时间",
+                "方向",
+                "来源 → 目标",
+                "动作",
+                "摘要",
+                "耗时",
+                "状态",
+              ].map((x) => (
+                <th key={x}>{x}</th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((r) => {
+              const expanded = detail === r.id;
+              return (
+                <Fragment key={r.id}>
+                  <tr
+                    className={expanded ? "expanded" : ""}
+                    onClick={() => open(expanded ? "" : r.id)}
+                  >
+                    <td>
+                      <button aria-expanded={expanded}>
+                        <Icon name="arrow" size={12} />
+                        {new Date(r.ts).toLocaleString("sv-SE").slice(5)}
+                      </button>
+                    </td>
+                    <td>
+                      <span className={"tag " + r.direction}>
+                        {labels[r.direction]}
+                      </span>
+                    </td>
+                    <td>{route(r)}</td>
+                    <td>
+                      <code>{r.action}</code>
+                    </td>
+                    <td>{r.summary}</td>
+                    <td>{r.duration_ms} ms</td>
+                    <td>
+                      <span className={r.status === "ok" ? "yes" : "bad"}>
+                        {r.status === "ok" ? "成功" : "失败"}
+                      </span>
+                    </td>
+                  </tr>
+                  {expanded && (
+                    <tr>
+                      <td colSpan={7}>
+                        <pre>{JSON.stringify(r, null, 2)}</pre>
+                      </td>
+                    </tr>
+                  )}
+                </Fragment>
+              );
+            })}
+          </tbody>
+        </table>
+        {!rows.length && (
+          <div className="empty">{loading ? "正在查询…" : "暂无记录"}</div>
         )}
-      </section>
+      </div>
+      {rows.length >= 2000 && <p>仅显示和导出最近 2,000 条记录</p>}
     </>
   );
 }

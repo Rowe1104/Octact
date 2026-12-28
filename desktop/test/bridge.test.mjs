@@ -1,362 +1,191 @@
-import test from "node:test";
+import { test } from "node:test";
 import assert from "node:assert/strict";
-import { connect, bounded, native } from "../src/bridge/native.ts";
-import { operations, validate, panelError } from "../src/bridge/schema.ts";
+import { connect } from "../src/bridge/native.ts";
+import { checkSetup, toolGroups, parse } from "../src/bridge/schema.ts";
 import { demo } from "../src/bridge/demo.ts";
-import { reader, period } from "../src/bridge/audit.ts";
 
 const origin = "https://octact.invalid";
-const nonce = "this-is-a-test-document-nonce";
 function fixture() {
-  const listeners = new Map(),
-    sent = [],
-    stops = [];
+  const handlers = {},
+    sent = [];
   const win = {
     location: { origin },
-    addEventListener: (k, f) => listeners.set(k, f),
-    removeEventListener: (k, f) => {
-      if (listeners.get(k) === f) listeners.delete(k);
-    },
+    addEventListener: (name, f) => (handlers[name] = f),
   };
   win.top = win;
-  const binding = {
-    nonce,
+  const runtime = {
+    addr: "127.0.0.1:42321",
+    token: "x".repeat(43),
+    nonce: "n".repeat(43),
     origin,
-    api: { postMessage: (s) => sent.push(JSON.parse(s)) },
-    stop: { postMessage: (s) => stops.push(JSON.parse(s)) },
+    postMessage: (text) => sent.push(JSON.parse(text)),
   };
-  const emit = (fields, override = {}) =>
-    listeners.get("message")?.({
+  const reply = (payload, source = win) =>
+    handlers.message({
       origin,
-      source: win,
-      data: JSON.stringify({ id: "1", nonce, v: 1, ...fields }),
-      ...override,
+      source,
+      data: JSON.stringify({ v: 1, id: "1", nonce: runtime.nonce, ...payload }),
     });
-  return { win, binding, listeners, emit, sent, stops };
+  return { runtime, win, reply, sent, handlers };
 }
-test("exact source and frame, no demo fallback for partial host", () => {
-  const { win, binding } = fixture();
-  for (const fake of [
-    "null",
-    origin + ".evil",
-    origin + ":443",
-    "http://localhost",
-  ])
-    assert.throws(() => connect(win, { ...binding, origin: fake }));
-  assert.throws(() => connect(win, { ...binding, nonce: "" }));
-  win.location.origin = "http://127.0.0.1";
-  assert.equal(native(win), null);
-  win.chrome = { webview: {} };
-  assert.throws(() => native(win));
-  win.octact = binding;
-  assert.throws(() => native(win));
-  win.top = {};
-  assert.throws(() => native(win));
-});
-test("nonce/version/source/id, closed envelope, byte bound, duplicate and stale replies", async () => {
-  const { win, binding, emit, sent } = fixture();
-  const bridge = connect(win, binding);
-  const result = bridge.call("listNodes", {});
-  assert.deepEqual(sent, [{ id: "1", v: 1, op: "listNodes", args: {}, nonce }]);
-  assert.ok(bounded("x".repeat(65536)));
-  assert.ok(!bounded("中".repeat(21846)));
-  for (const override of [
-    { origin: origin + ".evil" },
-    { source: {} },
-    { data: "{" },
+test("one authenticated request per call, exact origin, nonce and request identity", async () => {
+  const { win, runtime, sent, reply } = fixture();
+  const call = connect(win, runtime);
+  const pending = call("host_status", { host: "local" });
+  assert.deepEqual(sent, [
     {
-      data:
-        " ".repeat(65536) +
-        JSON.stringify({ id: "1", nonce, v: 1, result: [] }),
+      v: 1,
+      id: "1",
+      nonce: runtime.nonce,
+      url: "http://127.0.0.1:42321/v2/host_status",
+      authorization: "Bearer " + runtime.token,
+      args: { host: "local" },
     },
-  ])
-    emit({ result: null }, override);
-  for (const fields of [
-    { nonce: "wrong" },
-    { v: 2 },
-    { id: "2" },
-    { secret: "x" },
-    { error: {} },
-    { id: 1 },
-  ])
-    emit({ result: null, ...fields });
-  emit({ result: [] });
-  assert.deepEqual(await result, []);
-  const next = bridge.call("listNodes", {});
-  emit({ result: [] });
-  emit({ id: "2", result: [{ uri: "denied" }] });
-  await assert.rejects(next, /ERR_INVALID_REQUEST/);
-  const failure = bridge.call("requestResume", {});
-  emit({
-    id: "3",
-    error: {
-      code: -32019,
-      message: "do not render",
-      data: { error_code: "ERR_REQUEST_CONFLICT", retryable: false },
-    },
+  ]);
+  reply({ error: { code: "forged" } }, {});
+  reply({ nonce: "wrong", error: { code: "forged" } });
+  reply({ id: "2", error: { code: "forged" } });
+  reply({
+    result: { name: "host", version: "dev", os: "windows", arch: "amd64" },
   });
-  await assert.rejects(failure, /^Error: ERR_REQUEST_CONFLICT$/);
-  bridge.dispose();
+  assert.equal((await pending).name, "host");
 });
-test("25 operations, reject foreign methods, extra fields, forged grants, arbitrary endpoints and paths", async () => {
-  const { win, binding, sent } = fixture();
-  const b = connect(win, binding);
-  assert.equal(Object.keys(operations).length, 25);
-  for (const op of [
-    ...Object.keys(operations),
-    "__proto__",
-    "constructor",
-    "exec.run",
-    "resume",
-    "requestExport",
+test("rejects non-loopback addresses, invalid credentials and subframes", () => {
+  const { win, runtime } = fixture();
+  for (const addr of [
+    "localhost:12",
+    "127.0.0.1:1/",
+    "127.0.0.1:65536",
+    "192.168.1.1:80",
   ])
-    await assert.rejects(b.call(op, { uri: "x" }), /ERR_INVALID_PARAMS/);
-  for (const [op, args] of [
-    ["requestPolicy", { action: "apply", path: "D:/" }],
-    ["requestGrant", { id: "a", generation: 1, scopes: ["sync", "sync"] }],
-    ["runDoctor", { target: "10.0.0.1" }],
-    ["readStatus", { target: "local" }],
-    ["listPeers", { direction: "outbound" }],
-    ["readAudit", { ...period(), subject: "alice" }],
-    ["requestPair", null],
-    ["prepareCross", { host: "example.invalid" }],
-    ["applicationShown", { id: "x", approve: true }],
-    ["waitApplication", { timeout: 0 }],
-    ["requestInvite", { mode: "external" }],
-    ["requestInvite", { mode: "cross", node: "tcp://example.invalid" }],
-    ["requestCancelConnect", { target: "fake" }],
-    ["requestUpdate", { version: "v1.0.0" }],
-    ["listNodes", []],
-  ])
-    assert.throws(() => validate({ op, args }));
-  const huge = Object.defineProperty({}, "toJSON", {
-    value: () => ({ text: "中".repeat(65536) }),
-  });
-  await assert.rejects(b.call("listNodes", huge), /ERR_LIMIT/);
-  assert.equal(sent.length, 0);
-  b.dispose();
+    assert.throws(() => connect(win, { ...runtime, addr }), /ERR_AUTH/);
+  assert.throws(() => connect(win, { ...runtime, token: "" }), /ERR_AUTH/);
+  assert.throws(() => connect({ ...win }, runtime), /ERR_AUTH/);
 });
-test("update only opens a native panel, never simulates success", async () => {
-  await assert.rejects(demo().call("requestUpdate", {}), /ERR_UNAVAILABLE/);
-  const { win, binding, emit, sent } = fixture();
-  const b = connect(win, binding);
-  const result = b.call("requestUpdate", {});
-  assert.equal(sent[0].op, "requestUpdate");
-  emit({ result: { installed: true } });
-  await assert.rejects(result, /ERR_INVALID_REQUEST/);
-  b.dispose();
-});
-test("8 outstanding, independent stop preempts read, pagehide cancels and unsubscribes", async () => {
-  const { win, binding, listeners, emit, stops } = fixture();
-  const b = connect(win, binding);
-  const reads = Array.from({ length: 8 }, () =>
-    assert.rejects(b.call("listNodes", {}), /ERR_CANCELLED/),
-  );
-  await assert.rejects(b.call("listNodes", {}), /ERR_BUSY/);
-  const stop = b.call("pause", {});
-  assert.equal(stops.length, 1);
-  assert.equal(stops[0].op, "pause");
-  emit({ id: stops[0].id, result: { paused: true } });
-  await stop;
-  listeners.get("pagehide")();
-  await Promise.all(reads);
-  assert.equal(listeners.size, 0);
-  await assert.rejects(b.call("pause", {}), /ERR_CANCELLED/);
-});
-test("one document binding, restrict doctor to authorized targets, reject sensitive audit fields", async () => {
-  const { win, binding, emit, sent } = fixture();
-  const b = connect(win, binding);
-  assert.throws(() => connect(win, binding));
-  const nodes = await demo().call("listNodes", {});
-  const list = b.call("listNodes", {});
-  emit({ result: nodes });
-  await list;
-  await assert.rejects(
-    b.call("runDoctor", { target: "bench-b" }),
-    /ERR_TARGET_DENIED/,
-  );
-  await assert.rejects(
-    b.call("readStatus", { target: "unlisted" }),
-    /ERR_TARGET_DENIED/,
-  );
-  const doctor = b.call("runDoctor", { target: "build-win" });
-  emit({
-    id: sent.at(-1).id,
-    result: { state: "OK", tcp: "skipped", freeGiB: 7 },
-  });
-  assert.equal((await doctor).freeGiB, 7);
-  const q = period();
-  const page = await demo().call("readAudit", q);
-  for (const invalid of [
-    { ...page, items: [...page.items, page.items[0]] },
-    { ...page, items: [{ ...page.items[0], command: "sensitive" }] },
-    { ...page, items: [{ ...page.items[0], subject: "review-mac" }] },
-    { panel: "closed" },
-  ]) {
-    const audit = b.call("readAudit", q);
-    emit({ id: sent.at(-1).id, result: invalid });
-    await assert.rejects(audit, /ERR_INVALID_REQUEST/);
-  }
-  const exp = b.call("readAudit", { ...q, export: true });
-  emit({ id: sent.at(-1).id, result: { panel: "cancelled" } });
-  assert.equal((await exp).panel, "cancelled");
-  b.dispose();
-  assert.throws(() => connect(win, binding));
-});
-test("timeout is terminal, late responses ignored, no replay", async () => {
-  const { win, binding, emit, sent } = fixture();
-  const b = connect(win, binding, 5);
-  await assert.rejects(b.call("listNodes", {}), /ERR_TIMEOUT/);
-  emit({ result: [] });
+test("mutation timeouts do not retry, page close rejects pending work", async () => {
+  const { win, runtime, sent, handlers } = fixture();
+  const call = connect(win, runtime, 10);
+  await assert.rejects(call("reset_token"), /ERR_TIMEOUT/);
   assert.equal(sent.length, 1);
-  b.dispose();
+  const pending = call("settings");
+  handlers.pagehide();
+  await assert.rejects(pending, /ERR_CANCELLED/);
+  await assert.rejects(call("settings"), /ERR_INVALID_REQUEST/);
 });
-test("inbound generation CAS conflict and revocation leave outbound unchanged, resume does not reconnect", async () => {
-  const { call, simulate } = demo();
-  const peers = () => call("listPeers", { direction: "inbound" });
-  const outbound = await call("listNodes", {});
-  assert.equal((await call("readIdentity", {})).enabled, false);
-  const [p, other] = await peers();
-  const args = {
-    id: p.id,
-    generation: p.generation,
-    scopes: ["readonly", "sync"],
-  };
-  await call("requestGrant", args);
+test("errors, unexpected routes, oversize requests and invalid responses fail closed", async () => {
+  const { win, runtime, sent, reply } = fixture();
+  const call = connect(win, runtime);
+  await assert.rejects(call("../exec"), /ERR_INVALID_REQUEST/);
   await assert.rejects(
-    call("requestGrant", args),
-    (e) =>
-      panelError(e) === "ERR_REQUEST_CONFLICT · 授权世代已变化，请重新核对",
+    call("hosts_add", { code: "密".repeat(32000) }),
+    /ERR_LIMIT/,
   );
-  assert.equal((await peers())[0].generation, p.generation + 1);
-  assert.deepEqual((await peers())[1], other);
-  await call("requestServe", { enabled: true });
-  await call("requestInvite", {});
-  assert.equal((await call("listPending", {})).length, 1);
-  simulate(p.id);
-  assert.ok((await call("readIdentity", {})).active);
-  await call("pause", {});
-  await call("requestResume", {});
-  assert.equal((await call("readIdentity", {})).active, null);
-  assert.deepEqual(await call("listPending", {}), []);
-  await call("requestRevoke", { id: p.id, generation: p.generation + 1 });
-  assert.deepEqual(await call("listNodes", {}), outbound);
+  assert.equal(sent.length, 0);
+  const p = call("hosts_list");
+  reply({ id: sent.at(-1).id, result: {} });
+  await assert.rejects(p, /ERR_LOCAL_API/);
+  const q = call("setup_apply", { agent: "orca" });
+  reply({ id: sent.at(-1).id, error: { code: "ERR_SETUP" } });
+  await assert.rejects(q, /ERR_SETUP/);
 });
-test("UTC half-open interval, rotations, same timestamp, stable snapshot and cross filters", async () => {
-  const { call } = demo();
-  const q = period();
-  const first = await call("readAudit", q);
-  const second = await call("readAudit", { ...q, cursor: first.next_cursor });
-  const third = await call("readAudit", { ...q, cursor: second.next_cursor });
-  const rows = [...first.items, ...second.items, ...third.items];
-  assert.deepEqual(
-    rows.map((r) => r.seq),
-    Array.from({ length: 240 }, (_, i) => 240 - i),
-  );
-  assert.equal(first.items.at(-1).utc, second.items[0].utc);
-  const {
-    utc: from,
-    method,
-    request_id,
-    result,
-    direction,
-    subject,
-  } = rows[100];
-  const match = await call("readAudit", {
-    from,
-    to: rows[90].utc,
-    method,
-    request_id,
-    result,
-    direction,
-    subject,
+test("legacy inventory excludes management methods, accepts missing clients", () => {
+  const old = parse("integration_status", {
+    mcp_tools: [
+      "hosts_list",
+      "hosts_delete",
+      "reset_token",
+      "setup_apply",
+      "settings",
+    ],
   });
-  assert.deepEqual(match.items, [rows[100]]);
-  assert.equal(
-    (await call("readAudit", { ...q, to: from, request_id })).items.length,
-    0,
-  );
-  const segments = [rows.slice(0, 90), rows.slice(90)];
-  const read = reader(segments);
-  const cursor = read(q).next_cursor;
-  segments.pop();
-  assert.deepEqual(read({ ...q, cursor }).items, second.items);
-  assert.throws(() => read({ ...q, cursor, result }), /ERR_REQUEST_CONFLICT/);
-  assert.throws(() =>
-    validate({ op: "readAudit", args: { ...q, cursor, export: true } }),
+  assert.deepEqual(old.clients, []);
+  assert.deepEqual(toolGroups(old), [{ label: "主机", tools: ["hosts_list"] }]);
+});
+test("catalog covers nine groups and 22 tools, five clients, skills and five prompt lines", async () => {
+  const data = await demo("integration_status");
+  const grouped = toolGroups(data);
+  assert.equal(grouped.length, 9);
+  assert.equal(new Set(grouped.flatMap((g) => g.tools)).size, 22);
+  assert.equal(data.clients.length, 5);
+  assert.equal(data.ai_install_prompt.split("\n").length, 5);
+  assert.equal(data.skills.length, 5);
+  assert.ok(data.skills.every((s) => s.content.startsWith("---")));
+  const response = parse("integration_status", {
+    ...data,
+    tools: [{ name: "exec", category: "command", description: "run" }],
+  });
+  assert.deepEqual(toolGroups(response), [{ label: "命令", tools: ["exec"] }]);
+});
+test("host lifecycle, offline probe, key rotation, settings and filtered audit export", async () => {
+  const before = await demo("connection_code");
+  await demo("reset_token");
+  assert.notEqual((await demo("connection_code")).code, before.code);
+  for (const request of [
+    { code: "demo" },
+    { addr: "127.0.0.1:7681", token: "demo" },
+  ]) {
+    const { node_id } = await demo("hosts_add", request);
+    assert.equal(
+      (await demo("host_status", { host: node_id })).name,
+      "New-Host",
+    );
+    await demo("hosts_delete", { node_id });
+    await assert.rejects(
+      demo("host_status", { host: node_id }),
+      /ERR_NODE_UNREACHABLE/,
+    );
+  }
+  const cfg = await demo("settings_update", {
+    mesh_secret: "private",
+    theme: "light",
+  });
+  assert.equal(cfg.theme, "light");
+  assert.ok(!("mesh_secret" in cfg));
+  const args = { direction: "outbound", query: "exec" };
+  const rows = await demo("audit_query", args);
+  assert.equal(rows.length, 1);
+  assert.deepEqual(
+    JSON.parse(
+      (await demo("audit_export", { ...args, format: "jsonl" })).content,
+    ),
+    rows[0],
   );
 });
-
-test("stop invalidates outbound authorization even if an older node list arrives late", async () => {
-  const { win, binding, emit, stops } = fixture();
-  const b = connect(win, binding);
-  const nodes = await demo().call("listNodes", {});
-  const list = b.call("listNodes", {});
-  const stop = b.call("pause", {});
-  emit({ id: stops[0].id, result: { paused: true } });
-  await stop;
-  emit({ result: nodes });
-  await list;
-  await assert.rejects(
-    b.call("readStatus", { target: "build-win" }),
-    /ERR_TARGET_DENIED/,
-  );
-  b.dispose();
+test("client install and removal update both statuses", async () => {
+  const agent = "cursor";
+  for (const install of [true, false]) {
+    await demo(install ? "setup_apply" : "setup_remove", {
+      agent,
+      install_mcp: install,
+      install_skills: install,
+    });
+    const client = (await demo("integration_status")).clients.find(
+      (c) => c.id === agent,
+    );
+    assert.equal(client.mcp_installed, install);
+    assert.equal(client.skills_installed, install);
+  }
 });
 
-test("pairing failures require fresh invitations and never label refusal as timeout", () => {
-  const refused = panelError(Error("ERR_AUTH_FAILED"), "requestPair");
-  assert.match(refused, /核对身份.*新邀请/);
-  assert.doesNotMatch(refused, /超时/);
-  assert.match(panelError(Error("ERR_TIMEOUT"), "requestPair"), /超时.*新邀请/);
-  assert.match(
-    panelError(Error("ERR_NODE_UNREACHABLE"), "requestInvite"),
-    /重新生成邀请/,
+test("setup inspects all five client results and rejects partial success", async () => {
+  const data = await demo("setup_apply", {
+    agent: "all",
+    install_mcp: true,
+    install_skills: true,
+  });
+  assert.equal(data.results.length, 5);
+  checkSetup(data, "all", true);
+  assert.throws(
+    () => checkSetup({ results: data.results.slice(0, 4) }, "all", true),
+    /ERR_SETUP/,
   );
-  assert.match(
-    panelError(Error("ERR_PAIR_USED"), "requestPair"),
-    /重新生成邀请/,
+  data.results[1].error = "ERR_CONFIG";
+  data.results[4].error = "ERR_IO";
+  assert.throws(
+    () => checkSetup(data, "all", true),
+    /claude-code.*ERR_CONFIG.*antigravity.*ERR_IO/,
   );
-  assert.doesNotMatch(
-    panelError(Error("ERR_AUTH_FAILED"), "requestGrant"),
-    /新邀请/,
-  );
-});
-
-test("closed session variants reject mixed directions, stale grants and secrets", async () => {
-  const base = {
-    name: "node",
-    os: "linux",
-    enabled: true,
-    paused: false,
-    active: null,
-    listen: null,
-    network: "lan",
-  };
-  const session = { peer: "peer", mode: "lan", connected: true };
-  const expiry = { expires_at: "2026-12-26T00:00:00.000Z" };
-  const read = (value) => {
-    const f = fixture();
-    const b = connect(f.win, f.binding);
-    const result = b.call("readIdentity", {});
-    f.emit({ result: { ...base, ...value } });
-    return result.finally(() => b.dispose());
-  };
-  assert.deepEqual((await read({ session })).session, session);
-  assert.deepEqual((await read({ session: expiry })).session, expiry);
-  for (const value of [
-    { session, paused: true },
-    { session, network: "cross" },
-    { session: { ...session, ...expiry } },
-    { session: { ...session, path: "udp" } },
-    { session: { ...session, uri: "invalid" } },
-    { session: expiry, network: "paired" },
-  ])
-    await assert.rejects(read(value), /ERR_INVALID_REQUEST/);
-  for (const args of [
-    { temporary: false },
-    { temporary: true, uri: "invalid" },
-  ])
-    assert.throws(() => validate({ op: "requestPair", args }));
-  assert.throws(() => validate({ op: "prepareCross", args: {} }));
+  const removed = await demo("setup_remove", { agent: "all" });
+  checkSetup(removed, "all", false);
+  assert.throws(() => parse("setup_apply", { ok: true }), /ERR_LOCAL_API/);
 });

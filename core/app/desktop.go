@@ -7,12 +7,14 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"octact/core/internal/config"
@@ -42,7 +44,7 @@ func VerifiedResource(name, digest string) ([]byte, error) {
 type Surface interface {
 	Run(context.Context, []byte, func(string)) error
 	Deliver(string)
-	Prompt(context.Context, string, string) (string, bool)
+	Window(string)
 }
 
 type document struct {
@@ -51,15 +53,17 @@ type document struct {
 	windowLast uint64
 	busy       chan struct{}
 	client     localapi.Runtime
+	host       ports.Host
+	dir        string
 }
 
 var decimalID = regexp.MustCompile("^[1-9][0-9]{0,15}$")
 
 func (d *document) receive(ctx context.Context, s Surface, line string) {
-	if len(line) < 2 || len(line) > 16<<20 || ctx.Err() != nil {
+	if len(line) < 2 || len(line) > 65536 || ctx.Err() != nil {
 		return
 	}
-	m, e := p.ParseStrictJSON([]byte(line[1:]), 16<<20)
+	m, e := p.ParseStrictJSON([]byte(line[1:]), 65536)
 	id, _ := m["id"].(string)
 	n, _ := strconv.ParseUint(id, 10, 53)
 	if line[0] == 'W' {
@@ -68,16 +72,18 @@ func (d *document) receive(ctx context.Context, s Surface, line string) {
 		}
 		d.windowLast = n
 		action, _ := m["action"].(string)
-		if host, ok := s.(interface{ Window(string) }); ok && slices.Contains([]string{"minimize", "maximize", "restore", "close", "light", "dark"}, action) {
-			host.Window(action)
+		if slices.Contains([]string{"minimize", "maximize", "restore", "close", "light", "dark"}, action) {
+			s.Window(action)
 		}
 		return
 	}
-	if e != nil || len(m) != 5 || m["nonce"] != d.nonce || m["v"] != json.Number("1") || !decimalID.MatchString(id) || n <= d.last || n > 9007199254740991 {
+	if line[0] != 'A' || e != nil || len(m) != 6 || m["authorization"] != "Bearer "+d.client.Token || m["nonce"] != d.nonce || m["v"] != json.Number("1") || !decimalID.MatchString(id) || n <= d.last || n > 9007199254740991 {
 		return
 	}
 	d.last = n
-	op, _ := m["op"].(string)
+	url, _ := m["url"].(string)
+	op, local := strings.CutPrefix(url, "http://"+d.client.Addr+"/v2/")
+	check := url == "window:check-update"
 	argsObj, ok := m["args"].(p.Object)
 	reply := func(result json.RawMessage, err error) {
 		env := p.Object{"v": 1, "nonce": d.nonce, "id": id}
@@ -91,7 +97,10 @@ func (d *document) receive(ctx context.Context, s Surface, line string) {
 			s.Deliver(string(b))
 		}
 	}
-	if !ok || op == "" {
+	if !ok || !(check && len(argsObj) == 0 || local && slices.Contains([]string{
+		"hosts_list", "host_status", "hosts_add", "hosts_delete", "connection_code", "reset_token",
+		"settings", "settings_update", "audit_query", "audit_export", "integration_status", "setup_apply", "setup_remove", "shutdown",
+	}, op)) {
 		reply(nil, p.ErrParams)
 		return
 	}
@@ -110,9 +119,48 @@ func (d *document) receive(ctx context.Context, s Surface, line string) {
 		}
 		c, cancel := context.WithTimeout(ctx, 60*time.Second)
 		defer cancel()
+		if check {
+			updater, ok := d.host.(update.Host)
+			if !ok {
+				reply(nil, p.Code("ERR_UNAVAILABLE"))
+				return
+			}
+			var out, diag bytes.Buffer
+			if update.Desktop(c, updater, Version, []string{"check"}, &out, &diag) != 0 {
+				reply(nil, errors.New(strings.TrimSpace(diag.String())))
+				return
+			}
+			result, _ := json.Marshal(strings.TrimSpace(out.String()))
+			reply(result, nil)
+			return
+		}
+		// The verified document is deliberately offline. Only this native adapter
+		// can POST to the authenticated loopback runtime. Never follow a renderer URL.
 		res, err := d.client.Call(c, "ui", op, raw)
+		if err == nil && op == "audit_export" {
+			res, err = saveAudit(d.dir, res)
+		}
 		reply(res, err)
 	}()
+}
+
+// WebView downloads are disabled. Save only the server's export, with an
+// exclusive file name under the private instance directory.
+func saveAudit(dir string, raw json.RawMessage) (json.RawMessage, error) {
+	var report struct{ Format, Content string }
+	if json.Unmarshal(raw, &report) != nil || (report.Format != "jsonl" && report.Format != "csv") {
+		return nil, p.ErrParams
+	}
+	f, err := os.CreateTemp(dir, "audit-*."+report.Format)
+	if err != nil {
+		return nil, p.ErrIO
+	}
+	_, err = f.WriteString(report.Content)
+	if errors.Join(err, f.Close()) != nil {
+		_ = os.Remove(f.Name())
+		return nil, p.ErrIO
+	}
+	return json.Marshal(p.Object{"path": f.Name(), "format": report.Format})
 }
 
 func DesktopDir() (string, error) {
@@ -127,7 +175,7 @@ func DesktopDir() (string, error) {
 
 // Desktop opens the local v2 node engine on launch and shuts it down cleanly
 // within 2 seconds when the desktop window closes.
-func Desktop(h ports.Host, s Surface, dir, folder string) error {
+func Desktop(h ports.Host, s Surface, dir, folder string) (err error) {
 	html, e := VerifiedResource(filepath.Join(folder, "workbench.html"), DesktopHash)
 	if e != nil {
 		return e
@@ -150,7 +198,7 @@ func Desktop(h ports.Host, s Surface, dir, folder string) error {
 		cancel()
 		deadline, done := context.WithTimeout(context.Background(), 2*time.Second)
 		defer done()
-		_ = engine.Stop(deadline)
+		err = errors.Join(err, engine.Stop(deadline))
 	}()
 
 	client, e := localapi.Client(h, dir)
@@ -163,7 +211,21 @@ func Desktop(h ports.Host, s Surface, dir, folder string) error {
 		nonce:  base64.RawURLEncoding.EncodeToString(random[:]),
 		busy:   make(chan struct{}, 16),
 		client: client,
+		host:   h,
+		dir:    dir,
 	}
 	html = bytes.ReplaceAll(html, []byte("OCTACT_DOCUMENT_TOKEN"), []byte(d.nonce))
+	runtime, e := json.Marshal(p.Object{"addr": client.Addr, "token": client.Token})
+	if e != nil || bytes.Count(html, []byte("OCTACT_RUNTIME_CONFIG")) != 1 {
+		return p.Code("ERR_LOCAL_API")
+	}
+	html = bytes.Replace(html, []byte("OCTACT_RUNTIME_CONFIG"), runtime, 1)
+	go func() {
+		select {
+		case <-engine.Done():
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
 	return s.Run(ctx, html, func(line string) { d.receive(ctx, s, line) })
 }
