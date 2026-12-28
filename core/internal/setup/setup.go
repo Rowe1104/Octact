@@ -1,0 +1,236 @@
+// Package setup manages per-user MCP and skill installation without a registry.
+package setup
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+
+	"octact/core/internal/mcp"
+	"octact/skills"
+)
+
+type Manager struct {
+	Home, Binary        string
+	codex, claude, orca string
+}
+
+type Client struct {
+	ID              string `json:"id"`
+	Name            string `json:"name"`
+	Detected        bool   `json:"detected"`
+	MCPInstalled    bool   `json:"mcp_installed"`
+	SkillsInstalled bool   `json:"skills_installed"`
+	ConfigPath      string `json:"config_path"`
+	SkillsDir       string `json:"skills_dir"`
+	Error           string `json:"error,omitempty"`
+}
+type Request struct {
+	Agent         string `json:"agent"`
+	InstallMCP    bool   `json:"install_mcp"`
+	InstallSkills bool   `json:"install_skills"`
+}
+type Result struct {
+	ID            string `json:"id"`
+	Agent         string `json:"agent"`
+	Installed     bool   `json:"installed"`
+	Backup        string `json:"backup_path"`
+	SkillsWritten int    `json:"skills_written"`
+	Error         string `json:"error"`
+}
+type Response struct {
+	Results []Result `json:"results"`
+}
+
+var lock sync.Mutex
+var ErrParams = errors.New("ERR_INVALID_PARAMS")
+
+func Current() (Manager, error) {
+	bin, err := os.Executable()
+	if err != nil {
+		return Manager{}, err
+	}
+	m := Manager{Home: os.Getenv("OCTACT_SETUP_HOME"), Binary: bin}
+	if m.Home == "" {
+		m.Home, err = os.UserHomeDir()
+		if err != nil {
+			return Manager{}, err
+		}
+		m.codex = os.Getenv("CODEX_HOME")
+		m.claude = os.Getenv("CLAUDE_CONFIG_DIR")
+		m.orca = os.Getenv("OCTACT_ORCA_MCP_CONFIG")
+	}
+	for _, path := range []string{m.Home, m.codex, m.claude, m.orca} {
+		if path != "" && !filepath.IsAbs(path) {
+			return Manager{}, ErrParams
+		}
+	}
+	return m, nil
+}
+
+func exists(path string) bool { _, err := os.Lstat(path); return err == nil }
+
+func (m Manager) clients() []Client {
+	home := func(s string) string { return filepath.Join(m.Home, filepath.FromSlash(s)) }
+	codex := m.codex
+	if codex == "" {
+		codex = home(".codex")
+	}
+	claude, claudeJSON := m.claude, home(".claude.json")
+	if claude == "" {
+		claude = home(".claude")
+	} else {
+		claudeJSON = filepath.Join(claude, ".claude.json")
+	}
+	shared := home(".gemini/config/skills")
+	ag := home(".gemini/config/mcp_config.json")
+	legacy := home(".gemini/antigravity/mcp_config.json")
+	if !exists(ag) && (exists(legacy) || exists(filepath.Dir(legacy)) && !exists(filepath.Dir(ag))) {
+		ag = legacy
+	}
+	orca := m.orca
+	if orca == "" {
+		for _, path := range []string{".orca/mcp.json", ".orca/mcp_config.json", ".config/orca/mcp.json"} {
+			if exists(home(path)) {
+				orca = home(path)
+				break
+			}
+		}
+	}
+	o := Client{ID: "orca", Name: "Orca", ConfigPath: orca, SkillsDir: shared, Detected: orca != "" || exists(home(".orca")) || exists(shared)}
+	if orca == "" {
+		o.ConfigPath = home(".orca/mcp.json")
+		o.Error = "Orca MCP config not found. Checked ~/.orca/{mcp.json,mcp_config.json}, ~/.config/orca/mcp.json. Set OCTACT_ORCA_MCP_CONFIG to an absolute path or import the snippet in Orca Settings → MCP servers."
+	}
+	return []Client{o,
+		{ID: "claude-code", Name: "Claude Code", ConfigPath: claudeJSON, SkillsDir: filepath.Join(claude, "skills"), Detected: exists(claudeJSON) || exists(claude)},
+		{ID: "codex", Name: "Codex", ConfigPath: filepath.Join(codex, "config.toml"), SkillsDir: filepath.Join(codex, "skills"), Detected: exists(codex)},
+		{ID: "cursor", Name: "Cursor", ConfigPath: home(".cursor/mcp.json"), SkillsDir: home(".cursor/skills"), Detected: exists(home(".cursor"))},
+		{ID: "antigravity", Name: "Antigravity", ConfigPath: ag, SkillsDir: shared, Detected: exists(filepath.Dir(ag)) || exists(filepath.Dir(legacy))},
+	}
+}
+
+func (m Manager) List() []Client {
+	lock.Lock()
+	defer lock.Unlock()
+	clients := m.clients()
+	for i := range clients {
+		c := &clients[i]
+		_, _, installed, err := m.config(*c, false)
+		if err != nil {
+			c.Error = err.Error()
+		}
+		c.MCPInstalled = installed
+		c.SkillsInstalled = true
+		for _, s := range skills.All() {
+			data, err := read(filepath.Join(c.SkillsDir, s.Name, "SKILL.md"))
+			if err != nil || string(data) != s.Content {
+				c.SkillsInstalled = false
+				break
+			}
+		}
+	}
+	return clients
+}
+
+func (m Manager) Prompt() string {
+	return fmt.Sprintf("使用可执行文件 \"%s\" 接入 Octact。\n运行 setup --list 确认当前客户端 ID 和配置路径。\n运行 setup --agent <ID> 安装 MCP 与内置技能。\n重载客户端，调用 hosts_list（ping=true）并报告在线主机。", m.Binary)
+}
+
+func (m Manager) Status(url string) map[string]any {
+	tools, res, prompts := mcp.Catalog()
+	snippet, _ := json.MarshalIndent(map[string]any{"mcpServers": map[string]any{"octact": m.entry()}}, "", "  ")
+	return map[string]any{"binary_path": m.Binary, "mcp_command": []string{m.Binary, "mcp"}, "mcp_http_url": url,
+		"ai_install_prompt": m.Prompt(), "mcp_json_snippet": string(snippet), "mcp_toml_snippet": m.toml(),
+		"tools": tools, "resources": res, "prompts": prompts, "skills": skills.All(), "clients": m.List()}
+}
+
+func (m Manager) Change(req Request, remove bool) (Response, error) {
+	lock.Lock()
+	defer lock.Unlock()
+	if !filepath.IsAbs(m.Home) || !filepath.IsAbs(m.Binary) || !remove && !req.InstallMCP && !req.InstallSkills {
+		return Response{}, ErrParams
+	}
+	var response Response
+	for _, c := range m.clients() {
+		if req.Agent != "all" && req.Agent != c.ID {
+			continue
+		}
+		r := Result{ID: c.ID, Agent: c.ID}
+		if err := m.change(c, req, remove, &r); err != nil {
+			r.Error = err.Error()
+		} else {
+			r.Installed = !remove
+		}
+		response.Results = append(response.Results, r)
+	}
+	if len(response.Results) == 0 {
+		return Response{}, ErrParams
+	}
+	return response, nil
+}
+
+func (m Manager) change(c Client, req Request, remove bool, r *Result) error {
+	var old, next []byte
+	if remove || req.InstallMCP {
+		if c.Error != "" && !remove {
+			return errors.New(c.Error)
+		}
+		var err error
+		old, next, _, err = m.config(c, remove)
+		if err != nil {
+			return err
+		}
+	}
+	if !remove && req.InstallSkills {
+		if err := writeSkills(c.SkillsDir, false, r); err != nil {
+			return err
+		}
+	}
+	if next != nil {
+		backup, err := replace(c.ConfigPath, old, next)
+		r.Backup = backup
+		if err != nil {
+			return err
+		}
+	}
+	if !remove {
+		return nil
+	}
+	// Orca and Antigravity may use the same directory. Do not remove
+	// the other client's live installation when disconnecting one.
+	if req.Agent != "all" {
+		for _, other := range m.clients() {
+			if other.ID == c.ID || other.SkillsDir != c.SkillsDir {
+				continue
+			}
+			_, _, installed, err := m.config(other, false)
+			if err != nil {
+				return err
+			}
+			if installed {
+				return nil
+			}
+		}
+	}
+	return writeSkills(c.SkillsDir, true, r)
+}
+
+func Export(dir string) (int, error) {
+	lock.Lock()
+	defer lock.Unlock()
+	if strings.TrimSpace(dir) == "" {
+		return 0, ErrParams
+	}
+	dir, err := filepath.Abs(dir)
+	if err != nil {
+		return 0, err
+	}
+	var r Result
+	err = writeSkills(dir, false, &r)
+	return r.SkillsWritten, err
+}

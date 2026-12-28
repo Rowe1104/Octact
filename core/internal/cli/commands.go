@@ -1,0 +1,183 @@
+package cli
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"strconv"
+	"strings"
+
+	"octact/core/internal/protocol"
+)
+
+const Usage = `Usage: octact <command>
+  serve                         Start the node
+  mcp                           Serve MCP over stdio
+  setup [--list | --agent <id|all> | --remove <id> | --skills-dir <dir> | --prompt]
+    IDs: orca, claude-code, codex, cursor, antigravity
+  hosts [list | add <code|-> [--alias <name>] | rm <host> | code]
+  status [host]
+  exec [--host <alias>] <command...>
+  audit [--host <alias>] [--action <act>] [--limit <1..2000>] [--export jsonl|csv]
+  reset-token
+  v2 <action> [json|-]          Call the loopback API directly
+  update ...                    Manage software updates
+  version
+`
+
+func Setup(args []string) (string, string, error) {
+	if len(args) == 0 {
+		return "--list", "", nil
+	}
+	if len(args) == 1 && (args[0] == "--list" || args[0] == "--prompt") {
+		return args[0], "", nil
+	}
+	if len(args) == 2 && args[1] != "" {
+		switch args[0] {
+		case "--agent", "--remove", "--skills-dir":
+			return args[0], args[1], nil
+		}
+	}
+	return "", "", protocol.ErrParams
+}
+
+func parse(args []string, in io.Reader) (string, protocol.Object, error) {
+	p := protocol.Object{}
+	if len(args) == 0 {
+		return "", nil, protocol.ErrParams
+	}
+	cmd, args := args[0], args[1:]
+	switch cmd {
+	case "hosts":
+		switch {
+		case len(args) == 0 || len(args) == 1 && args[0] == "list":
+			p["ping"] = true
+			return "hosts_list", p, nil
+		case len(args) == 1 && args[0] == "code":
+			return "connection_code", p, nil
+		case len(args) == 2 && args[0] == "rm" && args[1] != "":
+			p["host"] = args[1]
+			return "hosts_delete", p, nil
+		case (len(args) == 2 || len(args) == 4 && args[2] == "--alias" && args[3] != "") && args[0] == "add":
+			code := args[1]
+			if code == "-" {
+				data, err := io.ReadAll(io.LimitReader(in, 65537))
+				if err != nil || len(data) > 65536 {
+					return "", nil, protocol.ErrParams
+				}
+				code = strings.TrimSpace(string(data))
+			}
+			if code == "" {
+				return "", nil, protocol.ErrParams
+			}
+			p["code"] = code
+			if len(args) == 4 {
+				p["alias"] = args[3]
+			}
+			return "hosts_add", p, nil
+		}
+	case "status":
+		if len(args) == 1 && args[0] != "" {
+			p["host"] = args[0]
+		} else if len(args) != 0 {
+			return "", nil, protocol.ErrParams
+		}
+		return "host_status", p, nil
+	case "exec":
+		if len(args) > 0 && args[0] == "--host" {
+			if len(args) < 3 || args[1] == "" {
+				return "", nil, protocol.ErrParams
+			}
+			p["host"] = args[1]
+			args = args[2:]
+		}
+		if len(args) > 0 && args[0] == "--" {
+			args = args[1:]
+		}
+		if len(args) == 0 || args[0] == "" {
+			return "", nil, protocol.ErrParams
+		}
+		if len(args) == 1 {
+			p["command"] = args[0]
+		} else {
+			p["argv"] = args
+		}
+		return "exec", p, nil
+	case "audit":
+		action := "audit_query"
+		for len(args) > 0 {
+			if len(args) < 2 || args[1] == "" {
+				return "", nil, protocol.ErrParams
+			}
+			flag, val := args[0], args[1]
+			args = args[2:]
+			key := strings.TrimPrefix(flag, "--")
+			if key == "export" {
+				key = "format"
+			}
+			if p[key] != nil {
+				return "", nil, protocol.ErrParams
+			}
+			switch flag {
+			case "--host", "--action":
+				p[key] = val
+			case "--limit":
+				n, err := strconv.Atoi(val)
+				if err != nil || n < 1 || n > 2000 {
+					return "", nil, protocol.ErrParams
+				}
+				p[key] = n
+			case "--export":
+				if val != "csv" && val != "jsonl" {
+					return "", nil, protocol.ErrParams
+				}
+				p[key] = val
+				action = "audit_export"
+			default:
+				return "", nil, protocol.ErrParams
+			}
+		}
+		return action, p, nil
+	case "reset-token":
+		if len(args) == 0 {
+			return "reset_token", p, nil
+		}
+	default:
+		return "", nil, protocol.ErrUnavailable
+	}
+	return "", nil, protocol.ErrParams
+}
+
+func Command(ctx context.Context, args []string, in io.Reader, out io.Writer, call func(context.Context, string, string, json.RawMessage) (json.RawMessage, error)) error {
+	action, params, err := parse(args, in)
+	if err == protocol.ErrUnavailable {
+		return Run(ctx, args, in, out, call)
+	}
+	if err != nil {
+		return err
+	}
+	data, err := json.Marshal(params)
+	if err != nil {
+		return err
+	}
+	res, err := call(ctx, "cli", action, data)
+	if err != nil {
+		return err
+	}
+	if action == "audit_export" || action == "connection_code" {
+		var payload struct{ Code, Content *string }
+		if json.Unmarshal(res, &payload) != nil {
+			return protocol.ErrInternal
+		}
+		if action == "audit_export" && payload.Content != nil {
+			_, err = io.WriteString(out, *payload.Content)
+			return err
+		}
+		if action == "connection_code" && payload.Code != nil {
+			_, err = io.WriteString(out, *payload.Code+"\n")
+			return err
+		}
+		return protocol.ErrInternal
+	}
+	return json.NewEncoder(out).Encode(res)
+}

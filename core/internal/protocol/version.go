@@ -35,7 +35,7 @@ func RuntimeMethods() []string {
 	return []string{
 		"hosts_list", "host_status", "hosts_add", "hosts_delete",
 		"connection_code", "reset_token", "settings", "settings_update",
-		"integration_status", "shutdown",
+		"integration_status", "setup_apply", "setup_remove", "mcp", "shutdown",
 		"exec",
 		"fs_list", "fs_read", "fs_write", "fs_transfer",
 		"log_tail",

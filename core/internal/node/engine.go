@@ -26,6 +26,7 @@ import (
 	"octact/core/internal/config"
 	"octact/core/internal/localapi"
 	"octact/core/internal/protocol"
+	"octact/core/internal/setup"
 	"octact/core/internal/transport"
 	"octact/core/ports"
 )
@@ -240,7 +241,7 @@ func (e *Engine) Start(parent context.Context) error {
 		BaseContext:       func(net.Listener) context.Context { return ctx },
 		TLSNextProto:      make(map[string]func(*http.Server, *tls.Conn, http.Handler)),
 	}
-	e.api, err = localapi.Start(ctx, e.native, e.dir, e.dispatch, cancel)
+	e.api, err = localapi.Start(ctx, e.native, e.dir, e.version, e.dispatch, cancel)
 	if err != nil {
 		cancel()
 		ln.Close()
@@ -826,17 +827,17 @@ type result = map[string]any
 func (e *Engine) settingsPayload() result {
 	c := e.store.Settings()
 	return result{
-		"node_id":              c.NodeID,
-		"name":                 c.Name,
-		"listen_addr":          e.addr,
-		"configured_listen":    c.ListenAddr,
-		"easytier_enabled":     c.EasyTierEnabled,
-		"easytier_connected":   e.mesh != nil && e.mesh.Connected(),
-		"mesh_name":            c.MeshName,
-		"mesh_secret_set":      c.MeshSecret != "",
-		"mesh_ip":              c.MeshIP(),
-		"relay_peers":          c.RelayPeers,
-		"theme":                c.Theme,
+		"node_id":            c.NodeID,
+		"name":               c.Name,
+		"listen_addr":        e.addr,
+		"configured_listen":  c.ListenAddr,
+		"easytier_enabled":   c.EasyTierEnabled,
+		"easytier_connected": e.mesh != nil && e.mesh.Connected(),
+		"mesh_name":          c.MeshName,
+		"mesh_secret_set":    c.MeshSecret != "",
+		"mesh_ip":            c.MeshIP(),
+		"relay_peers":        c.RelayPeers,
+		"theme":              c.Theme,
 	}
 }
 
@@ -1095,6 +1096,9 @@ func (e *Engine) dispatch(ctx context.Context, source, action string, data json.
 		if err := decodeStrict(data, &a); err != nil {
 			return nil, err
 		}
+		if h, ok := e.store.Find(a.Host); ok {
+			a.Host = h.NodeID
+		}
 		events, err := e.log.Query(a)
 		if err != nil {
 			return nil, errors.New("ERR_AUDIT_QUERY")
@@ -1109,6 +1113,9 @@ func (e *Engine) dispatch(ctx context.Context, source, action string, data json.
 		if err := decodeStrict(data, &a); err != nil {
 			return nil, err
 		}
+		if h, ok := e.store.Find(a.Host); ok {
+			a.Host = h.NodeID
+		}
 		text, err := e.log.Export(a.Filter, a.Format)
 		if err != nil {
 			return nil, errors.New("ERR_AUDIT_EXPORT")
@@ -1119,7 +1126,29 @@ func (e *Engine) dispatch(ctx context.Context, source, action string, data json.
 		if err := decodeStrict(data, &struct{}{}); err != nil {
 			return nil, err
 		}
-		return result{"mcp_tools": protocol.RuntimeMethods(), "skills_installed": []string{}}, nil
+		m, err := setup.Current()
+		if err != nil {
+			return nil, config.ErrInvalid
+		}
+		return m.Status(localapi.MCPURL(ctx)), nil
+	case "setup_apply", "setup_remove":
+		var req setup.Request
+		if action == "setup_remove" {
+			var arg struct {
+				Agent string `json:"agent"`
+			}
+			if err := decodeStrict(data, &arg); err != nil {
+				return nil, err
+			}
+			req.Agent = arg.Agent
+		} else if err := decodeStrict(data, &req); err != nil {
+			return nil, err
+		}
+		m, err := setup.Current()
+		if err != nil {
+			return nil, config.ErrInvalid
+		}
+		return m.Change(req, action == "setup_remove")
 
 	case "shutdown":
 		if err := decodeStrict(data, &struct{}{}); err != nil {

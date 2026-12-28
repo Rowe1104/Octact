@@ -128,16 +128,18 @@ func forbidden(p pkg) error {
 		case "octact/platform/internal/uds":
 			allowed = dep == "octact/core/ports"
 		case "octact/core/internal/node":
-			allowed = dep == "octact/core/internal/audit" || dep == "octact/core/internal/config" || dep == "octact/core/internal/localapi" || dep == "octact/core/internal/protocol" || dep == "octact/core/internal/transport" || dep == "octact/core/ports"
+			allowed = dep == "octact/core/internal/setup" || dep == "octact/core/internal/mcp" || dep == "octact/core/internal/audit" || dep == "octact/core/internal/config" || dep == "octact/core/internal/localapi" || dep == "octact/core/internal/protocol" || dep == "octact/core/internal/transport" || dep == "octact/core/ports"
 		case "octact/core/internal/transport":
 			allowed = dep == "octact/core/internal/config" || dep == "octact/core/internal/protocol"
 		case "octact/core/internal/config":
 			allowed = dep == "octact/core/ports"
+		case "octact/core/internal/setup":
+			allowed = dep == "octact/skills" || dep == "octact/core/internal/mcp"
 		case "octact/core/internal/localapi":
-			allowed = dep == "octact/core/ports" || dep == "octact/core/internal/config"
+			allowed = dep == "octact/core/internal/mcp" || dep == "octact/core/ports" || dep == "octact/core/internal/config"
 		case "octact/core/app":
 			switch dep {
-			case "octact/core/internal/node", "octact/core/internal/config", "octact/core/internal/localapi", "octact/core/internal/update", "octact/core/cmd/octact", "octact/core/ports", "octact/core/internal/cli", "octact/core/internal/mcp", "octact/core/internal/protocol":
+			case "octact/core/internal/setup", "octact/core/internal/node", "octact/core/internal/config", "octact/core/internal/localapi", "octact/core/internal/update", "octact/core/cmd/octact", "octact/core/ports", "octact/core/internal/cli", "octact/core/internal/mcp", "octact/core/internal/protocol":
 				allowed = true
 			}
 		case "octact/core/internal/cli", "octact/core/internal/mcp", "octact/core/cmd/octact":
@@ -169,6 +171,9 @@ func forbidden(p pkg) error {
 
 func TestForbiddenImports(t *testing.T) {
 	for _, bad := range []pkg{
+		{ImportPath: "octact/core/internal/setup", Imports: []string{"octact/core/internal/node"}},
+		{ImportPath: "octact/core/internal/mcp", Imports: []string{"octact/core/internal/setup"}},
+		{ImportPath: "octact/skills", Imports: []string{"octact/core/internal/cli"}},
 		{ImportPath: "octact/core/internal/node", Imports: []string{"octact/platform/windows"}},
 		{ImportPath: "octact/core/internal/node", Imports: []string{"octact/platform/linux"}},
 		{ImportPath: "octact/core/internal/config", Deps: []string{"octact/platform/linux"}},
