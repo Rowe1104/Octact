@@ -83,11 +83,81 @@ func DefaultHome() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	name := "octact"
 	if runtime.GOOS == "windows" {
-		name = "Octact"
+		return windowsHome(filepath.Join(d, "Octact"), os.Getenv("LOCALAPPDATA"))
 	}
-	return filepath.Clean(filepath.Join(d, name)), nil
+	return filepath.Join(d, "octact"), nil
+}
+
+// v1 kept its private instance in Octact/default. Its parent can be shared
+// and must never be made private in place. A v2 root takes precedence, even
+// if incomplete or inaccessible. Never retry a failed Secure in another dir.
+func windowsHome(root, local string) (string, error) {
+	info, err := os.Lstat(root)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	legacy := false
+	if err == nil {
+		if !info.IsDir() {
+			return "", ErrInvalid
+		}
+		entries, err := os.ReadDir(root)
+		if err != nil {
+			return "", err
+		}
+		if len(entries) > 0 {
+			if len(entries) != 1 || !entries[0].IsDir() || !strings.EqualFold(entries[0].Name(), "default") {
+				return root, nil
+			}
+			legacy, err = hasFiles(filepath.Join(root, "default"), "installed", "policy.yaml")
+			if err != nil {
+				return "", err
+			}
+		}
+	}
+	if !filepath.IsAbs(local) {
+		if legacy {
+			return "", ErrInvalid
+		}
+		return root, nil
+	}
+	separate := filepath.Join(local, "Octact-v2")
+	// Keep the same identity if the old installation is later removed.
+	if info, err := os.Lstat(separate); err == nil {
+		if !info.IsDir() {
+			return "", ErrInvalid
+		}
+		existing, err := hasFiles(separate, "config.json", "key.pem", "cert.pem")
+		if err != nil {
+			return "", err
+		}
+		if existing {
+			return separate, nil
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	if legacy {
+		return separate, nil
+	}
+	return root, nil
+}
+
+func hasFiles(dir string, names ...string) (bool, error) {
+	for _, name := range names {
+		info, err := os.Lstat(filepath.Join(dir, name))
+		if errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		if !info.Mode().IsRegular() {
+			return false, ErrInvalid
+		}
+	}
+	return true, nil
 }
 
 func Home() (string, error) {
