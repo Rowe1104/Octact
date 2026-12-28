@@ -115,3 +115,22 @@ func TestJournalNonUTCTimezoneAcrossUTCMidnight(t *testing.T) {
 		t.Fatalf("unexpected cross-UTC-midnight query result: %+v (%v)", got, err)
 	}
 }
+
+func TestDesktopFiltersApplyBeforeLimitAndExport(t *testing.T) {
+	j := NewJournal(t.TempDir())
+	j.Record(DirectionOutbound, "cli", "local", "exec", 0, "ERR_TIMEOUT")
+	j.Record(DirectionLocal, "ui", "local", "hosts_list", 0, "ERR_TIMEOUT")
+	j.Record(DirectionOutbound, "mcp", "local", "host_status", 0, "ERR_AUTH")
+	j.Record(DirectionLocal, "cli", "local", "settings", 0, "")
+	f := Filter{OnlyFailures: true, HideProbes: true, Limit: 1}
+	rows, err := j.Query(f)
+	if err != nil || len(rows) != 1 || rows[0].Action != "exec" {
+		t.Fatalf("filter: %+v %v", rows, err)
+	}
+	for _, format := range []string{"jsonl", "csv"} {
+		text, err := j.Export(f, format)
+		if err != nil || !strings.Contains(text, "exec") || strings.Contains(text, "hosts_list") || strings.Contains(text, "settings") || strings.Contains(text, "host_status") {
+			t.Fatalf("%s export: %v", format, err)
+		}
+	}
+}

@@ -51,6 +51,8 @@ type Engine struct {
 	dialer      *transport.PeerDialer
 	addr        string
 
+	boundConfig string
+
 	mu        sync.Mutex
 	closing   bool
 	transfers sync.WaitGroup
@@ -229,6 +231,7 @@ func (e *Engine) Start(parent context.Context) error {
 		return err
 	}
 	e.store = s
+	e.boundConfig = cfg.ListenAddr
 	e.addr = ln.Addr().String()
 	if bound, ok := ln.Addr().(*net.TCPAddr); ok && bound.IP.IsUnspecified() {
 		e.addr = advertise(bound)
@@ -451,9 +454,7 @@ type Status struct {
 
 func (e *Engine) localStatus() (Status, error) {
 	c := e.store.Settings()
-	e.mu.Lock()
-	active := len(e.sockets) + len(e.hijacked)
-	e.mu.Unlock()
+	active := e.ActiveSessions()
 	hostname, err := os.Hostname()
 	if err != nil {
 		return Status{}, err
@@ -805,6 +806,8 @@ type Entry struct {
 	Arch       string  `json:"arch,omitempty"`
 	Display    bool    `json:"has_display"`
 	Connection string  `json:"connection"`
+	LANAddr    string  `json:"lan_addr,omitempty"`
+	MeshIP     string  `json:"mesh_ip,omitempty"`
 	Latency    int64   `json:"latency_ms"`
 	Status     *Status `json:"status,omitempty"`
 	Error      string  `json:"error_code,omitempty"`
@@ -833,6 +836,9 @@ func (e *Engine) listHosts(ctx context.Context, source string, ping bool) ([]Ent
 		item := &out[i+1]
 		item.Alias = h.Alias
 		item.NodeID = h.NodeID
+		if source == "ui" {
+			item.LANAddr, item.MeshIP = h.LANAddr, h.MeshIP
+		}
 		if !ping {
 			continue
 		}
@@ -868,7 +874,11 @@ type result = map[string]any
 
 func (e *Engine) settingsPayload() result {
 	c := e.store.Settings()
+	active := e.ActiveSessions()
 	return result{
+		"active_sessions":    active,
+		"restart_required":   c.ListenAddr != e.boundConfig,
+		"default_relays":     config.DefaultRelayPeers,
 		"node_id":            c.NodeID,
 		"name":               c.Name,
 		"listen_addr":        e.addr,
@@ -919,6 +929,11 @@ func (e *Engine) dispatch(ctx context.Context, source, action string, data json.
 	start := time.Now()
 	direction, hostID := audit.DirectionLocal, "local"
 	defer func() {
+		// Successful local UI reads are frequent and carry no state change.
+		if source == "ui" && err == nil && direction == audit.DirectionLocal &&
+			(action == "settings" || action == "integration_status" || action == "audit_query") {
+			return
+		}
 		code := ""
 		if err != nil {
 			code = err.Error()
@@ -954,6 +969,9 @@ func (e *Engine) dispatch(ctx context.Context, source, action string, data json.
 		}
 		return e.listHosts(ctx, source, a.Ping)
 
+	case "mesh_credentials", "hosts_update":
+		return e.desktopAction(source, action, data)
+
 	case "hosts_add":
 		var a struct {
 			Code       string `json:"code"`
@@ -973,6 +991,7 @@ func (e *Engine) dispatch(ctx context.Context, source, action string, data json.
 			if err != nil {
 				return nil, config.ErrInvalid
 			}
+			e.evictPeer(h.NodeID)
 			e.primeHost(h)
 			return result{"node_id": h.NodeID, "alias": h.Alias, "lan_addr": h.LANAddr, "mesh_ip": h.MeshIP}, nil
 		}

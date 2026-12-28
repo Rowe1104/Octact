@@ -12,6 +12,7 @@ import (
 	"unsafe"
 
 	"octact/core/app"
+	"octact/core/ports"
 )
 
 // Slots are from the stable COM interfaces in WebView2 1.0.3537.50.
@@ -65,6 +66,7 @@ var webCallbacks = [4]uintptr{
 func (s *webSurface) StartupStage(value string) { s.stage.Store(value) }
 
 type webSurface struct {
+	frame                 *ports.WindowState
 	resources             string
 	stage                 atomic.Value
 	profile               string
@@ -120,6 +122,20 @@ const documentURL = "https://octact.invalid/index.html"
 func (s *webSurface) fail() {
 	s.failure = errors.New("ERR_UNAVAILABLE · WebView2")
 	win("PostQuitMessage", 1)
+}
+
+// Set the initial surface before navigation, scoped to this controller. The
+// node already serves requests, so process-wide overrides would leak to jobs.
+func (s *webSurface) setControllerBackground() bool {
+	iid := syscall.GUID{Data1: 0xc979903e, Data2: 0xd4ca, Data3: 0x4228, Data4: [8]byte{0x92, 0xeb, 0x47, 0xee, 0x3f, 0xa9, 0x6e, 0xab}}
+	var controller2 *webCOM
+	if s.controller.call(0, uintptr(unsafe.Pointer(&iid)), uintptr(unsafe.Pointer(&controller2))) != 0 || controller2 == nil {
+		return false
+	}
+	defer controller2.call(2)
+	// ICoreWebView2Controller2::put_DefaultBackgroundColor receives the four
+	// bytes A, R, G, B by value. COLORREF already has R in the low byte.
+	return controller2.call(27, s.backgroundColor()<<8|0xff) == 0
 }
 
 func (s *webSurface) configure(html []byte, receive func(string)) bool {
@@ -242,7 +258,9 @@ func (s *webSurface) Run(ctx context.Context, html []byte, receive func(string))
 	}
 	defer ole32.NewProc("CoUninitialize").Call()
 	s.StartupStage("window-create")
-	s.hwnd = workbenchWindow()
+	dpi := max(96, win("GetDpiForSystem"))
+	s.light = s.frame.Theme == "light" || s.frame.Theme == "system" && systemLight()
+	s.hwnd = workbenchWindow(uintptr(s.frame.Width)*dpi/96, uintptr(s.frame.Height)*dpi/96)
 	if s.hwnd == 0 {
 		return os.ErrPermission
 	}
@@ -270,6 +288,10 @@ func (s *webSurface) Run(ctx context.Context, html []byte, receive func(string))
 			}
 			return true
 		case 0x10:
+			if ctx.Err() == nil && s.frame.Active() > 0 && box(s.hwnd, "仍有活动入站连接。退出 Octact 会中断远程任务，确认关闭？", 0x124) != 6 {
+				return true
+			}
+			s.savePlacement()
 			win("PostQuitMessage", 0)
 			return true
 		}
@@ -280,7 +302,11 @@ func (s *webSurface) Run(ctx context.Context, html []byte, receive func(string))
 	}
 	defer restore()
 	win("SetWindowPos", s.hwnd, 0, 0, 0, 0, 0, 0x37)
-	win("ShowWindow", s.hwnd, 5)
+	if s.frame.Maximized {
+		win("ShowWindow", s.hwnd, 3)
+	} else {
+		win("ShowWindow", s.hwnd, 5)
+	}
 	s.StartupStage("webview-environment")
 	onController := s.callback(func(hr uintptr, c *webCOM) {
 		if hr != 0 || c == nil {
@@ -290,7 +316,7 @@ func (s *webSurface) Run(ctx context.Context, html []byte, receive func(string))
 		s.StartupStage("webview-configure")
 		c.call(1)
 		s.controller = c
-		if !s.configure(html, receive) {
+		if !s.setControllerBackground() || !s.configure(html, receive) {
 			s.fail()
 			return
 		}
@@ -344,4 +370,29 @@ func (s *webSurface) Run(ctx context.Context, html []byte, receive func(string))
 	}
 	runtime.KeepAlive(s.callbacks)
 	return s.failure
+}
+
+func (s *webSurface) Configure(state *ports.WindowState) { s.frame = state }
+
+func systemLight() bool {
+	var value uint32
+	size := uint32(4)
+	r, _, _ := syscall.NewLazyDLL("advapi32.dll").NewProc("RegGetValueW").Call(
+		uintptr(syscall.HKEY_CURRENT_USER), uintptr(unsafe.Pointer(wideText("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"))),
+		uintptr(unsafe.Pointer(wideText("AppsUseLightTheme"))), 16, 0, uintptr(unsafe.Pointer(&value)), uintptr(unsafe.Pointer(&size)))
+	return r != 0 || value != 0
+}
+
+func (s *webSurface) savePlacement() {
+	var p struct {
+		size, flags, show uint32
+		points            [4]int32
+		normal            winRect
+	}
+	p.size = uint32(unsafe.Sizeof(p))
+	if win("GetWindowPlacement", s.hwnd, uintptr(unsafe.Pointer(&p))) != 0 {
+		s.frame.Width = max(720, int((p.normal.r-p.normal.l)*96/s.dpi()))
+		s.frame.Height = max(480, int((p.normal.b-p.normal.t)*96/s.dpi()))
+		s.frame.Maximized = p.show == 3 || p.flags&2 != 0
+	}
 }

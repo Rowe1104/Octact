@@ -8,11 +8,11 @@ import (
 )
 
 var resources = []object{
-	{"uri": "octact://hosts", "name": "hosts", "description": "Live host inventory with connectivity, latency and display status.", "mimeType": "application/json"},
-	{"uri": "octact://audit/recent", "name": "recent_audit", "description": "Latest 50 redacted local audit summaries.", "mimeType": "application/json"},
+	{"uri": "octact://hosts", "name": "hosts", "description": "查看主机的在线状态、延迟与图形会话。", "mimeType": "application/json"},
+	{"uri": "octact://audit/recent", "name": "recent_audit", "description": "最近 50 条脱敏的本机审计摘要。", "mimeType": "application/json"},
 }
 var templates = []object{
-	{"uriTemplate": "octact://host/{alias}/info", "name": "host_info", "description": "Environment and system status for a URL-encoded alias.", "mimeType": "application/json"},
+	{"uriTemplate": "octact://host/{alias}/info", "name": "host_info", "description": "按 URL 编码后的别名查询主机环境与系统状态。", "mimeType": "application/json"},
 }
 var prompts = []object{
 	{"name": "multi_host_health_check", "description": "巡检在线主机、内存、磁盘和可用环境。"},
@@ -35,7 +35,7 @@ func Catalog() (toolList, resourceList, promptList []object) {
 		resourceList = append(resourceList, object{"uri": uri, "name": r["name"], "description": r["description"]})
 	}
 	for _, p := range prompts {
-		promptList = append(promptList, object{"name": p["name"], "description": p["description"]})
+		promptList = append(promptList, object{"name": p["name"], "description": p["description"], "arguments": p["arguments"]})
 	}
 	return
 }

@@ -1,5 +1,15 @@
 import { useState } from "react";
-import { api, Btn, Copy, Icon, Modal, useAction } from "./common.tsx";
+import {
+  api,
+  Banner,
+  Toolbar,
+  Btn,
+  Copy,
+  Icon,
+  Modal,
+  useAction,
+} from "./common.tsx";
+import { previewCode } from "./validation.ts";
 import type { Host, Settings } from "./bridge/schema.ts";
 function Network() {
   return (
@@ -34,16 +44,15 @@ function Network() {
       <g transform="translate(164 70) scale(.5)" strokeLinecap="round">
         <path
           d="M102 64A38 38 0 1 1 64 26"
-          stroke="currentColor"
+          stroke="var(--outer)"
           strokeWidth="11"
         />
         <path
-          opacity=".65"
           d="M84 64A20 20 0 1 1 64 44"
-          stroke="currentColor"
+          stroke="var(--inner)"
           strokeWidth="9"
         />
-        <g fill="#22D3EE">
+        <g fill="var(--dot)">
           <circle cx="64" cy="64" r="6.5" />
           <circle cx="92" cy="36" r="10.5" />
         </g>
@@ -51,17 +60,32 @@ function Network() {
     </svg>
   );
 }
-type Dialog = "add" | "reset" | Host;
+
 type Props = {
   cfg?: Settings;
+  local?: Host;
   hosts: Host[];
   online: boolean;
   probing: boolean;
   refresh: () => Promise<void>;
+  updated: string;
+  openMesh: () => void;
 };
-export function Home({ cfg, hosts, online, probing, refresh }: Props) {
-  const [dialog, show] = useState<Dialog>(),
-    [note, notify] = useState("");
+export function Home({
+  cfg,
+  local,
+  hosts,
+  online,
+  probing,
+  refresh,
+  updated,
+  openMesh,
+}: Props) {
+  const [dialog, show] = useState<string>(),
+    [note, notify] = useState(""),
+    [query, search] = useState(""),
+    [state, filter] = useState(""),
+    [os, platform] = useState("");
   const mesh =
     !cfg || !online
       ? "—"
@@ -70,13 +94,47 @@ export function Home({ cfg, hosts, online, probing, refresh }: Props) {
         : cfg.easytier_connected
           ? "在线"
           : "重连中";
+  const many = hosts.length >= 6;
+  const shown = !many
+    ? hosts
+    : hosts.filter(
+        (h) =>
+          (!os || h.os === os) &&
+          (!state || h.online === (state === "online")) &&
+          h.alias.toLowerCase().includes(query.trim().toLowerCase()),
+      );
+  const current = hosts.find((h) => h.node_id === dialog);
+  const close = () => show(undefined);
+  function done(msg: string) {
+    notify(msg);
+    close();
+    void refresh();
+  }
+  const active = cfg?.active_sessions ?? local?.status?.active_sessions ?? 0;
   return (
     <>
+      <Toolbar>
+        <Btn
+          title="刷新探测"
+          icon="refresh"
+          className={probing ? "spin" : ""}
+          disabled={probing}
+          onClick={() => refresh()}
+        />
+        <Btn icon="plus" className="primary" onClick={() => show("add")}>
+          添加主机
+        </Btn>
+      </Toolbar>
+      {cfg?.restart_required && (
+        <p className="banner">监听地址已更新，重启 Octact 后生效</p>
+      )}
       <section className="hero">
         <Network />
         <div className="row">
           <i className={online ? "online" : ""} />
           {online ? "本机服务运行中" : cfg ? "本机服务不可用" : "正在连接本机"}
+          <small>{local?.status?.version}</small>
+          {active > 0 && <small>{active} 个入站连接</small>}
         </div>
         <h2>{cfg?.name || "—"}</h2>
         <div className="facts">
@@ -84,10 +142,18 @@ export function Home({ cfg, hosts, online, probing, refresh }: Props) {
             <Icon name="lan" />
             {cfg?.listen_addr || "—"}
           </span>
-          <span>
-            <Icon name="mesh" />
+          <Btn
+            icon="mesh"
+            className="tag meshlink"
+            disabled={!cfg}
+            onClick={openMesh}
+          >
             EasyTier {mesh}
-          </span>
+            <Icon name="arrow" size={12} />
+          </Btn>
+          {cfg?.easytier_enabled && cfg.mesh_ip && (
+            <Copy label={cfg.mesh_ip} value={cfg.mesh_ip} />
+          )}
         </div>
         <div className="row">
           <Copy
@@ -100,9 +166,9 @@ export function Home({ cfg, hosts, online, probing, refresh }: Props) {
             primary
           />
           <Btn
-            disabled={!online}
-            className="outline"
+            className="muted"
             icon="key"
+            disabled={!online}
             onClick={() => show("reset")}
           >
             重置连接密钥
@@ -110,127 +176,435 @@ export function Home({ cfg, hosts, online, probing, refresh }: Props) {
         </div>
       </section>
       <div className="between heading">
-        <h2>
-          远程主机 <small>{hosts.length}</small>
-        </h2>
-        <div className="row">
-          <Btn
-            title="刷新探测"
-            icon="refresh"
-            className={probing ? "spin" : ""}
-            disabled={probing}
-            onClick={refresh}
-          />
-          <Btn icon="plus" className="primary" onClick={() => show("add")}>
-            添加主机
-          </Btn>
+        <div>
+          <h2>
+            远程主机{" "}
+            <small>
+              {shown.length}
+              {many && shown.length !== hosts.length ? "/" + hosts.length : ""}
+            </small>
+          </h2>
+          <small>
+            {probing
+              ? "正在探测…"
+              : updated && "更新于 " + updated + " · 每 30 秒刷新"}
+          </small>
         </div>
+        {many && (
+          <div className="row search">
+            <input
+              type="search"
+              aria-label="搜索主机"
+              placeholder="搜索主机别名"
+              value={query}
+              onChange={(e) => search(e.target.value)}
+            />
+            <select
+              aria-label="状态"
+              value={state}
+              onChange={(e) => filter(e.target.value)}
+            >
+              <option value="">全部状态</option>
+              <option value="online">在线</option>
+              <option value="offline">离线</option>
+            </select>
+            <select
+              aria-label="平台"
+              value={os}
+              onChange={(e) => platform(e.target.value)}
+            >
+              <option value="">全部平台</option>
+              <option value="windows">Windows</option>
+              <option value="linux">Linux</option>
+            </select>
+          </div>
+        )}
       </div>
-      {note && (
-        <div role="status" className="between">
-          {note}
-          <Btn title="关闭提示" icon="close" onClick={() => notify("")} />
-        </div>
-      )}
+      {note && <Banner close={() => notify("")}>{note}</Banner>}
       <div className="cards">
-        {hosts.map((h) => (
-          <HostCard
-            key={h.node_id + String(probing)}
-            h={h}
-            remove={() => show(h)}
-          />
+        {shown.map((h) => (
+          <HostCard key={h.node_id} h={h} open={() => show(h.node_id)} />
         ))}
       </div>
-      {!hosts.length && (
-        <div className="empty">
-          {probing ? "正在探测主机…" : "暂无远程主机"}
-        </div>
-      )}
-      {dialog && (
-        <HostDialog
-          dialog={dialog}
-          close={() => show(undefined)}
-          done={(msg) => {
-            notify(msg);
-            show(undefined);
-            void refresh();
-          }}
+      {!shown.length &&
+        (hosts.length || !updated ? (
+          <div className="empty">
+            {hosts.length
+              ? "没有匹配的主机"
+              : probing
+                ? "正在探测主机…"
+                : "暂无主机数据"}
+          </div>
+        ) : (
+          <section className="empty panel">
+            <h2>连接第一台远程主机</h2>
+            <p>① 在另一台设备打开 Octact，复制本机连接码</p>
+            <p>② 点击「添加主机」，粘贴连接码并确认</p>
+            <div className="row">
+              <Btn icon="plus" className="primary" onClick={() => show("add")}>
+                添加第一台主机
+              </Btn>
+              <Btn icon="mesh" onClick={openMesh}>
+                设置同密钥组网
+              </Btn>
+            </div>
+          </section>
+        ))}
+      {current && (
+        <HostDetails
+          h={current}
+          version={local?.status?.version}
+          close={close}
+          done={done}
+          refresh={refresh}
         />
+      )}
+      {(dialog === "add" || dialog === "reset") && (
+        <HostDialog dialog={dialog} close={close} done={done} />
       )}
     </>
   );
 }
-function HostCard({ h, remove }: { h: Host; remove: () => void }) {
-  const { busy, run, error } = useAction();
-  const [result, set] = useState<{
-    ms: number;
-    os: string;
-    arch: string;
-  } | null>();
-  const online = result === undefined ? h.online : !!result;
-  const os = result?.os || h.os,
-    arch = result?.arch || h.arch;
+export function Connection({ h }: { h: Host }) {
+  const mode = h.connection,
+    ms = h.latency_ms;
+  const reason = (
+    {
+      ERR_AUTH: "密钥失效",
+      ERR_NODE_UNREACHABLE: "不可达",
+      ERR_TIMEOUT: "超时",
+    } as Record<string, string>
+  )[h.error_code ?? ""];
   return (
-    <section className="panel host">
-      <div className="row">
-        <div className={"tile " + os}>
+    <span className="row stats">
+      <i className={h.online ? "online" : ""} />
+      {h.online ? "在线" : "离线"}
+      {h.online ? (
+        <>
+          {mode && (
+            <small
+              className={
+                "tag " +
+                (mode === "lan"
+                  ? "inbound"
+                  : mode === "easytier"
+                    ? "outbound"
+                    : "")
+              }
+            >
+              {mode === "lan"
+                ? "LAN"
+                : mode === "easytier"
+                  ? "EasyTier"
+                  : mode === "local"
+                    ? "本机"
+                    : mode}
+            </small>
+          )}
+          <small className={ms < 30 ? "yes" : ms <= 150 ? "medium" : "bad"}>
+            {ms} ms
+          </small>
+        </>
+      ) : (
+        <small className="bad" title={h.error_code}>
+          {reason || "连接失败"}
+          {h.error_code &&
+            h.error_code !== "ERR_NODE_UNREACHABLE" &&
+            " · " + h.error_code}
+        </small>
+      )}
+    </span>
+  );
+}
+function HostCard({ h, open }: { h: Host; open: () => void }) {
+  return (
+    <button
+      className="panel host"
+      onClick={open}
+      aria-label={"主机详情 " + h.alias}
+    >
+      <span className="row">
+        <span className={"tile " + h.os}>
           <Icon
             name={
-              os === "linux" ? "linux" : os === "windows" ? "windows" : "hosts"
+              h.os === "linux"
+                ? "linux"
+                : h.os === "windows"
+                  ? "windows"
+                  : "hosts"
             }
             size={21}
           />
-        </div>
-        <div>
-          <h3>{h.alias}</h3>
+        </span>
+        <span className="identity">
+          <b title={h.alias}>{h.alias}</b>
           <small>
-            {os ? (os === "windows" ? "Windows" : "Linux") : "系统未知"}{" "}
-            {arch && " · " + arch}
+            {h.os === "windows"
+              ? "Windows"
+              : h.os === "linux"
+                ? "Linux"
+                : "系统未知"}
+            {h.arch && " · " + h.arch}
           </small>
-        </div>
-        <Btn
-          icon="trash"
-          title={"删除 " + h.alias}
-          className="delete"
-          onClick={remove}
-        />
-      </div>
-      <div className="row stats">
-        <i className={online ? "online" : ""} />
-        {online ? "在线" : "离线"}
-        {h.connection && (
-          <small className="tag">
-            {h.connection === "lan" ? "LAN" : "EasyTier"}
-          </small>
+        </span>
+        {h.online && (h.status?.has_display ?? h.has_display) === false && (
+          <small className="tag">无头</small>
         )}
-        <small>{online ? (result?.ms ?? h.latency_ms) + " ms" : "—"}</small>
-        <Btn
-          title={"测试连通 " + h.alias}
-          icon="ping"
-          disabled={busy}
-          className={busy ? "spin" : ""}
-          onClick={() =>
-            run(async () => {
-              const start = performance.now();
-              try {
-                const info = await api("host_status", { host: h.node_id });
-                set({
-                  ms: Math.round(performance.now() - start),
-                  os: info.os,
-                  arch: info.arch,
-                });
-              } catch (e) {
-                set(null);
-                throw e;
-              }
-            })
-          }
-        />
-      </div>
-      {error}
-    </section>
+        <Icon name="arrow" />
+      </span>
+      <Connection h={h} />
+    </button>
   );
 }
+export function Capacity({
+  name,
+  total,
+  free,
+}: {
+  name: string;
+  total?: number;
+  free?: number;
+}) {
+  if (!total || free === undefined) return <p>{name}　—</p>;
+  const used = Math.max(0, total - free),
+    gb = (v: number) => (v / 1e9).toFixed(1);
+  return (
+    <div>
+      <div className="between">
+        <b>{name}</b>
+        <small>
+          {gb(used)} / {gb(total)} GB · {Math.round((100 * used) / total)}%
+        </small>
+      </div>
+      <progress aria-label={name} value={used} max={total} />
+    </div>
+  );
+}
+function HostDetails({
+  h,
+  version,
+  close,
+  done,
+  refresh,
+}: {
+  h: Host;
+  version?: string;
+  close: () => void;
+  done: (msg: string) => void;
+  refresh: () => Promise<void>;
+}) {
+  const { busy, error, run, clear } = useAction();
+  const [mode, set] = useState(""),
+    [alias, rename] = useState(h.alias),
+    [code, change] = useState(""),
+    [tested, result] = useState("");
+  const s = h.status,
+    display = s?.has_display ?? (h.online ? h.has_display : undefined);
+  function select(m: string) {
+    clear();
+    set(m);
+    result("");
+  }
+  return (
+    <Modal drawer title={h.alias} close={close} busy={busy}>
+      <div className="stack">
+        <Connection h={h} />
+        <dl className="kv">
+          {[
+            [
+              "主机版本",
+              s?.version &&
+                s.version +
+                  (version && s.version !== version
+                    ? " · 本机 " + version
+                    : ""),
+            ],
+            ["系统架构", [h.os, h.arch].filter(Boolean).join(" / ")],
+            ["默认 Shell", s?.default_shell],
+            [
+              "图形会话",
+              display === undefined ? "未知" : display ? "桌面" : "无头",
+            ],
+            ["处理器", s?.cpu_count && s.cpu_count + " 核"],
+            ["LAN 地址", h.lan_addr],
+            ["Mesh IP", s?.mesh_ip || h.mesh_ip],
+            ["节点指纹", h.node_id],
+          ].map(([k, v]) => (
+            <div key={k}>
+              <dt>{k}</dt>
+              <dd>{v || "—"}</dd>
+            </div>
+          ))}
+        </dl>
+        <Capacity
+          name="内存"
+          total={s?.memory_bytes}
+          free={s?.available_memory_bytes}
+        />
+        <Capacity name="磁盘" total={s?.disk_bytes} free={s?.disk_free_bytes} />
+        <div className="row compact">
+          <Btn
+            className="primary"
+            disabled={busy}
+            icon="ping"
+            onClick={() =>
+              run(async () => {
+                select("");
+                const start = performance.now();
+                try {
+                  await api("host_status", { host: h.node_id });
+                  result(
+                    "测试成功 · " +
+                      Math.round(performance.now() - start) +
+                      " ms",
+                  );
+                } finally {
+                  await refresh();
+                }
+              })
+            }
+          >
+            测试连通
+          </Btn>
+          <button
+            className="outline"
+            disabled={busy}
+            onClick={() => select("alias")}
+          >
+            修改别名
+          </button>
+          <button
+            className="outline"
+            disabled={busy}
+            onClick={() => select("code")}
+          >
+            更新连接码
+          </button>
+          <button
+            className="bad"
+            disabled={busy}
+            onClick={() => select("delete")}
+          >
+            移除主机
+          </button>
+        </div>
+        {tested && <p role="status">{tested}</p>}
+        {mode === "delete" && (
+          <HostDialog dialog={h} close={() => select("")} done={done} />
+        )}
+        {(mode === "alias" || mode === "code") && (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void run(async () => {
+                await api("hosts_update", {
+                  node_id: h.node_id,
+                  ...(mode === "alias"
+                    ? { alias: alias.trim() }
+                    : { code: code.trim() }),
+                });
+                done(mode === "alias" ? "已更新别名" : "已更新连接码");
+              });
+            }}
+          >
+            {mode === "alias" ? (
+              <label>
+                主机别名
+                <input
+                  required
+                  value={alias}
+                  onChange={(e) => rename(e.target.value)}
+                />
+              </label>
+            ) : (
+              <CodeField value={code} set={change} expected={h.node_id} />
+            )}
+            <div className="actions">
+              <button
+                className="outline"
+                type="button"
+                disabled={busy}
+                onClick={() => select("")}
+              >
+                取消
+              </button>
+              <button disabled={busy} className="primary">
+                保存更改
+              </button>
+            </div>
+          </form>
+        )}
+        {error}
+      </div>
+    </Modal>
+  );
+}
+function CodeField({
+  value,
+  set,
+  expected,
+}: {
+  value: string;
+  set: (s: string) => void;
+  expected?: string;
+}) {
+  const data = previewCode(value.trim());
+  const issue =
+    value && !data
+      ? "连接码格式有误，请粘贴完整的 v2 连接码"
+      : data && expected && data.id !== expected
+        ? "指纹不匹配，请核对目标主机"
+        : "";
+  const [hint, warn] = useState("");
+  return (
+    <div>
+      <div className="between">
+        <label htmlFor="code">连接码</label>
+        <button
+          type="button"
+          onClick={async () => {
+            try {
+              set(await navigator.clipboard.readText());
+              warn("");
+            } catch {
+              warn("无法读取剪贴板，请手动粘贴");
+            }
+          }}
+        >
+          从剪贴板粘贴
+        </button>
+      </div>
+      <textarea
+        id="code"
+        name="code"
+        required
+        maxLength={4096}
+        rows={4}
+        spellCheck={false}
+        placeholder="octact://connect?…"
+        value={value}
+        ref={(el) => {
+          el?.setCustomValidity(issue);
+        }}
+        onChange={(e) => {
+          set(e.target.value);
+          warn("");
+        }}
+      />
+      {hint && <small>{hint}</small>}
+      {issue ? (
+        <small className="bad">{issue}</small>
+      ) : (
+        data && (
+          <small className="yes">
+            {data.name} · {data.lan} · {data.mesh ? "含跨网配置" : "仅局域网"}
+          </small>
+        )
+      )}
+    </div>
+  );
+}
+type Dialog = "add" | "reset" | Host;
 function HostDialog({
   dialog,
   close,
@@ -241,15 +615,16 @@ function HostDialog({
   done: (msg: string) => void;
 }) {
   const [manual, switchTo] = useState(false);
-  const { busy, error, run } = useAction();
+  const [visible, reveal] = useState(false),
+    [code, set] = useState("");
+  const { busy, error, run, clear } = useAction();
   const add = dialog === "add",
     reset = dialog === "reset";
   return (
     <Modal
       title={add ? "添加主机" : reset ? "重置连接密钥" : "删除主机"}
-      close={() => {
-        if (!busy) close();
-      }}
+      busy={busy}
+      close={close}
     >
       <form
         autoComplete="off"
@@ -284,7 +659,12 @@ function HostDialog({
                   type="button"
                   key={name}
                   aria-pressed={manual === !!i}
-                  onClick={() => switchTo(!!i)}
+                  disabled={busy}
+                  onClick={() => {
+                    switchTo(!!i);
+                    clear();
+                    reveal(false);
+                  }}
                 >
                   {name}
                 </button>
@@ -300,39 +680,44 @@ function HostDialog({
                   访问密钥
                   <input
                     required
-                    type="password"
+                    type={visible ? "text" : "password"}
                     autoComplete="new-password"
                     name="token"
                   />
                 </label>
+                <button
+                  type="button"
+                  className="outline"
+                  onClick={() => reveal(!visible)}
+                >
+                  {visible ? "隐藏" : "显示"}访问密钥
+                </button>
               </>
             ) : (
-              <label>
-                连接码
-                <textarea
-                  required
-                  rows={4}
-                  maxLength={4096}
-                  name="code"
-                  placeholder="octact://connect?…"
-                />
-              </label>
+              <CodeField value={code} set={set} />
             )}
             <label>
-              主机别名 {!manual && <small>可选</small>}
-              <input name="alias" required={manual} />
+              主机别名 {<small>可选</small>}
+              <input name="alias" placeholder="留空自动使用远端名称" />
             </label>
           </>
         ) : (
           <p>
             {reset
               ? "现有连接将断开，旧连接码和密钥将失效。"
-              : "从主机列表中移除 " + dialog.alias + "？"}
+              : "从主机列表中移除 " +
+                dialog.alias +
+                "？仅清除本机保存的记录，不影响目标主机运行。"}
           </p>
         )}
         {error}
         <div className="actions">
-          <button type="button" disabled={busy} onClick={close}>
+          <button
+            type="button"
+            className="outline"
+            disabled={busy}
+            onClick={close}
+          >
             取消
           </button>
           <button disabled={busy} className={add ? "primary" : "danger"}>

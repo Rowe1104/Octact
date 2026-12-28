@@ -57,6 +57,7 @@ type document struct {
 	dir        string
 }
 
+var dragRegion = regexp.MustCompile("^drag:[0-9]{1,5}:[0-9]{1,3}$")
 var decimalID = regexp.MustCompile("^[1-9][0-9]{0,15}$")
 
 func (d *document) receive(ctx context.Context, s Surface, line string) {
@@ -72,7 +73,7 @@ func (d *document) receive(ctx context.Context, s Surface, line string) {
 		}
 		d.windowLast = n
 		action, _ := m["action"].(string)
-		if slices.Contains([]string{"minimize", "maximize", "restore", "close", "light", "dark"}, action) {
+		if dragRegion.MatchString(action) || slices.Contains([]string{"minimize", "maximize", "restore", "close", "light", "dark"}, action) {
 			s.Window(action)
 		}
 		return
@@ -97,9 +98,20 @@ func (d *document) receive(ctx context.Context, s Surface, line string) {
 			s.Deliver(string(b))
 		}
 	}
+	if url == "window:clipboard" {
+		text, valid := argsObj["text"].(string)
+		if !ok || !valid || len(argsObj) != 1 || text == "" || len(text) > 49152 || strings.ContainsRune(text, 0) {
+			reply(nil, p.ErrParams)
+			return
+		}
+		// The helper acknowledges only after GTK accepts the write.
+		data, _ := json.Marshal(p.Object{"nonce": d.nonce, "id": id, "text": text})
+		s.Window("clipboard:" + string(data))
+		return
+	}
 	if !ok || !(check && len(argsObj) == 0 || local && op == "mcp" && len(argsObj) == 0 || local && slices.Contains([]string{
 		"hosts_list", "host_status", "hosts_add", "hosts_delete", "connection_code", "reset_token",
-		"settings", "settings_update", "audit_query", "audit_export", "integration_status", "setup_apply", "setup_remove", "shutdown",
+		"hosts_update", "mesh_credentials", "settings", "settings_update", "audit_query", "audit_export", "integration_status", "setup_apply", "setup_remove", "shutdown",
 	}, op)) {
 		reply(nil, p.ErrParams)
 		return
@@ -219,7 +231,29 @@ func Desktop(h ports.Host, s Surface, dir, folder string) (err error) {
 		dir:    dir,
 	}
 	html = bytes.ReplaceAll(html, []byte("OCTACT_DOCUMENT_TOKEN"), []byte(d.nonce))
-	runtime, e := json.Marshal(p.Object{"addr": client.Addr, "token": client.Token})
+	if frame, ok := s.(interface{ Configure(*ports.WindowState) }); ok {
+		path := filepath.Join(dir, "window.json")
+		var state ports.WindowState
+		if h.CheckFile(path) == nil {
+			if info, err := os.Lstat(path); err == nil && info.Mode().IsRegular() && info.Size() <= 1024 {
+				if data, err := os.ReadFile(path); err == nil && json.Unmarshal(data, &state) != nil {
+					state = ports.WindowState{}
+				}
+			}
+		}
+		if !state.Valid() {
+			state = ports.WindowState{Width: 1200, Height: 820}
+		}
+		state.Theme, state.Active = engine.Theme(), engine.ActiveSessions
+		frame.Configure(&state)
+		defer func() {
+			if err == nil && state.Valid() {
+				data, _ := json.Marshal(state)
+				err = ports.SaveState(h, path, data)
+			}
+		}()
+	}
+	runtime, e := json.Marshal(p.Object{"addr": client.Addr, "token": client.Token, "theme": engine.Theme()})
 	if e != nil || bytes.Count(html, []byte("OCTACT_RUNTIME_CONFIG")) != 1 {
 		return p.Code("ERR_LOCAL_API")
 	}
