@@ -107,6 +107,10 @@ func (b blockClient) copy(ctx context.Context, watch *transferWatch, plan filePl
 	results := make(chan outcome, 4)
 	var path peerPath
 	window, inflight, next := 2, 0, 0
+	maxWindow := 4
+	if plan.Chunk == 64<<10 {
+		maxWindow = 2
+	}
 	var retry []int
 	failures := make(map[int]int)
 	for next < plan.count() || inflight > 0 || len(retry) > 0 {
@@ -140,7 +144,7 @@ func (b blockClient) copy(ctx context.Context, watch *transferWatch, plan filePl
 		if result.err == nil {
 			path = result.p
 			if result.elapsed < 2*time.Second {
-				window = min(4, window+1)
+				window = min(maxWindow, window+1)
 			} else if result.elapsed > 8*time.Second {
 				window = max(1, window-1)
 			}
@@ -187,10 +191,18 @@ func (e *Engine) blockTransfer(ctx context.Context, h config.Host, flow traffic,
 	if !pc.blocks.Load() {
 		return stats, "", false, nil
 	}
+	pc.waitUpgrade(ctx)
 	client := blockClient{e: e, h: h, flow: flow}
 	q := openBlocks{Path: dest, Download: flow == download}
 	paths := pc.order(flow, time.Now())
 	slow := len(paths) > 0 && paths[0] == mesh
+	if len(paths) > 0 && paths[0] == direct {
+		pc.mu.Lock()
+		if pc.session != nil {
+			slow = addrIP(pc.session.conn.RemoteAddr()).IsPrivate()
+		}
+		pc.mu.Unlock()
+	}
 	if slow {
 		q.Plan.Chunk = 64 << 10
 	}

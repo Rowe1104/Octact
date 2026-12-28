@@ -146,6 +146,24 @@ func Gather(ctx context.Context, n ports.Network, local netip.Addr, wide bool) *
 	return set
 }
 
+// PrivateLinks gathers only on-link sockets. A status exchange need not
+// wait for STUN or public DNS before trying a shared local network.
+func PrivateLinks() *CandidateSet {
+	s := new(CandidateSet)
+	s.addPrivateLinks()
+	return s
+}
+func (s *CandidateSet) Matches(peer []netip.AddrPort) bool {
+	for _, v := range s.entries {
+		for _, a := range peer {
+			if v.subnet.IsValid() && v.allows(a, netip.Addr{}) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (s *CandidateSet) addPrivateLinks() {
 	interfaces, _ := net.Interfaces()
 	for _, iface := range interfaces {

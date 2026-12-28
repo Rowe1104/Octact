@@ -511,6 +511,9 @@ func (e *Engine) handlePeer(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusUnauthorized)
 		return
 	}
+	if !quicStream && isControlPath(r.URL.Path) {
+		e.answerLinks(w, r)
+	}
 	switch {
 	case strings.HasPrefix(r.URL.Path, blockPath):
 		e.handleBlocks(w, r)
@@ -694,6 +697,12 @@ func (e *Engine) remoteStatus(parent context.Context, h config.Host) (Status, st
 			budget := 2 * time.Second
 			if p == mesh {
 				budget = 3 * time.Second
+				if pc.placeholder() && e.networkPort() != nil {
+					budget = 4600 * time.Millisecond
+				}
+			}
+			if p == direct {
+				budget = 4 * time.Second
 			}
 			trial, stop = context.WithTimeout(ctx, budget)
 		}
@@ -964,6 +973,7 @@ func (e *Engine) dispatch(ctx context.Context, source, action string, data json.
 			if err != nil {
 				return nil, config.ErrInvalid
 			}
+			e.primeHost(h)
 			return result{"node_id": h.NodeID, "alias": h.Alias, "lan_addr": h.LANAddr, "mesh_ip": h.MeshIP}, nil
 		}
 		if a.Addr == "" || a.Token == "" {
@@ -997,6 +1007,7 @@ func (e *Engine) dispatch(ctx context.Context, source, action string, data json.
 		if err != nil {
 			return nil, config.ErrInvalid
 		}
+		e.primeHost(h)
 		return result{"node_id": h.NodeID, "alias": h.Alias, "lan_addr": h.LANAddr, "mesh_ip": h.MeshIP}, nil
 
 	case "hosts_delete":

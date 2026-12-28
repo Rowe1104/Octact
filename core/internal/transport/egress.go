@@ -153,8 +153,17 @@ func raceTCP(ctx context.Context, first, second tcpAttempt) (net.Conn, error) {
 				second = nil
 			}
 		case r := <-ch:
+			if ctx.Err() != nil {
+				if r.c != nil {
+					r.c.Close()
+				}
+				return nil, ctx.Err()
+			}
 			if r.err == nil {
 				return r.c, nil
+			}
+			if r.c != nil {
+				r.c.Close()
 			}
 			failures = append(failures, r.err)
 			if second != nil {

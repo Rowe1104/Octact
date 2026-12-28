@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -178,11 +179,18 @@ func (e *Engine) handleDirect(w http.ResponseWriter, r *http.Request) {
 		<-e.directSlots
 		return
 	}
+	e.serveCandidate(set, q, a, dst, gen)
+}
+
+func (e *Engine) serveCandidate(set *transport.CandidateSet, q offer, a answer, dst netip.Addr, gen uint64) {
 	cfg := directTLS(e.store.Certificate(), q.Caller)
 	go func() {
 		defer func() { <-e.directSlots }()
 		win, err := set.Check(e.ctx, q.Candidates, dst, checkKey(q, a), false)
 		if err != nil {
+			if !q.LAN && !q.Wide && gen == e.generation.Load() && e.ctx.Err() == nil {
+				e.retryInbound(q.Caller)
+			}
 			return
 		}
 		defer win.Conn.Close()
@@ -233,7 +241,7 @@ func (e *Engine) acceptDirect(conn *quic.Conn, id string) {
 // authority. Independently verify the saved token and identity in each direction.
 func (pc *peerClient) promote(ctx context.Context, d *directSession, inbound bool) bool {
 	pc.mu.Lock()
-	busy := pc.connecting || pc.session != nil && pc.session.conn.Context().Err() == nil
+	busy := pc.session != nil && pc.session.conn.Context().Err() == nil
 	pc.mu.Unlock()
 	if inbound && busy {
 		return false
@@ -257,13 +265,21 @@ func (pc *peerClient) promote(ctx context.Context, d *directSession, inbound boo
 		return false
 	}
 	pc.mu.Lock()
-	if ctx.Err() != nil || inbound && (pc.connecting || pc.session != nil && pc.session.conn.Context().Err() == nil) {
+	if ctx.Err() != nil || inbound && (pc.session != nil && pc.session.conn.Context().Err() == nil) {
 		pc.mu.Unlock()
 		return false
 	}
 	old := pc.session
 	pc.session = d
+	pc.retryDirect = time.Time{}
 	pc.blocks.Store(reply.Header.Get(featureHeader) == "direct-1 blocks-1")
+	for i := range pc.paths {
+		pc.paths[i].connect.retry = time.Time{}
+		pc.paths[i].connect.failures = 0
+		for j := range pc.paths[i].usage {
+			pc.paths[i].usage[j].retry = time.Time{}
+		}
+	}
 	pc.paths[direct] = pathState{}
 	pc.paths[direct].connect.success(time.Since(start))
 	pc.mu.Unlock()
@@ -272,71 +288,132 @@ func (pc *peerClient) promote(ctx context.Context, d *directSession, inbound boo
 }
 
 func (pc *peerClient) tryDirect(p peerPath, local, remote netip.Addr) {
+	pc.upgrade(p, local, remote, nil)
+}
+
+// One bounded upgrade sequence per identity and network generation. Only
+// disposable socket negotiations are retried, never an application request.
+func (pc *peerClient) upgrade(p peerPath, local, remote netip.Addr, fast *inlineOffer) {
 	e := pc.engine
 	if p == direct || e.ctx == nil || pc.dialCtx == nil {
+		if fast != nil {
+			fast.set.Close()
+		}
 		return
 	}
 	pc.mu.Lock()
 	if pc.connecting || time.Now().Before(pc.retryDirect) || pc.session != nil && pc.session.conn.Context().Err() == nil {
 		pc.mu.Unlock()
+		if fast != nil {
+			fast.set.Close()
+		}
 		return
 	}
 	pc.connecting = true
-	pc.retryDirect = time.Now().Add(time.Minute)
+	pc.upgrading = make(chan struct{})
 	pc.mu.Unlock()
 	go func() {
-		defer func() { pc.mu.Lock(); pc.connecting = false; pc.mu.Unlock() }()
-		ctx, cancel := context.WithTimeout(pc.dialCtx, 14*time.Second)
+		defer func() {
+			pc.mu.Lock()
+			pc.connecting = false
+			close(pc.upgrading)
+			pc.upgrading = nil
+			if pc.session == nil || pc.session.conn.Context().Err() != nil {
+				pc.retryDirect = time.Now().Add(5 * time.Second)
+			}
+			pc.mu.Unlock()
+		}()
+		ctx, cancel := context.WithTimeout(pc.dialCtx, 25*time.Second)
 		defer cancel()
 		stop := context.AfterFunc(e.ctx, cancel)
 		defer stop()
-		if p != lan {
-			local = netip.Addr{}
-			remote = netip.Addr{}
+		if fast != nil {
+			ok := pc.connectChecked(ctx, fast.set, fast.q, fast.a, netip.Addr{})
+			fast.set.Close()
+			if ok {
+				return
+			}
 		}
-		cfg := e.store.Settings()
-		wide := cfg.EasyTierEnabled && pc.host.MeshName != "" && p == mesh
-		set := transport.Gather(ctx, e.networkPort(), local, wide)
-		defer set.Close()
-		if len(set.Addresses()) == 0 {
-			return
-		}
-		q := offer{Caller: cfg.NodeID, Target: pc.host.NodeID, Candidates: set.Addresses(), LAN: p == lan, Wide: wide, Duplex: e.direct != nil}
-		body, _ := json.Marshal(q)
-		req, err := http.NewRequestWithContext(ctx, "POST", "https://"+pc.host.LANAddr+"/v2/direct", bytes.NewReader(body))
-		if err != nil {
-			return
-		}
-		req.Header.Set("Authorization", "Bearer "+pc.host.Token)
-		req.Header.Set("X-Octact-Peer", cfg.NodeID)
-		res, _, err := pc.send(req, p)
-		if err != nil {
-			return
-		}
-		data, err := io.ReadAll(io.LimitReader(res.Body, 4097))
-		res.Body.Close()
-		var a answer
-		if err != nil || res.StatusCode != 200 || len(data) > 4096 || json.Unmarshal(data, &a) != nil {
-			return
-		}
-		win, err := set.Check(ctx, a.Candidates, remote, checkKey(q, a), true)
-		if err != nil {
-			return
-		}
-		conn, err := quic.Dial(ctx, win.Conn, net.UDPAddrFromAddrPort(win.Peer), directTLS(e.store.Certificate(), pc.host.NodeID), directConfig())
-		if err != nil {
-			win.Conn.Close()
-			return
-		}
-		d := &directSession{conn: conn, duplex: q.Duplex}
-		context.AfterFunc(conn.Context(), func() { win.Conn.Close() })
-		cut := context.AfterFunc(e.ctx, func() { conn.CloseWithError(0, "shutdown") })
-		context.AfterFunc(conn.Context(), func() { cut() })
-		if q.Duplex {
-			go e.acceptDirect(conn, pc.host.NodeID)
-		}
-		if !pc.promote(ctx, d, false) {
-			conn.CloseWithError(0, "unverified")
+		for _, delay := range []time.Duration{0, 500 * time.Millisecond, 1500 * time.Millisecond} {
+			if delay > 0 {
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(delay):
+				}
+			}
+			pc.mu.Lock()
+			ready := pc.session != nil && pc.session.conn.Context().Err() == nil
+			pc.mu.Unlock()
+			if ready || ctx.Err() != nil {
+				return
+			}
+			trial, end := context.WithTimeout(ctx, 8*time.Second)
+			done := pc.exchange(trial, p, local, remote)
+			end()
+			if done {
+				return
+			}
 		}
 	}()
+}
+
+func (pc *peerClient) exchange(ctx context.Context, p peerPath, local, remote netip.Addr) bool {
+	e := pc.engine
+	if p != lan {
+		local = netip.Addr{}
+		remote = netip.Addr{}
+	}
+	cfg := e.store.Settings()
+	wide := cfg.EasyTierEnabled && pc.host.MeshName != "" && p == mesh
+	set := transport.Gather(ctx, e.networkPort(), local, wide)
+	defer set.Close()
+	if len(set.Addresses()) == 0 {
+		return false
+	}
+	q := offer{Caller: cfg.NodeID, Target: pc.host.NodeID, Candidates: set.Addresses(), LAN: p == lan, Wide: wide, Duplex: e.direct != nil}
+	body, _ := json.Marshal(q)
+	req, err := http.NewRequestWithContext(ctx, "POST", "https://"+pc.host.LANAddr+"/v2/direct", bytes.NewReader(body))
+	if err != nil {
+		return false
+	}
+	req.Header.Set("Authorization", "Bearer "+pc.host.Token)
+	req.Header.Set("X-Octact-Peer", cfg.NodeID)
+	res, _, err := pc.send(req, p)
+	if err != nil {
+		return errors.Is(err, errAuth)
+	}
+	data, err := io.ReadAll(io.LimitReader(res.Body, 4097))
+	res.Body.Close()
+	if res.StatusCode == http.StatusNotFound || res.StatusCode == http.StatusBadRequest {
+		return true
+	}
+	var a answer
+	if err != nil || res.StatusCode != 200 || len(data) > 4096 || json.Unmarshal(data, &a) != nil {
+		return false
+	}
+	return pc.connectChecked(ctx, set, q, a, remote)
+}
+func (pc *peerClient) connectChecked(ctx context.Context, set *transport.CandidateSet, q offer, a answer, remote netip.Addr) bool {
+	e := pc.engine
+	win, err := set.Check(ctx, a.Candidates, remote, checkKey(q, a), true)
+	if err != nil {
+		return false
+	}
+	conn, err := quic.Dial(ctx, win.Conn, net.UDPAddrFromAddrPort(win.Peer), directTLS(e.store.Certificate(), pc.host.NodeID), directConfig())
+	if err != nil {
+		win.Conn.Close()
+		return false
+	}
+	d := &directSession{conn: conn, duplex: q.Duplex}
+	context.AfterFunc(conn.Context(), func() { win.Conn.Close() })
+	cut := context.AfterFunc(e.ctx, func() { conn.CloseWithError(0, "shutdown") })
+	context.AfterFunc(conn.Context(), func() { cut() })
+	if q.Duplex {
+		go e.acceptDirect(conn, pc.host.NodeID)
+	}
+	if !pc.promote(ctx, d, false) {
+		conn.CloseWithError(0, "unverified")
+	}
+	return true
 }

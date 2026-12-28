@@ -36,7 +36,8 @@ octact v2 log_tail '{"host":"build-linux","path":"/srv/app/run.log","lines":20}'
 
 节点的认证状态响应可通过 `X-Octact-Features` 声明 `direct-1 blocks-1`。以下路径仅在节点间使用，不增加本机管理 API 或 MCP 工具。所有请求保留 Bearer 校验。客户端在发送访问密钥前验证节点指纹。独立 stdio 的文件任务最多使用 14 个并发槽位，另留 2 个槽位给控制调用。
 
-- `POST /v2/direct` 交换本次候选。短期 HMAC 校验绑定双方节点 ID，成功后原套接字承载双向证书校验的 QUIC 流。对端没有声明该能力时继续走原传输。
+- EasyTier 上的已认证状态与 RPC 可通过可选 `X-Octact-Link` 头交换最多三个同网段私网候选，旧端忽略该头。候选只用于当次有界检查，反向使用连接必须另验本机已保存的指纹和密钥。
+- `POST /v2/direct` 交换本次候选。短期 HMAC 校验绑定双方节点 ID，成功后原套接字承载双向证书校验的 QUIC 流。旧端无法协商时继续走原传输。
 - `POST /v2/stream/fs-blocks/open` 创建单个文件的传输会话。后续同前缀的 `GET/PUT part` 传递编号块，`GET status` 查询确认位图和提交结果，`POST commit` 仅执行一次，`DELETE abort` 清理未发布文件。请求以随机传输 ID 和来源关联，确认记录仅在进程内短期有效。具体大小、压缩和超时见[多机连接](../easytier.md)。
 - 传输期间的认证请求、会话状态和块摘要不提供本机管理权限。审计按整笔文件操作记录，不输出凭据、会话 ID 或正文。
 

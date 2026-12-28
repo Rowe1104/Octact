@@ -4,6 +4,7 @@ package transport
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"net"
@@ -295,6 +296,7 @@ type Mesh struct {
 	once        sync.Once
 	dialFn      func(ctx context.Context, targetIP string, port int) (net.Conn, error)
 	closeFn     func() error
+	opened      time.Time
 	health      map[string]relaySample
 	clientConns int // active connections, protected by MeshSupervisor.mu
 }
@@ -353,6 +355,7 @@ func openMesh(ctx context.Context, cfg MeshConfig, network ports.Network) (*Mesh
 		return nil, p.ErrUnavailable
 	}
 	m.node = inst
+	m.opened = time.Now()
 	ready = true
 	return m, nil
 }
@@ -362,6 +365,52 @@ func (m *Mesh) Listen(port int) (net.Listener, error) {
 		port = VirtualPort
 	}
 	return m.node.Listen("tcp4", ":"+strconv.Itoa(port))
+}
+
+func (m *Mesh) warming() bool { return !m.opened.IsZero() && time.Since(m.opened) < 45*time.Second }
+
+func (m *Mesh) awaitTarget(parent context.Context, ip string) {
+	a, err := netip.ParseAddr(ip)
+	if err != nil || !a.Is4() {
+		return
+	}
+	v := a.As4()
+	want := binary.BigEndian.Uint32(v[:])
+	ctx, cancel := context.WithTimeout(parent, 1500*time.Millisecond)
+	defer cancel()
+	ticker := time.NewTicker(150 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		routes, err := m.node.ListRoute(ctx)
+		if err != nil {
+			return
+		}
+		for _, route := range routes {
+			if route.GetIpv4Addr().GetAddress().GetAddr() == want {
+				return
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+// Prime opens the foreign client without sending any peer request. Concurrent
+// dials share its existing singleflight, even if the first caller times out.
+func (s *MeshSupervisor) Prime(ctx context.Context, h config.Host) {
+	if h.MeshName == "" || h.MeshSecret == "" || h.MeshIP == "" {
+		return
+	}
+	key := h.MeshName + "\x00" + h.MeshSecret
+	s.mu.Lock()
+	skip := !s.enabled || s.runCtx == nil || s.cfg.MeshName == h.MeshName && s.cfg.MeshSecret == h.MeshSecret || s.clients[key] != nil
+	s.mu.Unlock()
+	if !skip {
+		_, _ = s.getOrOpenClientMesh(ctx, h, key, nil)
+	}
 }
 
 func (m *Mesh) Dial(ctx context.Context, targetIP string, port int) (net.Conn, error) {
@@ -374,8 +423,12 @@ func (m *Mesh) Dial(ctx context.Context, targetIP string, port int) (net.Conn, e
 	addr := net.JoinHostPort(targetIP, strconv.Itoa(port))
 	dialCtx, cancel := context.WithTimeout(ctx, meshDialTimeout)
 	defer cancel()
-	var lastErr error
-	for attempt := 0; attempt < 5; attempt++ {
+	if m.warming() {
+		// Wait briefly for the target route. An absent or old management
+		// snapshot is not a hard veto on the actual virtual dial.
+		m.awaitTarget(dialCtx, targetIP)
+	}
+	for {
 		if dialCtx.Err() != nil {
 			return nil, p.ErrUnreachable
 		}
@@ -385,17 +438,13 @@ func (m *Mesh) Dial(ctx context.Context, targetIP string, port int) (net.Conn, e
 		if err == nil {
 			return c, nil
 		}
-		lastErr = err
 		select {
 		case <-dialCtx.Done():
 			return nil, p.ErrUnreachable
 		case <-time.After(300 * time.Millisecond):
 		}
 	}
-	if lastErr != nil {
-		return nil, p.ErrUnreachable
-	}
-	return nil, p.ErrUnreachable
+
 }
 
 func (m *Mesh) Close() error {
@@ -658,7 +707,7 @@ func (s *MeshSupervisor) DialMesh(ctx context.Context, h config.Host) (net.Conn,
 
 	if cached != nil {
 		c, err := s.dialClient(ctx, cached, key, h.MeshIP)
-		if err == nil || ctx.Err() != nil {
+		if err == nil || ctx.Err() != nil || cached.warming() {
 			return c, err
 		}
 	}
@@ -668,6 +717,9 @@ func (s *MeshSupervisor) DialMesh(ctx context.Context, h config.Host) (net.Conn,
 	}
 	return s.dialClient(ctx, m, key, h.MeshIP)
 }
+
+// IsMesh identifies a connection accepted by the virtual listener.
+func IsMesh(c net.Conn) bool { _, ok := c.(*clientConn); return ok }
 
 type clientConn struct {
 	net.Conn

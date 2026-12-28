@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptrace"
+	"net/netip"
 	"sort"
 	"strings"
 	"sync"
@@ -96,8 +97,11 @@ type peerClient struct {
 	retryDirect time.Time
 	connecting  bool
 	blocks      atomic.Bool
-	preferred   [trafficCount]peerPath
-	probeAfter  time.Time
+	born        time.Time
+	upgrading   chan struct{}
+
+	preferred  [trafficCount]peerPath
+	probeAfter time.Time
 }
 
 func (pc *peerClient) closeIdle() {
@@ -141,6 +145,9 @@ func (pc *peerClient) order(f traffic, now time.Time) []peerPath {
 	if d == nil || d.conn.Context().Err() != nil || now.Before(q.connect.retry) || now.Before(q.usage[f].retry) {
 		return base
 	}
+	if f == statusProbe || f == control {
+		return append([]peerPath{direct}, base...)
+	}
 	if len(base) > 0 {
 		b := pc.paths[base[0]]
 		if b.usage[f].completed && q.usage[f].completed && b.score(f) > 0 && b.score(f)*5/4+20*time.Millisecond < q.score(f) {
@@ -169,9 +176,30 @@ func (pc *peerClient) baseOrder(f traffic, now time.Time) []peerPath {
 		state := &pc.paths[p]
 		return now.Before(state.connect.retry) || now.Before(state.usage[f].retry)
 	}
+	if pc.placeholder() && pc.engine.networkPort() != nil && !pc.paths[lan].connect.completed && pc.paths[lan].connect.failures > 0 {
+		// A loopback address on a foreign code cannot establish a cross-host route.
+		// Keep it as a fallback for another node running on this same machine.
+		return []peerPath{mesh, lan}
+	}
 	if blocked(a) {
 		if blocked(b) {
-			return nil
+			// A cooldown is a preference, not an offline verdict. When every
+			// route is cooling, admit a real trial instead of returning no path.
+			until := func(p peerPath) time.Time {
+				s := pc.paths[p]
+				retry := s.connect.retry
+				if s.usage[f].retry.After(retry) {
+					retry = s.usage[f].retry
+				}
+				return retry
+			}
+			if until(b).Before(until(a)) {
+				a, b = b, a
+			}
+			if pc.placeholder() {
+				a, b = mesh, lan
+			}
+			return []peerPath{a, b}
 		}
 		return []peerPath{b}
 	}
@@ -199,6 +227,11 @@ func (pc *peerClient) baseOrder(f traffic, now time.Time) []peerPath {
 	return []peerPath{a, b}
 }
 
+func (pc *peerClient) placeholder() bool {
+	host, _, _ := net.SplitHostPort(pc.host.LANAddr)
+	return net.ParseIP(host).IsLoopback()
+}
+
 func (pc *peerClient) failed(path peerPath, flow traffic, link bool) {
 	now := time.Now()
 	pc.mu.Lock()
@@ -207,10 +240,15 @@ func (pc *peerClient) failed(path peerPath, flow traffic, link bool) {
 		q = &pc.paths[path].connect
 	}
 	q.fail(now)
-	repeated := q.failures >= 2
+	cold := path == mesh && !pc.paths[mesh].connect.completed && now.Sub(pc.born) < 45*time.Second
+	if cold && (link || flow == statusProbe) {
+		q.failures = 1
+		q.retry = now.Add(250 * time.Millisecond)
+	}
+	repeated := !cold && q.failures >= 2
 	pc.mu.Unlock()
 	pc.pools[path].CloseIdleConnections()
-	if pc.data[path] != nil {
+	if pc.data[path] != nil && (link || flow == upload || flow == download) {
 		pc.data[path].CloseIdleConnections()
 	}
 	if repeated && path == mesh && pc.engine.mesh != nil {
@@ -305,7 +343,7 @@ func (e *Engine) getPeerClient(h config.Host) *peerClient {
 		}
 		old.closeIdle()
 	}
-	pc := &peerClient{host: h, engine: e}
+	pc := &peerClient{host: h, engine: e, born: time.Now()}
 	pc.dialCtx, pc.retire = context.WithCancel(context.Background())
 	if h.LANAddr != "" && e.dialer.LANDial != nil {
 		pc.pools[lan] = pc.pool(lan)
@@ -430,7 +468,24 @@ func (pc *peerClient) send(req *http.Request, p peerPath) (*http.Response, bool,
 	if wire.Body != nil {
 		wire.Body = pendingBody{wire.Body, &acquired}
 	}
+	var link *inlineOffer
+	if p == mesh && isControlPath(req.URL.Path) && pc.engine.networkPort() != nil {
+		link = pc.offerLinks(wire)
+	}
 	res, err := tr.RoundTrip(wire)
+	if link != nil {
+		if err == nil && res.StatusCode == 200 && res.Header.Get(featureHeader) == "direct-1 blocks-1" {
+			pc.blocks.Store(true)
+			if linkDecode(res.Header.Get(linkHeader), &link.a) && link.set.Matches(link.a.Candidates) {
+				pc.upgrade(mesh, netip.Addr{}, netip.Addr{}, link)
+			} else {
+				link.set.Close()
+				pc.tryDirect(mesh, netip.Addr{}, netip.Addr{})
+			}
+		} else {
+			link.set.Close()
+		}
+	}
 	if res != nil && (res.StatusCode == http.StatusUnauthorized || res.StatusCode == http.StatusForbidden) {
 		res.Body.Close()
 		return nil, true, errAuth
