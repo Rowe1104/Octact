@@ -24,9 +24,13 @@ type peerPath int
 const (
 	lan peerPath = iota
 	mesh
+	direct
 )
 
 func (p peerPath) String() string {
+	if p == direct {
+		return "quic"
+	}
 	if p == mesh {
 		return "easytier"
 	}
@@ -80,16 +84,35 @@ type pathState struct {
 }
 
 type peerClient struct {
-	host       config.Host
-	engine     *Engine
-	pools      [2]*http.Transport
-	mu         sync.Mutex
-	paths      [2]pathState
-	preferred  [trafficCount]peerPath
-	probeAfter time.Time
+	host        config.Host
+	engine      *Engine
+	pools       [3]*http.Transport
+	data        [3]*http.Transport
+	dialCtx     context.Context
+	retire      context.CancelFunc
+	mu          sync.Mutex
+	paths       [3]pathState
+	session     *directSession
+	retryDirect time.Time
+	connecting  bool
+	blocks      atomic.Bool
+	preferred   [trafficCount]peerPath
+	probeAfter  time.Time
 }
 
 func (pc *peerClient) closeIdle() {
+	if pc.retire != nil {
+		pc.retire()
+	}
+	pc.mu.Lock()
+	s := pc.session
+	pc.mu.Unlock()
+	s.retire()
+	for _, tr := range pc.data {
+		if tr != nil {
+			tr.CloseIdleConnections()
+		}
+	}
 	for _, tr := range pc.pools {
 		if tr != nil {
 			tr.CloseIdleConnections()
@@ -110,6 +133,24 @@ func (p *pathState) score(f traffic) time.Duration {
 const statusProbeInterval = 20 * time.Second
 
 func (pc *peerClient) order(f traffic, now time.Time) []peerPath {
+	base := pc.baseOrder(f, now)
+	pc.mu.Lock()
+	defer pc.mu.Unlock()
+	d := pc.session
+	q := pc.paths[direct]
+	if d == nil || d.conn.Context().Err() != nil || now.Before(q.connect.retry) || now.Before(q.usage[f].retry) {
+		return base
+	}
+	if len(base) > 0 {
+		b := pc.paths[base[0]]
+		if b.usage[f].completed && q.usage[f].completed && b.score(f) > 0 && b.score(f)*5/4+20*time.Millisecond < q.score(f) {
+			return append(base, direct)
+		}
+	}
+	return append([]peerPath{direct}, base...)
+}
+
+func (pc *peerClient) baseOrder(f traffic, now time.Time) []peerPath {
 	if pc.pools[mesh] == nil && pc.pools[lan] == nil {
 		return nil
 	}
@@ -169,6 +210,9 @@ func (pc *peerClient) failed(path peerPath, flow traffic, link bool) {
 	repeated := q.failures >= 2
 	pc.mu.Unlock()
 	pc.pools[path].CloseIdleConnections()
+	if pc.data[path] != nil {
+		pc.data[path].CloseIdleConnections()
+	}
 	if repeated && path == mesh && pc.engine.mesh != nil {
 		pc.engine.mesh.RefreshIdle(pc.host)
 	}
@@ -187,6 +231,9 @@ func (pc *peerClient) success(p peerPath, f traffic, elapsed time.Duration, n in
 	defer pc.mu.Unlock()
 	state := &pc.paths[p]
 	state.usage[f].success(elapsed)
+	if p == direct {
+		return
+	}
 	other := &pc.paths[1-p].usage[f]
 	cost, alternative := state.score(f), pc.paths[1-p].score(f)
 	if !other.completed || other.failures > 0 || cost > 0 && alternative > 0 && cost+cost/4+20*time.Millisecond < alternative {
@@ -194,7 +241,7 @@ func (pc *peerClient) success(p peerPath, f traffic, elapsed time.Duration, n in
 	}
 }
 
-// Sampling is demand driven; no monitor or background traffic is needed.
+// Periodic snapshots on demand supplement native route notifications.
 // A failed snapshot has no effect. No addresses leave the process.
 func networkSnapshot() string {
 	list, err := net.Interfaces()
@@ -235,10 +282,7 @@ func (e *Engine) sampleNetwork() {
 	if previous == "" || previous == current {
 		return
 	}
-	e.clearPeerPools()
-	if e.mesh != nil {
-		e.mesh.RefreshIdle(config.Host{})
-	}
+	e.networkChanged()
 }
 
 func (e *Engine) clearPeerPools() {
@@ -262,11 +306,19 @@ func (e *Engine) getPeerClient(h config.Host) *peerClient {
 		old.closeIdle()
 	}
 	pc := &peerClient{host: h, engine: e}
+	pc.dialCtx, pc.retire = context.WithCancel(context.Background())
 	if h.LANAddr != "" && e.dialer.LANDial != nil {
 		pc.pools[lan] = pc.pool(lan)
 	}
 	if h.MeshName != "" && h.MeshIP != "" && h.MeshSecret != "" && e.dialer.MeshDial != nil && (e.dialer.MeshEnabled == nil || e.dialer.MeshEnabled()) {
 		pc.pools[mesh] = pc.pool(mesh)
+	}
+	pc.pools[direct] = pc.pool(direct)
+	for p, tr := range pc.pools {
+		if tr != nil {
+			pc.data[p] = pc.pool(peerPath(p))
+			pc.data[p].MaxConnsPerHost = 6
+		}
 	}
 	e.cache[h.NodeID] = pc
 	return pc
@@ -274,6 +326,22 @@ func (e *Engine) getPeerClient(h config.Host) *peerClient {
 
 func (pc *peerClient) dial(ctx context.Context, p peerPath) (net.Conn, error) {
 	start := time.Now()
+	if pc.dialCtx != nil {
+		child, cancel := context.WithCancel(ctx)
+		defer cancel()
+		stop := context.AfterFunc(pc.dialCtx, cancel)
+		defer stop()
+		ctx = child
+	}
+	if p == direct {
+		pc.mu.Lock()
+		s := pc.session
+		pc.mu.Unlock()
+		if s == nil {
+			return nil, net.ErrClosed
+		}
+		return s.open(ctx)
+	}
 	d := pc.engine.dialer
 	var raw net.Conn
 	var err error
@@ -307,6 +375,7 @@ func (pc *peerClient) dial(ctx context.Context, p peerPath) (net.Conn, error) {
 func (pc *peerClient) pool(p peerPath) *http.Transport {
 	return &http.Transport{
 		MaxIdleConnsPerHost:    8,
+		DisableKeepAlives:      p == direct,
 		MaxConnsPerHost:        16,
 		IdleConnTimeout:        30 * time.Second,
 		MaxResponseHeaderBytes: 16384,
@@ -343,6 +412,9 @@ func (b pendingBody) Close() error {
 
 func (pc *peerClient) send(req *http.Request, p peerPath) (*http.Response, bool, error) {
 	tr := pc.pools[p]
+	if (req.URL.Path == "/v2/stream/fs" || req.URL.Path == blockPath+"part") && pc.data[p] != nil {
+		tr = pc.data[p]
+	}
 	if tr == nil {
 		return nil, false, errOffline
 	}
@@ -350,7 +422,9 @@ func (pc *peerClient) send(req *http.Request, p peerPath) (*http.Response, bool,
 	defer cancel()
 	ctx := context.WithValue(req.Context(), peerDialKey{}, attempt)
 	var acquired atomic.Bool
-	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { acquired.Store(true) }})
+	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{GotConn: func(info httptrace.GotConnInfo) {
+		acquired.Store(true)
+	}})
 	wire := req.WithContext(ctx)
 	wire.GetBody = nil
 	if wire.Body != nil {
@@ -366,6 +440,10 @@ func (pc *peerClient) send(req *http.Request, p peerPath) (*http.Response, bool,
 
 func (pc *peerClient) roundTrip(req *http.Request, f traffic) (*http.Response, peerPath, error) {
 	for _, p := range pc.order(f, time.Now()) {
+		if p == mesh && (f == upload || f == download) && pc.engine.mesh != nil && !pc.engine.mesh.DataAvailable(req.Context(), pc.host) {
+			pc.failed(p, f, false)
+			continue
+		}
 		res, used, err := pc.send(req, p)
 		if err == nil {
 			return res, p, nil

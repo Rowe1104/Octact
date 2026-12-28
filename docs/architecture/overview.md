@@ -6,7 +6,7 @@
 工作台 ─┐
 CLI ────┼─ 本机回环 API ─ 节点引擎 ─ 本机适配器
 MCP ────┘                  ├─ 主机记录、配置、审计
-                           └─ LAN / EasyTier → TLS 1.3 → 对端节点
+                           └─ LAN TCP / EasyTier / 直连 QUIC → TLS 1.3 → 对端节点
 ```
 
 ## 生命周期与边界

@@ -3,7 +3,6 @@ package node
 import (
 	"context"
 	"encoding/json"
-
 	"io"
 
 	"octact/core/internal/config"
@@ -35,11 +34,12 @@ func (e *Engine) ServeMCP(ctx context.Context, in io.ReadCloser, out io.Writer) 
 	session, cancel := context.WithCancel(ctx)
 	e.ctx = session
 	cfg := store.Settings()
-	e.mesh = transport.NewMeshSupervisor(session, cfg.NodeID, nil)
+	e.mesh = transport.NewMeshSupervisor(session, cfg.NodeID, nil, e.networkPort())
 	if cfg.EasyTierEnabled {
 		e.mesh.StartClient(transport.MeshConfig{Hostname: cfg.Name, RelayPeers: cfg.RelayPeers})
 	}
 	e.dialer = transport.DefaultPeerDialer(e.mesh)
+	e.watchNetwork(session)
 	err = mcp.Serve(session, in, out, e.version, func(ctx context.Context, source, name string, args json.RawMessage) (json.RawMessage, error) {
 		v, err := e.dispatch(ctx, source, name, args)
 		if err != nil {

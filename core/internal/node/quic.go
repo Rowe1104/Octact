@@ -1,0 +1,305 @@
+package node
+
+import (
+	"bytes"
+	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/tls"
+	"encoding/json"
+	"io"
+	"net"
+	"net/http"
+	"net/netip"
+	"sync"
+	"time"
+
+	"github.com/quic-go/quic-go"
+
+	"octact/core/internal/config"
+	"octact/core/internal/transport"
+)
+
+const directProtocol = "octact/direct-1"
+const featureHeader = "X-Octact-Features"
+
+type offer struct {
+	Caller, Target string
+	Candidates     []netip.AddrPort
+	LAN, Wide      bool
+}
+
+type answer struct {
+	Key        []byte
+	Candidates []netip.AddrPort
+}
+
+// Bind the ephemeral check to both pinned identities, including one-way
+// pairings where the recipient has not saved the initiator as a host.
+func checkKey(q offer, a answer) []byte {
+	if len(a.Key) != 32 {
+		return nil
+	}
+	h := hmac.New(sha256.New, a.Key)
+	h.Write([]byte(directProtocol))
+	h.Write([]byte(q.Caller))
+	h.Write([]byte(q.Target))
+	return h.Sum(nil)
+}
+
+func directTLS(cert tls.Certificate, id string) *tls.Config {
+	cfg := pinnedTLSConfig(id)
+	cfg.NextProtos = []string{directProtocol}
+	cfg.Certificates = []tls.Certificate{cert}
+	cfg.ClientAuth = tls.RequireAnyClientCert
+	return cfg
+}
+
+func directConfig() *quic.Config {
+	return &quic.Config{HandshakeIdleTimeout: 4 * time.Second, MaxIdleTimeout: 60 * time.Second, MaxIncomingStreams: 32, MaxIncomingUniStreams: -1, Allow0RTT: false}
+}
+
+// HTTP/1 framing is local to a bidirectional QUIC stream. The stream already
+// has mutual TLS, so it must never pass through the TCP TLS listener.
+type directStream struct {
+	*quic.Stream
+	session   *quic.Conn
+	peer      string
+	closeOnce sync.Once
+	release   func()
+}
+
+func (s *directStream) LocalAddr() net.Addr { return s.session.LocalAddr() }
+
+func (s *directStream) RemoteAddr() net.Addr { return s.session.RemoteAddr() }
+
+func (s *directStream) Close() error {
+	s.closeOnce.Do(func() {
+		s.CancelRead(0)
+		_ = s.Stream.Close()
+		if s.release != nil {
+			s.release()
+		}
+	})
+	return nil
+}
+
+type directSession struct {
+	conn *quic.Conn
+
+	mu       sync.Mutex
+	active   int
+	draining bool
+}
+
+func (d *directSession) release() {
+	d.mu.Lock()
+	d.active--
+	closeNow := d.draining && d.active == 0
+	d.mu.Unlock()
+	if closeNow {
+		d.conn.CloseWithError(0, "retired")
+	}
+}
+
+func (d *directSession) retire() {
+	if d == nil {
+		return
+	}
+	d.mu.Lock()
+	d.draining = true
+	idle := d.active == 0
+	d.mu.Unlock()
+	if idle {
+		d.conn.CloseWithError(0, "retired")
+	}
+}
+
+func (d *directSession) open(ctx context.Context) (net.Conn, error) {
+	d.mu.Lock()
+	if d.draining {
+		d.mu.Unlock()
+		return nil, net.ErrClosed
+	}
+	d.active++
+	d.mu.Unlock()
+	stream, err := d.conn.OpenStreamSync(ctx)
+	if err != nil {
+		d.release()
+		return nil, err
+	}
+	return &directStream{Stream: stream, session: d.conn, release: d.release}, nil
+}
+
+func addrIP(a net.Addr) netip.Addr {
+	if a == nil {
+		return netip.Addr{}
+	}
+	p, _ := netip.ParseAddrPort(a.String())
+	return p.Addr().Unmap()
+}
+
+func (e *Engine) handleDirect(w http.ResponseWriter, r *http.Request) {
+	var q offer
+	local := e.store.Settings()
+	if e.direct == nil || json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&q) != nil || q.Caller != r.Header.Get("X-Octact-Peer") || !config.ValidFingerprint(q.Caller) || q.Target != local.NodeID || len(q.Candidates) == 0 || len(q.Candidates) > 10 {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	select {
+	case e.directSlots <- struct{}{}:
+	default:
+		w.WriteHeader(http.StatusTooManyRequests)
+		return
+	}
+	var src, dst netip.Addr
+	if q.LAN {
+		if a, ok := r.Context().Value(http.LocalAddrContextKey).(*net.TCPAddr); ok {
+			src = addrIP(a)
+			remote, _ := netip.ParseAddrPort(r.RemoteAddr)
+			dst = remote.Addr().Unmap()
+		}
+	}
+	gen := e.generation.Load()
+	set := transport.Gather(r.Context(), e.networkPort(), src, q.Wide && local.EasyTierEnabled)
+	a := answer{Key: make([]byte, 32), Candidates: set.Addresses()}
+	rand.Read(a.Key)
+	if len(a.Candidates) == 0 || r.Context().Err() != nil || gen != e.generation.Load() {
+		set.Close()
+		<-e.directSlots
+		w.WriteHeader(http.StatusServiceUnavailable)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	if json.NewEncoder(w).Encode(a) != nil {
+		set.Close()
+		<-e.directSlots
+		return
+	}
+	cfg := directTLS(e.store.Certificate(), q.Caller)
+	go func() {
+		defer func() { <-e.directSlots }()
+		win, err := set.Check(e.ctx, q.Candidates, dst, checkKey(q, a), false)
+		if err != nil {
+			return
+		}
+		defer win.Conn.Close()
+		if gen != e.generation.Load() {
+			return
+		}
+		listener, err := quic.Listen(win.Conn, cfg, directConfig())
+		if err != nil {
+			return
+		}
+		defer listener.Close()
+		ctx, cancel := context.WithTimeout(e.ctx, 5*time.Second)
+		conn, err := listener.Accept(ctx)
+		cancel()
+		if err != nil {
+			return
+		}
+		defer conn.CloseWithError(0, "closed")
+		for {
+			stream, err := conn.AcceptStream(e.ctx)
+			if err != nil {
+				return
+			}
+			e.direct.Push(&directStream{Stream: stream, session: conn, peer: q.Caller})
+		}
+	}()
+}
+
+func (pc *peerClient) tryDirect(p peerPath, local, remote netip.Addr) {
+	e := pc.engine
+	if p == direct || e.ctx == nil || pc.dialCtx == nil {
+		return
+	}
+	pc.mu.Lock()
+	if pc.connecting || time.Now().Before(pc.retryDirect) || pc.session != nil && pc.session.conn.Context().Err() == nil {
+		pc.mu.Unlock()
+		return
+	}
+	pc.connecting = true
+	pc.retryDirect = time.Now().Add(time.Minute)
+	pc.mu.Unlock()
+	go func() {
+		defer func() { pc.mu.Lock(); pc.connecting = false; pc.mu.Unlock() }()
+		ctx, cancel := context.WithTimeout(pc.dialCtx, 14*time.Second)
+		defer cancel()
+		stop := context.AfterFunc(e.ctx, cancel)
+		defer stop()
+		if p != lan {
+			local = netip.Addr{}
+			remote = netip.Addr{}
+		}
+		cfg := e.store.Settings()
+		wide := cfg.EasyTierEnabled && pc.host.MeshName != "" && p == mesh
+		set := transport.Gather(ctx, e.networkPort(), local, wide)
+		defer set.Close()
+		if len(set.Addresses()) == 0 {
+			return
+		}
+		q := offer{Caller: cfg.NodeID, Target: pc.host.NodeID, Candidates: set.Addresses(), LAN: p == lan, Wide: wide}
+		body, _ := json.Marshal(q)
+		req, err := http.NewRequestWithContext(ctx, "POST", "https://"+pc.host.LANAddr+"/v2/direct", bytes.NewReader(body))
+		if err != nil {
+			return
+		}
+		req.Header.Set("Authorization", "Bearer "+pc.host.Token)
+		req.Header.Set("X-Octact-Peer", cfg.NodeID)
+		res, _, err := pc.send(req, p)
+		if err != nil {
+			return
+		}
+		data, err := io.ReadAll(io.LimitReader(res.Body, 4097))
+		res.Body.Close()
+		var a answer
+		if err != nil || res.StatusCode != 200 || len(data) > 4096 || json.Unmarshal(data, &a) != nil {
+			return
+		}
+		win, err := set.Check(ctx, a.Candidates, remote, checkKey(q, a), true)
+		if err != nil {
+			return
+		}
+		conn, err := quic.Dial(ctx, win.Conn, net.UDPAddrFromAddrPort(win.Peer), directTLS(e.store.Certificate(), pc.host.NodeID), directConfig())
+		if err != nil {
+			win.Conn.Close()
+			return
+		}
+		d := &directSession{conn: conn}
+		context.AfterFunc(conn.Context(), func() { win.Conn.Close() })
+		cut := context.AfterFunc(e.ctx, func() { conn.CloseWithError(0, "shutdown") })
+		context.AfterFunc(conn.Context(), func() { cut() })
+		// Validate the application identity and bearer over the new session
+		// before making it visible to any business request.
+		tr := &http.Transport{DisableKeepAlives: true, DisableCompression: true, MaxResponseHeaderBytes: 16384, DialTLSContext: func(c context.Context, _, _ string) (net.Conn, error) { return d.open(c) }}
+		ping, _ := http.NewRequestWithContext(ctx, "GET", "https://"+pc.host.LANAddr+"/v2/status", nil)
+		ping.Header = req.Header.Clone()
+		start := time.Now()
+		reply, err := tr.RoundTrip(ping)
+		if err != nil {
+			d.retire()
+			return
+		}
+		data, err = io.ReadAll(io.LimitReader(reply.Body, 16384))
+		reply.Body.Close()
+		var status Status
+		if err != nil || reply.StatusCode != 200 || json.Unmarshal(data, &status) != nil || status.NodeID != pc.host.NodeID {
+			d.retire()
+			return
+		}
+		pc.mu.Lock()
+		if ctx.Err() != nil {
+			pc.mu.Unlock()
+			d.retire()
+			return
+		}
+		old := pc.session
+		pc.session = d
+		pc.paths[direct] = pathState{}
+		pc.paths[direct].connect.success(time.Since(start))
+		pc.mu.Unlock()
+		old.retire()
+	}()
+}
