@@ -12,7 +12,6 @@ import unittest
 from unittest.mock import patch
 
 import docs
-import retry
 
 
 def workflow(name):
@@ -56,22 +55,17 @@ class Routing(unittest.TestCase):
         module = ast.parse(Path("packaging/release/publish.py").read_bytes())
         required, = [ast.literal_eval(n.value) for n in module.body
                      if isinstance(n, ast.Assign) and n.targets[0].id == "CHECKS"]
-        for name, event in [("ci", "push"), ("pr", "pull_request"), ("release", "workflow_dispatch")]:
+        self.assertEqual(len(required), 5)
+        for name in ("ci", "pr", "release"):
             source = workflow(name)
-            self.assertIn("name: " + retry.SOURCES[event][1] + "\n", source)
-            jobs = re.findall(r"^  (\w+):$", source.split("\njobs:\n")[1], re.M)
-            matrix = "desktop" if name == "release" else "native"
-            jobs.remove(matrix)
-            labels = dict.fromkeys(jobs, "ubuntu-24.04")
-            for row in re.findall(r"^          - \{(.+)\}$", source, re.M):
-                values = [item.split(": ")[1] for item in row.split(", ")]
-                labels[matrix + " (" + ", ".join(values) + ")"] = values[0]
-            self.assertEqual(labels, retry.expected(event))
-            if matrix == "native":
-                self.assertEqual(set(labels) - {"classify"}, required)
-                self.assertIn("name: native (${{ matrix.runner }}, ${{ matrix.os }}, ${{ matrix.arch }})", source)
-                for action in ("native", "checks"):
-                    self.assertIn("uses: ./.github/actions/" + action, source)
+            rows = re.findall(r"^          - [{](.+)[}]$", source, re.M)
+            self.assertEqual(len(rows), 4)
+            labels = {"native (" + ", ".join(item.split(": ")[1] for item in row.split(", ")) + ")"
+                      for row in rows}
+            self.assertEqual(labels | {"checks"}, required)
+            self.assertIn("name: native (${{ matrix.runner }}, ${{ matrix.os }}, ${{ matrix.arch }})", source)
+            for action in ("native", "checks"):
+                self.assertIn("uses: ./.github/actions/" + action, source)
         self.assertIn("branches: [main]", workflow("ci"))
         self.assertIn("merge_group:", workflow("ci"))
         self.assertIn("branches-ignore: [main,", workflow("branch"))
@@ -108,17 +102,13 @@ class Routing(unittest.TestCase):
 
     def test_build_and_release_boundaries(self):
         release = workflow("release")
-        self.assertIn("publish.py ci", release.split("\n  build:")[0])
-        self.assertEqual(release.count("    needs: plan\n"), 2)
-        self.assertIn("needs: [plan, build, desktop]", release)
-        self.assertEqual(release.count("          cache: false"), 2)
-        self.assertNotIn("actions/cache@", release)
-        self.assertIn("window evidence PASS", release)
-        retry_source = workflow("retry")
-        for forbidden in ("download-artifact", "actions/cache", "secrets.", "head_sha", "contents: write"):
-            self.assertNotIn(forbidden, retry_source)
-        self.assertIn("ref: ${{ github.sha }}", retry_source)
-        self.assertIn("actions: write", retry_source)
+        self.assertIn("tags: ['v*']", release)
+        self.assertNotIn("tags:", workflow("ci"))
+        self.assertIn("publish.py ci", release)
+        self.assertIn("publish.py collect", release)
+        self.assertIn("needs: [plan, checks, native]", release)
+        self.assertNotIn("contents: write", release)
+        self.assertIn("github.run_attempt", release)
         for name in ("go", "native"):
             action = Path(f".github/actions/{name}/action.yml").read_text()
             key, readonly = re.findall(r"^        key: (.+)$", action, re.M)
@@ -133,21 +123,6 @@ class Routing(unittest.TestCase):
             self.assertEqual(re.sub(r"\$\{\{ github.event_name .*?\}\}-\$\{\{ github.ref_type \}\}",
                                     "main-branch", key), readonly)
             self.assertNotIn("restore-keys:", action)
-
-    @unittest.skipUnless(shutil.which("bash"), "Bash required for candidate diagnostics")
-    def test_candidate_partial_attempt_fails_before_checkout(self):
-        source = workflow("release")
-        self.assertIn('echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"', source)
-        self.assertIn("github.run_attempt == needs.plan.outputs.attempt", source)
-        gate = source.split("\n  collect:")[1].split("      - uses: actions/checkout")[0]
-        self.assertIn("github.triggering_actor != github.repository_owner || "
-                      "github.run_attempt != needs.plan.outputs.attempt", gate)
-        command = textwrap.dedent(gate.split("        run: |\n")[1])
-        result = subprocess.run(["bash", "-eo", "pipefail", "-c", command], capture_output=True,
-                                env=dict(os.environ, GITHUB_STEP_SUMMARY="/dev/null"))
-        self.assertEqual(result.returncode, 1)
-        self.assertIn(b"No publishable candidate", result.stdout)
-
 
 class Classification(unittest.TestCase):
     def setUp(self):
@@ -226,8 +201,7 @@ class Classification(unittest.TestCase):
                     b":100644 100644 abc def M\0README.md", b":100644 120000 abc def T\0README.md\0"):
             with patch("docs.git", return_value=row):
                 self.assertFalse(docs.edits("a", "b"))
-        for path in ("CHANGELOG.md", "docs/desktop.md", "docs/easytier.md", "docs/architecture/interfaces.md",
-                     "docs/architecture/v1.schema.json", "packaging/release/desktop.md", "desktop/README.md"):
+        for path in ("CHANGELOG.md", "docs/architecture/embed.go", "packaging/release/bundle.py", "desktop/README.md"):
             self.assertNotIn(path, docs.ALLOWED)
 
     def test_invalid_document(self):

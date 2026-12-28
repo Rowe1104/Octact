@@ -10,10 +10,10 @@ Package: octact-core
 Architecture: amd64 arm64
 Depends: ${misc:Depends}
 Description: Octact command line and user daemon
- Static headless core with optional private-network access.
+ Static headless node with embedded EasyTier.
 
 Package: octact-desktop
 Architecture: amd64 arm64
-Depends: octact-core (= ${binary:Version}), libgtk-3-0, libwebkit2gtk-4.1-0, ${misc:Depends}
+Depends: octact-core (= ${binary:Version}), python3-gi, gir1.2-gtk-4.0, gir1.2-webkit-6.0, ${misc:Depends}
 Description: Optional offline Octact desktop assets
- Local workbench resources for a separately reviewed graphical host.
+ Complete workbench with its own resource-bound executable.

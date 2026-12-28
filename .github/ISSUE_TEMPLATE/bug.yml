@@ -39,5 +39,5 @@ body:
     attributes:
       label: 公开前检查 / Before posting
       options:
-        - label: 已移除凭据、邀请、私网地址、原始日志和客户数据。I removed all sensitive data.
+        - label: 已移除凭据、连接码、私网地址、原始日志和客户数据。I removed all sensitive data.
           required: true

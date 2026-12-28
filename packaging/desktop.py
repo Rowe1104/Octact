@@ -8,7 +8,6 @@ from io import BytesIO
 import struct
 import os
 from pathlib import Path
-import plistlib
 import re
 import shutil
 import subprocess
@@ -17,14 +16,11 @@ import tarfile
 import tempfile
 import zipfile
 
-from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "release"))
-from bundle import inventory
-import desktop_release
+from bundle import desktop_name, inventory, skills, verify_desktop, verify_easytier
 from version import checked_notes, clean, require
 
-DESKTOP_TAG = "octact_easytier"
 SDK = "5ea526bbd728adda0da4d31219267e96460494a427e4894c4e09d9f320f4b9aa"
 
 
@@ -97,13 +93,13 @@ def windows_resource(where, image, arch, tag=None):
 @contextmanager
 def windows_source(icon, env):
     """Give each build its own module, including the linker's physical .syso inputs."""
-    # Ask Go for just this target's source closure, including embedded schemas.
+    # Ask Go for just this target's source closure, including embedded resources.
     # Never copy an entire checkout (which can contain local state and output).
     template = ('{{if and .Module .Module.Main}}'
                 '{{range .GoFiles}}{{$.Dir}}/{{.}}{{"\\n"}}{{end}}'
                 '{{range .EmbedFiles}}{{$.Dir}}/{{.}}{{"\\n"}}{{end}}{{end}}')
     files = subprocess.check_output(
-        ["go", "list", "-deps", "-tags", DESKTOP_TAG, "-mod=readonly", "-buildvcs=false", "-f", template,
+        ["go", "list", "-deps", "-mod=readonly", "-buildvcs=false", "-f", template,
          "./platform/windows", "./platform/windows/launcher"], env=env, encoding="utf-8")
     with tempfile.TemporaryDirectory(prefix="octact-build-") as folder:
         module = Path(folder)
@@ -120,57 +116,38 @@ def windows_source(icon, env):
         yield module
 
 
-def verify_easytier():
-    path = subprocess.check_output(["go", "list", "-mod=readonly", "-m", "-f", "{{.Dir}}",
-                                    "github.com/easytier/easytier/easytier-go"], text=True).strip()
-    core = Path(path) / "internal/artifact/easytier_core.wasm"
-    if not path or not core.is_file() or digest(core) != desktop_release.WASM:
-        raise ValueError("EasyTier core missing or invalid")
-
-
 def build(args, root):
     verify_easytier()
     system, arch = args.system, args.arch
-    mac, win = system == "darwin", system == "windows"
-    home = root / "Octact.app/Contents" if mac else root / "Octact"
-    directory = home / "MacOS" if mac else home
-    directory.mkdir(parents=True)
-    resources = home / "Resources" if mac else home
-    resources.mkdir(exist_ok=True)
-    html = resources / "workbench.html"
+    win = system == "windows"
+    home = root / "Octact"
+    home.mkdir()
+    for name, data in skills().items():
+        path = home / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+    html = home / "workbench.html"
     shutil.copyfile("desktop/dist/workbench.html", html)
     if b"OCTACT_DOCUMENT_TOKEN" not in html.read_bytes():
         raise ValueError("run pnpm native first")
+    from PIL import Image
     icon = Image.open("assets/brand/octact-app-icon.jpg")
-    native = resources / ("WebView2Loader.dll" if win else "OctactView" if mac else "workbench.py")
+    native = home / ("WebView2Loader.dll" if win else "workbench.py")
     if win:
         if not args.sdk or digest(args.sdk) != SDK:
             raise ValueError("expected Microsoft.Web.WebView2 1.0.3537.50 nupkg")
         cpu = "x64" if arch == "amd64" else "arm64"
         with zipfile.ZipFile(args.sdk) as sdk:
             native.write_bytes(sdk.read("build/native/" + cpu + "/WebView2Loader.dll"))
-            (resources / "WebView2-LICENSE.txt").write_bytes(sdk.read("LICENSE.txt"))
-    elif mac:
-        icon.save(resources / "Octact.icns")
-        plist = plistlib.loads(Path("packaging/darwin/Info.plist").read_bytes())
-        plist.update(CFBundleIconFile="Octact", LSBackgroundOnly=False,
-                     NSHighResolutionCapable=True, LSMinimumSystemVersion="13.0")
-        if args.tag:
-            plist.update(CFBundleShortVersionString=args.tag[1:], CFBundleVersion=args.tag[1:])
-        (home / "Info.plist").write_bytes(plistlib.dumps(plist))
-        target = "x86_64" if arch == "amd64" else arch
-        subprocess.run(["xcrun", "swiftc", "-O", "-swift-version", "5",
-                        "-target", target + "-apple-macos13.0",
-                        "platform/darwin/helper/Workbench.swift", "-o", native], check=True)
-        subprocess.run(["codesign", "--force", "--sign", "-", native], check=True)
+            (home / "WebView2-LICENSE.txt").write_bytes(sdk.read("LICENSE.txt"))
     else:
-        icon.resize((256, 256)).save(resources / "octact.png")
+        icon.resize((256, 256)).save(home / "octact.png")
         shutil.copyfile("platform/linux/helper/workbench.py", native)
         entry = Path("packaging/linux/Octact.desktop").read_bytes()
         if args.tag:
             entry += f"\nX-Octact-Version={args.tag}\n".encode()
         (home / "Octact.desktop").write_bytes(entry)
-    binary = directory / ("octact.exe" if win else "octact")
+    binary = home / ("octact.exe" if win else "octact")
     flags = ("-s -w -X octact/core/app.revision=" + args.sha +
              " -X octact/core/app.modified=false -X octact/core/app.DesktopHash=" +
              digest(html) + " -X octact/core/app.NativeHash=" + digest(native))
@@ -181,7 +158,7 @@ def build(args, root):
     env = {**os.environ, "GOARCH": arch, "GOOS": system, "CGO_ENABLED": "0"}
 
     def compile_go(package, path, link, cwd=None):
-        subprocess.run(["go", "build", "-tags", DESKTOP_TAG, "-mod=readonly", "-buildvcs=false", "-trimpath",
+        subprocess.run(["go", "build", "-mod=readonly", "-buildvcs=false", "-trimpath",
                         "-ldflags", link, "-o", path, package], check=True,
                        env=env, cwd=cwd)
 
@@ -190,7 +167,7 @@ def build(args, root):
         env["GOWORK"] = "off"
         with windows_source(root / "icon.syso", env) as module:
             compile_go("./platform/windows", binary, flags, module)
-            compile_go("./platform/windows/launcher", directory / "OctactDesktop.exe",
+            compile_go("./platform/windows/launcher", home / "OctactDesktop.exe",
                        "-s -w -H windowsgui -X main.digest=" + digest(binary), module)
     else:
         compile_go("./platform/" + system, binary, flags)
@@ -198,29 +175,21 @@ def build(args, root):
                         Path("desktop/dist/THIRD-PARTY.txt").read_bytes())
     sbom = json.loads(payload.pop("SBOM.json"))
     for name, data in payload.items():
-        (resources / name).write_bytes(data)
-    (resources / "REVISION").write_bytes((args.sha + "\n").encode())
-    shutil.copy("docs/easytier.md", resources / "easytier.md")
-    shutil.copy("packaging/GPL-3.0.txt", resources / "GPL-3.0.txt")
-    shutil.copy("docs/desktop.md", resources / "README.md")
-    if mac:
-        subprocess.run(["codesign", "--force", "--sign", "-", home.parent], check=True)
-        subprocess.run(["codesign", "--verify", "--strict", "--deep", home.parent], check=True)
-    # Signing rewrites the main Mach-O. Put the final digest outside the sealed bundle.
-    sbom["metadata"]["component"]["hashes"][0]["content"] = digest(binary)
-    sbom["components"].append({"type": "library", "name": "easytier_core.wasm",
-                               "version": desktop_release.WASM_COMMIT,
-                               "hashes": [{"alg": "SHA-256", "content": desktop_release.WASM}]})
+        (home / name).write_bytes(data)
+    (home / "REVISION").write_bytes((args.sha + "\n").encode())
+    shutil.copy("docs/easytier.md", home / "easytier.md")
+    shutil.copy("packaging/GPL-3.0.txt", home / "GPL-3.0.txt")
+    shutil.copy("docs/desktop.md", home / "README.md")
     if win:
         sbom["components"].append({"type": "library", "name": "Microsoft.Web.WebView2Loader",
                                    "version": "1.0.3537.50", "hashes": [{"alg": "SHA-256", "content": digest(native)}]})
-    ((root if mac else resources) / "SBOM.json").write_bytes((json.dumps(sbom, indent=2) + "\n").encode())
-    if args.tag and subprocess.check_output(["go", "env", "GOHOSTOS"], text=True).strip() == system and \
+    (home / "SBOM.json").write_bytes((json.dumps(sbom, indent=2) + "\n").encode())
+    if subprocess.check_output(["go", "env", "GOHOSTOS"], text=True).strip() == system and \
             subprocess.check_output(["go", "env", "GOHOSTARCH"], text=True).strip() == arch:
         version = subprocess.check_output([binary, "version"]).decode()
-        require(version.startswith(f"Octact {args.tag} {system}/{arch} go1.27.5 revision={args.sha} modified=false "),
+        require(version.startswith(f"Octact {args.tag or 'dev'} {system}/{arch} go1.27.5 revision={args.sha} modified=false "),
                 "wrong native version")
-    return root if mac else home
+    return home
 
 
 def package(args):
@@ -228,49 +197,43 @@ def package(args):
         raise ValueError("full revision required")
     if args.tag:
         checked_notes(args.tag, args.sha)
-        desktop_release.filename(args.tag, args.system, args.arch)
+        desktop_name(args.tag, args.system, args.arch)
         require(subprocess.check_output(["go", "env", "GOVERSION"], text=True).strip() == "go1.27.5", "Go version")
         subprocess.run(["go", "mod", "verify"], check=True)
     args.out.mkdir(exist_ok=True, parents=True)
-    name = "Octact-desktop-" + args.system + "-" + args.arch
     if args.tag:
-        name = "Octact-desktop-" + args.tag + "-" + args.system + "-" + args.arch
+        name = desktop_name(args.tag, args.system, args.arch)
+    else:
+        ext = ".zip" if args.system == "windows" else ".tar.gz"
+        name = f"Octact-desktop-{args.system}-{args.arch}{ext}"
+    archive = args.out / name
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         base = build(args, root)
         files = {p.relative_to(root).as_posix(): p for p in base.rglob("*") if p.is_file()}
         if args.system == "windows":
-            archive = args.out / (name + ".zip")
             with zipfile.ZipFile(archive, "x", zipfile.ZIP_DEFLATED) as z:
                 for key in sorted(files):
                     z.writestr(zipfile.ZipInfo(key), files[key].read_bytes(), zipfile.ZIP_DEFLATED)
-            with zipfile.ZipFile(archive) as z:
-                assert set(z.namelist()) == files.keys()
-                for key, path in files.items():
-                    assert z.read(key) == path.read_bytes()
         else:
-            archive = args.out / (name + ".tar.gz")
-            with archive.open("xb") as stream, gzip.GzipFile(fileobj=stream, mode="wb", mtime=0, filename="") as gz, tarfile.open(fileobj=gz, mode="w") as z:
+            with archive.open("xb") as stream, gzip.GzipFile(fileobj=stream, mode="wb", mtime=0, filename="") as gz, tarfile.open(fileobj=gz, mode="w", format=tarfile.USTAR_FORMAT) as z:
                 for key in sorted(files):
                     info = z.gettarinfo(str(files[key]), key)
-                    info.mode = 0o755 if files[key].name in ("octact", "OctactView", "Octact.desktop") else 0o644
+                    info.mode = 0o755 if files[key].name in ("octact", "Octact.desktop") else 0o644
                     info.uid = info.gid = info.mtime = 0
                     info.uname = info.gname = ""
                     with files[key].open("rb") as f:
                         z.addfile(info, f)
-            with tarfile.open(archive) as z:
-                assert set(z.getnames()) == files.keys()
-                for key, path in files.items():
-                    assert z.extractfile(key).read() == path.read_bytes()
+        data = archive.read_bytes()
+        verify_desktop(data, args.tag or "dev", args.sha, args.system, args.arch)
         if args.tag:
-            desktop_release.verify_package(archive.read_bytes(), args.tag, args.sha, system=args.system, arch=args.arch)
             clean(args.sha)
         print(digest(archive), archive.name)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("system", choices=["windows", "darwin", "linux"])
+    parser.add_argument("system", choices=["windows", "linux"])
     parser.add_argument("arch", choices=["amd64", "arm64"])
     parser.add_argument("out", type=Path)
     parser.add_argument("--tag", help="reviewed stable version, requires a clean complete checkout")
