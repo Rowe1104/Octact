@@ -298,3 +298,176 @@ func TestMeshSupervisorConcurrentForeignDialReusesFirstInstance(t *testing.T) {
 		t.Fatalf("expected all %d dials on replacement mesh, got %d", concurrency, second.dials.Load())
 	}
 }
+
+func TestMeshSupervisorWaitsForSameNetwork(t *testing.T) {
+	sup := NewMeshSupervisor(t.Context(), config.NodeID([]byte("local")), nil)
+	defer sup.Close()
+	started := make(chan struct{})
+	var opens atomic.Int32
+	sup.openFn = func(ctx context.Context, _ MeshConfig) (*Mesh, error) {
+		if opens.Add(1) == 1 {
+			close(started)
+		}
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	cfg := MeshConfig{MeshName: "sandbox", MeshSecret: config.Secret(), IPv4: "10.79.67.2"}
+	sup.Start(true, cfg)
+	<-started
+	host := config.Host{MeshName: cfg.MeshName, MeshSecret: cfg.MeshSecret, MeshIP: "10.79.67.3"}
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	if _, err := sup.DialMesh(ctx, host); err == nil {
+		t.Fatal("unexpected connection")
+	}
+	if opens.Load() != 1 {
+		t.Fatalf("same network started %d instances", opens.Load())
+	}
+	finished := make(chan error, 1)
+	go func() { _, err := sup.DialMesh(t.Context(), host); finished <- err }()
+	sup.Close()
+	select {
+	case err := <-finished:
+		if err == nil {
+			t.Fatal("connected after shutdown")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("dial hung after shutdown")
+	}
+}
+
+func TestMeshSupervisorFailedForeignDialPreservesLiveStream(t *testing.T) {
+	for _, name := range []string{"cancel", "cancel-idle", "offline-peer"} {
+		t.Run(name, func(t *testing.T) {
+			sup := NewMeshSupervisor(t.Context(), config.NodeID([]byte("local")), nil)
+			var opened atomic.Int32
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			live, peer := net.Pipe()
+			defer peer.Close()
+			sup.openFn = func(run context.Context, cfg MeshConfig) (*Mesh, error) {
+				if cfg.MeshName == "local" {
+					<-run.Done()
+					return nil, run.Err()
+				}
+				first := opened.Add(1) == 1
+				return &Mesh{dialFn: func(call context.Context, ip string, port int) (net.Conn, error) {
+					if ip == "10.79.67.8" {
+						return live, nil
+					}
+					if strings.HasPrefix(name, "cancel") {
+						cancel()
+						return nil, context.Canceled
+					}
+					return nil, errors.New("peer offline")
+				}, closeFn: func() error {
+					if first {
+						return live.Close()
+					}
+					return nil
+				}}, nil
+			}
+			sup.Start(true, MeshConfig{MeshName: "local", MeshSecret: config.Secret()})
+			defer sup.Close()
+			host := config.Host{MeshName: "foreign", MeshSecret: config.Secret(), MeshIP: "10.79.67.8"}
+			c, err := sup.DialMesh(t.Context(), host)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer c.Close()
+			if name == "cancel-idle" {
+				_ = c.Close()
+				_ = c.Close()
+			}
+			host.MeshIP = "10.79.67.9"
+			if _, err := sup.DialMesh(ctx, host); err == nil {
+				t.Fatal("unexpected connection")
+			}
+			sup.wg.Wait()
+			if n := opened.Load(); n != 1 {
+				t.Errorf("failed dial opened %d instances", n)
+			}
+			if name == "cancel-idle" {
+				sup.mu.Lock()
+				refs := sup.clients[host.MeshName+"\x00"+host.MeshSecret].clientConns
+				sup.mu.Unlock()
+				if refs != 0 {
+					t.Fatalf("unbalanced connection count after repeated close: %d", refs)
+				}
+				return
+			}
+			_ = c.SetReadDeadline(time.Now().Add(time.Second))
+			go func() { _, _ = peer.Write([]byte{42}) }()
+			var b [1]byte
+			if n, e := c.Read(b[:]); n != 1 || e != nil || b[0] != 42 {
+				t.Fatalf("live stream lost: %d %v", n, e)
+			}
+		})
+	}
+}
+
+func TestAdaptiveRelayUsesCurrentSystemMapping(t *testing.T) {
+	old := netip.MustParseAddr("198.18.1.5")
+	changed := netip.MustParseAddr("198.18.2.9")
+	var calls int
+	current := old
+	s := meshSockets{allowed: []resolvedPeer{{Scheme: "tcp", Hostname: "bootstrap.example", IP: old, Port: 11010}}, lookup: func(ctx context.Context, network, name string) ([]netip.Addr, error) {
+		calls++
+		if network != "ip4" || name != "bootstrap.example" {
+			t.Fatal("unapproved name")
+		}
+		if !current.IsValid() {
+			return nil, net.ErrClosed
+		}
+		return []netip.Addr{current}, nil
+	}}
+	if ap, err := s.relayTarget(t.Context(), old, 11010); err != nil || ap.Addr() != old {
+		t.Fatal("mapped address rejected")
+	}
+	current = changed
+	if ap, err := s.relayTarget(t.Context(), old, 11010); err != nil || ap.Addr() != changed {
+		t.Fatal("stale resolution", ap, err)
+	}
+	current = netip.Addr{}
+	if _, err := s.relayTarget(t.Context(), old, 11010); err == nil {
+		t.Fatal("reused stale mapping")
+	}
+	if _, err := s.relayTarget(t.Context(), changed, 11010); err == nil {
+		t.Fatal("unapproved connector")
+	}
+	if _, err := s.relayTarget(t.Context(), old, 11012); err == nil || calls != 3 {
+		t.Fatal("unapproved port or DNS lookup")
+	}
+}
+func TestAdaptiveMeshRefreshProtectsActiveConnection(t *testing.T) {
+	s := NewMeshSupervisor(t.Context(), config.NodeID([]byte("local")), nil)
+	var starts, closed atomic.Int32
+	s.openFn = func(ctx context.Context, c MeshConfig) (*Mesh, error) {
+		starts.Add(1)
+		return &Mesh{cfg: c, dialFn: func(context.Context, string, int) (net.Conn, error) { a, b := net.Pipe(); b.Close(); return a, nil }, closeFn: func() error { closed.Add(1); return nil }}, nil
+	}
+	s.StartClient(MeshConfig{})
+	defer s.Close()
+	h := config.Host{NodeID: "target", MeshName: "group", MeshSecret: config.Secret(), MeshIP: "10.79.67.2"}
+	c, err := s.DialMesh(t.Context(), h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.RefreshIdle(config.Host{})
+	if closed.Load() != 0 {
+		t.Fatal("active instance was closed")
+	}
+	c.Close()
+	s.RefreshIdle(h)
+	if closed.Load() != 1 {
+		t.Fatal("idle instance not released")
+	}
+	next, err := s.DialMesh(t.Context(), h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer next.Close()
+	if starts.Load() != 2 {
+		t.Fatal("did not reconstruct after network change")
+	}
+}

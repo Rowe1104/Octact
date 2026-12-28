@@ -5,7 +5,9 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -522,12 +524,19 @@ func safeDirMode(hdrMode int64) fs.FileMode {
 	return mode | 0o700
 }
 
-func writeTarCompleteMarker(tw *tar.Writer) error {
+const transferDigest = "OCTACT.sha256"
+
+func writeTarCompleteMarker(tw *tar.Writer, digest []byte) error {
+	var pax map[string]string
+	if len(digest) > 0 {
+		pax = map[string]string{transferDigest: hex.EncodeToString(digest)}
+	}
 	return tw.WriteHeader(&tar.Header{
-		Name:     tarCompleteMarker,
-		Mode:     0o644,
-		Size:     0,
-		Typeflag: tar.TypeReg,
+		PAXRecords: pax,
+		Name:       tarCompleteMarker,
+		Mode:       0o644,
+		Size:       0,
+		Typeflag:   tar.TypeReg,
 	})
 }
 
@@ -545,6 +554,7 @@ func writeTarSource(srcPath string, w io.Writer) (transferStats, error) {
 		return transferStats{}, protocol.ErrIO
 	}
 	tw := tar.NewWriter(w)
+	digest := sha256.New()
 	stats := transferStats{IsDir: info.IsDir()}
 	if !info.IsDir() {
 		if !info.Mode().IsRegular() {
@@ -564,14 +574,13 @@ func writeTarSource(srcPath string, w io.Writer) (transferStats, error) {
 			_ = f.Close()
 			return stats, protocol.ErrIO
 		}
-		n, err := io.Copy(tw, f)
-		_ = f.Close()
-		if err != nil {
+		n, err := io.Copy(io.MultiWriter(tw, digest), f)
+		if closeErr := f.Close(); err != nil || closeErr != nil || n != hdr.Size {
 			return stats, protocol.ErrIO
 		}
 		stats.Files = 1
 		stats.Bytes = n
-		if err := writeTarCompleteMarker(tw); err != nil {
+		if err := writeTarCompleteMarker(tw, digest.Sum(nil)); err != nil {
 			return stats, protocol.ErrIO
 		}
 		if err := tw.Close(); err != nil {
@@ -618,9 +627,8 @@ func writeTarSource(srcPath string, w io.Writer) (transferStats, error) {
 			_ = f.Close()
 			return err
 		}
-		n, err := io.Copy(tw, f)
-		_ = f.Close()
-		if err != nil {
+		n, err := io.Copy(io.MultiWriter(tw, digest), f)
+		if closeErr := f.Close(); err != nil || closeErr != nil || n != hdr.Size {
 			return err
 		}
 		stats.Files++
@@ -630,7 +638,7 @@ func writeTarSource(srcPath string, w io.Writer) (transferStats, error) {
 	if err != nil {
 		return stats, protocol.ErrIO
 	}
-	if err := writeTarCompleteMarker(tw); err != nil {
+	if err := writeTarCompleteMarker(tw, digest.Sum(nil)); err != nil {
 		return stats, protocol.ErrIO
 	}
 	if err := tw.Close(); err != nil {
@@ -645,26 +653,6 @@ func safeRelPath(name string) (string, error) {
 		return "", protocol.ErrParams
 	}
 	return cleaned, nil
-}
-
-func extractTarFile(target string, hdr *tar.Header, r io.Reader) (int64, error) {
-	finalMode := safeFileMode(hdr.Mode)
-	createMode := finalMode | 0o200
-	f, err := os.OpenFile(target, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, createMode)
-	if err != nil {
-		return 0, protocol.ErrIO
-	}
-	n, err := io.Copy(f, r)
-	if closeErr := f.Close(); err == nil {
-		err = closeErr
-	}
-	if err != nil {
-		return n, protocol.ErrIO
-	}
-	if err := chmodFile(target, finalMode); err != nil {
-		return n, protocol.ErrIO
-	}
-	return n, nil
 }
 
 func validateLocalTransferTarget(srcPath, dstPath string, srcInfo fs.FileInfo) error {
@@ -717,91 +705,23 @@ func validateLocalTransferTarget(srcPath, dstPath string, srcInfo fs.FileInfo) e
 	return nil
 }
 
-func extractTarDest(dstPath string, isDir bool, r io.Reader) (transferStats, error) {
-	dstPath = filepath.Clean(dstPath)
-	tr := tar.NewReader(r)
-	stats := transferStats{IsDir: isDir}
-	if !isDir {
-		hdr, err := tr.Next()
-		if err != nil || isTarCompleteMarker(hdr) || hdr.Typeflag != tar.TypeReg {
-			return stats, protocol.ErrIO
-		}
-		target := dstPath
-		if st, err := os.Stat(dstPath); err == nil && st.IsDir() {
-			base, err := safeRelPath(filepath.Base(hdr.Name))
-			if err != nil {
-				return stats, err
-			}
-			target = filepath.Join(dstPath, base)
-		}
-		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-			return stats, protocol.ErrIO
-		}
-		n, err := extractTarFile(target, hdr, tr)
-		if err != nil {
-			return stats, err
-		}
-		stats.Files = 1
-		stats.Bytes = n
-		marker, err := tr.Next()
-		if err != nil || !isTarCompleteMarker(marker) {
-			return stats, protocol.ErrIO
-		}
-		if _, err := tr.Next(); !errors.Is(err, io.EOF) {
-			return stats, protocol.ErrIO
-		}
-		return stats, nil
+// Closing admission under the engine lock makes Wait safe during shutdown.
+func (e *Engine) beginTransfer() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.closing {
+		return false
 	}
-	if err := os.MkdirAll(dstPath, 0o755); err != nil {
-		return stats, protocol.ErrIO
-	}
-	completed := false
-	for {
-		hdr, err := tr.Next()
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil {
-			return stats, protocol.ErrIO
-		}
-		if isTarCompleteMarker(hdr) {
-			completed = true
-			if _, err := tr.Next(); !errors.Is(err, io.EOF) {
-				return stats, protocol.ErrIO
-			}
-			break
-		}
-		rel, err := safeRelPath(hdr.Name)
-		if err != nil {
-			return stats, err
-		}
-		target := filepath.Join(dstPath, rel)
-		if hdr.Typeflag == tar.TypeDir {
-			if err := os.MkdirAll(target, safeDirMode(hdr.Mode)); err != nil {
-				return stats, protocol.ErrIO
-			}
-			continue
-		}
-		if hdr.Typeflag != tar.TypeReg {
-			continue
-		}
-		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-			return stats, protocol.ErrIO
-		}
-		n, err := extractTarFile(target, hdr, tr)
-		if err != nil {
-			return stats, err
-		}
-		stats.Files++
-		stats.Bytes += n
-	}
-	if !completed {
-		return stats, protocol.ErrIO
-	}
-	return stats, nil
+	e.transfers.Add(1)
+	return true
 }
 
 func (e *Engine) handleStreamFS(w http.ResponseWriter, r *http.Request) {
+	if !e.beginTransfer() {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		return
+	}
+	defer e.transfers.Done()
 	start := time.Now()
 	source := e.peerSource(r)
 	code := ""
@@ -814,6 +734,28 @@ func (e *Engine) handleStreamFS(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
+	controller := http.NewResponseController(w)
+	parent := r.Context()
+	if r.Method == "GET" {
+		// A peer can half-close the request while still reading the response.
+		// net/http cancels the request context then, but a blocked Write may
+		// outlive it. Keep the idle deadline armed until the handler returns.
+		parent = context.WithoutCancel(parent)
+	}
+	ctx, watch := watchTransfer(parent, transferIdle, func() {
+		// Closing a context alone cannot interrupt a server-side body Read.
+		if r.Method == "GET" {
+			_ = controller.SetWriteDeadline(time.Now())
+			// A pending TLS write may outlive the deadline on Windows.
+			// Only abort this expired HTTP/1 response, never the shared mesh.
+			if c, ok := parent.Value(peerConnKey{}).(io.Closer); ok && r.ProtoMajor == 1 {
+				_ = c.Close()
+			}
+		} else {
+			_ = controller.SetReadDeadline(time.Now())
+		}
+	})
+	defer watch.stop()
 	if r.Method == "GET" {
 		info, err := os.Stat(filepath.Clean(p))
 		if err != nil {
@@ -833,14 +775,21 @@ func (e *Engine) handleStreamFS(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/x-tar")
 		w.Header().Set("X-Octact-Transfer-Kind", kind)
 		w.WriteHeader(http.StatusOK)
-		if _, err := writeTarSource(p, w); err != nil {
+		if _, err := writeTarSource(p, watchedWriter{w, watch}); err != nil {
 			code = err.Error()
+			if context.Cause(ctx) == protocol.ErrTimeout {
+				code = protocol.ErrTimeout.Error()
+			}
 		}
 		return
 	}
 	// PUT /v2/stream/fs?path=...&kind=file|dir
 	isDir := r.URL.Query().Get("kind") == "dir"
-	stats, err := extractTarDest(p, isDir, r.Body)
+	stats, err := receiveTar(ctx, p, isDir, watchedBody{r.Body, watch})
+	if err != nil && context.Cause(ctx) == protocol.ErrTimeout {
+		err = protocol.ErrTimeout
+		w.Header().Set("Connection", "close")
+	}
 	if err != nil {
 		code = err.Error()
 		w.WriteHeader(http.StatusBadRequest)
@@ -851,7 +800,7 @@ func (e *Engine) handleStreamFS(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(stats)
 }
 
-func (e *Engine) openRemoteFSReader(ctx context.Context, h config.Host, remotePath string) (io.ReadCloser, bool, error) {
+func (e *Engine) openRemoteFSReader(ctx context.Context, h config.Host, remotePath string, mode *string) (*downloadSample, bool, error) {
 	pc := e.getPeerClient(h)
 	u := "https://" + h.LANAddr + "/v2/stream/fs?path=" + url.QueryEscape(remotePath)
 	req, err := http.NewRequestWithContext(ctx, "GET", u, nil)
@@ -860,7 +809,8 @@ func (e *Engine) openRemoteFSReader(ctx context.Context, h config.Host, remotePa
 	}
 	req.Header.Set("Authorization", "Bearer "+h.Token)
 	req.Header.Set("X-Octact-Peer", e.store.Settings().NodeID)
-	res, err := pc.tr.RoundTrip(req)
+	start := time.Now()
+	res, path, err := pc.roundTrip(req, download)
 	if errors.Is(err, errAuth) {
 		return nil, false, errAuth
 	}
@@ -879,10 +829,11 @@ func (e *Engine) openRemoteFSReader(ctx context.Context, h config.Host, remotePa
 		res.Body.Close()
 		return nil, false, protocol.ErrIO
 	}
-	return res.Body, res.Header.Get("X-Octact-Transfer-Kind") == "dir", nil
+	*mode = path.String()
+	return &downloadSample{ReadCloser: res.Body, pc: pc, path: path, start: start, ctx: ctx}, res.Header.Get("X-Octact-Transfer-Kind") == "dir", nil
 }
 
-func (e *Engine) pushRemoteFSStream(ctx context.Context, h config.Host, remotePath string, isDir bool, body io.Reader) (transferStats, error) {
+func (e *Engine) pushRemoteFSStream(ctx context.Context, h config.Host, remotePath string, isDir bool, body io.Reader, mode *string) (transferStats, error) {
 	pc := e.getPeerClient(h)
 	kind := "file"
 	if isDir {
@@ -896,12 +847,13 @@ func (e *Engine) pushRemoteFSStream(ctx context.Context, h config.Host, remotePa
 	req.Header.Set("Content-Type", "application/x-tar")
 	req.Header.Set("Authorization", "Bearer "+h.Token)
 	req.Header.Set("X-Octact-Peer", e.store.Settings().NodeID)
-	res, err := pc.tr.RoundTrip(req)
+	start := time.Now()
+	res, path, err := pc.roundTrip(req, upload)
 	if errors.Is(err, errAuth) {
 		return transferStats{}, errAuth
 	}
 	if err != nil {
-		return transferStats{}, errOffline
+		return transferStats{}, err
 	}
 	defer res.Body.Close()
 	if res.StatusCode == http.StatusUnauthorized {
@@ -909,25 +861,59 @@ func (e *Engine) pushRemoteFSStream(ctx context.Context, h config.Host, remotePa
 	}
 	data, err := io.ReadAll(io.LimitReader(res.Body, 16384))
 	if err != nil {
-		return transferStats{}, protocol.ErrIO
+		pc.failed(path, upload, false)
+		return transferStats{}, protocol.ErrOutcomeUnknown
 	}
 	if res.StatusCode != http.StatusOK {
 		var errBody struct {
 			Code string `json:"error_code"`
 		}
 		if json.Unmarshal(data, &errBody) == nil && strings.HasPrefix(errBody.Code, "ERR_") {
+			if errBody.Code == protocol.ErrTimeout.Error() {
+				pc.failed(path, upload, false)
+				return transferStats{}, protocol.ErrTimeout
+			}
 			return transferStats{}, errors.New(errBody.Code)
 		}
 		return transferStats{}, protocol.ErrIO
 	}
 	var stats transferStats
-	if json.Unmarshal(data, &stats) != nil {
-		return transferStats{}, protocol.ErrIO
+	if json.Unmarshal(data, &stats) != nil || stats.Bytes < 0 || stats.Files < 0 || stats.IsDir != isDir || !isDir && stats.Files != 1 {
+		pc.failed(path, upload, false)
+		return transferStats{}, protocol.ErrOutcomeUnknown
 	}
+	*mode = path.String()
+	pc.success(path, upload, time.Since(start), stats.Bytes)
 	return stats, nil
 }
 
-func (e *Engine) handleFSTransfer(ctx context.Context, data json.RawMessage) (any, string, error) {
+// writeTarSource normalizes both source and pipe errors to ERR_IO. Remember
+// a downstream close separately so it cannot hide a dial or TLS failure.
+type uploadPipe struct {
+	*io.PipeWriter
+	broken bool
+}
+
+func (p *uploadPipe) Write(b []byte) (int, error) {
+	n, err := p.PipeWriter.Write(b)
+	if err != nil {
+		p.broken = true
+	}
+	return n, err
+}
+
+func (e *Engine) handleFSTransfer(ctx context.Context, data json.RawMessage) (resultValue any, targetID string, resultErr error) {
+	if !e.beginTransfer() {
+		return nil, "", protocol.ErrCancelled
+	}
+	defer e.transfers.Done()
+	if e.ctx != nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithCancel(ctx)
+		defer cancel()
+		detach := context.AfterFunc(e.ctx, cancel)
+		defer detach()
+	}
 	var req struct {
 		FromHost string `json:"from_host"`
 		FromPath string `json:"from_path"`
@@ -953,6 +939,17 @@ func (e *Engine) handleFSTransfer(ctx context.Context, data json.RawMessage) (an
 	}
 
 	var stats transferStats
+	var fromMode, toMode string
+	var watch *transferWatch
+	if !srcLocal || !dstLocal {
+		ctx, watch = watchTransfer(ctx, transferIdle, nil)
+		defer func() {
+			watch.stop()
+			if resultErr != nil && context.Cause(ctx) == protocol.ErrTimeout {
+				resultErr = protocol.ErrTimeout
+			}
+		}()
+	}
 	switch {
 	case srcLocal && dstLocal:
 		info, err := os.Stat(filepath.Clean(req.FromPath))
@@ -972,7 +969,7 @@ func (e *Engine) handleFSTransfer(ctx context.Context, data json.RawMessage) (an
 			_ = pw.CloseWithError(werr)
 			writeDone <- werr
 		}()
-		stats, err = extractTarDest(req.ToPath, info.IsDir(), pr)
+		stats, err = receiveTar(ctx, req.ToPath, info.IsDir(), pr)
 		_ = pr.Close()
 		writeErr := <-writeDone
 		if err != nil {
@@ -993,14 +990,17 @@ func (e *Engine) handleFSTransfer(ctx context.Context, data json.RawMessage) (an
 		pr, pw := io.Pipe()
 		writeDone := make(chan error, 1)
 		go func() {
-			_, werr := writeTarSource(req.FromPath, pw)
-			_ = pw.CloseWithError(werr)
-			writeDone <- werr
+			out := uploadPipe{PipeWriter: pw}
+			_, sourceErr := writeTarSource(req.FromPath, &out)
+			if out.broken {
+				sourceErr = nil
+			}
+			_ = pw.CloseWithError(sourceErr)
+			writeDone <- sourceErr
 		}()
-		stats, err = e.pushRemoteFSStream(ctx, dstHost, req.ToPath, info.IsDir(), pr)
+		stats, err = e.pushRemoteFSStream(ctx, dstHost, req.ToPath, info.IsDir(), watchedBody{pr, watch}, &toMode)
 		_ = pr.Close()
-		writeErr := <-writeDone
-		if writeErr != nil {
+		if writeErr := <-writeDone; writeErr != nil {
 			return nil, auditHost, writeErr
 		}
 		if err != nil {
@@ -1008,30 +1008,32 @@ func (e *Engine) handleFSTransfer(ctx context.Context, data json.RawMessage) (an
 		}
 
 	case !srcLocal && dstLocal:
-		rc, isDir, err := e.openRemoteFSReader(ctx, srcHost, req.FromPath)
+		rc, isDir, err := e.openRemoteFSReader(ctx, srcHost, req.FromPath, &fromMode)
 		if err != nil {
 			return nil, auditHost, err
 		}
-		stats, err = extractTarDest(req.ToPath, isDir, rc)
+		stats, err = receiveTar(ctx, req.ToPath, isDir, watchedBody{rc, watch})
 		_ = rc.Close()
 		if err != nil {
 			return nil, auditHost, err
 		}
+		rc.accepted(stats.Bytes)
 
 	case !srcLocal && !dstLocal:
 		if srcHost.NodeID == dstHost.NodeID && filepath.Clean(req.FromPath) == filepath.Clean(req.ToPath) {
 			return nil, auditHost, protocol.ErrParams
 		}
 		// Pure streaming relay: Remote A -> local pipe -> Remote B without full-file buffering.
-		rc, isDir, err := e.openRemoteFSReader(ctx, srcHost, req.FromPath)
+		rc, isDir, err := e.openRemoteFSReader(ctx, srcHost, req.FromPath, &fromMode)
 		if err != nil {
 			return nil, auditHost, err
 		}
-		stats, err = e.pushRemoteFSStream(ctx, dstHost, req.ToPath, isDir, rc)
+		stats, err = e.pushRemoteFSStream(ctx, dstHost, req.ToPath, isDir, watchedBody{rc, watch}, &toMode)
 		_ = rc.Close()
 		if err != nil {
 			return nil, auditHost, err
 		}
+		rc.accepted(stats.Bytes)
 	}
 
 	fromLabel := req.FromHost
@@ -1042,13 +1044,21 @@ func (e *Engine) handleFSTransfer(ctx context.Context, data json.RawMessage) (an
 	if toLabel == "" {
 		toLabel = "local"
 	}
+	if fromMode == "" {
+		fromMode = "local"
+	}
+	if toMode == "" {
+		toMode = "local"
+	}
 	return result{
-		"from_host": fromLabel,
-		"from_path": req.FromPath,
-		"to_host":   toLabel,
-		"to_path":   req.ToPath,
-		"files":     stats.Files,
-		"bytes":     stats.Bytes,
-		"is_dir":    stats.IsDir,
+		"from_connection": fromMode,
+		"to_connection":   toMode,
+		"from_host":       fromLabel,
+		"from_path":       req.FromPath,
+		"to_host":         toLabel,
+		"to_path":         req.ToPath,
+		"files":           stats.Files,
+		"bytes":           stats.Bytes,
+		"is_dir":          stats.IsDir,
 	}, auditHost, nil
 }

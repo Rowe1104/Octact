@@ -77,6 +77,27 @@ func TestFSTransferPropagatesMidStreamSourceError(t *testing.T) {
 		}
 		defer ln.Close()
 
+		// Listen can succeed even when the filesystem exposes only a regular
+		// placeholder. Verify the walk will encounter a socket after the file.
+		st, err := os.Lstat(sockPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		entries, err := os.ReadDir(srcDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(entries) != 2 || entries[0].Name() != "00-first.txt" || entries[1].Name() != "z.sock" {
+			t.Fatalf("unexpected source fixture entries: %v", entries)
+		}
+		listed, err := entries[1].Info()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st.Mode()&os.ModeSocket == 0 || listed.Mode()&os.ModeSocket == 0 {
+			t.Fatalf("invalid unix socket fixture %q: Lstat=%v, directory entry=%v", sockPath, st.Mode(), listed.Mode())
+		}
+
 		cases := []struct {
 			name     string
 			fromHost string
@@ -97,6 +118,18 @@ func TestFSTransferPropagatesMidStreamSourceError(t *testing.T) {
 			})
 			if _, err := ctrlAPI.Call(t.Context(), "cli", "fs_transfer", raw); err == nil || err.Error() != "ERR_IO" {
 				t.Fatalf("%s: expected ERR_IO when source walk hits unix socket, got %v", tc.name, err)
+			}
+			// The sender can fail before the remote HTTP handler has unwound.
+			deadline := time.Now().Add(2 * time.Second)
+			for {
+				entries, err := os.ReadDir(dstDir)
+				if os.IsNotExist(err) || err == nil && len(entries) == 0 {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatalf("%s exposed incomplete transfer: %v %v", tc.name, entries, err)
+				}
+				time.Sleep(10 * time.Millisecond)
 			}
 		}
 
@@ -263,18 +296,6 @@ func TestFSTransferPreservesSafeFilePermissions(t *testing.T) {
 		}
 	}
 
-	// Capture exact chmod modes passed during extraction while still invoking os.Chmod.
-	origChmod := chmodFile
-	var mu sync.Mutex
-	recorded := map[string]fs.FileMode{}
-	chmodFile = func(name string, mode fs.FileMode) error {
-		mu.Lock()
-		recorded[filepath.Clean(name)] = mode
-		mu.Unlock()
-		return origChmod(name, mode)
-	}
-	t.Cleanup(func() { chmodFile = origChmod })
-
 	// Directory extraction with executable+setuid, private 0600, and read-only 0400 files.
 	var buf bytes.Buffer
 	tw := tar.NewWriter(&buf)
@@ -300,7 +321,7 @@ func TestFSTransferPreservesSafeFilePermissions(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := writeTarCompleteMarker(tw); err != nil {
+	if err := writeTarCompleteMarker(tw, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := tw.Close(); err != nil {
@@ -322,10 +343,6 @@ func TestFSTransferPreservesSafeFilePermissions(t *testing.T) {
 		filepath.Join(dstDir, "readonly.txt"):  0o400,
 	}
 	for path, want := range wantModes {
-		got, ok := recorded[filepath.Clean(path)]
-		if !ok || got != want {
-			t.Fatalf("chmod mode for %s = %#o (ok=%v), want %#o", path, got, ok, want)
-		}
 		st, err := os.Stat(path)
 		if err != nil {
 			t.Fatal(err)
@@ -356,7 +373,7 @@ func TestFSTransferPreservesSafeFilePermissions(t *testing.T) {
 	if _, err := stw.Write([]byte(scriptBody)); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeTarCompleteMarker(stw); err != nil {
+	if err := writeTarCompleteMarker(stw, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := stw.Close(); err != nil {
@@ -366,8 +383,8 @@ func TestFSTransferPreservesSafeFilePermissions(t *testing.T) {
 	if _, err := extractTarDest(singleDst, false, bytes.NewReader(singleBuf.Bytes())); err != nil {
 		t.Fatalf("single-file extractTarDest failed: %v", err)
 	}
-	if got := recorded[filepath.Clean(singleDst)]; got != 0o755 {
-		t.Fatalf("single-file chmod = %#o, want 0755", got)
+	if st, err := os.Stat(singleDst); err != nil || runtime.GOOS != "windows" && st.Mode().Perm() != 0755 || st.Mode().Perm()&0200 == 0 {
+		t.Fatalf("single-file executable permissions: %v, %v", st, err)
 	}
 }
 

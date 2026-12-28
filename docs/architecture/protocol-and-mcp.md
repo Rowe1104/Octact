@@ -22,7 +22,7 @@ octact v2 log_tail '{"host":"build-linux","path":"/srv/app/run.log","lines":20}'
 | 身份 | — | `connection_code`、`reset_token` | 生成本机连接码或轮换访问密钥，结果勿转发给 AI |
 | 设置与生命周期 | — | `settings`、`settings_update`、`integration_status`、`shutdown` | 查询或更新节点设置、查看客户端接入、退出节点 |
 | 命令 | `exec` | — | 传 `command` 或 `argv`，可选 `cwd`、`env`、`timeout_sec`，检查退出码 |
-| 文件 | `fs_list`、`fs_read`、`fs_write`、`fs_transfer` | — | `path`、行区间或字节范围、`content`。传输使用 `from_host/from_path` 和 `to_host/to_path` |
+| 文件 | `fs_list`、`fs_read`、`fs_write`、`fs_transfer` | — | `path`、行区间或字节范围、`content`。传输使用 `from_host/from_path` 和 `to_host/to_path`，成功结果的 `from_connection` 和 `to_connection` 表示各端路径（local、lan 或 easytier） |
 | 日志 | `log_tail` | — | `path`、`lines`、`pattern`、`regex` |
 | 进程 | `process_list`、`process_start`、`process_kill` | — | 查询 `filter`、`include_system`，启动用命令或参数数组，结束前核对 `pid_or_id` |
 | 交互终端 | `pty_open`、`pty_io`、`pty_close` | — | 记录 `pty_id`，用 `input`、行列尺寸、`wait_ms` 交互并显式关闭 |
@@ -31,6 +31,10 @@ octact v2 log_tail '{"host":"build-linux","path":"/srv/app/run.log","lines":20}'
 | 审计 | `audit_query` | `audit_export` | 按主机、方向、动作和时间过滤，导出 `format` 取 `jsonl` 或 `csv` |
 
 集成版另外提供 `/v2/setup_apply`（`agent`、`install_mcp`、`install_skills`）与 `/v2/setup_remove`（`agent`），以及 MCP 传输入口 `/v2/mcp`。合计 34 个路径。实际构建可用 `octact version` 查看登记项，MCP 参数以 `tools/list` 的 inputSchema 为准。
+
+## 文件传输完成条件
+
+接收端先在各目标文件同目录暂存。核对文件长度、归档完成标记、两个零块和传输结束后，逐文件原子替换。发送端在标记的 PAX 字段 OCTACT.sha256 中携带按顺序拼接的文件内容摘要。接收端校验该字段，兼容没有该字段的旧版标记。目录合并不是文件系统级的整体原子事务。覆盖多文件目录时需要同卷硬链接支持以便回滚，符号链接目标不予覆盖。请预留暂存空间，升级实际接收方才能获得保护。若提交后回执丢失，应先回读目的文件和摘要。
 
 ## MCP 传输与发现
 
@@ -60,4 +64,4 @@ octact v2 log_tail '{"host":"build-linux","path":"/srv/app/run.log","lines":20}'
 
 ## 错误处理
 
-检查 HTTP 状态、操作返回的 `error_code`、JSON-RPC 错误和工具结果的 `isError`。`ERR_INVALID_PARAMS` 先核对参数，`ERR_AUTH` 核对身份，`ERR_HEADLESS_DISPLAY` 检查会话，`ERR_NODE_UNREACHABLE` 检查节点与网络。`ERR_TIMEOUT` 或连接中断时，写文件、启动进程和输入动作可能已经生效，先查询目标状态。
+检查 HTTP 状态、操作返回的 `error_code`、JSON-RPC 错误和工具结果的 `isError`。`ERR_INVALID_PARAMS` 先核对参数，`ERR_AUTH` 核对身份，`ERR_HEADLESS_DISPLAY` 检查会话，`ERR_NODE_UNREACHABLE` 检查节点与网络。`ERR_OUTCOME_UNKNOWN` 表示已取得连接但未能确认执行结果，不要直接重发。`ERR_TIMEOUT` 或连接中断时，写文件、启动进程和输入动作可能已经生效，先查询目标状态。

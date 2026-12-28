@@ -12,21 +12,22 @@ type Code string
 func (c Code) Error() string { return string(c) }
 
 const (
-	ErrParams      Code = "ERR_INVALID_PARAMS"
-	ErrEncoding    Code = "ERR_ENCODING"
-	ErrLimit       Code = "ERR_LIMIT"
-	ErrParse       Code = "ERR_PARSE"
-	ErrRequest     Code = "ERR_INVALID_REQUEST"
-	ErrInternal    Code = "ERR_INTERNAL"
-	ErrUnavailable Code = "ERR_UNAVAILABLE"
-	ErrHeadless    Code = "ERR_HEADLESS_DISPLAY"
-	ErrTimeout     Code = "ERR_TIMEOUT"
-	ErrCancelled   Code = "ERR_CANCELLED"
-	ErrAuth        Code = "ERR_AUTH"
-	ErrUnreachable Code = "ERR_NODE_UNREACHABLE"
-	ErrNotFound    Code = "ERR_NOT_FOUND"
-	ErrIO          Code = "ERR_IO"
-	ErrBusy        Code = "ERR_BUSY"
+	ErrParams         Code = "ERR_INVALID_PARAMS"
+	ErrEncoding       Code = "ERR_ENCODING"
+	ErrLimit          Code = "ERR_LIMIT"
+	ErrParse          Code = "ERR_PARSE"
+	ErrRequest        Code = "ERR_INVALID_REQUEST"
+	ErrInternal       Code = "ERR_INTERNAL"
+	ErrUnavailable    Code = "ERR_UNAVAILABLE"
+	ErrHeadless       Code = "ERR_HEADLESS_DISPLAY"
+	ErrTimeout        Code = "ERR_TIMEOUT"
+	ErrCancelled      Code = "ERR_CANCELLED"
+	ErrAuth           Code = "ERR_AUTH"
+	ErrUnreachable    Code = "ERR_NODE_UNREACHABLE"
+	ErrNotFound       Code = "ERR_NOT_FOUND"
+	ErrIO             Code = "ERR_IO"
+	ErrOutcomeUnknown Code = "ERR_OUTCOME_UNKNOWN"
+	ErrBusy           Code = "ERR_BUSY"
 )
 
 func Capabilities() []string { return []string{} }
