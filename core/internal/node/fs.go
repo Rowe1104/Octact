@@ -800,7 +800,7 @@ func (e *Engine) handleStreamFS(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(stats)
 }
 
-func (e *Engine) openRemoteFSReader(ctx context.Context, h config.Host, remotePath string) (io.ReadCloser, bool, error) {
+func (e *Engine) openRemoteFSReader(ctx context.Context, h config.Host, remotePath string, mode *string) (io.ReadCloser, bool, error) {
 	pc := e.getPeerClient(h)
 	u := "https://" + h.LANAddr + "/v2/stream/fs?path=" + url.QueryEscape(remotePath)
 	req, err := http.NewRequestWithContext(ctx, "GET", u, nil)
@@ -809,7 +809,8 @@ func (e *Engine) openRemoteFSReader(ctx context.Context, h config.Host, remotePa
 	}
 	req.Header.Set("Authorization", "Bearer "+h.Token)
 	req.Header.Set("X-Octact-Peer", e.store.Settings().NodeID)
-	res, err := pc.roundTrip(req)
+	start := time.Now()
+	res, path, err := pc.roundTrip(req, download)
 	if errors.Is(err, errAuth) {
 		return nil, false, errAuth
 	}
@@ -828,10 +829,11 @@ func (e *Engine) openRemoteFSReader(ctx context.Context, h config.Host, remotePa
 		res.Body.Close()
 		return nil, false, protocol.ErrIO
 	}
-	return res.Body, res.Header.Get("X-Octact-Transfer-Kind") == "dir", nil
+	*mode = path.String()
+	return &downloadSample{ReadCloser: res.Body, pc: pc, path: path, start: start, ctx: ctx}, res.Header.Get("X-Octact-Transfer-Kind") == "dir", nil
 }
 
-func (e *Engine) pushRemoteFSStream(ctx context.Context, h config.Host, remotePath string, isDir bool, body io.Reader) (transferStats, error) {
+func (e *Engine) pushRemoteFSStream(ctx context.Context, h config.Host, remotePath string, isDir bool, body io.Reader, mode *string) (transferStats, error) {
 	pc := e.getPeerClient(h)
 	kind := "file"
 	if isDir {
@@ -845,12 +847,13 @@ func (e *Engine) pushRemoteFSStream(ctx context.Context, h config.Host, remotePa
 	req.Header.Set("Content-Type", "application/x-tar")
 	req.Header.Set("Authorization", "Bearer "+h.Token)
 	req.Header.Set("X-Octact-Peer", e.store.Settings().NodeID)
-	res, err := pc.roundTrip(req)
+	start := time.Now()
+	res, path, err := pc.roundTrip(req, upload)
 	if errors.Is(err, errAuth) {
 		return transferStats{}, errAuth
 	}
 	if err != nil {
-		return transferStats{}, errOffline
+		return transferStats{}, err
 	}
 	defer res.Body.Close()
 	if res.StatusCode == http.StatusUnauthorized {
@@ -858,7 +861,8 @@ func (e *Engine) pushRemoteFSStream(ctx context.Context, h config.Host, remotePa
 	}
 	data, err := io.ReadAll(io.LimitReader(res.Body, 16384))
 	if err != nil {
-		return transferStats{}, protocol.ErrIO
+		pc.failed(path, upload, false)
+		return transferStats{}, protocol.ErrOutcomeUnknown
 	}
 	if res.StatusCode != http.StatusOK {
 		var errBody struct {
@@ -870,9 +874,12 @@ func (e *Engine) pushRemoteFSStream(ctx context.Context, h config.Host, remotePa
 		return transferStats{}, protocol.ErrIO
 	}
 	var stats transferStats
-	if json.Unmarshal(data, &stats) != nil {
-		return transferStats{}, protocol.ErrIO
+	if json.Unmarshal(data, &stats) != nil || stats.Bytes < 0 || stats.Files < 0 || stats.IsDir != isDir || !isDir && stats.Files != 1 {
+		pc.failed(path, upload, false)
+		return transferStats{}, protocol.ErrOutcomeUnknown
 	}
+	*mode = path.String()
+	pc.success(path, upload, time.Since(start), stats.Bytes)
 	return stats, nil
 }
 
@@ -928,6 +935,7 @@ func (e *Engine) handleFSTransfer(ctx context.Context, data json.RawMessage) (re
 	}
 
 	var stats transferStats
+	var fromMode, toMode string
 	var watch *transferWatch
 	if !srcLocal || !dstLocal {
 		ctx, watch = watchTransfer(ctx, transferIdle, nil)
@@ -986,7 +994,7 @@ func (e *Engine) handleFSTransfer(ctx context.Context, data json.RawMessage) (re
 			_ = pw.CloseWithError(sourceErr)
 			writeDone <- sourceErr
 		}()
-		stats, err = e.pushRemoteFSStream(ctx, dstHost, req.ToPath, info.IsDir(), watchedBody{pr, watch})
+		stats, err = e.pushRemoteFSStream(ctx, dstHost, req.ToPath, info.IsDir(), watchedBody{pr, watch}, &toMode)
 		_ = pr.Close()
 		if writeErr := <-writeDone; writeErr != nil {
 			return nil, auditHost, writeErr
@@ -996,7 +1004,7 @@ func (e *Engine) handleFSTransfer(ctx context.Context, data json.RawMessage) (re
 		}
 
 	case !srcLocal && dstLocal:
-		rc, isDir, err := e.openRemoteFSReader(ctx, srcHost, req.FromPath)
+		rc, isDir, err := e.openRemoteFSReader(ctx, srcHost, req.FromPath, &fromMode)
 		if err != nil {
 			return nil, auditHost, err
 		}
@@ -1011,11 +1019,11 @@ func (e *Engine) handleFSTransfer(ctx context.Context, data json.RawMessage) (re
 			return nil, auditHost, protocol.ErrParams
 		}
 		// Pure streaming relay: Remote A -> local pipe -> Remote B without full-file buffering.
-		rc, isDir, err := e.openRemoteFSReader(ctx, srcHost, req.FromPath)
+		rc, isDir, err := e.openRemoteFSReader(ctx, srcHost, req.FromPath, &fromMode)
 		if err != nil {
 			return nil, auditHost, err
 		}
-		stats, err = e.pushRemoteFSStream(ctx, dstHost, req.ToPath, isDir, watchedBody{rc, watch})
+		stats, err = e.pushRemoteFSStream(ctx, dstHost, req.ToPath, isDir, watchedBody{rc, watch}, &toMode)
 		_ = rc.Close()
 		if err != nil {
 			return nil, auditHost, err
@@ -1030,13 +1038,21 @@ func (e *Engine) handleFSTransfer(ctx context.Context, data json.RawMessage) (re
 	if toLabel == "" {
 		toLabel = "local"
 	}
+	if fromMode == "" {
+		fromMode = "local"
+	}
+	if toMode == "" {
+		toMode = "local"
+	}
 	return result{
-		"from_host": fromLabel,
-		"from_path": req.FromPath,
-		"to_host":   toLabel,
-		"to_path":   req.ToPath,
-		"files":     stats.Files,
-		"bytes":     stats.Bytes,
-		"is_dir":    stats.IsDir,
+		"from_connection": fromMode,
+		"to_connection":   toMode,
+		"from_host":       fromLabel,
+		"from_path":       req.FromPath,
+		"to_host":         toLabel,
+		"to_path":         req.ToPath,
+		"files":           stats.Files,
+		"bytes":           stats.Bytes,
+		"is_dir":          stats.IsDir,
 	}, auditHost, nil
 }

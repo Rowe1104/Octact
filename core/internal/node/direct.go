@@ -3,10 +3,8 @@ package node
 import (
 	"context"
 	"encoding/json"
-	"errors"
+
 	"io"
-	"net"
-	"sync"
 
 	"octact/core/internal/config"
 	"octact/core/internal/localapi"
@@ -36,45 +34,12 @@ func (e *Engine) ServeMCP(ctx context.Context, in io.ReadCloser, out io.Writer) 
 	e.store = store
 	session, cancel := context.WithCancel(ctx)
 	e.ctx = session
-	e.dialer = transport.DefaultPeerDialer(nil)
 	cfg := store.Settings()
-	meshes := map[string]*transport.Mesh{}
-	var mu sync.Mutex
+	e.mesh = transport.NewMeshSupervisor(session, cfg.NodeID, nil)
 	if cfg.EasyTierEnabled {
-		e.dialer.MeshDial = func(ctx context.Context, h config.Host) (net.Conn, error) {
-			dialCtx, stop := context.WithCancel(ctx)
-			defer stop()
-			detach := context.AfterFunc(session, stop)
-			defer detach()
-			ctx = dialCtx
-			key := h.NodeID
-			mu.Lock()
-			mesh := meshes[key]
-			mu.Unlock()
-			if mesh == nil {
-				opened, err := transport.OpenMesh(ctx, transport.MeshConfig{Hostname: cfg.Name, MeshName: h.MeshName, MeshSecret: h.MeshSecret, IPv4: config.DeterministicMeshIP(cfg.NodeID, h.MeshIP), RelayPeers: cfg.RelayPeers})
-				if err != nil {
-					return nil, err
-				}
-				mu.Lock()
-				if session.Err() != nil {
-					mu.Unlock()
-					_ = opened.Close()
-					return nil, session.Err()
-				}
-				mesh = meshes[key]
-				if mesh == nil {
-					mesh = opened
-					meshes[key] = mesh
-				}
-				mu.Unlock()
-				if mesh != opened {
-					_ = opened.Close()
-				}
-			}
-			return mesh.Dial(ctx, h.MeshIP, transport.VirtualPort)
-		}
+		e.mesh.StartClient(transport.MeshConfig{Hostname: cfg.Name, RelayPeers: cfg.RelayPeers})
 	}
+	e.dialer = transport.DefaultPeerDialer(e.mesh)
 	err = mcp.Serve(session, in, out, e.version, func(ctx context.Context, source, name string, args json.RawMessage) (json.RawMessage, error) {
 		v, err := e.dispatch(ctx, source, name, args)
 		if err != nil {
@@ -84,13 +49,7 @@ func (e *Engine) ServeMCP(ctx context.Context, in io.ReadCloser, out io.Writer) 
 	})
 	cancel()
 	e.closeAllResources()
-	for _, peer := range e.cache {
-		peer.tr.CloseIdleConnections()
-	}
-	mu.Lock()
-	defer mu.Unlock()
-	for _, mesh := range meshes {
-		err = errors.Join(err, mesh.Close())
-	}
+	e.clearPeerPools()
+	e.mesh.Close()
 	return err
 }

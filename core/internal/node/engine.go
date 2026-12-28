@@ -59,22 +59,21 @@ type Engine struct {
 	guiOnce   sync.Once
 	seq       atomic.Uint64
 
-	lifecycle sync.Mutex
-	ctx       context.Context
-	cancel    context.CancelFunc
-	done      chan struct{}
-	closeErr  error
-}
-
-type peerClient struct {
-	host config.Host
-	tr   *http.Transport
-	mode atomic.Value // "lan" or "easytier"
+	networkMu  sync.Mutex
+	network    string
+	nextSample time.Time
+	snapshot   func() string
+	lifecycle  sync.Mutex
+	ctx        context.Context
+	cancel     context.CancelFunc
+	done       chan struct{}
+	closeErr   error
 }
 
 func New(native Native, dir, version string) *Engine {
 	return &Engine{
 		native:   native,
+		snapshot: networkSnapshot,
 		dir:      dir,
 		version:  version,
 		done:     make(chan struct{}),
@@ -245,17 +244,7 @@ func (e *Engine) Start(parent context.Context) error {
 		BaseContext:       func(net.Listener) context.Context { return ctx },
 		TLSNextProto:      make(map[string]func(*http.Server, *tls.Conn, http.Handler)),
 	}
-	e.api, err = localapi.Start(ctx, e.native, e.dir, e.version, e.dispatch, cancel)
-	if err != nil {
-		cancel()
-		ln.Close()
-		multi.Close()
-		s.Close()
-		return err
-	}
-	e.cancel = cancel
-
-	// Start EasyTier cross-network mesh asynchronously so offline relays never block LAN startup.
+	// Publish the dialer before the local API can accept its first request.
 	e.mesh = transport.NewMeshSupervisor(ctx, cfg.NodeID, multi.Push)
 	e.dialer = transport.DefaultPeerDialer(e.mesh)
 	if cfg.EasyTierEnabled {
@@ -267,6 +256,16 @@ func (e *Engine) Start(parent context.Context) error {
 			RelayPeers: cfg.RelayPeers,
 		})
 	}
+	e.api, err = localapi.Start(ctx, e.native, e.dir, e.version, e.dispatch, cancel)
+	if err != nil {
+		cancel()
+		e.mesh.Close()
+		ln.Close()
+		multi.Close()
+		s.Close()
+		return err
+	}
+	e.cancel = cancel
 
 	// Pump LAN connections into the shared TLS server.
 	lanDone := make(chan struct{})
@@ -306,7 +305,7 @@ func (e *Engine) Start(parent context.Context) error {
 		e.transfers.Wait()
 		e.mu.Lock()
 		for _, c := range e.cache {
-			c.tr.CloseIdleConnections()
+			c.closeIdle()
 		}
 		e.mu.Unlock()
 		e.closeErr = errors.Join(a, b, s.Close())
@@ -609,76 +608,6 @@ func pinnedTLSConfig(pin string) *tls.Config {
 // initiating attempt cancellable until a connection (new or idle) serves it.
 type peerDialKey struct{}
 
-func (pc *peerClient) roundTrip(req *http.Request) (*http.Response, error) {
-	attempt, cancel := context.WithCancel(req.Context())
-	defer cancel()
-	ctx := context.WithValue(req.Context(), peerDialKey{}, attempt)
-	return pc.tr.RoundTrip(req.WithContext(ctx))
-}
-
-func (e *Engine) getPeerClient(h config.Host) *peerClient {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if old, ok := e.cache[h.NodeID]; ok {
-		if old.host.LANAddr == h.LANAddr && old.host.MeshName == h.MeshName && old.host.MeshSecret == h.MeshSecret && old.host.MeshIP == h.MeshIP && old.host.Token == h.Token {
-			return old
-		}
-		old.tr.CloseIdleConnections()
-	}
-	pc := &peerClient{host: h}
-	pc.mode.Store("lan")
-	tlsCfg := pinnedTLSConfig(h.NodeID)
-	pc.tr = &http.Transport{
-		MaxIdleConnsPerHost:    16,
-		MaxConnsPerHost:        32,
-		IdleConnTimeout:        30 * time.Second,
-		MaxResponseHeaderBytes: 16384,
-		DisableCompression:     true,
-		ForceAttemptHTTP2:      false,
-		DialTLSContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			if owner, ok := ctx.Value(peerDialKey{}).(context.Context); ok {
-				var cancel context.CancelFunc
-				ctx, cancel = context.WithCancel(ctx)
-				defer cancel()
-				stop := context.AfterFunc(owner, cancel)
-				defer stop()
-				if owner.Err() != nil {
-					return nil, owner.Err()
-				}
-			}
-			raw, mode, err := e.dialer.Dial(ctx, h)
-			if err != nil {
-				return nil, err
-			}
-			tconn := tls.Client(raw, tlsCfg.Clone())
-			if err := tconn.HandshakeContext(ctx); err != nil {
-				_ = raw.Close()
-				return nil, err
-			}
-			pc.mode.Store(mode)
-			return tconn, nil
-		},
-	}
-	e.cache[h.NodeID] = pc
-	return pc
-}
-
-func (e *Engine) dialPeerTLS(ctx context.Context, h config.Host) (net.Conn, string, error) {
-	raw, mode, err := e.dialer.Dial(ctx, h)
-	if err != nil {
-		return nil, "", err
-	}
-	tconn := tls.Client(raw, pinnedTLSConfig(h.NodeID))
-	if err := tconn.HandshakeContext(ctx); err != nil {
-		_ = raw.Close()
-		if errors.Is(err, errAuth) {
-			return nil, "", errAuth
-		}
-		return nil, "", errOffline
-	}
-	return tconn, mode, nil
-}
-
 // probeTOFU dials an unpinned address once during manual hosts_add without fp,
 // verifies the access token via /v2/status, and extracts the leaf cert SHA-256 fingerprint.
 func (e *Engine) probeTOFU(ctx context.Context, addr, token string) (string, Status, error) {
@@ -735,27 +664,42 @@ func (e *Engine) remoteStatus(parent context.Context, h config.Host) (Status, st
 	}
 	req.Header.Set("Authorization", "Bearer "+h.Token)
 	req.Header.Set("X-Octact-Peer", e.store.Settings().NodeID)
-	res, err := pc.roundTrip(req)
-	if errors.Is(err, errAuth) {
-		return Status{}, "", errAuth
+	paths := pc.order(control, time.Now())
+	for i, p := range paths {
+		trial := ctx
+		stop := func() {}
+		if i == 0 && p == lan && len(paths) == 2 {
+			trial, stop = context.WithTimeout(ctx, 2*time.Second)
+		}
+		start := time.Now()
+		res, used, err := pc.send(req.WithContext(trial), p)
+		if errors.Is(err, errAuth) {
+			stop()
+			return Status{}, "", errAuth
+		}
+		if err == nil {
+			data, readErr := io.ReadAll(io.LimitReader(res.Body, 16384))
+			res.Body.Close()
+			var status Status
+			if readErr == nil && len(data) < 16384 && res.StatusCode == http.StatusOK && json.Unmarshal(data, &status) == nil {
+				stop()
+				if status.NodeID != h.NodeID {
+					return Status{}, "", errAuth
+				}
+				pc.success(p, control, time.Since(start), 0)
+				return status, p.String(), nil
+			}
+		}
+		stop()
+		if parent.Err() != nil {
+			break
+		}
+		pc.failed(p, control, !used)
+		if ctx.Err() != nil {
+			break
+		}
 	}
-	if err != nil {
-		return Status{}, "", errOffline
-	}
-	defer res.Body.Close()
-	if res.StatusCode == http.StatusUnauthorized {
-		return Status{}, "", errAuth
-	}
-	data, err := io.ReadAll(io.LimitReader(res.Body, 16384))
-	var status Status
-	if err != nil || len(data) >= 16384 || res.StatusCode != http.StatusOK || json.Unmarshal(data, &status) != nil || status.NodeID != h.NodeID {
-		return Status{}, "", errOffline
-	}
-	mode, _ := pc.mode.Load().(string)
-	if mode == "" {
-		mode = "lan"
-	}
-	return status, mode, nil
+	return Status{}, "", errOffline
 }
 
 func (e *Engine) callRemoteRPC(ctx context.Context, h config.Host, action string, body json.RawMessage) (json.RawMessage, error) {
@@ -767,11 +711,15 @@ func (e *Engine) callRemoteRPC(ctx context.Context, h config.Host, action string
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+h.Token)
 	req.Header.Set("X-Octact-Peer", e.store.Settings().NodeID)
-	res, err := pc.roundTrip(req)
+	start := time.Now()
+	res, path, err := pc.roundTrip(req, control)
 	if errors.Is(err, errAuth) {
 		return nil, errAuth
 	}
 	if err != nil {
+		if errors.Is(err, protocol.ErrOutcomeUnknown) {
+			return nil, err
+		}
 		if ctx.Err() != nil {
 			return nil, protocol.ErrTimeout
 		}
@@ -783,7 +731,8 @@ func (e *Engine) callRemoteRPC(ctx context.Context, h config.Host, action string
 	}
 	data, err := io.ReadAll(io.LimitReader(res.Body, 32<<20))
 	if err != nil {
-		return nil, protocol.ErrIO
+		pc.failed(path, control, false)
+		return nil, protocol.ErrOutcomeUnknown
 	}
 	if res.StatusCode != http.StatusOK {
 		var errBody struct {
@@ -794,6 +743,11 @@ func (e *Engine) callRemoteRPC(ctx context.Context, h config.Host, action string
 		}
 		return nil, errOffline
 	}
+	if !json.Valid(data) {
+		pc.failed(path, control, false)
+		return nil, protocol.ErrOutcomeUnknown
+	}
+	pc.success(path, control, time.Since(start), 0)
 	return json.RawMessage(data), nil
 }
 
@@ -1107,6 +1061,7 @@ func (e *Engine) dispatch(ctx context.Context, source, action string, data json.
 				IPv4:       after.MeshIP(),
 				RelayPeers: after.RelayPeers,
 			})
+			e.clearPeerPools()
 		}
 		return e.settingsPayload(), nil
 
@@ -1251,7 +1206,7 @@ func (e *Engine) executeLocal(ctx context.Context, action string, data json.RawM
 func (e *Engine) evictPeer(nodeID string) {
 	e.mu.Lock()
 	if c, ok := e.cache[nodeID]; ok {
-		c.tr.CloseIdleConnections()
+		c.closeIdle()
 		delete(e.cache, nodeID)
 	}
 	var drop []*activeTunnel

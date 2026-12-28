@@ -22,7 +22,7 @@ octact v2 log_tail '{"host":"build-linux","path":"/srv/app/run.log","lines":20}'
 | 身份 | — | `connection_code`、`reset_token` | 生成本机连接码或轮换访问密钥，结果勿转发给 AI |
 | 设置与生命周期 | — | `settings`、`settings_update`、`integration_status`、`shutdown` | 查询或更新节点设置、查看客户端接入、退出节点 |
 | 命令 | `exec` | — | 传 `command` 或 `argv`，可选 `cwd`、`env`、`timeout_sec`，检查退出码 |
-| 文件 | `fs_list`、`fs_read`、`fs_write`、`fs_transfer` | — | `path`、行区间或字节范围、`content`。传输使用 `from_host/from_path` 和 `to_host/to_path` |
+| 文件 | `fs_list`、`fs_read`、`fs_write`、`fs_transfer` | — | `path`、行区间或字节范围、`content`。传输使用 `from_host/from_path` 和 `to_host/to_path`，成功结果的 `from_connection` 和 `to_connection` 表示各端路径（local、lan 或 easytier） |
 | 日志 | `log_tail` | — | `path`、`lines`、`pattern`、`regex` |
 | 进程 | `process_list`、`process_start`、`process_kill` | — | 查询 `filter`、`include_system`，启动用命令或参数数组，结束前核对 `pid_or_id` |
 | 交互终端 | `pty_open`、`pty_io`、`pty_close` | — | 记录 `pty_id`，用 `input`、行列尺寸、`wait_ms` 交互并显式关闭 |
@@ -64,4 +64,4 @@ octact v2 log_tail '{"host":"build-linux","path":"/srv/app/run.log","lines":20}'
 
 ## 错误处理
 
-检查 HTTP 状态、操作返回的 `error_code`、JSON-RPC 错误和工具结果的 `isError`。`ERR_INVALID_PARAMS` 先核对参数，`ERR_AUTH` 核对身份，`ERR_HEADLESS_DISPLAY` 检查会话，`ERR_NODE_UNREACHABLE` 检查节点与网络。`ERR_TIMEOUT` 或连接中断时，写文件、启动进程和输入动作可能已经生效，先查询目标状态。
+检查 HTTP 状态、操作返回的 `error_code`、JSON-RPC 错误和工具结果的 `isError`。`ERR_INVALID_PARAMS` 先核对参数，`ERR_AUTH` 核对身份，`ERR_HEADLESS_DISPLAY` 检查会话，`ERR_NODE_UNREACHABLE` 检查节点与网络。`ERR_OUTCOME_UNKNOWN` 表示已取得连接但未能确认执行结果，不要直接重发。`ERR_TIMEOUT` 或连接中断时，写文件、启动进程和输入动作可能已经生效，先查询目标状态。
