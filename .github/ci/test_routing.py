@@ -51,6 +51,13 @@ class Routing(unittest.TestCase):
                 self.assertEqual(len(set(paths)), 2)
                 self.assertTrue(all(p.is_absolute() and p.parent == path(root) for p in paths))
 
+    def test_ordinary_guide_edits_are_lightweight(self):
+        guides = {p.as_posix() for p in Path("docs").rglob("*.md")}
+        self.assertTrue(guides)
+        self.assertLessEqual(guides, docs.ALLOWED)
+        for path in guides | {"AGENTS.md", "README.md", "README.en.md"}:
+            docs.verify(Path(path))
+
     def test_required_contexts_and_labels(self):
         module = ast.parse(Path("packaging/release/publish.py").read_bytes())
         required, = [ast.literal_eval(n.value) for n in module.body
