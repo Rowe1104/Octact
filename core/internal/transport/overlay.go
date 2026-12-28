@@ -1,5 +1,5 @@
 // Overlay provides an isolated, two-address EasyTier data plane.
-// Only desktop builds link the WASM core. Neither role installs a TUN,
+// All supported builds link the WASM core. Neither role installs a TUN,
 // exports host ports or passes credentials through files or process arguments.
 package transport
 

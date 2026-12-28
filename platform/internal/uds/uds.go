@@ -1,4 +1,4 @@
-//go:build linux || darwin
+//go:build linux
 
 // Package uds implements the common POSIX user-mode endpoint lifecycle.
 // Each launcher supplies its kernel-specific peer credential lookup.

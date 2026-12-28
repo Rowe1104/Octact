@@ -9,7 +9,7 @@ import (
 )
 
 func TestArchives(t *testing.T) {
-	for _, system := range []string{"windows", "darwin", "linux"} {
+	for _, system := range []string{"windows", "linux"} {
 		f := updatefixture.Sample(program(system), "first")
 		data := updatefixture.Pack(t, system, f, "", false)
 		if _, e := unpack(data, system); e != nil {

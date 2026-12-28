@@ -22,8 +22,7 @@ type pkg struct {
 	Imports, Deps, CgoFiles []string
 }
 
-// Only the OS-specific network port may import net. Darwin's untyped
-// TIOCPTYGNAME is the sole additional unsafe call site.
+// Only the OS-specific network port may import net.
 func fileImport(p pkg, dep string, allowed ...string) bool {
 	if p.Dir == "" {
 		return false
@@ -57,13 +56,16 @@ func forbidden(p pkg) error {
 	if len(p.CgoFiles) > 0 {
 		return fmt.Errorf("cgo in %s", p.ImportPath)
 	}
-	unix := p.ImportPath == "octact/platform/linux" || p.ImportPath == "octact/platform/darwin"
+	// The embedded WASM runtime uses its own platform adapters. This
+	// exception does not permit native imports from Octact core packages.
+	if strings.HasPrefix(p.ImportPath, "github.com/easytier/easytier/easytier-go") || strings.HasPrefix(p.ImportPath, "github.com/metacubex/wazero") || p.ImportPath == "golang.org/x/sys/windows" {
+		return nil
+	}
+	const easyTier = "github.com/easytier/easytier/easytier-go"
+	unix := p.ImportPath == "octact/platform/linux"
 	native := unix || p.ImportPath == "octact/platform/windows" || p.ImportPath == "octact/platform/internal/uds"
 	for _, dep := range p.Imports {
 		if (unix || p.ImportPath == "octact/platform/windows") && dep == "net" && fileImport(p, dep, "tunnel_"+filepath.Base(p.ImportPath)+".go") {
-			continue
-		}
-		if p.ImportPath == "octact/platform/darwin" && dep == "unsafe" && fileImport(p, dep, "pty_darwin.go", "syncfs_darwin.go", "ipc_darwin.go") {
 			continue
 		}
 		if native && dep == "syscall" || p.ImportPath == "octact/platform/windows" && dep == "unsafe" {
@@ -74,6 +76,9 @@ func forbidden(p pkg) error {
 		}
 		if dep == "github.com/BurntSushi/toml" && p.ImportPath != "octact/core/internal/integrate" {
 			return fmt.Errorf("TOML outside integrator %s", p.ImportPath)
+		}
+		if (dep == easyTier || strings.HasPrefix(dep, easyTier+"/")) && p.ImportPath != "octact/core/internal/transport" {
+			return fmt.Errorf("EasyTier outside transport: %s", p.ImportPath)
 		}
 		if dep == "github.com/hashicorp/yamux" && p.ImportPath != "octact/core/internal/transport" {
 			return fmt.Errorf("yamux in %s", p.ImportPath)
@@ -114,7 +119,7 @@ func forbidden(p pkg) error {
 		// Project edges are explicit. New runtime layers require their own rules.
 		allowed := false
 		switch p.ImportPath {
-		case "octact/platform/windows", "octact/platform/linux", "octact/platform/darwin":
+		case "octact/platform/windows", "octact/platform/linux":
 			allowed = dep == "octact/core/app" || dep == "octact/core/ports" || unix && dep == "octact/platform/internal/uds"
 		case "octact/platform/internal/uds":
 			allowed = dep == "octact/core/ports"
@@ -166,6 +171,9 @@ func forbidden(p pkg) error {
 		}
 	}
 	for _, dep := range p.Deps {
+		if slices.Contains(p.Deps, easyTier) && (dep == "golang.org/x/sys/cpu" || dep == "golang.org/x/sys/windows" || dep == "golang.org/x/sys/unix") {
+			continue
+		}
 		if strings.HasPrefix(dep, "octact/platform/") && !(unix && dep == "octact/platform/internal/uds") || (strings.HasPrefix(dep, "golang.org/x/sys/") && !(unix && dep == "golang.org/x/sys/unix")) || dep == "runtime/cgo" || dep == "net" && !network || dep == "net/http" && !updater || dep == "os/exec" {
 			return fmt.Errorf("%s depends on %s", p.ImportPath, dep)
 		}
@@ -216,7 +224,7 @@ func TestForbiddenImports(t *testing.T) {
 		{ImportPath: "octact/core/internal/transport", Imports: []string{"octact/core/internal/integrate"}},
 		{ImportPath: "octact/core/internal/integrate", Imports: []string{"octact/core/internal/transport"}},
 		{ImportPath: "octact/core/internal/ipc", Imports: []string{"github.com/BurntSushi/toml"}},
-		{ImportPath: "octact/platform/darwin", Imports: []string{"unsafe"}},
+		{ImportPath: "octact/platform/other", Imports: []string{"unsafe"}},
 		{ImportPath: "octact/platform/linux", Imports: []string{"net"}},
 		{ImportPath: "octact/core/internal/pathguard", Imports: []string{"syscall"}},
 		{ImportPath: "octact/core/internal/pathguard", Imports: []string{"unsafe"}},
@@ -274,7 +282,7 @@ func TestForbiddenImports(t *testing.T) {
 // Inspect production imports, excluding test-only dependencies and the
 // standard library's own platform implementations.
 func TestLayers(t *testing.T) {
-	for _, osName := range []string{"windows", "linux", "darwin"} {
+	for _, osName := range []string{"windows", "linux"} {
 		for _, arch := range []string{"amd64", "arm64"} {
 			t.Run(osName+"-"+arch, func(t *testing.T) {
 				target := "octact/platform/" + osName
@@ -317,6 +325,14 @@ func TestNetworkFileBoundary(t *testing.T) {
 		p.GoFiles = append(p.GoFiles, name)
 		if (forbidden(p) == nil) != (name == "tunnel_linux.go") {
 			t.Fatal(name)
+		}
+	}
+}
+
+func TestRetiredTargets(t *testing.T) {
+	for _, name := range []string{"platform/darwin", "packaging/darwin", "packaging/macos_capture.swift", "core/internal/transport/overlay_disabled.go", ".github/workflows/retry.yml", ".github/ci/retry.py", ".github/ci/test_retry.py"} {
+		if _, err := os.Lstat(filepath.Join("..", name)); !os.IsNotExist(err) {
+			t.Errorf("retired asset %s", name)
 		}
 	}
 }

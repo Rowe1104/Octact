@@ -1,5 +1,3 @@
-//go:build octact_easytier
-
 package transport
 
 import (
