@@ -1,12 +1,48 @@
-// Package protocol implements the offline Octact v1 wire contract.
+// Package protocol defines the Octact v2 error codes, strict JSON parsing,
+// and lossless UTF-8 text decoding shared across core packages.
 package protocol
 
-const Version = "1.0"
+const (
+	Version    = "2.0"
+	MaxControl = 1 << 20
+)
 
-// Capabilities lists implemented session RPCs. Schema support alone grants none.
+type Code string
+
+func (c Code) Error() string { return string(c) }
+
+const (
+	ErrParams      Code = "ERR_INVALID_PARAMS"
+	ErrEncoding    Code = "ERR_ENCODING"
+	ErrLimit       Code = "ERR_LIMIT"
+	ErrParse       Code = "ERR_PARSE"
+	ErrRequest     Code = "ERR_INVALID_REQUEST"
+	ErrInternal    Code = "ERR_INTERNAL"
+	ErrUnavailable Code = "ERR_UNAVAILABLE"
+	ErrHeadless    Code = "ERR_HEADLESS_DISPLAY"
+	ErrTimeout     Code = "ERR_TIMEOUT"
+	ErrCancelled   Code = "ERR_CANCELLED"
+	ErrAuth        Code = "ERR_AUTH"
+	ErrUnreachable Code = "ERR_NODE_UNREACHABLE"
+	ErrNotFound    Code = "ERR_NOT_FOUND"
+	ErrIO          Code = "ERR_IO"
+	ErrBusy        Code = "ERR_BUSY"
+)
+
 func Capabilities() []string { return []string{} }
 
-// RuntimeMethods is advertised only by an assembled node.
 func RuntimeMethods() []string {
-	return []string{"node.status", "node.doctor", "node.request_status", "exec.run", "sync.manifest", "sync.apply", "log.tail", "process.list", "process.launch", "process.kill", "pty.open", "pty.write", "pty.read", "pty.resize", "pty.close", "tunnel.open", "tunnel.list", "tunnel.close", "gui.windows", "gui.snapshot", "gui.capture", "gui.ocr", "gui.wait", "gui.act"}
+	return []string{
+		"hosts_list", "host_status", "hosts_add", "hosts_delete",
+		"connection_code", "reset_token", "settings", "settings_update",
+		"integration_status", "shutdown",
+		"exec",
+		"fs_list", "fs_read", "fs_write", "fs_transfer",
+		"log_tail",
+		"process_list", "process_start", "process_kill",
+		"pty_open", "pty_io", "pty_close",
+		"tunnel_open", "tunnel_list", "tunnel_close",
+		"gui_windows", "gui_snapshot", "gui_capture", "gui_act",
+		"audit_query", "audit_export",
+	}
 }

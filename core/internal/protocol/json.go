@@ -9,10 +9,10 @@ import (
 	"unicode/utf8"
 )
 
-// Object uses json.Number so an out-of-range value cannot round into range.
+// Object uses json.Number so large integers never lose precision silently.
 type Object = map[string]any
 
-func parse(raw []byte, limit int) (Object, error) {
+func ParseStrictJSON(raw []byte, limit int) (Object, error) {
 	if len(raw) > limit {
 		return nil, ErrLimit
 	}
@@ -35,8 +35,8 @@ func parse(raw []byte, limit int) (Object, error) {
 	return obj, nil
 }
 
-// The standard decoder replaces unpaired surrogates with U+FFFD. Both that
-// replacement and a literal U+FFFD are forbidden, including in member names.
+func ParseObject(raw []byte) (Object, error) { return ParseStrictJSON(raw, MaxControl) }
+
 func token(d *json.Decoder) (json.Token, error) {
 	t, err := d.Token()
 	if err != nil {
@@ -55,7 +55,6 @@ func readValue(d *json.Decoder, depth int) (any, error) {
 	}
 	switch v := t.(type) {
 	case json.Number:
-		// Bound exact decimal work before passing numbers to the schema validator.
 		if len(v) > 1024 {
 			return nil, ErrLimit
 		}
@@ -72,7 +71,6 @@ func readValue(d *json.Decoder, depth int) (any, error) {
 		if depth >= 32 {
 			return nil, ErrLimit
 		}
-		// No v1 object has more than 64 fields or array more than 1024 entries.
 		switch v {
 		case '{':
 			obj := Object{}
@@ -122,20 +120,3 @@ func readValue(d *json.Decoder, depth int) (any, error) {
 	}
 	return t, nil
 }
-
-func encode(obj Object, decode func([]byte) (Object, error)) ([]byte, error) {
-	var b bytes.Buffer
-	enc := json.NewEncoder(&b)
-	enc.SetEscapeHTML(false)
-	if err := enc.Encode(obj); err != nil {
-		return nil, ErrEncoding
-	}
-	raw := bytes.TrimSuffix(b.Bytes(), []byte{'\n'})
-	if _, err := decode(raw); err != nil {
-		return nil, err
-	}
-	return raw, nil
-}
-
-// ParseObject applies v1 JSON limits to an IPC envelope before operation validation.
-func ParseObject(raw []byte) (Object, error) { return parse(raw, MaxControl) }

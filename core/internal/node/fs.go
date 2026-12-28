@@ -1,0 +1,788 @@
+package node
+
+import (
+	"archive/tar"
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"io/fs"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+
+	"octact/core/internal/audit"
+	"octact/core/internal/config"
+	"octact/core/internal/protocol"
+)
+
+const (
+	maxFSListEntries = 5000
+	defaultFSReadMax = 256 << 10
+	maxFSReadMax     = 4 << 20
+	maxLogTailScan   = 4 << 20
+)
+
+type fsEntry struct {
+	Name    string    `json:"name"`
+	Path    string    `json:"path"`
+	IsDir   bool      `json:"is_dir"`
+	Size    int64     `json:"size"`
+	ModTime time.Time `json:"mod_time"`
+	Mode    string    `json:"mode"`
+}
+
+func (e *Engine) handleFSList(data json.RawMessage) (any, error) {
+	var req struct {
+		Host      string `json:"host"`
+		Path      string `json:"path"`
+		Recursive bool   `json:"recursive"`
+		MaxDepth  int    `json:"max_depth"`
+	}
+	if err := decodeStrict(data, &req); err != nil || req.Path == "" {
+		return nil, protocol.ErrParams
+	}
+	target := filepath.Clean(req.Path)
+	info, err := os.Stat(target)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, protocol.ErrNotFound
+		}
+		return nil, protocol.ErrIO
+	}
+	if !info.IsDir() {
+		return result{
+			"path": target,
+			"entries": []fsEntry{{
+				Name:    info.Name(),
+				Path:    target,
+				IsDir:   false,
+				Size:    info.Size(),
+				ModTime: info.ModTime().UTC(),
+				Mode:    info.Mode().String(),
+			}},
+			"truncated": false,
+		}, nil
+	}
+	maxDepth := req.MaxDepth
+	if req.Recursive && maxDepth <= 0 {
+		maxDepth = 3
+	}
+	if !req.Recursive {
+		maxDepth = 1
+	}
+	entries := []fsEntry{}
+	truncated := false
+	var walk func(dir string, depth int) error
+	walk = func(dir string, depth int) error {
+		items, err := os.ReadDir(dir)
+		if err != nil {
+			return err
+		}
+		for _, item := range items {
+			if len(entries) >= maxFSListEntries {
+				truncated = true
+				return nil
+			}
+			full := filepath.Join(dir, item.Name())
+			st, err := item.Info()
+			if err != nil {
+				continue
+			}
+			entries = append(entries, fsEntry{
+				Name:    item.Name(),
+				Path:    full,
+				IsDir:   item.IsDir(),
+				Size:    st.Size(),
+				ModTime: st.ModTime().UTC(),
+				Mode:    st.Mode().String(),
+			})
+			if item.IsDir() && depth < maxDepth && (st.Mode()&os.ModeSymlink) == 0 {
+				if err := walk(full, depth+1); err != nil {
+					return err
+				}
+				if truncated {
+					return nil
+				}
+			}
+		}
+		return nil
+	}
+	if err := walk(target, 1); err != nil {
+		return nil, protocol.ErrIO
+	}
+	return result{"path": target, "entries": entries, "truncated": truncated}, nil
+}
+
+func (e *Engine) handleFSRead(data json.RawMessage) (any, error) {
+	var req struct {
+		Host      string `json:"host"`
+		Path      string `json:"path"`
+		StartLine int    `json:"start_line"`
+		EndLine   int    `json:"end_line"`
+		Offset    int64  `json:"offset"`
+		Limit     int    `json:"limit"`
+	}
+	if err := decodeStrict(data, &req); err != nil || req.Path == "" || req.Offset < 0 || req.StartLine < 0 || req.EndLine < 0 {
+		return nil, protocol.ErrParams
+	}
+	if req.EndLine > 0 && req.StartLine > req.EndLine {
+		return nil, protocol.ErrParams
+	}
+	target := filepath.Clean(req.Path)
+	f, err := os.Open(target)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, protocol.ErrNotFound
+		}
+		return nil, protocol.ErrIO
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || info.IsDir() {
+		return nil, protocol.ErrParams
+	}
+	limit := req.Limit
+	if limit <= 0 {
+		limit = defaultFSReadMax
+	}
+	if limit > maxFSReadMax {
+		limit = maxFSReadMax
+	}
+
+	// Line-range mode.
+	if req.StartLine > 0 || req.EndLine > 0 {
+		startLine := max(1, req.StartLine)
+		raw, err := io.ReadAll(io.LimitReader(f, maxFSReadMax+1))
+		if err != nil {
+			return nil, protocol.ErrIO
+		}
+		truncated := len(raw) > maxFSReadMax
+		if truncated {
+			raw = raw[:maxFSReadMax]
+		}
+		text := protocol.DecodeConsole(raw)
+		allLines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
+		total := len(allLines)
+		endLine := req.EndLine
+		if endLine <= 0 || endLine > total {
+			endLine = total
+		}
+		var out strings.Builder
+		actualEnd := startLine - 1
+		for i := startLine; i <= endLine && i <= total; i++ {
+			line := allLines[i-1]
+			if out.Len()+len(line)+1 > limit {
+				truncated = true
+				break
+			}
+			if out.Len() > 0 {
+				out.WriteByte('\n')
+			}
+			out.WriteString(line)
+			actualEnd = i
+		}
+		return result{
+			"path":        target,
+			"content":     out.String(),
+			"size":        info.Size(),
+			"total_lines": total,
+			"start_line":  startLine,
+			"end_line":    actualEnd,
+			"truncated":   truncated,
+		}, nil
+	}
+
+	// Byte-range mode.
+	if req.Offset > 0 {
+		if _, err := f.Seek(req.Offset, io.SeekStart); err != nil {
+			return nil, protocol.ErrIO
+		}
+	}
+	buf, err := io.ReadAll(io.LimitReader(f, int64(limit)+1))
+	if err != nil {
+		return nil, protocol.ErrIO
+	}
+	truncated := len(buf) > limit
+	if truncated {
+		buf = buf[:limit]
+	}
+	return result{
+		"path":      target,
+		"content":   protocol.DecodeConsole(buf),
+		"size":      info.Size(),
+		"offset":    req.Offset,
+		"truncated": truncated,
+	}, nil
+}
+
+func (e *Engine) handleFSWrite(data json.RawMessage) (any, error) {
+	var req struct {
+		Host    string `json:"host"`
+		Path    string `json:"path"`
+		Content string `json:"content"`
+		Mode    string `json:"mode"`
+		Mkdir   bool   `json:"mkdir"`
+	}
+	if err := decodeStrict(data, &req); err != nil || req.Path == "" {
+		return nil, protocol.ErrParams
+	}
+	mode := req.Mode
+	if mode == "" {
+		mode = "overwrite"
+	}
+	if mode != "overwrite" && mode != "append" {
+		return nil, protocol.ErrParams
+	}
+	target := filepath.Clean(req.Path)
+	if req.Mkdir {
+		if err := os.MkdirAll(filepath.Dir(target), 0755); err != nil {
+			return nil, protocol.ErrIO
+		}
+	}
+	raw := []byte(req.Content)
+	if mode == "append" {
+		f, err := os.OpenFile(target, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0644)
+		if err != nil {
+			return nil, protocol.ErrIO
+		}
+		n, err := f.Write(raw)
+		if closeErr := f.Close(); err == nil {
+			err = closeErr
+		}
+		if err != nil {
+			return nil, protocol.ErrIO
+		}
+		return result{"path": target, "bytes_written": n, "mode": mode}, nil
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(target), ".octact-write-*")
+	if err != nil {
+		return nil, protocol.ErrIO
+	}
+	tmpName := tmp.Name()
+	n, err := tmp.Write(raw)
+	if err == nil {
+		err = tmp.Sync()
+	}
+	if closeErr := tmp.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		_ = os.Remove(tmpName)
+		return nil, protocol.ErrIO
+	}
+	if err := e.native.Replace(tmpName, target); err != nil {
+		_ = os.Remove(tmpName)
+		return nil, protocol.ErrIO
+	}
+	return result{"path": target, "bytes_written": n, "mode": mode}, nil
+}
+
+func (e *Engine) handleLogTail(data json.RawMessage) (any, error) {
+	var req struct {
+		Host    string `json:"host"`
+		Path    string `json:"path"`
+		Lines   int    `json:"lines"`
+		Pattern string `json:"pattern"`
+		Regex   bool   `json:"regex"`
+	}
+	if err := decodeStrict(data, &req); err != nil || req.Path == "" {
+		return nil, protocol.ErrParams
+	}
+	limit := req.Lines
+	if limit <= 0 {
+		limit = 100
+	}
+	if limit > 5000 {
+		limit = 5000
+	}
+	var re *regexp.Regexp
+	if req.Pattern != "" && req.Regex {
+		var err error
+		re, err = regexp.Compile(req.Pattern)
+		if err != nil {
+			return nil, protocol.ErrParams
+		}
+	}
+	target := filepath.Clean(req.Path)
+	f, err := os.Open(target)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, protocol.ErrNotFound
+		}
+		return nil, protocol.ErrIO
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || info.IsDir() {
+		return nil, protocol.ErrParams
+	}
+	truncated := false
+	if info.Size() > maxLogTailScan {
+		if _, err := f.Seek(info.Size()-maxLogTailScan, io.SeekStart); err != nil {
+			return nil, protocol.ErrIO
+		}
+		truncated = true
+	}
+	scan := bufio.NewScanner(f)
+	scan.Buffer(make([]byte, 64<<10), 1<<20)
+	if truncated {
+		// Discard partial first line after seek.
+		scan.Scan()
+	}
+	ring := make([]string, limit)
+	count := 0
+	for scan.Scan() {
+		line := protocol.DecodeConsole(scan.Bytes())
+		if req.Pattern != "" {
+			if re != nil {
+				if !re.MatchString(line) {
+					continue
+				}
+			} else if !strings.Contains(line, req.Pattern) {
+				continue
+			}
+		}
+		ring[count%limit] = line
+		count++
+	}
+	if err := scan.Err(); err != nil {
+		return nil, protocol.ErrIO
+	}
+	out := make([]string, 0, min(count, limit))
+	start := 0
+	if count > limit {
+		start = count - limit
+	}
+	for i := start; i < count; i++ {
+		out = append(out, ring[i%limit])
+	}
+	return result{"path": target, "lines": out, "matched": count, "truncated": truncated}, nil
+}
+
+// Streaming tar helpers for fs_transfer (supports single file & recursive directory).
+
+type transferStats struct {
+	Files int   `json:"files"`
+	Bytes int64 `json:"bytes"`
+	IsDir bool  `json:"is_dir"`
+}
+
+func writeTarSource(srcPath string, w io.Writer) (transferStats, error) {
+	srcPath = filepath.Clean(srcPath)
+	info, err := os.Stat(srcPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return transferStats{}, protocol.ErrNotFound
+		}
+		return transferStats{}, protocol.ErrIO
+	}
+	tw := tar.NewWriter(w)
+	stats := transferStats{IsDir: info.IsDir()}
+	if !info.IsDir() {
+		hdr, err := tar.FileInfoHeader(info, "")
+		if err != nil {
+			return stats, protocol.ErrIO
+		}
+		hdr.Name = filepath.Base(srcPath)
+		if err := tw.WriteHeader(hdr); err != nil {
+			return stats, protocol.ErrIO
+		}
+		f, err := os.Open(srcPath)
+		if err != nil {
+			return stats, protocol.ErrIO
+		}
+		n, err := io.Copy(tw, f)
+		_ = f.Close()
+		if err != nil {
+			return stats, protocol.ErrIO
+		}
+		stats.Files = 1
+		stats.Bytes = n
+		if err := tw.Close(); err != nil {
+			return stats, protocol.ErrIO
+		}
+		return stats, nil
+	}
+	err = filepath.WalkDir(srcPath, func(p string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		rel, err := filepath.Rel(srcPath, p)
+		if err != nil || rel == "." {
+			return err
+		}
+		if d.Type()&os.ModeSymlink != 0 {
+			return nil
+		}
+		st, err := d.Info()
+		if err != nil {
+			return err
+		}
+		hdr, err := tar.FileInfoHeader(st, "")
+		if err != nil {
+			return err
+		}
+		hdr.Name = filepath.ToSlash(rel)
+		if d.IsDir() {
+			hdr.Name += "/"
+		}
+		if err := tw.WriteHeader(hdr); err != nil {
+			return err
+		}
+		if d.IsDir() {
+			return nil
+		}
+		f, err := os.Open(p)
+		if err != nil {
+			return err
+		}
+		n, err := io.Copy(tw, f)
+		_ = f.Close()
+		if err != nil {
+			return err
+		}
+		stats.Files++
+		stats.Bytes += n
+		return nil
+	})
+	if err != nil {
+		_ = tw.Close()
+		return stats, protocol.ErrIO
+	}
+	if err := tw.Close(); err != nil {
+		return stats, protocol.ErrIO
+	}
+	return stats, nil
+}
+
+func safeRelPath(name string) (string, error) {
+	cleaned := filepath.Clean(filepath.FromSlash(name))
+	if cleaned == "." || cleaned == "" || filepath.IsAbs(cleaned) || strings.HasPrefix(cleaned, "..") || strings.Contains(cleaned, string(filepath.Separator)+".."+string(filepath.Separator)) {
+		return "", protocol.ErrParams
+	}
+	return cleaned, nil
+}
+
+func extractTarDest(dstPath string, isDir bool, r io.Reader) (transferStats, error) {
+	dstPath = filepath.Clean(dstPath)
+	tr := tar.NewReader(r)
+	stats := transferStats{IsDir: isDir}
+	if !isDir {
+		hdr, err := tr.Next()
+		if err != nil {
+			return stats, protocol.ErrIO
+		}
+		target := dstPath
+		if st, err := os.Stat(dstPath); err == nil && st.IsDir() {
+			base, err := safeRelPath(filepath.Base(hdr.Name))
+			if err != nil {
+				return stats, err
+			}
+			target = filepath.Join(dstPath, base)
+		}
+		if err := os.MkdirAll(filepath.Dir(target), 0755); err != nil {
+			return stats, protocol.ErrIO
+		}
+		f, err := os.OpenFile(target, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0644)
+		if err != nil {
+			return stats, protocol.ErrIO
+		}
+		n, err := io.Copy(f, tr)
+		if closeErr := f.Close(); err == nil {
+			err = closeErr
+		}
+		if err != nil {
+			return stats, protocol.ErrIO
+		}
+		stats.Files = 1
+		stats.Bytes = n
+		return stats, nil
+	}
+	if err := os.MkdirAll(dstPath, 0755); err != nil {
+		return stats, protocol.ErrIO
+	}
+	for {
+		hdr, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return stats, protocol.ErrIO
+		}
+		rel, err := safeRelPath(hdr.Name)
+		if err != nil {
+			return stats, err
+		}
+		target := filepath.Join(dstPath, rel)
+		if hdr.Typeflag == tar.TypeDir {
+			if err := os.MkdirAll(target, 0755); err != nil {
+				return stats, protocol.ErrIO
+			}
+			continue
+		}
+		if hdr.Typeflag != tar.TypeReg {
+			continue
+		}
+		if err := os.MkdirAll(filepath.Dir(target), 0755); err != nil {
+			return stats, protocol.ErrIO
+		}
+		f, err := os.OpenFile(target, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0644)
+		if err != nil {
+			return stats, protocol.ErrIO
+		}
+		n, err := io.Copy(f, tr)
+		if closeErr := f.Close(); err == nil {
+			err = closeErr
+		}
+		if err != nil {
+			return stats, protocol.ErrIO
+		}
+		stats.Files++
+		stats.Bytes += n
+	}
+	return stats, nil
+}
+
+func (e *Engine) handleStreamFS(w http.ResponseWriter, r *http.Request) {
+	start := time.Now()
+	source := e.peerSource(r)
+	code := ""
+	defer func() {
+		e.log.Record(audit.DirectionInbound, source, "local", "fs_transfer", time.Since(start), code)
+	}()
+	p := r.URL.Query().Get("path")
+	if p == "" {
+		code = "ERR_INVALID_PARAMS"
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	if r.Method == "GET" {
+		info, err := os.Stat(filepath.Clean(p))
+		if err != nil {
+			if os.IsNotExist(err) {
+				code = "ERR_NOT_FOUND"
+				w.WriteHeader(http.StatusNotFound)
+			} else {
+				code = "ERR_IO"
+				w.WriteHeader(http.StatusBadRequest)
+			}
+			return
+		}
+		kind := "file"
+		if info.IsDir() {
+			kind = "dir"
+		}
+		w.Header().Set("Content-Type", "application/x-tar")
+		w.Header().Set("X-Octact-Transfer-Kind", kind)
+		w.WriteHeader(http.StatusOK)
+		if _, err := writeTarSource(p, w); err != nil {
+			code = err.Error()
+		}
+		return
+	}
+	// PUT /v2/stream/fs?path=...&kind=file|dir
+	isDir := r.URL.Query().Get("kind") == "dir"
+	stats, err := extractTarDest(p, isDir, r.Body)
+	if err != nil {
+		code = err.Error()
+		w.WriteHeader(http.StatusBadRequest)
+		_ = json.NewEncoder(w).Encode(map[string]string{"error_code": code})
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(stats)
+}
+
+func (e *Engine) openRemoteFSReader(ctx context.Context, h config.Host, remotePath string) (io.ReadCloser, bool, error) {
+	pc := e.getPeerClient(h)
+	u := "https://" + h.LANAddr + "/v2/stream/fs?path=" + url.QueryEscape(remotePath)
+	req, err := http.NewRequestWithContext(ctx, "GET", u, nil)
+	if err != nil {
+		return nil, false, errOffline
+	}
+	req.Header.Set("Authorization", "Bearer "+h.Token)
+	req.Header.Set("X-Octact-Peer", e.store.Settings().NodeID)
+	res, err := pc.tr.RoundTrip(req)
+	if errors.Is(err, errAuth) {
+		return nil, false, errAuth
+	}
+	if err != nil {
+		return nil, false, errOffline
+	}
+	if res.StatusCode == http.StatusUnauthorized {
+		res.Body.Close()
+		return nil, false, errAuth
+	}
+	if res.StatusCode == http.StatusNotFound {
+		res.Body.Close()
+		return nil, false, protocol.ErrNotFound
+	}
+	if res.StatusCode != http.StatusOK {
+		res.Body.Close()
+		return nil, false, protocol.ErrIO
+	}
+	return res.Body, res.Header.Get("X-Octact-Transfer-Kind") == "dir", nil
+}
+
+func (e *Engine) pushRemoteFSStream(ctx context.Context, h config.Host, remotePath string, isDir bool, body io.Reader) (transferStats, error) {
+	pc := e.getPeerClient(h)
+	kind := "file"
+	if isDir {
+		kind = "dir"
+	}
+	u := "https://" + h.LANAddr + "/v2/stream/fs?path=" + url.QueryEscape(remotePath) + "&kind=" + kind
+	req, err := http.NewRequestWithContext(ctx, "PUT", u, body)
+	if err != nil {
+		return transferStats{}, errOffline
+	}
+	req.Header.Set("Content-Type", "application/x-tar")
+	req.Header.Set("Authorization", "Bearer "+h.Token)
+	req.Header.Set("X-Octact-Peer", e.store.Settings().NodeID)
+	res, err := pc.tr.RoundTrip(req)
+	if errors.Is(err, errAuth) {
+		return transferStats{}, errAuth
+	}
+	if err != nil {
+		return transferStats{}, errOffline
+	}
+	defer res.Body.Close()
+	if res.StatusCode == http.StatusUnauthorized {
+		return transferStats{}, errAuth
+	}
+	data, err := io.ReadAll(io.LimitReader(res.Body, 16384))
+	if err != nil {
+		return transferStats{}, protocol.ErrIO
+	}
+	if res.StatusCode != http.StatusOK {
+		var errBody struct {
+			Code string `json:"error_code"`
+		}
+		if json.Unmarshal(data, &errBody) == nil && strings.HasPrefix(errBody.Code, "ERR_") {
+			return transferStats{}, errors.New(errBody.Code)
+		}
+		return transferStats{}, protocol.ErrIO
+	}
+	var stats transferStats
+	if json.Unmarshal(data, &stats) != nil {
+		return transferStats{}, protocol.ErrIO
+	}
+	return stats, nil
+}
+
+func (e *Engine) handleFSTransfer(ctx context.Context, data json.RawMessage) (any, string, error) {
+	var req struct {
+		FromHost string `json:"from_host"`
+		FromPath string `json:"from_path"`
+		ToHost   string `json:"to_host"`
+		ToPath   string `json:"to_path"`
+	}
+	if err := decodeStrict(data, &req); err != nil || req.FromPath == "" || req.ToPath == "" {
+		return nil, "", protocol.ErrParams
+	}
+	srcHost, srcLocal, err := e.resolveHost(req.FromHost)
+	if err != nil {
+		return nil, "", err
+	}
+	dstHost, dstLocal, err := e.resolveHost(req.ToHost)
+	if err != nil {
+		return nil, "", err
+	}
+	auditHost := ""
+	if !dstLocal {
+		auditHost = dstHost.NodeID
+	} else if !srcLocal {
+		auditHost = srcHost.NodeID
+	}
+
+	var stats transferStats
+	switch {
+	case srcLocal && dstLocal:
+		info, err := os.Stat(filepath.Clean(req.FromPath))
+		if err != nil {
+			if os.IsNotExist(err) {
+				return nil, auditHost, protocol.ErrNotFound
+			}
+			return nil, auditHost, protocol.ErrIO
+		}
+		pr, pw := io.Pipe()
+		var writeErr error
+		go func() {
+			_, writeErr = writeTarSource(req.FromPath, pw)
+			_ = pw.CloseWithError(writeErr)
+		}()
+		stats, err = extractTarDest(req.ToPath, info.IsDir(), pr)
+		_ = pr.Close()
+		if err != nil {
+			return nil, auditHost, err
+		}
+		if writeErr != nil {
+			return nil, auditHost, writeErr
+		}
+
+	case srcLocal && !dstLocal:
+		info, err := os.Stat(filepath.Clean(req.FromPath))
+		if err != nil {
+			if os.IsNotExist(err) {
+				return nil, auditHost, protocol.ErrNotFound
+			}
+			return nil, auditHost, protocol.ErrIO
+		}
+		pr, pw := io.Pipe()
+		go func() {
+			_, werr := writeTarSource(req.FromPath, pw)
+			_ = pw.CloseWithError(werr)
+		}()
+		stats, err = e.pushRemoteFSStream(ctx, dstHost, req.ToPath, info.IsDir(), pr)
+		_ = pr.Close()
+		if err != nil {
+			return nil, auditHost, err
+		}
+
+	case !srcLocal && dstLocal:
+		rc, isDir, err := e.openRemoteFSReader(ctx, srcHost, req.FromPath)
+		if err != nil {
+			return nil, auditHost, err
+		}
+		stats, err = extractTarDest(req.ToPath, isDir, rc)
+		_ = rc.Close()
+		if err != nil {
+			return nil, auditHost, err
+		}
+
+	case !srcLocal && !dstLocal:
+		// Pure streaming relay: Remote A -> local pipe -> Remote B without full-file buffering.
+		rc, isDir, err := e.openRemoteFSReader(ctx, srcHost, req.FromPath)
+		if err != nil {
+			return nil, auditHost, err
+		}
+		stats, err = e.pushRemoteFSStream(ctx, dstHost, req.ToPath, isDir, rc)
+		_ = rc.Close()
+		if err != nil {
+			return nil, auditHost, err
+		}
+	}
+
+	fromLabel := req.FromHost
+	if fromLabel == "" {
+		fromLabel = "local"
+	}
+	toLabel := req.ToHost
+	if toLabel == "" {
+		toLabel = "local"
+	}
+	return result{
+		"from_host": fromLabel,
+		"from_path": req.FromPath,
+		"to_host":   toLabel,
+		"to_path":   req.ToPath,
+		"files":     stats.Files,
+		"bytes":     stats.Bytes,
+		"is_dir":    stats.IsDir,
+	}, auditHost, nil
+}

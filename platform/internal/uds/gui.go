@@ -65,6 +65,14 @@ func (h *helper) bad() ports.GUIError {
 	h.failures++
 	return unavailable
 }
+func owner(info os.FileInfo) uint32 {
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return ^uint32(0)
+	}
+	return st.Uid
+}
+
 func trusted(path string) bool {
 	for {
 		info, e := os.Lstat(path)
@@ -283,17 +291,13 @@ func (h *helper) Controls(ctx context.Context, w ports.Window) (v []ports.Elemen
 	e = status(h.call(ctx, "gui.snapshot", w, object{}, &v, nil))
 	return
 }
-func (h *helper) OCR(ctx context.Context, w ports.Window, r *ports.Bounds) (v []ports.Word, e ports.GUIError) {
-	e = status(h.call(ctx, "gui.ocr", w, object{"region": r}, &v, nil))
-	return
-}
 func (h *helper) Capture(ctx context.Context, w ports.Window) (v image.Image, e ports.GUIError) {
 	e = status(h.call(ctx, "gui.capture", w, object{}, &v, nil))
 	return
 }
-func (h *helper) Act(ctx context.Context, w ports.Window, a ports.Action, block int, admit func() error) error {
+func (h *helper) Act(ctx context.Context, w ports.Window, a ports.Action) error {
 	var ok bool
-	if err := h.call(ctx, "gui.act", w, object{"action": a, "block_ms": block}, &ok, admit); err != nil {
+	if err := h.call(ctx, "gui.act", w, object{"action": a}, &ok, nil); err != nil {
 		return err
 	}
 	if !ok {

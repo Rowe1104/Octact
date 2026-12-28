@@ -1,3 +1,6 @@
+// Package audit provides a lightweight, human-readable JSONL/CSV audit journal.
+// Request payloads, tokens, mesh secrets, and connection codes are never logged,
+// and write failures emit diagnostics without blocking business operations.
 package audit
 
 import (
@@ -20,7 +23,16 @@ import (
 	"time"
 )
 
-// Event contains only terminal metadata. Request and response payloads are never logged.
+// Direction identifies the trust boundary of an audited event.
+type Direction string
+
+const (
+	DirectionLocal    Direction = "local"
+	DirectionInbound  Direction = "inbound"
+	DirectionOutbound Direction = "outbound"
+)
+
+// Event contains only sanitized operation metadata. Request and response payloads are never logged.
 type Event struct {
 	TS        time.Time `json:"ts"`
 	ID        string    `json:"id"`
@@ -33,6 +45,7 @@ type Event struct {
 	Status    string    `json:"status"`
 	ErrorCode string    `json:"error_code"`
 }
+
 type Filter struct {
 	Host      string    `json:"host"`
 	Direction Direction `json:"direction"`
@@ -59,10 +72,39 @@ func NewJournal(dir string) *Journal {
 var journalName = regexp.MustCompile(`^audit-(\d{4}-\d\d-\d\d)(?:\.\d{20})?\.jsonl$`)
 var codeName = regexp.MustCompile("^ERR_[A-Z_]{1,32}$")
 var hostID = regexp.MustCompile("^[a-f0-9]{64}$")
+
 var summaries = map[string]string{
-	"host_status": "查看主机状态", "hosts_list": "列出主机", "hosts_add": "添加或更新主机", "hosts_delete": "删除主机",
-	"connection_code": "生成连接码", "reset_token": "重置访问令牌", "settings": "读取设置", "settings_update": "更新设置",
-	"audit_query": "查询审计记录", "audit_export": "导出审计记录", "integration_status": "查看集成状态", "shutdown": "关闭节点",
+	"host_status":        "查看主机状态",
+	"hosts_list":         "列出主机",
+	"hosts_add":          "添加或更新主机",
+	"hosts_delete":       "删除主机",
+	"connection_code":    "生成连接码",
+	"reset_token":        "重置访问令牌",
+	"settings":           "读取设置",
+	"settings_update":    "更新设置",
+	"audit_query":        "查询审计记录",
+	"audit_export":       "导出审计记录",
+	"integration_status": "查看集成状态",
+	"shutdown":           "关闭节点",
+	"exec":               "执行命令",
+	"fs_list":            "列出目录",
+	"fs_read":            "读取文件",
+	"fs_write":           "写入文件",
+	"fs_transfer":        "跨机文件传输",
+	"log_tail":           "查看日志尾部",
+	"process_list":       "列出进程",
+	"process_start":      "启动后台进程",
+	"process_kill":       "终止进程",
+	"pty_open":           "打开交互终端",
+	"pty_io":             "终端交互读写",
+	"pty_close":          "关闭交互终端",
+	"tunnel_open":        "建立端口转发",
+	"tunnel_list":        "列出端口转发",
+	"tunnel_close":       "关闭端口转发",
+	"gui_windows":        "枚举桌面窗口",
+	"gui_snapshot":       "获取窗口控件树",
+	"gui_capture":        "截取窗口画面",
+	"gui_act":            "执行桌面交互",
 }
 
 func (j *Journal) Record(direction Direction, source, host, action string, elapsed time.Duration, code string) {
@@ -85,7 +127,17 @@ func (j *Journal) Record(direction Direction, source, host, action string, elaps
 	}
 	var id [16]byte
 	rand.Read(id[:])
-	event := Event{TS: j.now().UTC(), ID: hex.EncodeToString(id[:]), Direction: direction, Source: source, Host: host, Action: action, Summary: summary, Duration: elapsed.Milliseconds(), Status: "ok"}
+	event := Event{
+		TS:        j.now().UTC(),
+		ID:        hex.EncodeToString(id[:]),
+		Direction: direction,
+		Source:    source,
+		Host:      host,
+		Action:    action,
+		Summary:   summary,
+		Duration:  elapsed.Milliseconds(),
+		Status:    "ok",
+	}
 	if code != "" {
 		event.Status = "error"
 		if !codeName.MatchString(code) {
@@ -97,6 +149,7 @@ func (j *Journal) Record(direction Direction, source, host, action string, elaps
 		fmt.Fprintln(j.diag, "Octact: audit write failed")
 	}
 }
+
 func (j *Journal) append(event Event) error {
 	if err := os.MkdirAll(j.dir, 0700); err != nil {
 		return err
@@ -216,6 +269,7 @@ func (j *Journal) Query(q Filter) ([]Event, error) {
 	}
 	return out, nil
 }
+
 func (j *Journal) Export(q Filter, format string) (string, error) {
 	events, e := j.Query(q)
 	if e != nil {

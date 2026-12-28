@@ -27,6 +27,7 @@ type Runtime struct {
 	Token string `json:"token"`
 	PID   int    `json:"pid"`
 }
+
 type Dispatch func(context.Context, string, string, json.RawMessage) (any, error)
 
 type Server struct {
@@ -40,17 +41,17 @@ func Start(ctx context.Context, fs config.Files, dir string, call Dispatch, stop
 	if e != nil {
 		return nil, e
 	}
-	rt := Runtime{ln.Addr().String(), config.Secret(), os.Getpid()}
+	rt := Runtime{Addr: ln.Addr().String(), Token: config.Secret(), PID: os.Getpid()}
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Content-Type", "application/json")
 		origin := r.Header.Get("Origin")
-		if r.Host != rt.Addr || r.Method != "POST" || origin != "" && origin != "http://"+rt.Addr || r.Header.Get("Content-Type") != "application/json" || subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+rt.Token)) != 1 {
+		if r.Host != rt.Addr || r.Method != "POST" || origin != "" && origin != "http://"+rt.Addr || !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") || subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+rt.Token)) != 1 {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
 		action, ok := strings.CutPrefix(r.URL.Path, "/v2/")
-		data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 64<<10))
+		data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 16<<20))
 		if !ok || r.URL.RawQuery != "" || strings.Contains(action, "/") || err != nil || !utf8.Valid(data) || !json.Valid(data) || !bytes.HasPrefix(bytes.TrimSpace(data), []byte("{")) {
 			w.WriteHeader(http.StatusBadRequest)
 			return
@@ -71,7 +72,17 @@ func Start(ctx context.Context, fs config.Files, dir string, call Dispatch, stop
 			stop()
 		}
 	})
-	srv := &Server{http: &http.Server{Handler: handler, BaseContext: func(net.Listener) context.Context { return ctx }, ReadTimeout: 3 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 10 * time.Second, MaxHeaderBytes: 8192}, path: filepath.Join(dir, "runtime.json"), done: make(chan struct{})}
+	srv := &Server{
+		http: &http.Server{
+			Handler:           handler,
+			BaseContext:       func(net.Listener) context.Context { return ctx },
+			ReadHeaderTimeout: 5 * time.Second,
+			IdleTimeout:       60 * time.Second,
+			MaxHeaderBytes:    16384,
+		},
+		path: filepath.Join(dir, "runtime.json"),
+		done: make(chan struct{}),
+	}
 	data, _ := json.Marshal(rt)
 	if e = ports.SaveState(fs, srv.path, data); e != nil {
 		ln.Close()
@@ -92,7 +103,11 @@ func (s *Server) Close(ctx context.Context) error {
 		_ = s.http.Close()
 	}
 	<-s.done
-	return errors.Join(err, os.Remove(s.path))
+	removeErr := os.Remove(s.path)
+	if errors.Is(removeErr, os.ErrNotExist) {
+		removeErr = nil
+	}
+	return errors.Join(err, removeErr)
 }
 
 func Client(fs config.Files, dir string) (Runtime, error) {
@@ -113,6 +128,9 @@ func Client(fs config.Files, dir string) (Runtime, error) {
 }
 
 func (r Runtime) Call(ctx context.Context, source, action string, args json.RawMessage) (json.RawMessage, error) {
+	if len(bytes.TrimSpace(args)) == 0 {
+		args = json.RawMessage("{}")
+	}
 	req, e := http.NewRequestWithContext(ctx, "POST", "http://"+r.Addr+"/v2/"+action, bytes.NewReader(args))
 	if e != nil {
 		return nil, e
@@ -120,13 +138,13 @@ func (r Runtime) Call(ctx context.Context, source, action string, args json.RawM
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+r.Token)
 	req.Header.Set("X-Octact-Source", source)
-	tr := &http.Transport{DisableKeepAlives: true, ResponseHeaderTimeout: 15 * time.Second}
+	tr := &http.Transport{DisableKeepAlives: true}
 	res, e := tr.RoundTrip(req)
 	if e != nil {
 		return nil, errors.New("ERR_NODE_UNREACHABLE")
 	}
 	defer res.Body.Close()
-	data, e := io.ReadAll(io.LimitReader(res.Body, 8<<20))
+	data, e := io.ReadAll(io.LimitReader(res.Body, 32<<20))
 	if e != nil || !json.Valid(data) {
 		return nil, errors.New("ERR_LOCAL_API")
 	}

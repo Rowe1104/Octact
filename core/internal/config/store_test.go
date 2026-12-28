@@ -23,6 +23,7 @@ func (f *testFS) Replace(temp, target string) error {
 	}
 	return os.Rename(temp, target)
 }
+
 func TestStoreLifecycle(t *testing.T) {
 	d := t.TempDir()
 	t.Setenv("OCTACT_HOME", d)
@@ -35,7 +36,10 @@ func TestStoreLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	original := s.Settings()
-	if !validSecret(original.Token) || original.Token == original.MeshSecret || original.NodeID != NodeID(s.Certificate().Certificate[0]) {
+	if original.ListenAddr != "0.0.0.0:7680" || !original.EasyTierEnabled {
+		t.Fatalf("unexpected defaults: %+v", original)
+	}
+	if !ValidSecret(original.Token) || original.Token == original.MeshSecret || original.NodeID != NodeID(s.Certificate().Certificate[0]) {
 		t.Fatal("identity")
 	}
 	snapshot := s.Settings()
@@ -77,8 +81,8 @@ func TestStoreLifecycle(t *testing.T) {
 	if s.Put(h) == nil {
 		t.Fatal("reserved alias")
 	}
-	if s.Delete(h.NodeID) != nil || len(s.Hosts()) != 5 {
-		t.Fatal("delete")
+	if _, err := s.Delete("changed"); err != nil || len(s.Hosts()) != 5 {
+		t.Fatal("delete by alias", err)
 	}
 	current := s.Settings()
 	s.Close()
@@ -97,13 +101,39 @@ func TestStoreLifecycle(t *testing.T) {
 		t.Fatal("silently replaced lost key")
 	}
 }
+
 func TestRejectMalformedCode(t *testing.T) {
 	c := Settings{NodeID: NodeID([]byte{1}), Name: "主机", MeshName: "group", MeshSecret: Secret(), Token: Secret()}
 	code := c.Code("127.0.0.1:7681")
 	for _, bad := range []string{code + "#test", code + "&v=2", code + "&extra=1", strings.Replace(code, "v=2", "v=1", 1), strings.Replace(code, c.Token, "short", 1), strings.Replace(code, "127.0.0.1", "bad%40host", 1)} {
 		if _, err := Parse(bad); err == nil {
-			t.Fatal("invalid code accepted")
+			t.Fatal("invalid code accepted:", bad)
 		}
+	}
+	// Accept fp alias for id as well.
+	fpCode := strings.Replace(code, "id=", "fp=", 1)
+	if h, err := Parse(fpCode); err != nil || h.NodeID != c.NodeID {
+		t.Fatal("fp alias rejected:", err)
+	}
+}
+
+func TestWorkspaceMeshIPDeterminism(t *testing.T) {
+	idA := NodeID([]byte("node-a"))
+	idB := NodeID([]byte("node-b"))
+	solo := Settings{NodeID: idA, MeshName: "oct-" + idA[:12]}
+	if solo.MeshIP() != "10.79.67.1" {
+		t.Fatalf("solo mesh ip = %s", solo.MeshIP())
+	}
+	sharedA := Settings{NodeID: idA, MeshName: "team-mesh"}
+	sharedB := Settings{NodeID: idB, MeshName: "team-mesh"}
+	if sharedA.MeshIP() == "10.79.67.1" || sharedB.MeshIP() == "10.79.67.1" {
+		t.Fatalf("shared mesh used .1: %s %s", sharedA.MeshIP(), sharedB.MeshIP())
+	}
+	if sharedA.MeshIP() != DeterministicMeshIP(idA, "") {
+		t.Fatal("non-deterministic ip")
+	}
+	if avoid := DeterministicMeshIP(idA, sharedA.MeshIP()); avoid == sharedA.MeshIP() {
+		t.Fatal("avoid IP collision")
 	}
 }
 

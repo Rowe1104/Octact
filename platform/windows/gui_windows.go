@@ -460,9 +460,6 @@ func (g *nativeGUI) Controls(ctx context.Context, w ports.Window) ([]ports.Eleme
 	}
 	return controls(ctx, w)
 }
-func (g *nativeGUI) OCR(context.Context, ports.Window, *ports.Bounds) ([]ports.Word, ports.GUIError) {
-	return nil, "ERR_UNAVAILABLE"
-}
 func (g *nativeGUI) Capture(ctx context.Context, w ports.Window) (image.Image, ports.GUIError) {
 	if e := g.check(ctx, w.Session); e != "" {
 		return nil, e

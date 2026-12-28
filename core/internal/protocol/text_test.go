@@ -2,6 +2,7 @@ package protocol
 
 import (
 	"bytes"
+	"strings"
 	"testing"
 
 	"golang.org/x/text/encoding/simplifiedchinese"
@@ -52,5 +53,23 @@ func TestStrictFailures(t *testing.T) {
 		if err != ErrEncoding {
 			t.Errorf("%s %x: %v", tc.name, tc.b, err)
 		}
+	}
+}
+
+func TestDecodeConsoleNoReplacementChar(t *testing.T) {
+	if got := DecodeConsole([]byte("中文 UTF-8 OK\n")); got != "中文 UTF-8 OK\n" {
+		t.Fatalf("utf8: %q", got)
+	}
+	gb, err := simplifiedchinese.GB18030.NewEncoder().Bytes([]byte("系统找不到指定的路径。"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := DecodeConsole(gb); got != "系统找不到指定的路径。" {
+		t.Fatalf("gb18030: %q", got)
+	}
+	mixed := []byte{0x41, 0x80, 0xff, 0x42}
+	got := DecodeConsole(mixed)
+	if !strings.Contains(got, `\x80`) || !strings.Contains(got, `\xff`) || strings.ContainsRune(got, '\uFFFD') {
+		t.Fatalf("mixed invalid bytes: %q", got)
 	}
 }

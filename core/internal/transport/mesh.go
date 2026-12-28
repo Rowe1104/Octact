@@ -1,0 +1,565 @@
+// Package transport provides multi-host LAN direct and embedded EasyTier WASM
+// cross-network connectivity. No TUN device or elevated privilege is required.
+package transport
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"net/netip"
+	"net/url"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	et "github.com/easytier/easytier/easytier-go"
+	"github.com/easytier/easytier/easytier-go/platform"
+	"github.com/easytier/easytier/easytier-go/platform/netstd"
+	"octact/core/internal/config"
+	p "octact/core/internal/protocol"
+)
+
+const (
+	coreHash       = "23184c6e2619e1848e5d682d055911f4625eae77cc35020fcc83df1a4dd792ba"
+	VirtualPort    = 7680
+	LANDialTimeout = 1500 * time.Millisecond
+)
+
+type MeshConfig struct {
+	Hostname   string
+	MeshName   string
+	MeshSecret string
+	IPv4       string
+	RelayPeers []string
+}
+
+type resolvedPeer struct {
+	Scheme string
+	IP     netip.Addr
+	Port   uint16
+}
+
+func (r resolvedPeer) URI() string {
+	return fmt.Sprintf("%s://%s:%d", r.Scheme, r.IP.String(), r.Port)
+}
+
+type meshDNS struct{}
+
+func (meshDNS) LookupIP(ctx context.Context, q platform.DNSQuery) ([]netip.Addr, error) {
+	if q.Host != "stun.miwifi.com" && q.Host != "stun.cloudflare.com" {
+		return nil, net.ErrClosed
+	}
+	ctx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+	defer cancel()
+	list, err := (netstd.DNSResolver{}).LookupIP(ctx, q)
+	list = slices.DeleteFunc(list, func(ip netip.Addr) bool { return !publicUnderlay(ip.Unmap()) })
+	return list, err
+}
+func (meshDNS) LookupTXT(context.Context, platform.DNSQuery) (string, error) { return "", net.ErrClosed }
+func (meshDNS) LookupSRV(context.Context, platform.DNSQuery) ([]*net.SRV, error) {
+	return nil, net.ErrClosed
+}
+
+type meshSockets struct {
+	allowed []resolvedPeer
+}
+
+func (s meshSockets) ConnectTCP(ctx context.Context, o platform.TCPConnectOptions) (net.Conn, error) {
+	if o.RemoteAddr == nil || (o.Purpose != platform.TCPConnectManual && o.Purpose != platform.TCPConnectDirect) {
+		return nil, net.ErrClosed
+	}
+	ap := o.RemoteAddr.AddrPort()
+	addr := ap.Addr().Unmap()
+	ok := false
+	for _, peer := range s.allowed {
+		if peer.IP == addr && peer.Port == ap.Port() {
+			ok = true
+			break
+		}
+	}
+	if !ok {
+		return nil, net.ErrClosed
+	}
+	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	return (netstd.SocketFactory{}).ConnectTCP(ctx, o)
+}
+
+func (meshSockets) ListenTCP(ctx context.Context, o platform.TCPListenOptions) (net.Listener, error) {
+	if o.Purpose != platform.TCPListenPortLease || o.Bind.LocalAddr == nil || o.Bind.LocalAddr.Port != 0 {
+		return nil, net.ErrClosed
+	}
+	return (&net.ListenConfig{}).Listen(ctx, "tcp4", "127.0.0.1:0")
+}
+
+func (meshSockets) BindUDP(ctx context.Context, o platform.UDPBindOptions) (net.PacketConn, error) {
+	switch o.Purpose {
+	case platform.UDPBindHolePunchCandidate, platform.UDPBindHolePunchControl, platform.UDPBindSTUNProbe, platform.UDPBindDirect:
+	default:
+		return nil, net.ErrClosed
+	}
+	c, e := (netstd.SocketFactory{}).BindUDP(ctx, o)
+	if e != nil {
+		return nil, e
+	}
+	return publicUDP{c}, nil
+}
+
+type publicUDP struct{ net.PacketConn }
+
+func (u publicUDP) WriteTo(b []byte, addr net.Addr) (int, error) {
+	ua, ok := addr.(*net.UDPAddr)
+	if !ok || !publicUnderlay(ua.AddrPort().Addr().Unmap()) {
+		return 0, net.ErrClosed
+	}
+	return u.PacketConn.WriteTo(b, addr)
+}
+
+func publicUnderlay(ip netip.Addr) bool {
+	return ip.Is4() && ip.IsGlobalUnicast() && !ip.IsPrivate() && !netip.MustParsePrefix("100.64.0.0/10").Contains(ip) && ip.As4()[0] != 0
+}
+
+func resolveRelayPeers(ctx context.Context, raw []string, lookup func(context.Context, string, string) ([]netip.Addr, error)) []resolvedPeer {
+	if len(raw) == 0 {
+		raw = config.DefaultRelayPeers
+	}
+	found := make([]resolvedPeer, len(raw))
+	var wg sync.WaitGroup
+	for i, peer := range raw {
+		u, err := url.Parse(peer)
+		if err != nil || u.Host == "" {
+			continue
+		}
+		host, portStr, err := net.SplitHostPort(u.Host)
+		if err != nil {
+			continue
+		}
+		port, err := strconv.ParseUint(portStr, 10, 16)
+		if err != nil || port == 0 {
+			continue
+		}
+		scheme := u.Scheme
+		if scheme == "" {
+			scheme = "tcp"
+		}
+		if ip, err := netip.ParseAddr(host); err == nil {
+			ip = ip.Unmap()
+			if ip.Is4() {
+				found[i] = resolvedPeer{Scheme: scheme, IP: ip, Port: uint16(port)}
+			}
+			continue
+		}
+		wg.Go(func() {
+			for attempt := 0; attempt < 2 && ctx.Err() == nil; attempt++ {
+				trial, cancel := context.WithTimeout(ctx, 1200*time.Millisecond)
+				ips, _ := lookup(trial, "ip4", host)
+				cancel()
+				for _, ip := range ips {
+					ip = ip.Unmap()
+					if ip.Is4() {
+						found[i] = resolvedPeer{Scheme: scheme, IP: ip, Port: uint16(port)}
+						return
+					}
+				}
+			}
+		})
+	}
+	wg.Wait()
+	return slices.DeleteFunc(found, func(r resolvedPeer) bool { return !r.IP.IsValid() })
+}
+
+func buildMeshTOML(cfg MeshConfig, peers []resolvedPeer) string {
+	hostname := cfg.Hostname
+	if hostname == "" {
+		hostname = "octact"
+	}
+	stun := ""
+	if len(peers) > 0 {
+		stun = `"stun.miwifi.com:3478","stun.cloudflare.com:3478"`
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "hostname=%q\n", hostname)
+	fmt.Fprintf(&b, "ipv4=%q\n", cfg.IPv4+"/24")
+	b.WriteString("listeners=[]\n")
+	fmt.Fprintf(&b, "stun_servers=[%s]\n", stun)
+	b.WriteString("stun_servers_v6=[]\n")
+	b.WriteString("tcp_stun_servers=[]\n")
+	b.WriteString("[network_identity]\n")
+	fmt.Fprintf(&b, "network_name=%q\n", cfg.MeshName)
+	fmt.Fprintf(&b, "network_secret=%q\n", cfg.MeshSecret)
+	for _, peer := range peers {
+		fmt.Fprintf(&b, "[[peer]]\nuri=%q\n", peer.URI())
+	}
+	b.WriteString(`[flags]
+enable_encryption=true
+relay_network_whitelist=""
+relay_all_peer_rpc=false
+disable_relay_data=false
+disable_tcp_hole_punching=true
+disable_sym_hole_punching=true
+disable_kcp_input=true
+disable_quic_input=true
+enable_exit_node=false
+accept_dns=false
+[secure_mode]
+enabled=true
+`)
+	return b.String()
+}
+
+// Mesh wraps a live embedded EasyTier WASM instance capable of both listening
+// for inbound virtual connections and dialing any peer IPv4 on the same mesh.
+type Mesh struct {
+	cfg  MeshConfig
+	host *et.Host
+	node *et.Instance
+	once sync.Once
+}
+
+func OpenMesh(ctx context.Context, cfg MeshConfig) (*Mesh, error) {
+	if et.CoreInfo().SHA256 != coreHash {
+		return nil, p.Code("ERR_HASH_MISMATCH")
+	}
+	if !config.Label(cfg.MeshName) || !config.Label(cfg.MeshSecret) {
+		return nil, p.ErrParams
+	}
+	if ip, err := netip.ParseAddr(cfg.IPv4); err != nil || !ip.Is4() || !ip.IsPrivate() {
+		return nil, p.ErrParams
+	}
+	openCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	peers := resolveRelayPeers(openCtx, cfg.RelayPeers, net.DefaultResolver.LookupNetIP)
+	if len(peers) == 0 {
+		return nil, p.ErrUnreachable
+	}
+	host, err := et.New(openCtx, et.Options{
+		Platform: platform.Services{
+			Sockets: meshSockets{allowed: peers},
+			DNS:     meshDNS{},
+		},
+	})
+	if err != nil {
+		return nil, p.ErrUnavailable
+	}
+	m := &Mesh{cfg: cfg, host: host}
+	ready := false
+	defer func() {
+		if !ready {
+			_ = m.Close()
+		}
+	}()
+	tomlCfg := buildMeshTOML(cfg, peers)
+	inst, err := host.CreateInstanceTOML(openCtx, "octact", "", tomlCfg)
+	if err != nil {
+		return nil, p.ErrUnavailable
+	}
+	if err := inst.Start(openCtx); err != nil {
+		return nil, p.ErrUnavailable
+	}
+	m.node = inst
+	ready = true
+	return m, nil
+}
+
+func (m *Mesh) Listen(port int) (net.Listener, error) {
+	if port <= 0 {
+		port = VirtualPort
+	}
+	return m.node.Listen("tcp4", ":"+strconv.Itoa(port))
+}
+
+func (m *Mesh) Dial(ctx context.Context, targetIP string, port int) (net.Conn, error) {
+	if port <= 0 {
+		port = VirtualPort
+	}
+	addr := net.JoinHostPort(targetIP, strconv.Itoa(port))
+	dialCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	var lastErr error
+	for attempt := 0; attempt < 5; attempt++ {
+		if dialCtx.Err() != nil {
+			return nil, p.ErrUnreachable
+		}
+		trial, end := context.WithTimeout(dialCtx, 2500*time.Millisecond)
+		c, err := m.node.Dial(trial, "tcp4", addr)
+		end()
+		if err == nil {
+			return c, nil
+		}
+		lastErr = err
+		select {
+		case <-dialCtx.Done():
+			return nil, p.ErrUnreachable
+		case <-time.After(300 * time.Millisecond):
+		}
+	}
+	if lastErr != nil {
+		return nil, p.ErrUnreachable
+	}
+	return nil, p.ErrUnreachable
+}
+
+func (m *Mesh) Close() error {
+	var err error
+	m.once.Do(func() {
+		if m.host != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+			defer cancel()
+			err = m.host.Close(ctx)
+		}
+	})
+	return err
+}
+
+// MeshSupervisor runs the node's primary EasyTier mesh asynchronously in the
+// background without ever blocking LAN listener startup, and caches on-demand
+// client meshes for foreign single-host connection codes.
+type MeshSupervisor struct {
+	mu        sync.Mutex
+	parent    context.Context
+	cancel    context.CancelFunc
+	done      chan struct{}
+	enabled   bool
+	cfg       MeshConfig
+	localID   string
+	onAccept  func(net.Conn)
+	primary   *Mesh
+	connected atomic.Bool
+	clients   map[string]*Mesh // key: meshName + "\x00" + meshSecret
+
+	// Injectable hooks for unit tests.
+	openFn func(context.Context, MeshConfig) (*Mesh, error)
+}
+
+func NewMeshSupervisor(parent context.Context, localID string, onAccept func(net.Conn)) *MeshSupervisor {
+	return &MeshSupervisor{
+		parent:   parent,
+		localID:  localID,
+		onAccept: onAccept,
+		clients:  make(map[string]*Mesh),
+		openFn:   OpenMesh,
+	}
+}
+
+func (s *MeshSupervisor) Connected() bool { return s.connected.Load() }
+
+func (s *MeshSupervisor) Enabled() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.enabled
+}
+
+func (s *MeshSupervisor) Start(enabled bool, cfg MeshConfig) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.stopLocked()
+	s.enabled = enabled
+	s.cfg = cfg
+	if !enabled {
+		return
+	}
+	ctx, cancel := context.WithCancel(s.parent)
+	done := make(chan struct{})
+	s.cancel = cancel
+	s.done = done
+	go s.runPrimary(ctx, cfg, done)
+}
+
+func (s *MeshSupervisor) runPrimary(ctx context.Context, cfg MeshConfig, done chan struct{}) {
+	defer close(done)
+	defer s.connected.Store(false)
+	backoff := 2 * time.Second
+	for ctx.Err() == nil {
+		m, err := s.openFn(ctx, cfg)
+		if err != nil {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(backoff):
+			}
+			backoff = min(backoff*2, 30*time.Second)
+			continue
+		}
+		ln, err := m.Listen(VirtualPort)
+		if err != nil {
+			_ = m.Close()
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(backoff):
+			}
+			continue
+		}
+		s.mu.Lock()
+		s.primary = m
+		s.mu.Unlock()
+		s.connected.Store(true)
+		backoff = 2 * time.Second
+
+		stopWatch := context.AfterFunc(ctx, func() {
+			_ = ln.Close()
+			_ = m.Close()
+		})
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				break
+			}
+			if s.onAccept != nil {
+				s.onAccept(c)
+			} else {
+				_ = c.Close()
+			}
+		}
+		stopWatch()
+		s.connected.Store(false)
+		s.mu.Lock()
+		if s.primary == m {
+			s.primary = nil
+		}
+		s.mu.Unlock()
+		_ = ln.Close()
+		_ = m.Close()
+		if ctx.Err() != nil {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(2 * time.Second):
+		}
+	}
+}
+
+func (s *MeshSupervisor) DialMesh(ctx context.Context, h config.Host) (net.Conn, error) {
+	if h.MeshName == "" || h.MeshSecret == "" || h.MeshIP == "" {
+		return nil, p.ErrUnreachable
+	}
+	s.mu.Lock()
+	if !s.enabled {
+		s.mu.Unlock()
+		return nil, p.ErrUnreachable
+	}
+	if s.primary != nil && s.cfg.MeshName == h.MeshName && s.cfg.MeshSecret == h.MeshSecret {
+		m := s.primary
+		s.mu.Unlock()
+		return m.Dial(ctx, h.MeshIP, VirtualPort)
+	}
+	key := h.MeshName + "\x00" + h.MeshSecret
+	cached := s.clients[key]
+	relayPeers := slices.Clone(s.cfg.RelayPeers)
+	hostname := s.cfg.Hostname
+	s.mu.Unlock()
+
+	if cached != nil {
+		if c, err := cached.Dial(ctx, h.MeshIP, VirtualPort); err == nil {
+			return c, nil
+		}
+	}
+	clientCfg := MeshConfig{
+		Hostname:   hostname,
+		MeshName:   h.MeshName,
+		MeshSecret: h.MeshSecret,
+		IPv4:       config.DeterministicMeshIP(s.localID, h.MeshIP),
+		RelayPeers: relayPeers,
+	}
+	m, err := s.openFn(ctx, clientCfg)
+	if err != nil {
+		return nil, p.ErrUnreachable
+	}
+	s.mu.Lock()
+	if s.parent.Err() != nil {
+		s.mu.Unlock()
+		_ = m.Close()
+		return nil, p.ErrCancelled
+	}
+	if old := s.clients[key]; old != nil {
+		_ = old.Close()
+	}
+	s.clients[key] = m
+	s.mu.Unlock()
+	return m.Dial(ctx, h.MeshIP, VirtualPort)
+}
+
+func (s *MeshSupervisor) stopLocked() {
+	if s.cancel != nil {
+		s.cancel()
+		done := s.done
+		s.cancel = nil
+		s.done = nil
+		s.mu.Unlock()
+		if done != nil {
+			<-done
+		}
+		s.mu.Lock()
+	}
+	if s.primary != nil {
+		_ = s.primary.Close()
+		s.primary = nil
+	}
+	for k, m := range s.clients {
+		_ = m.Close()
+		delete(s.clients, k)
+	}
+	s.connected.Store(false)
+}
+
+func (s *MeshSupervisor) Close() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.enabled = false
+	s.stopLocked()
+}
+
+// PeerDialer prefers LAN direct with a 1.5s timeout and falls back seamlessly
+// to EasyTier cross-network mesh when LAN fails.
+type PeerDialer struct {
+	LANTimeout time.Duration
+	LANDial    func(ctx context.Context, addr string) (net.Conn, error)
+	MeshDial   func(ctx context.Context, h config.Host) (net.Conn, error)
+}
+
+func DefaultPeerDialer(sup *MeshSupervisor) *PeerDialer {
+	return &PeerDialer{
+		LANTimeout: LANDialTimeout,
+		LANDial: func(ctx context.Context, addr string) (net.Conn, error) {
+			var d net.Dialer
+			return d.DialContext(ctx, "tcp", addr)
+		},
+		MeshDial: func(ctx context.Context, h config.Host) (net.Conn, error) {
+			if sup == nil {
+				return nil, p.ErrUnreachable
+			}
+			return sup.DialMesh(ctx, h)
+		},
+	}
+}
+
+func (d *PeerDialer) Dial(ctx context.Context, h config.Host) (net.Conn, string, error) {
+	timeout := d.LANTimeout
+	if timeout <= 0 {
+		timeout = LANDialTimeout
+	}
+	if h.LANAddr != "" && d.LANDial != nil {
+		lanCtx, cancel := context.WithTimeout(ctx, timeout)
+		c, err := d.LANDial(lanCtx, h.LANAddr)
+		cancel()
+		if err == nil {
+			return c, "lan", nil
+		}
+	}
+	if ctx.Err() != nil {
+		return nil, "", ctx.Err()
+	}
+	if d.MeshDial != nil && h.MeshName != "" && h.MeshSecret != "" && h.MeshIP != "" {
+		c, err := d.MeshDial(ctx, h)
+		if err == nil {
+			return c, "easytier", nil
+		}
+	}
+	return nil, "", errors.New("ERR_NODE_UNREACHABLE")
+}

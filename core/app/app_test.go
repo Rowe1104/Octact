@@ -20,7 +20,7 @@ func TestRun(t *testing.T) {
 		if code != 0 || diag.Len() != 0 {
 			t.Fatal(code, diag.String())
 		}
-		for _, s := range []string{app.Version, "linux/arm64", runtime.Version(), "revision=", "protocol=1.0 methods=[]"} {
+		for _, s := range []string{app.Version, "linux/arm64", runtime.Version(), "revision=", "protocol=2.0 methods=[]"} {
 			if !strings.Contains(out.String(), s) {
 				t.Error(out.String())
 			}

@@ -2,12 +2,9 @@ package main
 
 import (
 	"context"
-	"crypto/rand"
 	"encoding/binary"
 	"os"
 	"path/filepath"
-	"runtime"
-	"strings"
 	"syscall"
 	"unsafe"
 
@@ -15,23 +12,13 @@ import (
 )
 
 var _ ports.Host = platform{}
+var _ ports.GUIHost = platform{}
 
-func (platform) IPC(string) ports.LocalIPC {
-	path, err := os.Executable()
-	return localIPC{verifyServer: func(p ports.PeerIdentity, server string) bool {
-		if err != nil || !p.Verified || !strings.EqualFold(path, server) {
-			return false
-		}
-		a, e := os.Stat(path)
-		b, f := os.Stat(server)
-		return e == nil && f == nil && os.SameFile(a, b)
-	}}
-}
 func (platform) Secure(dir string) error {
 	if err := os.MkdirAll(filepath.Dir(dir), 0700); err != nil {
 		return err
 	}
-	self, e := (localIPC{}).CurrentIdentity()
+	sid, e := currentUserSID()
 	if e != nil {
 		return e
 	}
@@ -39,7 +26,7 @@ func (platform) Secure(dir string) error {
 	if e != nil {
 		return e
 	}
-	s, _ := syscall.UTF16PtrFromString("D:P(A;OICI;FA;;;" + self.AccountID + ")")
+	s, _ := syscall.UTF16PtrFromString("D:P(A;OICI;FA;;;" + sid + ")")
 	var sa syscall.SecurityAttributes
 	sa.Length = uint32(unsafe.Sizeof(sa))
 	if ok, _, err := convertSD.Call(uintptr(unsafe.Pointer(s)), 1, uintptr(unsafe.Pointer(&sa.SecurityDescriptor)), 0); ok == 0 {
@@ -49,15 +36,17 @@ func (platform) Secure(dir string) error {
 	if e = syscall.CreateDirectory(ptr, &sa); e != nil && e != syscall.ERROR_ALREADY_EXISTS {
 		return e
 	}
-	return verifyPrivate(dir, true, self.AccountID)
+	return verifyPrivate(dir, true, sid)
 }
+
 func (platform) CheckFile(path string) error {
-	self, e := (localIPC{}).CurrentIdentity()
+	sid, e := currentUserSID()
 	if e != nil {
 		return e
 	}
-	return verifyPrivate(path, false, self.AccountID)
+	return verifyPrivate(path, false, sid)
 }
+
 func verifyPrivate(path string, dir bool, sid string) error {
 	name, e := syscall.UTF16PtrFromString(path)
 	if e != nil {
@@ -77,7 +66,6 @@ func verifyPrivate(path string, dir bool, sid string) error {
 	if e != nil {
 		return e
 	}
-	// Self-relative descriptor, DACL, one access-allowed ACE for this SID.
 	off := int(binary.LittleEndian.Uint32(sd[16:]))
 	if off < 20 || off+24 > len(sd) {
 		return os.ErrPermission
@@ -93,53 +81,7 @@ func verifyPrivate(path string, dir bool, sid string) error {
 	return nil
 }
 
-type dataBlob struct {
-	size uint32
-	data *byte
-}
-
-func (h platform) MasterKey(dir string, create bool) (key [32]byte, err error) {
-	name := filepath.Join(dir, "vault")
-	crypt := syscall.NewLazyDLL("crypt32.dll")
-	proc := crypt.NewProc("CryptUnprotectData")
-	var raw []byte
-	if create {
-		if _, e := os.Lstat(name); !os.IsNotExist(e) {
-			return key, os.ErrPermission
-		}
-		rand.Read(key[:])
-		raw = key[:]
-		proc = crypt.NewProc("CryptProtectData")
-	} else {
-		if h.CheckFile(name) != nil {
-			return key, os.ErrPermission
-		}
-		raw, err = os.ReadFile(name)
-		if err != nil || len(raw) == 0 || len(raw) > 16384 {
-			return key, os.ErrPermission
-		}
-	}
-	in := dataBlob{uint32(len(raw)), &raw[0]}
-	var out dataBlob
-	ok, _, e := proc.Call(uintptr(unsafe.Pointer(&in)), 0, 0, 0, 0, 1, uintptr(unsafe.Pointer(&out)))
-	runtime.KeepAlive(raw)
-	if ok == 0 {
-		return key, e
-	}
-	defer syscall.LocalFree(syscall.Handle(uintptr(unsafe.Pointer(out.data))))
-	data := unsafe.Slice(out.data, out.size)
-	defer clear(data)
-	if create {
-		return key, ports.SaveState(h, name, data)
-	}
-	if len(data) != len(key) {
-		return key, os.ErrPermission
-	}
-	copy(key[:], data)
-	return key, nil
-}
 func (platform) Desktop() string {
-	// Session 0 alone is insufficient: check all active console/RDP sessions.
 	lib := syscall.NewLazyDLL("wtsapi32.dll")
 	type session struct {
 		id    uint32
@@ -160,36 +102,19 @@ func (platform) Desktop() string {
 	}
 	return "headless"
 }
-func (platform) Processes() (int, error) {
-	h, e := syscall.CreateToolhelp32Snapshot(syscall.TH32CS_SNAPPROCESS, 0)
-	if e != nil {
-		return 0, e
+
+func (h platform) GUI(ctx context.Context) ports.Desktop {
+	if h.Desktop() == "headless" {
+		return nil
 	}
-	defer syscall.CloseHandle(h)
-	var item syscall.ProcessEntry32
-	item.Size = uint32(unsafe.Sizeof(item))
-	n := 0
-	for e = syscall.Process32First(h, &item); e == nil; e = syscall.Process32Next(h, &item) {
-		n++
-	}
-	if e != syscall.ERROR_NO_MORE_FILES {
-		return 0, e
-	}
-	return n, nil
+	return newNativeGUI(ctx, "win")
 }
-func (platform) Review(ctx context.Context, action, detail string) bool {
-	if ctx.Err() != nil {
-		return false
-	}
-	title, _ := syscall.UTF16PtrFromString("Octact · " + action)
-	body, _ := syscall.UTF16PtrFromString("授权前请核对完整指纹、权限及本机状态。\n" + detail)
-	result, _, _ := syscall.NewLazyDLL("user32.dll").NewProc("MessageBoxW").Call(0, uintptr(unsafe.Pointer(body)), uintptr(unsafe.Pointer(title)), 0x134)
-	return result == 6 && ctx.Err() == nil
-}
+
 func (platform) IsExclusiveTTY() bool {
 	var mode uint32
 	return syscall.GetConsoleMode(syscall.Handle(os.Stdin.Fd()), &mode) == nil
 }
+
 func (h platform) RevealSecret(ctx context.Context, b []byte) error {
 	if ctx.Err() != nil || !h.IsExclusiveTTY() {
 		return os.ErrPermission
@@ -204,6 +129,7 @@ func (h platform) RevealSecret(ctx context.Context, b []byte) error {
 	}
 	return e
 }
+
 func (h platform) ReadSecretLine(ctx context.Context, prompt string) ([]byte, error) {
 	if !h.IsExclusiveTTY() {
 		return nil, os.ErrPermission
@@ -232,6 +158,3 @@ func (h platform) ReadSecretLine(ctx context.Context, prompt string) ([]byte, er
 	}
 	return []byte(syscall.UTF16ToString(buf[:n])), ctx.Err()
 }
-
-// The user daemon owns the vault and cannot serve as the isolated helper.
-func (platform) Isolated() (ports.Executor, string, map[string]string) { return nil, "", nil }

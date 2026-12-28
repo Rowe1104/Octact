@@ -1,153 +1,164 @@
 package main
 
 import (
-	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
-	"time"
 
 	"golang.org/x/sys/unix"
 	"octact/core/ports"
 )
 
-// Only a separately provisioned execution host may instantiate the port.
-// The zero value is never authorized.
-type executionHost struct{ uid int }
+var _ ports.ProcessManager = platform{}
 
-var _ ports.Processes = executionHost{}
-
-type group struct {
-	leader  *os.Process
-	birth   ports.Birth
-	done    chan struct{}
-	waitErr error
-	stop    func() error
+type ringBuffer struct {
+	mu  sync.Mutex
+	max int
+	buf []byte
 }
 
-func (g *group) Birth() ports.Birth { return g.birth }
+func (r *ringBuffer) Write(p []byte) (int, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.buf = append(r.buf, p...)
+	if len(r.buf) > r.max {
+		r.buf = append([]byte(nil), r.buf[len(r.buf)-r.max:]...)
+	}
+	return len(p), nil
+}
 
-func (g *group) Done() <-chan struct{} { return g.done }
+func (r *ringBuffer) Bytes() []byte {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make([]byte, len(r.buf))
+	copy(out, r.buf)
+	return out
+}
 
-// Observe exit without reaping. The unreaped leader reserves the group ID
-// until the last destructive operation. Never signal a group after Wait.
-func (g *group) observe() {
-	defer close(g.done)
-	var info unix.Siginfo
-	for {
-		err := unix.Waitid(unix.P_PID, g.leader.Pid, &info, unix.WEXITED|unix.WNOWAIT, nil)
-		if err == unix.EINTR {
-			continue
+type unixManagedProcess struct {
+	leader   *os.Process
+	pid      int
+	done     chan struct{}
+	exited   atomic.Bool
+	exitCode atomic.Int32
+	ring     *ringBuffer
+	stopOnce sync.Once
+}
+
+func (p *unixManagedProcess) PID() int      { return p.pid }
+func (p *unixManagedProcess) Running() bool { return !p.exited.Load() }
+func (p *unixManagedProcess) ExitCode() (int, bool) {
+	if !p.exited.Load() {
+		return 0, false
+	}
+	return int(p.exitCode.Load()), true
+}
+func (p *unixManagedProcess) Output() []byte        { return p.ring.Bytes() }
+func (p *unixManagedProcess) Done() <-chan struct{} { return p.done }
+
+func (p *unixManagedProcess) Kill(force bool) error {
+	sig := unix.SIGTERM
+	if force {
+		sig = unix.SIGKILL
+	}
+	p.stopOnce.Do(func() {
+		_ = unix.Kill(-p.pid, sig)
+		if !force {
+			_ = unix.Kill(-p.pid, unix.SIGKILL)
 		}
-		g.waitErr = err
-		return
-	}
-}
-
-func (g *group) Stop(b ports.Birth) error {
-	if g.birth != b || b.PID <= 1 || g.leader.Pid != b.PID {
-		return os.ErrInvalid
-	}
-	return g.stop()
-}
-
-func (g *group) terminate() error {
-	b := g.birth
-	err := unix.Kill(-b.PID, unix.SIGKILL)
-	if err != nil && err != unix.ESRCH {
-		return err
-	}
-	until := time.Now().Add(5 * time.Second)
-	select {
-	case <-g.done:
-	case <-time.After(time.Until(until)):
-		return os.ErrDeadlineExceeded
-	}
-	_, err = g.leader.Wait()
-	if err != nil || g.waitErr != nil {
-		return errors.Join(err, g.waitErr)
-	}
-	for unix.Kill(-b.PID, 0) != unix.ESRCH {
-		if time.Now().After(until) {
-			return os.ErrDeadlineExceeded
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+		<-p.done
+	})
 	return nil
 }
 
-func (h executionHost) Start(c ports.ManagedCommand) (ports.Process, error) {
-	return h.start(c, nil)
+func (platform) StartProcess(req ports.ProcessRequest) (ports.ManagedProcess, error) {
+	exePath, args, err := buildUnixCommand(req.Command, req.Argv)
+	if err != nil {
+		return nil, err
+	}
+	dir, err := resolveUnixCwd(req.Cwd)
+	if err != nil {
+		return nil, err
+	}
+	devNull, err := os.Open(os.DevNull)
+	if err != nil {
+		return nil, err
+	}
+	defer devNull.Close()
+	r, w, err := os.Pipe()
+	if err != nil {
+		return nil, err
+	}
+	proc, err := os.StartProcess(exePath, args, &os.ProcAttr{
+		Dir:   dir,
+		Env:   buildUnixEnv(req.Env),
+		Files: []*os.File{devNull, w, w},
+		Sys:   &syscall.SysProcAttr{Setpgid: true},
+	})
+	w.Close()
+	if err != nil {
+		r.Close()
+		return nil, err
+	}
+	mp := &unixManagedProcess{
+		leader: proc,
+		pid:    proc.Pid,
+		done:   make(chan struct{}),
+		ring:   &ringBuffer{max: 64 << 10},
+	}
+	go func() {
+		defer r.Close()
+		_, _ = io.Copy(mp.ring, r)
+	}()
+	go func() {
+		state, _ := proc.Wait()
+		_ = unix.Kill(-mp.pid, unix.SIGKILL)
+		if state != nil {
+			mp.exitCode.Store(int32(state.ExitCode()))
+		}
+		mp.exited.Store(true)
+		close(mp.done)
+	}()
+	return mp, nil
 }
 
-func (h executionHost) start(c ports.ManagedCommand, tty *os.File) (*group, error) {
-	if h.uid <= 0 || unix.Getuid() != h.uid || unix.Geteuid() != h.uid {
-		return nil, os.ErrPermission
+func (platform) ListOSProcesses(filter string) ([]ports.OSProcess, error) {
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		return nil, err
 	}
-	var held []ports.Handle
-	defer func() {
-		for _, v := range held {
-			v.Close()
+	needle := strings.ToLower(filter)
+	out := []ports.OSProcess{}
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
 		}
-	}()
-	pin := func(name string, dir bool) (string, error) {
-		if !filepath.IsAbs(name) || name != filepath.Clean(name) || name == "/" {
-			return "", ports.ErrProgram
+		pid, err := strconv.Atoi(entry.Name())
+		if err != nil || pid <= 0 {
+			continue
 		}
-		p, err := (platform{}).Volume("/")
+		raw, err := os.ReadFile(filepath.Join("/proc", entry.Name(), "comm"))
 		if err != nil {
-			return "", ports.ErrProgram
+			continue
 		}
-		held = append(held, p)
-		prefix := "/"
-		for _, part := range strings.Split(name[1:], "/") {
-			if access := unix.Access(prefix, unix.W_OK); access != unix.EACCES && access != unix.EROFS {
-				return "", ports.ErrProgram
-			}
-			p, err = p.Child(part)
-			if err != nil {
-				return "", ports.ErrProgram
-			}
-			held = append(held, p)
-			prefix = filepath.Join(prefix, part)
+		name := strings.TrimSpace(string(raw))
+		if needle != "" && !strings.Contains(strings.ToLower(name), needle) {
+			continue
 		}
-		if p.ID().Directory != dir {
-			return "", ports.ErrProgram
-		}
-		fd := int(p.(*handle).Fd())
-		var st unix.Stat_t
-		access := unix.Access(name, unix.W_OK)
-		if unix.Fstat(fd, &st) != nil || !dir && (st.Mode&06000 != 0 || int(st.Uid) == h.uid || unix.Access(name, unix.X_OK) != nil || access != unix.EACCES && access != unix.EROFS) {
-			return "", ports.ErrProgram
-		}
-		return "/proc/self/fd/" + strconv.Itoa(fd), nil
+		out = append(out, ports.OSProcess{PID: pid, Name: name})
 	}
-	image, err := pin(c.Argv[0], false)
-	if err != nil {
-		return nil, err
+	return out, nil
+}
+
+func (platform) KillOSProcess(pid int, force bool) error {
+	sig := unix.SIGTERM
+	if force {
+		sig = unix.SIGKILL
 	}
-	dir, err := pin(c.Dir, true)
-	if err != nil {
-		return nil, err
-	}
-	sys := &syscall.SysProcAttr{Setpgid: true}
-	if tty != nil {
-		sys = &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 0}
-	}
-	attr := &os.ProcAttr{Dir: dir, Files: []*os.File{tty, tty, tty}, Env: []string{"TERM=xterm-256color", "LANG=C.UTF-8"}, Sys: sys}
-	if err = c.Check(); err != nil {
-		return nil, err
-	}
-	start := time.Now()
-	child, err := os.StartProcess(image, c.Argv, attr)
-	if err != nil {
-		return nil, err
-	}
-	g := &group{leader: child, birth: ports.Birth{PID: child.Pid, Started: uint64(start.UnixNano())}, done: make(chan struct{})}
-	g.stop = sync.OnceValue(g.terminate)
-	go g.observe()
-	return g, nil
+	return unix.Kill(pid, sig)
 }

@@ -1,0 +1,471 @@
+package node
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"octact/core/internal/protocol"
+	"octact/core/ports"
+)
+
+const (
+	defaultExecTimeout = 60
+	maxExecTimeout     = 3600
+	maxExecOutputBytes = 512 << 10
+	maxPTYBufferBytes  = 256 << 10
+)
+
+func (e *Engine) handleExec(ctx context.Context, data json.RawMessage) (any, error) {
+	var req struct {
+		Host       string            `json:"host"`
+		Command    string            `json:"command"`
+		Argv       []string          `json:"argv"`
+		Cwd        string            `json:"cwd"`
+		Env        map[string]string `json:"env"`
+		TimeoutSec int               `json:"timeout_sec"`
+	}
+	if err := decodeStrict(data, &req); err != nil {
+		return nil, err
+	}
+	if req.Command == "" && len(req.Argv) == 0 || req.Command != "" && len(req.Argv) > 0 {
+		return nil, protocol.ErrParams
+	}
+	timeout := req.TimeoutSec
+	if timeout <= 0 {
+		timeout = defaultExecTimeout
+	}
+	if timeout > maxExecTimeout {
+		timeout = maxExecTimeout
+	}
+	execCtx, cancel := context.WithTimeout(ctx, time.Duration(timeout)*time.Second)
+	defer cancel()
+
+	start := time.Now()
+	res, err := e.native.Exec(execCtx, ports.ExecRequest{
+		Command: req.Command,
+		Argv:    req.Argv,
+		Cwd:     req.Cwd,
+		Env:     req.Env,
+		MaxOut:  maxExecOutputBytes,
+	})
+	if err != nil {
+		if strings.HasPrefix(err.Error(), "ERR_") {
+			return nil, err
+		}
+		return nil, protocol.Code("ERR_EXEC_FAILED")
+	}
+	return result{
+		"exit_code":   res.ExitCode,
+		"stdout":      protocol.DecodeConsole(res.Stdout),
+		"stderr":      protocol.DecodeConsole(res.Stderr),
+		"timed_out":   res.TimedOut,
+		"truncated":   res.Truncated,
+		"duration_ms": time.Since(start).Milliseconds(),
+	}, nil
+}
+
+// Background process management
+
+type managedProc struct {
+	id        string
+	command   string
+	cwd       string
+	startedAt time.Time
+	proc      ports.ManagedProcess
+}
+
+func (e *Engine) handleProcessStart(data json.RawMessage) (any, error) {
+	var req struct {
+		Host    string            `json:"host"`
+		Command string            `json:"command"`
+		Argv    []string          `json:"argv"`
+		Cwd     string            `json:"cwd"`
+		Env     map[string]string `json:"env"`
+	}
+	if err := decodeStrict(data, &req); err != nil {
+		return nil, err
+	}
+	if req.Command == "" && len(req.Argv) == 0 || req.Command != "" && len(req.Argv) > 0 {
+		return nil, protocol.ErrParams
+	}
+	proc, err := e.native.StartProcess(ports.ProcessRequest{
+		Command: req.Command,
+		Argv:    req.Argv,
+		Cwd:     req.Cwd,
+		Env:     req.Env,
+	})
+	if err != nil {
+		if strings.HasPrefix(err.Error(), "ERR_") {
+			return nil, err
+		}
+		return nil, protocol.Code("ERR_PROCESS_START")
+	}
+	label := req.Command
+	if label == "" {
+		label = strings.Join(req.Argv, " ")
+	}
+	id := fmt.Sprintf("proc_%d", e.seq.Add(1))
+	mp := &managedProc{
+		id:        id,
+		command:   label,
+		cwd:       req.Cwd,
+		startedAt: time.Now().UTC(),
+		proc:      proc,
+	}
+	e.mu.Lock()
+	e.procs[id] = mp
+	e.mu.Unlock()
+	return result{
+		"process_id": id,
+		"pid":        proc.PID(),
+		"started_at": mp.startedAt.Format(time.RFC3339),
+	}, nil
+}
+
+func (e *Engine) handleProcessList(data json.RawMessage) (any, error) {
+	var req struct {
+		Host          string `json:"host"`
+		Filter        string `json:"filter"`
+		IncludeSystem *bool  `json:"include_system"`
+	}
+	if err := decodeStrict(data, &req); err != nil {
+		return nil, err
+	}
+	needle := strings.ToLower(req.Filter)
+	e.mu.Lock()
+	managed := make([]result, 0, len(e.procs))
+	for _, mp := range e.procs {
+		if needle != "" && !strings.Contains(strings.ToLower(mp.id), needle) && !strings.Contains(strings.ToLower(mp.command), needle) && strconv.Itoa(mp.proc.PID()) != req.Filter {
+			continue
+		}
+		code, exited := mp.proc.ExitCode()
+		item := result{
+			"process_id": mp.id,
+			"pid":        mp.proc.PID(),
+			"command":    mp.command,
+			"cwd":        mp.cwd,
+			"running":    mp.proc.Running(),
+			"started_at": mp.startedAt.Format(time.RFC3339),
+			"output":     protocol.DecodeConsole(mp.proc.Output()),
+		}
+		if exited {
+			item["exit_code"] = code
+		}
+		managed = append(managed, item)
+	}
+	e.mu.Unlock()
+
+	includeSystem := req.Filter != ""
+	if req.IncludeSystem != nil {
+		includeSystem = *req.IncludeSystem
+	}
+	var sysProcs []ports.OSProcess
+	if includeSystem {
+		var err error
+		sysProcs, err = e.native.ListOSProcesses(req.Filter)
+		if err != nil {
+			sysProcs = []ports.OSProcess{}
+		}
+	} else {
+		sysProcs = []ports.OSProcess{}
+	}
+	return result{"managed": managed, "system": sysProcs}, nil
+}
+
+type flexID string
+
+func (f *flexID) UnmarshalJSON(b []byte) error {
+	b = bytes.TrimSpace(b)
+	if len(b) == 0 {
+		return nil
+	}
+	if b[0] == '"' {
+		var s string
+		if err := json.Unmarshal(b, &s); err != nil {
+			return err
+		}
+		*f = flexID(s)
+		return nil
+	}
+	var n int64
+	if err := json.Unmarshal(b, &n); err != nil {
+		return err
+	}
+	*f = flexID(strconv.FormatInt(n, 10))
+	return nil
+}
+
+func (e *Engine) handleProcessKill(data json.RawMessage) (any, error) {
+	var req struct {
+		Host    string `json:"host"`
+		PidOrID flexID `json:"pid_or_id"`
+		Force   bool   `json:"force"`
+	}
+	if err := decodeStrict(data, &req); err != nil || req.PidOrID == "" {
+		return nil, protocol.ErrParams
+	}
+	key := string(req.PidOrID)
+	e.mu.Lock()
+	mp, ok := e.procs[key]
+	if !ok {
+		if pid, err := strconv.Atoi(key); err == nil {
+			for _, candidate := range e.procs {
+				if candidate.proc.PID() == pid {
+					mp = candidate
+					ok = true
+					break
+				}
+			}
+		}
+	}
+	e.mu.Unlock()
+	if ok {
+		if err := mp.proc.Kill(req.Force); err != nil {
+			return nil, protocol.Code("ERR_PROCESS_KILL")
+		}
+		return result{"ok": true, "process_id": mp.id, "pid": mp.proc.PID()}, nil
+	}
+	pid, err := strconv.Atoi(key)
+	if err != nil || pid <= 0 {
+		return nil, protocol.ErrNotFound
+	}
+	if err := e.native.KillOSProcess(pid, req.Force); err != nil {
+		return nil, protocol.Code("ERR_PROCESS_KILL")
+	}
+	return result{"ok": true, "pid": pid}, nil
+}
+
+// Interactive PTY management
+
+type managedPTY struct {
+	id     string
+	sess   ports.PTYSession
+	mu     sync.Mutex
+	buf    []byte
+	closed bool
+	notify chan struct{}
+	once   sync.Once
+}
+
+func newManagedPTY(id string, sess ports.PTYSession) *managedPTY {
+	m := &managedPTY{
+		id:     id,
+		sess:   sess,
+		notify: make(chan struct{}, 1),
+	}
+	go m.pump()
+	return m
+}
+
+func (m *managedPTY) signal() {
+	select {
+	case m.notify <- struct{}{}:
+	default:
+	}
+}
+
+func (m *managedPTY) pump() {
+	tmp := make([]byte, 8192)
+	for {
+		n, err := m.sess.Read(tmp)
+		if n > 0 {
+			m.mu.Lock()
+			m.buf = append(m.buf, tmp[:n]...)
+			if len(m.buf) > maxPTYBufferBytes {
+				m.buf = m.buf[len(m.buf)-maxPTYBufferBytes:]
+			}
+			m.mu.Unlock()
+			m.signal()
+		}
+		if err != nil {
+			m.mu.Lock()
+			m.closed = true
+			m.mu.Unlock()
+			m.signal()
+			return
+		}
+	}
+}
+
+func (m *managedPTY) drain() (string, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	raw := m.buf
+	m.buf = nil
+	return protocol.DecodeConsole(raw), m.closed
+}
+
+func (m *managedPTY) running() bool {
+	select {
+	case <-m.sess.Done():
+		return false
+	default:
+		return true
+	}
+}
+
+func (m *managedPTY) close() {
+	m.once.Do(func() {
+		_ = m.sess.Close()
+		m.mu.Lock()
+		m.closed = true
+		m.mu.Unlock()
+		m.signal()
+	})
+}
+
+func (e *Engine) handlePTYOpen(data json.RawMessage) (any, error) {
+	var req struct {
+		Host    string   `json:"host"`
+		Command string   `json:"command"`
+		Argv    []string `json:"argv"`
+		Cwd     string   `json:"cwd"`
+		Rows    int      `json:"rows"`
+		Cols    int      `json:"cols"`
+	}
+	if err := decodeStrict(data, &req); err != nil {
+		return nil, err
+	}
+	rows, cols := req.Rows, req.Cols
+	if rows <= 0 {
+		rows = 24
+	}
+	if cols <= 0 {
+		cols = 80
+	}
+	if rows > 500 || cols > 500 {
+		return nil, protocol.ErrParams
+	}
+	sess, err := e.native.OpenPTY(ports.PTYRequest{
+		Command: req.Command,
+		Argv:    req.Argv,
+		Cwd:     req.Cwd,
+		Rows:    rows,
+		Cols:    cols,
+	})
+	if err != nil {
+		if strings.HasPrefix(err.Error(), "ERR_") {
+			return nil, err
+		}
+		return nil, protocol.Code("ERR_PTY_OPEN")
+	}
+	id := fmt.Sprintf("pty_%d", e.seq.Add(1))
+	mp := newManagedPTY(id, sess)
+	e.mu.Lock()
+	e.ptys[id] = mp
+	e.mu.Unlock()
+	return result{"pty_id": id, "pid": sess.PID(), "rows": rows, "cols": cols}, nil
+}
+
+func (e *Engine) handlePTYIO(ctx context.Context, data json.RawMessage) (any, error) {
+	var req struct {
+		Host   string         `json:"host"`
+		PTYID  string         `json:"pty_id"`
+		Input  string         `json:"input"`
+		WaitMS int            `json:"wait_ms"`
+		Resize *ports.PTYSize `json:"resize"`
+	}
+	if err := decodeStrict(data, &req); err != nil || req.PTYID == "" {
+		return nil, protocol.ErrParams
+	}
+	e.mu.Lock()
+	mp, ok := e.ptys[req.PTYID]
+	e.mu.Unlock()
+	if !ok {
+		return nil, protocol.ErrNotFound
+	}
+	if req.Resize != nil {
+		if req.Resize.Rows <= 0 || req.Resize.Cols <= 0 || req.Resize.Rows > 500 || req.Resize.Cols > 500 {
+			return nil, protocol.ErrParams
+		}
+		if err := mp.sess.Resize(*req.Resize); err != nil {
+			return nil, protocol.ErrIO
+		}
+	}
+	if req.Input != "" {
+		if _, err := mp.sess.Write([]byte(req.Input)); err != nil {
+			return nil, protocol.ErrIO
+		}
+	}
+	waitMS := req.WaitMS
+	if waitMS < 0 {
+		waitMS = 0
+	}
+	if waitMS == 0 && req.Input != "" {
+		waitMS = 200
+	}
+	if waitMS > 30000 {
+		waitMS = 30000
+	}
+	if waitMS > 0 {
+		deadline := time.NewTimer(time.Duration(waitMS) * time.Millisecond)
+		defer deadline.Stop()
+		gotData := false
+		for {
+			mp.mu.Lock()
+			hasBuf := len(mp.buf) > 0
+			closed := mp.closed
+			mp.mu.Unlock()
+			if closed {
+				break
+			}
+			if hasBuf && gotData {
+				break
+			}
+			if hasBuf {
+				gotData = true
+				// Brief settle window to coalesce bursty terminal output.
+				select {
+				case <-ctx.Done():
+					goto doneWait
+				case <-deadline.C:
+					goto doneWait
+				case <-time.After(40 * time.Millisecond):
+					goto doneWait
+				}
+			}
+			select {
+			case <-ctx.Done():
+				goto doneWait
+			case <-deadline.C:
+				goto doneWait
+			case <-mp.notify:
+			}
+		}
+	}
+doneWait:
+	out, closed := mp.drain()
+	return result{
+		"pty_id":  mp.id,
+		"output":  out,
+		"running": mp.running(),
+		"closed":  closed,
+	}, nil
+}
+
+func (e *Engine) handlePTYClose(data json.RawMessage) (any, error) {
+	var req struct {
+		Host  string `json:"host"`
+		PTYID string `json:"pty_id"`
+	}
+	if err := decodeStrict(data, &req); err != nil || req.PTYID == "" {
+		return nil, protocol.ErrParams
+	}
+	e.mu.Lock()
+	mp, ok := e.ptys[req.PTYID]
+	if ok {
+		delete(e.ptys, req.PTYID)
+	}
+	e.mu.Unlock()
+	if !ok {
+		return nil, protocol.ErrNotFound
+	}
+	mp.close()
+	return result{"ok": true}, nil
+}

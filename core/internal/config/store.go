@@ -8,6 +8,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
@@ -53,9 +54,9 @@ type Host struct {
 	Alias      string    `json:"alias"`
 	NodeID     string    `json:"node_id"`
 	LANAddr    string    `json:"lan_addr"`
-	MeshName   string    `json:"mesh_name"`
-	MeshSecret string    `json:"mesh_secret"`
-	MeshIP     string    `json:"mesh_ip"`
+	MeshName   string    `json:"mesh_name,omitempty"`
+	MeshSecret string    `json:"mesh_secret,omitempty"`
+	MeshIP     string    `json:"mesh_ip,omitempty"`
 	Token      string    `json:"token"`
 	AddedAt    time.Time `json:"added_at"`
 }
@@ -71,6 +72,11 @@ type Store struct {
 }
 
 var ErrInvalid = errors.New("ERR_INVALID_CONFIG")
+
+var DefaultRelayPeers = []string{
+	"tcp://225284.xyz:11010",
+	"tcp://dreamlife.indevs.in:11010",
+}
 
 func Home() (string, error) {
 	if d := os.Getenv("OCTACT_HOME"); d != "" {
@@ -96,16 +102,21 @@ func Secret() string {
 	return base64.RawURLEncoding.EncodeToString(b[:])
 }
 
-func validSecret(s string) bool {
+func ValidSecret(s string) bool {
 	b, e := base64.RawURLEncoding.Strict().DecodeString(s)
 	return len(s) == 43 && e == nil && len(b) == 32
+}
+
+func ValidFingerprint(s string) bool {
+	id, e := hex.DecodeString(s)
+	return e == nil && len(id) == 32 && hex.EncodeToString(id) == s
 }
 
 func Label(s string) bool {
 	return s != "" && len(s) <= 128 && strings.TrimSpace(s) == s && utf8.ValidString(s) && !strings.ContainsRune(s, utf8.RuneError) && strings.IndexFunc(s, unicode.IsControl) < 0 && !strings.ContainsAny(s, "/?#&=")
 }
 
-func validAddress(addr string, listen bool) bool {
+func ValidAddress(addr string, listen bool) bool {
 	host, p, e := net.SplitHostPort(addr)
 	port, err := strconv.ParseUint(p, 10, 16)
 	if e != nil || err != nil || host == "" {
@@ -118,13 +129,20 @@ func validAddress(addr string, listen bool) bool {
 	return port > 0 && !strings.ContainsAny(host, " /?#@\t\n\r") && len(host) <= 253
 }
 
+func ValidRelayPeer(peer string) bool {
+	u, e := url.Parse(peer)
+	if e != nil || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" || !ValidAddress(u.Host, false) {
+		return false
+	}
+	return slices.Contains([]string{"tcp", "udp", "wss", "wg"}, u.Scheme)
+}
+
 func (c Settings) valid() bool {
-	if !Label(c.Name) || !validAddress(c.ListenAddr, true) || !validSecret(c.Token) || !Label(c.MeshName) || !Label(c.MeshSecret) || !slices.Contains([]string{"light", "dark", "system"}, c.Theme) || len(c.RelayPeers) > 32 {
+	if !Label(c.Name) || !ValidAddress(c.ListenAddr, true) || !ValidSecret(c.Token) || !Label(c.MeshName) || !Label(c.MeshSecret) || !slices.Contains([]string{"light", "dark", "system"}, c.Theme) || len(c.RelayPeers) > 32 {
 		return false
 	}
 	for _, peer := range c.RelayPeers {
-		u, e := url.Parse(peer)
-		if e != nil || u.Scheme != "tcp" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" || !validAddress(u.Host, false) {
+		if !ValidRelayPeer(peer) {
 			return false
 		}
 	}
@@ -184,7 +202,14 @@ func (s *Store) loadKey(fresh bool) error {
 		if e != nil {
 			return e
 		}
-		tmpl := &x509.Certificate{SerialNumber: serial, NotBefore: now.Add(-time.Hour), NotAfter: now.AddDate(10, 0, 0), KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, DNSNames: []string{"octact.local"}}
+		tmpl := &x509.Certificate{
+			SerialNumber: serial,
+			NotBefore:    now.Add(-time.Hour),
+			NotAfter:     now.AddDate(10, 0, 0),
+			KeyUsage:     x509.KeyUsageDigitalSignature,
+			ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+			DNSNames:     []string{"octact.local"},
+		}
 		der, e := x509.CreateCertificate(rand.Reader, tmpl, tmpl, priv.Public(), priv)
 		if e != nil {
 			return e
@@ -199,7 +224,7 @@ func (s *Store) loadKey(fresh bool) error {
 	return err
 }
 
-// The node ID pins the certificate before a client discloses its access token.
+// NodeID pins the leaf certificate SHA-256 fingerprint before a client discloses its access token.
 func NodeID(der []byte) string {
 	digest := sha256.Sum256(der)
 	return hex.EncodeToString(digest[:])
@@ -237,7 +262,17 @@ func Open(fs Files, dir string) (*Store, error) {
 		if e != nil || !Label(name) {
 			name = "oct-" + id[:12]
 		}
-		s.settings = Settings{NodeID: id, Name: name, ListenAddr: "127.0.0.1:7680", Token: Secret(), MeshName: "oct-" + id[:12], MeshSecret: Secret(), RelayPeers: []string{"tcp://225284.xyz:11010", "tcp://dreamlife.indevs.in:11010"}, Theme: "system"}
+		s.settings = Settings{
+			NodeID:          id,
+			Name:            name,
+			ListenAddr:      "0.0.0.0:7680",
+			Token:           Secret(),
+			EasyTierEnabled: true,
+			MeshName:        "oct-" + id[:12],
+			MeshSecret:      Secret(),
+			RelayPeers:      slices.Clone(DefaultRelayPeers),
+			Theme:           "system",
+		}
 		if e = s.save("config.json", s.settings); e != nil {
 			return nil, e
 		}
@@ -259,6 +294,7 @@ func Open(fs Files, dir string) (*Store, error) {
 
 func (s *Store) Close() error                 { return s.lock.Close() }
 func (s *Store) Certificate() tls.Certificate { return s.certificate }
+
 func (s *Store) Settings() Settings {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -266,6 +302,7 @@ func (s *Store) Settings() Settings {
 	c.RelayPeers = slices.Clone(c.RelayPeers)
 	return c
 }
+
 func (s *Store) Update(fn func(*Settings)) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -282,11 +319,24 @@ func (s *Store) Update(fn func(*Settings)) error {
 	s.settings = c
 	return nil
 }
+
 func (s *Store) Hosts() []Host {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return slices.Clone(s.hosts)
 }
+
+func (s *Store) Find(query string) (Host, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, h := range s.hosts {
+		if h.NodeID == query || strings.EqualFold(h.Alias, query) {
+			return h, true
+		}
+	}
+	return Host{}, false
+}
+
 func (s *Store) validHosts(hosts []Host) bool {
 	seen := map[string]bool{"local": true, s.settings.NodeID: true}
 	for _, h := range hosts {
@@ -307,6 +357,18 @@ func (s *Store) AddCode(code, alias string) (Host, error) {
 	if err != nil {
 		return Host{}, err
 	}
+	return s.addResolved(h, alias)
+}
+
+// AddManual registers or updates a host from explicit address, token, and pinned fingerprint.
+func (s *Store) AddManual(h Host, alias string) (Host, error) {
+	if alias != "" {
+		h.Alias = alias
+	}
+	return s.addResolved(h, alias)
+}
+
+func (s *Store) addResolved(h Host, alias string) (Host, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if alias != "" {
@@ -330,16 +392,18 @@ func (s *Store) AddCode(code, alias string) (Host, error) {
 			h.Alias += "-" + h.NodeID[:12]
 		}
 	}
-	if err = s.put(h); err != nil {
+	if err := s.put(h); err != nil {
 		return Host{}, err
 	}
 	return h, nil
 }
+
 func (s *Store) Put(h Host) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.put(h)
 }
+
 func (s *Store) put(h Host) error {
 	next := slices.Clone(s.hosts)
 	idx := slices.IndexFunc(next, func(old Host) bool { return old.NodeID == h.NodeID })
@@ -359,51 +423,109 @@ func (s *Store) put(h Host) error {
 	s.hosts = next
 	return nil
 }
-func (s *Store) Delete(id string) error {
+
+// Delete removes a host by node_id or case-insensitive alias.
+func (s *Store) Delete(idOrAlias string) (Host, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	next := slices.DeleteFunc(slices.Clone(s.hosts), func(h Host) bool { return h.NodeID == id })
-	if len(next) == len(s.hosts) {
-		return os.ErrNotExist
+	idx := slices.IndexFunc(s.hosts, func(h Host) bool {
+		return h.NodeID == idOrAlias || strings.EqualFold(h.Alias, idOrAlias)
+	})
+	if idx == -1 {
+		return Host{}, os.ErrNotExist
 	}
+	removed := s.hosts[idx]
+	next := slices.Delete(slices.Clone(s.hosts), idx, idx+1)
 	if e := s.save("hosts.json", next); e != nil {
-		return e
+		return Host{}, e
 	}
 	s.hosts = next
-	return nil
+	return removed, nil
 }
 
 func (h Host) valid() bool {
-	id, e := hex.DecodeString(h.NodeID)
+	if !ValidFingerprint(h.NodeID) || !Label(h.Alias) || !ValidAddress(h.LANAddr, false) || !ValidSecret(h.Token) {
+		return false
+	}
+	hasMesh := h.MeshName != "" || h.MeshSecret != "" || h.MeshIP != ""
+	if !hasMesh {
+		return true
+	}
 	ip, err := netip.ParseAddr(h.MeshIP)
-	return e == nil && len(id) == 32 && hex.EncodeToString(id) == h.NodeID && Label(h.Alias) && validAddress(h.LANAddr, false) && Label(h.MeshName) && Label(h.MeshSecret) && validSecret(h.Token) && err == nil && ip.Is4() && ip.IsPrivate()
+	return Label(h.MeshName) && Label(h.MeshSecret) && err == nil && ip.Is4() && ip.IsPrivate()
 }
 
 func (c Settings) Code(addr string) string {
-	q := url.Values{"v": {"2"}, "id": {c.NodeID}, "name": {c.Name}, "lan": {addr}, "mesh": {c.MeshName}, "mkey": {c.MeshSecret}, "mip": {c.MeshIP()}, "tok": {c.Token}}
+	q := url.Values{
+		"v":    {"2"},
+		"id":   {c.NodeID},
+		"name": {c.Name},
+		"lan":  {addr},
+		"mesh": {c.MeshName},
+		"mkey": {c.MeshSecret},
+		"mip":  {c.MeshIP()},
+		"tok":  {c.Token},
+	}
 	return "octact://connect?" + q.Encode()
 }
+
+// MeshIP derives a deterministic private IPv4 in 10.79.67.x for this node.
+// Solo per-node meshes use 10.79.67.1; shared workspace meshes deterministically
+// hash the node ID into 10.79.67.2..254 so multiple hosts coexist without collision.
 func (c Settings) MeshIP() string {
 	if len(c.NodeID) >= 12 && c.MeshName == "oct-"+c.NodeID[:12] {
 		return "10.79.67.1"
 	}
-	digest := sha256.Sum256([]byte(c.NodeID))
-	return "10.79.67." + strconv.Itoa(2+int(digest[0])%253)
+	return DeterministicMeshIP(c.NodeID, "")
 }
+
+// DeterministicMeshIP computes a stable 10.79.67.2..254 address from nodeID,
+// avoiding avoidIP if non-empty.
+func DeterministicMeshIP(nodeID, avoidIP string) string {
+	digest := sha256.Sum256([]byte(nodeID))
+	octet := 2 + int(binary.BigEndian.Uint16(digest[:2])%253)
+	candidate := "10.79.67." + strconv.Itoa(octet)
+	if candidate == avoidIP {
+		octet = 2 + (octet-1)%253
+		candidate = "10.79.67." + strconv.Itoa(octet)
+	}
+	return candidate
+}
+
 func Parse(code string) (Host, error) {
 	if len(code) > 4096 || !strings.HasPrefix(code, "octact://connect?") || strings.Contains(code, "#") {
 		return Host{}, ErrInvalid
 	}
 	q, e := url.ParseQuery(strings.TrimPrefix(code, "octact://connect?"))
-	if e != nil || len(q) != 8 || q.Get("v") != "2" {
+	if e != nil || q.Get("v") != "2" {
 		return Host{}, ErrInvalid
 	}
-	for _, v := range q {
+	for k, v := range q {
 		if len(v) != 1 {
 			return Host{}, ErrInvalid
 		}
+		switch k {
+		case "v", "id", "fp", "name", "lan", "mesh", "mkey", "mip", "tok":
+		default:
+			return Host{}, ErrInvalid
+		}
 	}
-	h := Host{Alias: q.Get("name"), NodeID: q.Get("id"), LANAddr: q.Get("lan"), MeshName: q.Get("mesh"), MeshSecret: q.Get("mkey"), MeshIP: q.Get("mip"), Token: q.Get("tok")}
+	id := q.Get("id")
+	if fp := q.Get("fp"); fp != "" {
+		if id != "" && id != fp {
+			return Host{}, ErrInvalid
+		}
+		id = fp
+	}
+	h := Host{
+		Alias:      q.Get("name"),
+		NodeID:     id,
+		LANAddr:    q.Get("lan"),
+		MeshName:   q.Get("mesh"),
+		MeshSecret: q.Get("mkey"),
+		MeshIP:     q.Get("mip"),
+		Token:      q.Get("tok"),
+	}
 	if !h.valid() {
 		return Host{}, ErrInvalid
 	}

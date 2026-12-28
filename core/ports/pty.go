@@ -2,12 +2,26 @@ package ports
 
 import "io"
 
-type Size struct{ Rows, Cols int }
-type Terminal interface {
-	Process
-	io.ReadWriteCloser
-	Resize(Size) error
+type PTYSize struct {
+	Rows int `json:"rows"`
+	Cols int `json:"cols"`
 }
-type Terminals interface {
-	OpenTerminal(ManagedCommand, Size) (Terminal, error)
+
+type PTYRequest struct {
+	Command string   `json:"command,omitempty"`
+	Argv    []string `json:"argv,omitempty"`
+	Cwd     string   `json:"cwd,omitempty"`
+	Rows    int      `json:"rows,omitempty"`
+	Cols    int      `json:"cols,omitempty"`
+}
+
+type PTYSession interface {
+	PID() int
+	io.ReadWriteCloser
+	Resize(PTYSize) error
+	Done() <-chan struct{}
+}
+
+type PTYManager interface {
+	OpenPTY(req PTYRequest) (PTYSession, error)
 }
