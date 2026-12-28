@@ -47,13 +47,15 @@ type Event struct {
 }
 
 type Filter struct {
-	Host      string    `json:"host"`
-	Direction Direction `json:"direction"`
-	Action    string    `json:"action"`
-	Since     time.Time `json:"since"`
-	Until     time.Time `json:"until"`
-	Query     string    `json:"query"`
-	Limit     int       `json:"limit"`
+	OnlyFailures bool      `json:"only_failures"`
+	HideProbes   bool      `json:"hide_probes"`
+	Host         string    `json:"host"`
+	Direction    Direction `json:"direction"`
+	Action       string    `json:"action"`
+	Since        time.Time `json:"since"`
+	Until        time.Time `json:"until"`
+	Query        string    `json:"query"`
+	Limit        int       `json:"limit"`
 }
 
 type Journal struct {
@@ -80,6 +82,8 @@ var summaries = map[string]string{
 	"hosts_delete":       "删除主机",
 	"connection_code":    "生成连接码",
 	"reset_token":        "重置访问令牌",
+	"hosts_update":       "更新主机记录",
+	"mesh_credentials":   "查看组网凭据",
 	"settings":           "读取设置",
 	"settings_update":    "更新设置",
 	"audit_query":        "查询审计记录",
@@ -253,6 +257,9 @@ func (j *Journal) Query(q Filter) ([]Event, error) {
 			if json.Unmarshal(scan.Bytes(), &r) != nil {
 				f.Close()
 				return nil, errors.New("ERR_AUDIT_CORRUPT")
+			}
+			if q.OnlyFailures && r.Status == "ok" || q.HideProbes && (r.Action == "host_status" || r.Action == "hosts_list") {
+				continue
 			}
 			if q.Host != "" && q.Host != r.Host || q.Direction != "" && q.Direction != r.Direction || q.Action != "" && q.Action != r.Action || r.TS.Before(q.Since) || !q.Until.IsZero() && r.TS.After(q.Until) || needle != "" && !strings.Contains(strings.ToLower(scan.Text()), needle) {
 				continue

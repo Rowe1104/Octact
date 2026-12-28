@@ -105,6 +105,10 @@ func Start(ctx context.Context, fs config.Files, dir, version string, call Dispa
 			return
 		}
 		source := r.Header.Get("X-Octact-Source")
+		if (action == "mesh_credentials" || action == "hosts_update") && source != "ui" {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
 		if source != "mcp" && source != "cli" {
 			source = "ui"
 		}

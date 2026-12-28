@@ -27,14 +27,14 @@ func registerTopLevel(module uintptr, name *uint16) bool {
 	return win("RegisterClassExW", uintptr(unsafe.Pointer(&class))) != 0
 }
 
-func workbenchWindow() uintptr {
+func workbenchWindow(width, height uintptr) uintptr {
 	module, _, _ := kernel.NewProc("GetModuleHandleW").Call(0)
 	name := wideText("Octact.Workbench")
 	if !registerTopLevel(module, name) {
 		return 0
 	}
-	title := wideText("Octact · 私网工作台")
-	return win("CreateWindowExW", 0, uintptr(unsafe.Pointer(name)), uintptr(unsafe.Pointer(title)), 0x02cf0000, 0x80000000, 0, 1200, 820, 0, 0, module, 0)
+	title := wideText("Octact")
+	return win("CreateWindowExW", 0, uintptr(unsafe.Pointer(name)), uintptr(unsafe.Pointer(title)), 0x02cf0000, 0x80000000, 0, width, height, 0, 0, module, 0)
 }
 
 // ICoreWebView2Settings9 makes the compositor translate CSS app-region
@@ -110,9 +110,9 @@ func edgeHit(r winRect, x, y, e int32) uintptr {
 func (s *webSurface) background(dc uintptr) {
 	var r winRect
 	win("GetClientRect", s.hwnd, uintptr(unsafe.Pointer(&r)))
-	color := uintptr(0x1d1714)
+	color := uintptr(0x1a1410)
 	if s.light {
-		color = 0xfcfaf8
+		color = 0xfdfbfa
 	}
 	gdi := syscall.NewLazyDLL("gdi32.dll")
 	brush, _, _ := gdi.NewProc("CreateSolidBrush").Call(color)
@@ -160,7 +160,7 @@ func (s *webSurface) installFrame(handle func(nativeMessage) bool) func() {
 		case 0x24: // WM_GETMINMAXINFO
 			win("CallWindowProcW", previous, h, kind, wp, lp)
 			dpi := s.dpi()
-			minTrack := [2]int32{640 * dpi / 96, 420 * dpi / 96}
+			minTrack := [2]int32{720 * dpi / 96, 480 * dpi / 96}
 			move.Call(lp+24, uintptr(unsafe.Pointer(&minTrack)), unsafe.Sizeof(minTrack))
 			return 0
 		case 0x2e0: // WM_DPICHANGED

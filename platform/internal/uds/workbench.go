@@ -6,16 +6,20 @@ import (
 	"bufio"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"strings"
 	"sync/atomic"
 	"time"
+
+	"octact/core/ports"
 )
 
 // Surface drives the lightweight Python desktop workbench over private inherited pipes.
 type Surface struct {
+	frame        *ports.WindowState
 	revealCancel atomic.Pointer[context.CancelFunc]
 	Exe, Dir     string
 	Args         []string
@@ -59,6 +63,7 @@ func send(f *os.File, b []byte) error {
 	return e
 }
 
+func (s *Surface) Configure(state *ports.WindowState) { s.frame = state }
 func (s *Surface) Run(ctx context.Context, html []byte, receive func(string)) error {
 	w, r, p, e := s.start(ctx, "view")
 	if e != nil {
@@ -68,7 +73,11 @@ func (s *Surface) Run(ctx context.Context, html []byte, receive func(string)) er
 	defer w.Close()
 	s.stdin = w
 	s.lifetime = ctx
-	if e = send(w, html); e != nil {
+	frame, _ := json.Marshal(s.frame)
+	if e = send(w, frame); e == nil {
+		e = send(w, html)
+	}
+	if e != nil {
 		_ = p.Kill()
 		_, _ = p.Wait()
 		return e
@@ -76,7 +85,18 @@ func (s *Surface) Run(ctx context.Context, html []byte, receive func(string)) er
 	scan := bufio.NewScanner(r)
 	scan.Buffer(nil, 256<<10)
 	for scan.Scan() {
-		if scan.Text() == "closed" {
+		if scan.Text() == "closing" {
+			if s.frame.Active() > 0 {
+				s.Window("confirm")
+			} else {
+				s.Window("quit")
+			}
+			continue
+		}
+		if raw, ok := strings.CutPrefix(scan.Text(), "closed:"); ok {
+			if err := json.Unmarshal([]byte(raw), s.frame); err != nil {
+				break
+			}
 			timer := time.AfterFunc(2*time.Second, func() { _ = p.Kill() })
 			state, err := p.Wait()
 			if !timer.Stop() || err != nil || !state.Success() {

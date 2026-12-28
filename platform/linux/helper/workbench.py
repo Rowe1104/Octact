@@ -22,7 +22,11 @@ mode = sys.argv[1]
 window = Gtk.Window(title="Octact")
 Gtk.IconTheme.get_for_display(Gdk.Display.get_default()).add_search_path(os.path.dirname(__file__))
 window.set_icon_name("octact")
-window.connect("close-request", lambda *_: loop.quit() or True)
+if mode == "view":
+    window.connect("close-request", lambda *_: emit("closing") or True)
+else:
+    window.connect("close-request", lambda *_: loop.quit() or True)
+drag = [0, 0]
 
 
 def emit(value):
@@ -89,7 +93,7 @@ def frameless(web):
     # Absolute pointer polling and positioning would break on Wayland.
     window.set_decorated(False)
     window.set_resizable(True)
-    window.set_size_request(720, 460)
+    window.set_size_request(720, 480)
     edges = {
         (-1, -1): Gdk.SurfaceEdge.NORTH_WEST, (0, -1): Gdk.SurfaceEdge.NORTH,
         (1, -1): Gdk.SurfaceEdge.NORTH_EAST, (-1, 0): Gdk.SurfaceEdge.WEST,
@@ -114,12 +118,11 @@ def frameless(web):
         if not device or window.is_fullscreen():
             return
         zone = edge(x, y)
-        # A collapsed rail can be only 64 logical pixels wide. Reserve
-        # the brand and an empty band above the toggle and toolbar buttons.
+        # Renderer reports the actual empty caption area, zero during dialogs.
         if zone in edges and button == 1:
             gesture.set_state(Gtk.EventSequenceState.CLAIMED)
             surface.begin_resize(edges[zone], device, button, x, y, stamp)
-        elif (y < 48 and x < 64) or (y < 36 and x < window.get_width() - 150):
+        elif x < drag[0] and y < drag[1]:
             gesture.set_state(Gtk.EventSequenceState.CLAIMED)
             if button == 3:
                 surface.show_window_menu(gesture.get_current_event())
@@ -216,8 +219,10 @@ def view():
     if not manager.register_script_message_handler("octact", None):
         sys.exit("ERR_UNAVAILABLE")
     frameless(web)
-    window.set_default_size(1180, 780)
-    window.set_title("Octact · 私网工作台")
+    state = json.loads(line())
+    window.set_default_size(state["Width"], state["Height"])
+    if state["Maximized"]:
+        window.maximize()
     window.set_child(web)
     web.load_bytes(GLib.Bytes.new(line().encode()), "text/html", "UTF-8", URL)
     window.present()
@@ -228,13 +233,57 @@ def view():
             web.evaluate_javascript(script, -1, None, None, None, None, None)
         return False
 
+    confirm = None
+
+    def answered(dialog, response):
+        nonlocal confirm
+        dialog.destroy()
+        confirm = None
+        if response == Gtk.ResponseType.YES:
+            loop.quit()
+
     def reply(text):
+        nonlocal confirm
+        if text.startswith("window:drag:"):
+            drag[:] = map(int, text.split(":")[2:])
+            return False
+        if text == "window:quit":
+            loop.quit()
+            return False
+        if text == "window:confirm":
+            if confirm is None:
+                confirm = Gtk.MessageDialog(transient_for=window, modal=True,
+                    buttons=Gtk.ButtonsType.YES_NO, message_type=Gtk.MessageType.QUESTION,
+                    text="仍有活动入站连接。退出 Octact 会中断远程任务，确认关闭？")
+                confirm.set_default_response(Gtk.ResponseType.NO)
+                confirm.connect("response", answered)
+            confirm.present()
+            return False
+        if text.startswith("window:clipboard:"):
+            # Only the validated, authenticated native adapter can send this frame.
+            packet = json.loads(text[len("window:clipboard:"):])
+            value = packet.pop("text")
+            packet["v"] = 1
+            try:
+                if web.get_uri() != URL or not 0 < len(value.encode()) <= 49152:
+                    raise ValueError()
+                clipboard = Gdk.Display.get_default().get_clipboard()
+                clipboard.set(value)
+                if not clipboard.is_local():
+                    raise ValueError()
+                packet["result"] = {"ok": True}
+            except Exception:
+                packet["error"] = {"code": "ERR_UNAVAILABLE"}
+            return post(json.dumps(packet))
         controls = {"window:minimize": window.minimize,
                     "window:maximize": window.maximize,
                     "window:restore": window.unfullscreen if window.is_fullscreen() else window.unmaximize,
                     "window:close": window.close}
         if text in ("window:light", "window:dark"):
-            Gtk.Settings.get_default().set_property("gtk-application-prefer-dark-theme", text == "window:dark")
+            # Don't override GTK's system preference, which drives matchMedia.
+            color = Gdk.RGBA()
+            color.parse("#10141a" if text == "window:dark" else "#fafbfd")
+            web.set_background_color(color)
         elif text in controls:
             controls[text]()
         else:
@@ -244,6 +293,7 @@ def view():
     def resized(*_):
         post("window:maximized" if window.is_maximized() or window.is_fullscreen() else "window:normal")
 
+    web.connect("load-changed", lambda _, event: resized() if event == WebKit.LoadEvent.FINISHED else None)
     window.connect("notify::maximized", resized)
     window.connect("notify::fullscreened", resized)
     listen(reply)
@@ -257,4 +307,6 @@ else:
     sys.exit(1)
 loop.run()
 if mode == "view":
-    emit("closed")
+    width, height = window.get_default_size()
+    emit("closed:" + json.dumps({"Width": width, "Height": height,
+                                 "Maximized": window.is_maximized()}))

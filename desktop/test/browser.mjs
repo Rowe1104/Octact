@@ -101,28 +101,110 @@ try {
       await page.screenshot({
         path: join(screenshots, name + ".png"),
         animations: "disabled",
+        maskColor: "#424f64",
+        mask: [
+          page.locator(
+            "textarea[name=code]:not(:placeholder-shown),input[autocomplete=new-password][type=text]",
+          ),
+        ],
       });
   }
   await page.getByText("本机服务运行中").waitFor();
   await shot("01-hosts-dark");
+  await page.getByLabel("状态", { exact: true }).selectOption("offline");
+  assert.equal(await page.locator(".host").count(), 1);
+  await shot("32-filter");
+  await page.getByLabel("状态", { exact: true }).selectOption("");
+  const original = await page.locator(".host").first().elementHandle();
+  await page.getByTitle("刷新探测").click();
+  assert.ok(await original.evaluate((el) => el.isConnected));
+  await click("EasyTier 在线");
+  await page.getByRole("switch").waitFor();
+  await page.mouse.click(65, 70);
+  await page.getByRole("dialog").waitFor({ state: "detached" });
   await click("切换浅色");
   await shot("02-hosts-light");
+  await click("主机详情 Build-01");
+  await shot("12-host-detail");
+  await click("测试连通");
+  await page.getByText(/测试成功/).waitFor();
+  await click("修改别名");
+  await shot("13-rename");
+  await click("更新连接码");
+  await shot("14-replace-code");
+  await page.keyboard.press("Escape");
+  const sample =
+    "octact://connect?v=2&id=" +
+    "a".repeat(64) +
+    "&name=New-Host&lan=192.0.2.1:7680&tok=" +
+    "A".repeat(43) +
+    "&mesh=example&mip=10.0.0.1&mkey=example";
   await click("添加主机");
+  await page.getByLabel("连接码", { exact: true }).fill(sample);
+  await page.getByText(/含跨网配置/).waitFor();
   await shot("03-add");
   await click("手动地址");
   await shot("04-manual");
   await page.keyboard.press("Escape");
   await click("设置");
   await shot("05-settings");
+  await click("复制组网凭据");
+  assert.match(
+    await page.evaluate(() => window.copied),
+    /网络名称 studio\n同网密钥 /,
+  );
+  await click("显示同网密钥");
+  assert.equal(
+    await page.locator(".mesh input[autocomplete]").inputValue(),
+    "example-only",
+  );
+  await click("隐藏同网密钥");
+  await click("生成新随机密钥");
+  assert.equal(
+    (await page.locator(".mesh input[autocomplete]").inputValue()).length,
+    64,
+  );
+  await page
+    .locator(".mesh textarea")
+    .fill("tcp://relay.example:11010\ninvalid");
+  await page.getByText(/第 2 行/).waitFor();
+  await shot("15-relay");
+  await click("恢复默认公共节点");
+  await page.setViewportSize({ width: 760, height: 460 });
+  await shot("16-short-settings");
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await click("跟随系统");
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.locator("html:not(.light)").waitFor();
+  await page.emulateMedia({ colorScheme: "light" });
+  await page.locator("html.light").waitFor();
   await click("深色");
   await click("保存设置");
   await click("MCP & Skills");
   await page.getByText("Orca", { exact: false }).first().waitFor();
   await page.setViewportSize({ width: 1280, height: 1120 });
   await shot("06-mcp");
+  await page.locator(".client-name").first().click();
+  await shot("17-paths");
+  await page.locator(".client-name").first().click();
+  for (const [i, label] of ["MCP JSON", "MCP TOML"].entries()) {
+    await click(label);
+    await shot(18 + i + "-preview");
+    await click("复制 " + label);
+    assert.match(await page.evaluate(() => window.copied), /mcp/i);
+  }
+  await click("AI 安装提示词");
   await page.setViewportSize({ width: 1280, height: 900 });
   await click("MCP Tools · 22");
+  await click("hosts_list");
+  await page.locator(".browser").evaluate((e) => e.scrollIntoView());
+  await shot("20-tool");
+  await click("复制工具名");
+  assert.equal(await page.evaluate(() => window.copied), "hosts_list");
   await click("试调 hosts_list");
+  await shot("21-probe");
+  await click("原始 JSON");
+  await shot("22-json");
   await page
     .getByRole("dialog")
     .locator("pre")
@@ -131,7 +213,10 @@ try {
   await page.keyboard.press("Escape");
   await click("Resources & Prompts");
   await page.getByText("octact://hosts", { exact: true }).waitFor();
+  await page.locator(".browser").evaluate((e) => e.scrollIntoView());
+  await shot("23-resources");
   await click("内置 Skills");
+  await shot("24-skills-list");
   await page.getByText("octact-multi-host-dev", { exact: true }).click();
   await page.getByText("SKILL.md").waitFor();
   await shot("07-skills");
@@ -142,9 +227,20 @@ try {
   await shot("08-audit");
   await page.getByText("执行命令").click();
   await shot("09-detail");
+  await click("查看原始 JSON");
+  await shot("25-audit-json");
   await page.getByText("执行命令", { exact: true }).click();
   await click("切换浅色");
   await shot("10-audit-light");
+  await page.getByLabel("隐藏探测").check();
+  await page.getByText("匹配 10 条").waitFor();
+  await shot("26-hide-probes");
+  await page.getByLabel("仅看失败").check();
+  await page.getByText("匹配 1 条").waitFor();
+  await page.getByText("查看日志尾部").click();
+  await shot("27-failure");
+  await page.getByLabel("仅看失败").uncheck();
+  await page.getByLabel("隐藏探测").uncheck();
   await page.getByRole("searchbox").fill("exec");
   await page.waitForFunction(
     () => document.querySelectorAll("tbody tr").length === 1,
@@ -172,26 +268,42 @@ try {
   await cursor.getByText("移除").click();
   await click("确认移除");
   await cursor.getByText("一键安装").waitFor();
+  await click("全部一键接入");
+  await page.getByText(/请重载客户端/).waitFor();
+  assert.doesNotMatch(await page.locator(".banner").innerText(), /Antigravity/);
+  await shot("33-install-result");
+  await page.locator(".client").first().getByText("移除").click();
+  await shot("34-shared-remove");
+  await click("取消");
   await click("主机");
   await click("复制本机连接码");
   assert.match(await page.evaluate(() => window.copied), /^octact:/);
   await click("重置连接密钥");
+  await shot("28-reset");
   await click("取消");
   await click("添加主机");
-  await page
-    .getByLabel("连接码", { exact: true })
-    .fill("octact://connect?demo");
+  await page.getByLabel("连接码", { exact: true }).fill(sample);
   await click("添加");
-  await click("测试连通 New-Host");
-  await click("删除 New-Host");
+  await click("主机详情 New-Host");
+  await click("移除主机");
+  await shot("29-delete");
   await click("确认删除");
-  for (const width of [960, 720, 640, 390]) {
+  for (const width of [960, 760, 720, 640, 390]) {
     await page.setViewportSize({ width, height: 640 });
     for (const title of ["主机", "MCP & Skills", "审计日志"]) {
       await page.getByTitle(title, { exact: true }).click();
-      await shot("");
+      await shot(width === 760 ? "30-narrow-" + title.replace(" & ", "-") : "");
     }
   }
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.getByTitle("主机", { exact: true }).click();
+  for (let i = 0; i < 6; i++) {
+    await page.locator(".host").first().click();
+    await click("移除主机");
+    await click("确认删除");
+  }
+  await page.getByText("连接第一台远程主机").waitFor();
+  await shot("31-empty");
   assert.deepEqual([...errors, ...external, ...pageerrors], []);
   console.log(
     "PASS themes, dialogs, actions, audit downloads, layout, console and network",

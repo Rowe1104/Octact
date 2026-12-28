@@ -35,6 +35,23 @@ const init = `(()=>{
   });
   new MutationObserver(()=>command(document.documentElement.classList.contains("light")?"light":"dark")).observe(document.documentElement,{attributes:true,attributeFilter:["class"]});
  const runtime=OCTACT_RUNTIME_CONFIG;
+ document.documentElement.classList.toggle("light",runtime.theme==="light" || (runtime.theme==="system" && matchMedia("(prefers-color-scheme: light)").matches));
+ if(shell==="linux"){
+   let last="";
+   const sync=()=>{
+     const bar=document.querySelector("header"),actions=bar?.querySelector(".toolbar");
+     const bounds=actions?.getBoundingClientRect();
+     const region=bar&&bounds&&!document.querySelector("dialog[open]")?"drag:"+Math.floor(bounds.left)+":"+Math.floor(bar.getBoundingClientRect().bottom):"drag:0:0";
+     if(region!==last){command(region);last=region}
+   };
+   const observer=new ResizeObserver(sync);
+   new MutationObserver(()=>{
+     const actions=document.querySelector("header .toolbar");
+     if(actions)observer.observe(actions);
+     sync();
+   }).observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:["open"]});
+   addEventListener("resize",sync);
+ }
  Object.defineProperty(window,"octact",{value:Object.freeze({origin,nonce:"OCTACT_DOCUMENT_TOKEN",...runtime,postMessage:data=>channel.postMessage("A"+data)})});
  window.chrome?.webview?.addEventListener("message",event=>window.postMessage(event.data,origin));
 })();`;
@@ -43,7 +60,7 @@ writeFileSync(
   `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-OCTACT_DOCUMENT_TOKEN'; style-src 'nonce-OCTACT_DOCUMENT_TOKEN'; img-src data:; base-uri 'none'; form-action 'none'; frame-src 'none'; object-src 'none'">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="color-scheme" content="dark light"><title>Octact · 私网工作台</title>
+<meta name="color-scheme" content="dark light"><title>Octact</title>
 <style nonce="OCTACT_DOCUMENT_TOKEN">${css}</style></head>
 <body><div id="root">ERR_UNAVAILABLE · 正在启动工作台</div><script type="module" nonce="OCTACT_DOCUMENT_TOKEN">${init}\n${js}\n</script></body></html>`,
 );

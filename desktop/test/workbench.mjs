@@ -48,6 +48,25 @@ try {
             events.push(m.action);
             return;
           }
+          if (shell === "linux" && m.url === "window:clipboard") {
+            if (
+              raw[0] !== "A" ||
+              m.authorization !== "Bearer " + "t".repeat(43) ||
+              m.args.text !== "[]"
+            )
+              throw Error("clipboard");
+            events.push(["clipboard_write"]);
+            window.postMessage(
+              JSON.stringify({
+                v: 1,
+                id: m.id,
+                nonce: m.nonce,
+                result: { ok: true },
+              }),
+              location.origin,
+            );
+            return;
+          }
           if (
             raw[0] !== "A" ||
             m.authorization !== "Bearer " + "t".repeat(43) ||
@@ -135,6 +154,18 @@ try {
     await page.getByText("MCP Tools · 1").waitFor();
     await page.getByText("试调 hosts_list").click();
     await page.getByRole("dialog").locator("pre").getByText("[]").waitFor();
+    if (shell === "linux") {
+      await page.getByText("复制 JSON").click();
+      await page.getByText("已复制").waitFor();
+      const actions = await page.evaluate(() => window.events);
+      assert.ok(actions.some((e) => e[0] === "clipboard_write"));
+      assert.equal(
+        actions
+          .filter((e) => typeof e === "string" && e.startsWith("drag:"))
+          .at(-1),
+        "drag:0:0",
+      );
+    }
     await page.keyboard.press("Escape");
     await page.getByTitle("重新检测").click();
     await page.getByText("一键安装").click();

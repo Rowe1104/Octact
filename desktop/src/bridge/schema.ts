@@ -2,10 +2,27 @@ import * as v from "valibot";
 const str = v.string(),
   bool = v.boolean(),
   num = v.number();
-const status = v.looseObject({ name: str, os: str, arch: str, version: str });
+const status = v.looseObject({
+  name: str,
+  os: str,
+  arch: str,
+  version: str,
+  has_display: v.optional(bool),
+  default_shell: v.optional(str),
+  mesh_ip: v.optional(str),
+  cpu_count: v.optional(num),
+  memory_bytes: v.optional(num),
+  available_memory_bytes: v.optional(num),
+  disk_bytes: v.optional(num),
+  disk_free_bytes: v.optional(num),
+  active_sessions: v.optional(num),
+});
 const host = v.looseObject({
   node_id: str,
   alias: str,
+  has_display: v.optional(bool),
+  lan_addr: v.optional(str),
+  mesh_ip: v.optional(str),
   online: bool,
   connection: str,
   latency_ms: num,
@@ -23,7 +40,12 @@ const settings = v.object({
   mesh_name: str,
   mesh_secret_set: bool,
   relay_peers: v.nullable(v.array(str)),
-  theme: str,
+  theme: v.picklist(["system", "dark", "light"]),
+  node_id: v.optional(str),
+  mesh_ip: v.optional(str),
+  active_sessions: v.optional(num),
+  restart_required: v.optional(bool),
+  default_relays: v.optional(v.array(str)),
 });
 const event = v.looseObject({
   id: str,
@@ -42,6 +64,10 @@ const entry = v.union([
   v.looseObject({
     name: str,
     title: v.optional(str),
+    category: v.optional(str),
+    arguments: v.nullish(
+      v.array(v.object({ name: str, required: v.optional(bool) })),
+    ),
     description: v.optional(str),
     uri: v.optional(str),
     content: v.optional(str),
@@ -130,6 +156,9 @@ export const results = {
   host_status: status,
   hosts_add: v.object({ alias: str, node_id: str }),
   hosts_delete: ok,
+  hosts_update: ok,
+  clipboard_write: ok,
+  mesh_credentials: v.object({ mesh_name: str, mesh_secret: str }),
   connection_code: v.object({ code: str }),
   reset_token: ok,
   settings,
@@ -167,14 +196,32 @@ export const groups = [
   ["桌面", "gui_windows", "gui_snapshot", "gui_capture", "gui_act"],
   ["审计", "audit_query"],
 ];
+const categories = new Map(
+  [
+    "hosts",
+    "command",
+    "files",
+    "logs",
+    "process",
+    "terminal",
+    "tunnels",
+    "desktop",
+    "audit",
+  ].map((id, i) => [id, groups[i][0]]),
+);
 export function toolGroups(data: Integration) {
-  const names = data.tools.length
-    ? data.tools.map((t) => (typeof t === "string" ? t : t.name))
-    : data.mcp_tools;
-  return groups
-    .map(([label, ...tools]) => ({
-      label,
-      tools: tools.filter((t) => names.includes(t)),
-    }))
-    .filter((g) => g.tools.length);
+  // Legacy name-only inventories mixed tools with privileged management methods.
+  const grouped = new Map<string, string[]>();
+  for (const item of data.tools.length ? data.tools : data.mcp_tools) {
+    const name = typeof item === "string" ? item : item.name;
+    const legacy = groups.find((g) => g.slice(1).includes(name))?.[0];
+    if (!data.tools.length && !legacy) continue;
+    const label =
+      (typeof item !== "string" && item.category
+        ? categories.get(item.category)
+        : legacy) ?? "其他";
+    if (!grouped.has(label)) grouped.set(label, []);
+    grouped.get(label)!.push(name);
+  }
+  return Array.from(grouped, ([label, tools]) => ({ label, tools }));
 }

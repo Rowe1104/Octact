@@ -189,3 +189,29 @@ test("setup inspects all five client results and rejects partial success", async
   checkSetup(removed, "all", false);
   assert.throws(() => parse("setup_apply", { ok: true }), /ERR_LOCAL_API/);
 });
+
+import { previewCode, relays, address } from "../src/validation.ts";
+test("connection preview validates v2 and excludes secrets", () => {
+  const code =
+    "octact://connect?v=2&id=" +
+    "a".repeat(64) +
+    "&name=Lab&lan=192.0.2.1:7680&tok=" +
+    "A".repeat(43);
+  assert.deepEqual(previewCode(code), {
+    name: "Lab",
+    id: "a".repeat(64),
+    lan: "192.0.2.1:7680",
+    mesh: false,
+  });
+  for (const suffix of ["&id=x", "&mesh=net", "&extra=x", "#", "&fp=a"])
+    assert.equal(previewCode(code + suffix), undefined);
+  assert.ok(address("[::1]:0", true));
+  assert.ok(!address("300.1.1.1:123", true));
+  assert.match(relays("tcp://example:1000\nwg://invalid").error, /第 2 行/);
+});
+test("new tools remain visible, unknown categories are grouped", () => {
+  const data = parse("integration_status", {
+    tools: [{ name: "new_tool", category: "new" }],
+  });
+  assert.deepEqual(toolGroups(data), [{ label: "其他", tools: ["new_tool"] }]);
+});

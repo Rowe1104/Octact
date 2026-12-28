@@ -14,10 +14,13 @@ function createDemo(): Call {
       name,
       id: name.toLowerCase().replace(" ", "-"),
       config_path: "/demo/" + name + "/mcp.json",
-      skills_dir: "/demo/" + name + "/skills",
+      skills_dir:
+        i === 0 || i === 4
+          ? "/demo/shared/skills"
+          : "/demo/" + name + "/skills",
       detected: i !== 4,
       mcp_installed: i < 3,
-      skills_installed: i < 2,
+      skills_installed: i < 2 || i === 4,
     }),
   );
   const skills = [
@@ -74,7 +77,26 @@ function createDemo(): Call {
       '[mcp_servers.octact]\ncommand = "octact"\nargs = ["mcp"]',
     skills,
     clients,
-    tools: groups.flatMap((g) => g.slice(1)),
+    tools: groups.flatMap((g, i) =>
+      g.slice(1).map((name) => ({
+        name,
+        category: [
+          "hosts",
+          "command",
+          "files",
+          "logs",
+          "process",
+          "terminal",
+          "tunnels",
+          "desktop",
+          "audit",
+        ][i],
+        description:
+          name === "hosts_list"
+            ? "列举主机并可探测在线状态。"
+            : g[0] + "工具 · " + name,
+      })),
+    ),
     resources: [
       { name: "hosts", uri: "octact://hosts", description: "主机目录" },
       {
@@ -90,7 +112,11 @@ function createDemo(): Call {
     ],
     prompts: [
       { name: "multi_host_health_check", description: "检查主机状态" },
-      { name: "remote_debug_service", description: "排查进程异常" },
+      {
+        name: "remote_debug_service",
+        description: "排查进程异常",
+        arguments: [{ name: "host" }, { name: "service_or_log" }],
+      },
       { name: "cross_host_deploy", description: "跨主机部署" },
     ],
   };
@@ -99,6 +125,10 @@ function createDemo(): Call {
     listen_addr: "192.168.1.36:7680",
     configured_listen: "0.0.0.0:7680",
     theme: "dark",
+    mesh_ip: "10.79.67.2",
+    node_id: "demo-0",
+    active_sessions: 2,
+    default_relays: ["tcp://relay.example:11010"],
     easytier_enabled: true,
     easytier_connected: true,
     mesh_name: "studio",
@@ -121,14 +151,29 @@ function createDemo(): Call {
       alias,
       node_id: "demo-" + i,
       online: i !== 6,
+      error_code: i === 6 ? "ERR_AUTH" : undefined,
+      lan_addr: "192.168.1." + (36 + i) + ":7680",
+      mesh_ip: "10.79.67." + (2 + i),
       os,
       arch,
-      latency_ms: [0, 3, 6, 42, 2, 28, 0][i],
+      latency_ms: [0, 3, 6, 42, 2, 182, 0][i],
       connection: i === 0 ? "local" : [3, 5].includes(i) ? "easytier" : "lan",
       status:
         i === 6
           ? undefined
-          : { name: i ? alias : settings.name, os, arch, version: "v0.3.0" },
+          : {
+              name: i ? alias : settings.name,
+              os,
+              arch,
+              version: i === 1 ? "v0.2.9" : "v0.3.0",
+              has_display: i !== 1 && i !== 3,
+              default_shell: os === "windows" ? "cmd.exe" : "/bin/bash",
+              cpu_count: 12,
+              memory_bytes: 32000000000,
+              available_memory_bytes: 18500000000,
+              disk_bytes: 512000000000,
+              disk_free_bytes: 194000000000,
+            },
     };
   });
   const actions = [
@@ -155,8 +200,18 @@ function createDemo(): Call {
       id: String(i),
       ts: new Date(Date.now() - i * i * 57000 - 18000).toISOString(),
       direction,
-      source: direction === "inbound" ? "remote:" + peer : i % 2 ? "mcp" : "ui",
-      host: direction === "outbound" ? peer : "local",
+      source:
+        direction === "inbound"
+          ? "remote:" + peer
+          : i === 3
+            ? "cli"
+            : i === 7
+              ? "ui"
+              : i % 2
+                ? "mcp"
+                : "ui",
+      host:
+        direction === "outbound" ? (i === 9 ? "8ab12e5ef6" : peer) : "local",
       action: [
         "hosts_list",
         "exec",
@@ -182,11 +237,20 @@ function createDemo(): Call {
       (h) => h.node_id === (a.node_id ?? a.host) || h.alias === a.host,
     );
     switch (op) {
+      case "mesh_credentials":
+        return { mesh_name: settings.mesh_name, mesh_secret: "example-only" };
+      case "hosts_update":
+        if (!peer) throw Error("ERR_UNKNOWN_HOST");
+        if (a.alias) peer.alias = String(a.alias);
+        return { ok: true };
       case "settings":
         return settings;
       case "settings_update": {
         const { listen_addr, mesh_secret, ...patch } = a;
-        if (listen_addr) settings.configured_listen = String(listen_addr);
+        if (listen_addr) {
+          settings.configured_listen = String(listen_addr);
+          settings.restart_required = listen_addr !== "0.0.0.0:7680";
+        }
         if (mesh_secret) settings.mesh_secret_set = true;
         Object.assign(settings, patch);
         settings.easytier_connected = settings.easytier_enabled;
@@ -262,6 +326,9 @@ function createDemo(): Call {
       case "audit_export": {
         const rows = events.filter(
           (e) =>
+            (!a.only_failures || e.status !== "ok") &&
+            (!a.hide_probes ||
+              !["host_status", "hosts_list"].includes(e.action)) &&
             (!a.since || e.ts >= String(a.since)) &&
             (!a.until || e.ts <= String(a.until)) &&
             (!a.host || e.host === a.host) &&
@@ -281,7 +348,7 @@ function createDemo(): Call {
         };
       }
       case "check_update":
-        return "演示模式无法检查更新";
+        throw Error("演示模式无法检查更新");
       case "shutdown":
         throw Error("ERR_UNAVAILABLE");
     }
