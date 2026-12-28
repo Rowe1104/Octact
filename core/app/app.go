@@ -79,6 +79,13 @@ func Run(p ports.Platform, args []string, stdout, stderr io.Writer) int {
 func GuardHelper(h update.Native) (io.Closer, error) { return update.Guard(h) }
 
 func Execute(ctx context.Context, h ports.Host, args []string, in io.ReadCloser, out, diag io.Writer) int {
+	if handled, err := inventory(ctx, h, args, in, out); handled {
+		if err != nil {
+			fmt.Fprintln(diag, err)
+			return 50
+		}
+		return 0
+	}
 	cfg := node.Config{Host: h, Name: "node", Version: Version}
 	fail := func(e error) int {
 		env, n := protocol.FailureEnvelope(e, "")

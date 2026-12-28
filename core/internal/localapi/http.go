@@ -1,0 +1,143 @@
+// Package localapi provides the v2 loopback control channel. No HTTP proxy,
+// cookies, redirects or cross-origin requests participate in this protocol.
+package localapi
+
+import (
+	"bytes"
+	"context"
+	"crypto/subtle"
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"octact/core/internal/config"
+	"octact/core/ports"
+)
+
+type Runtime struct {
+	Addr  string `json:"addr"`
+	Token string `json:"token"`
+	PID   int    `json:"pid"`
+}
+type Dispatch func(context.Context, string, string, json.RawMessage) (any, error)
+
+type Server struct {
+	http *http.Server
+	path string
+	done chan struct{}
+}
+
+func Start(ctx context.Context, fs config.Files, dir string, call Dispatch, stop func()) (*Server, error) {
+	ln, e := net.Listen("tcp4", "127.0.0.1:0")
+	if e != nil {
+		return nil, e
+	}
+	rt := Runtime{ln.Addr().String(), config.Secret(), os.Getpid()}
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Content-Type", "application/json")
+		origin := r.Header.Get("Origin")
+		if r.Host != rt.Addr || r.Method != "POST" || origin != "" && origin != "http://"+rt.Addr || r.Header.Get("Content-Type") != "application/json" || subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+rt.Token)) != 1 {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		action, ok := strings.CutPrefix(r.URL.Path, "/v2/")
+		data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 64<<10))
+		if !ok || r.URL.RawQuery != "" || strings.Contains(action, "/") || err != nil || !utf8.Valid(data) || !json.Valid(data) || !bytes.HasPrefix(bytes.TrimSpace(data), []byte("{")) {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		source := r.Header.Get("X-Octact-Source")
+		if source != "mcp" && source != "cli" {
+			source = "ui"
+		}
+		v, err := call(r.Context(), source, action, data)
+		if err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]string{"error_code": err.Error()})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(v)
+		if action == "shutdown" {
+			_ = http.NewResponseController(w).Flush()
+			stop()
+		}
+	})
+	srv := &Server{http: &http.Server{Handler: handler, BaseContext: func(net.Listener) context.Context { return ctx }, ReadTimeout: 3 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 10 * time.Second, MaxHeaderBytes: 8192}, path: filepath.Join(dir, "runtime.json"), done: make(chan struct{})}
+	data, _ := json.Marshal(rt)
+	if e = ports.SaveState(fs, srv.path, data); e != nil {
+		ln.Close()
+		return nil, e
+	}
+	go func() {
+		defer close(srv.done)
+		if e := srv.http.Serve(ln); !errors.Is(e, http.ErrServerClosed) {
+			stop()
+		}
+	}()
+	return srv, nil
+}
+
+func (s *Server) Close(ctx context.Context) error {
+	err := s.http.Shutdown(ctx)
+	if err != nil {
+		_ = s.http.Close()
+	}
+	<-s.done
+	return errors.Join(err, os.Remove(s.path))
+}
+
+func Client(fs config.Files, dir string) (Runtime, error) {
+	var r Runtime
+	path := filepath.Join(dir, "runtime.json")
+	if e := fs.CheckFile(path); e != nil {
+		return r, e
+	}
+	b, e := os.ReadFile(path)
+	if e != nil || len(b) > 4096 || json.Unmarshal(b, &r) != nil || len(r.Token) != 43 {
+		return Runtime{}, config.ErrInvalid
+	}
+	ap, e := netip.ParseAddrPort(r.Addr)
+	if e != nil || !ap.Addr().IsLoopback() || ap.Port() == 0 {
+		return Runtime{}, config.ErrInvalid
+	}
+	return r, nil
+}
+
+func (r Runtime) Call(ctx context.Context, source, action string, args json.RawMessage) (json.RawMessage, error) {
+	req, e := http.NewRequestWithContext(ctx, "POST", "http://"+r.Addr+"/v2/"+action, bytes.NewReader(args))
+	if e != nil {
+		return nil, e
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+r.Token)
+	req.Header.Set("X-Octact-Source", source)
+	tr := &http.Transport{DisableKeepAlives: true, ResponseHeaderTimeout: 15 * time.Second}
+	res, e := tr.RoundTrip(req)
+	if e != nil {
+		return nil, errors.New("ERR_NODE_UNREACHABLE")
+	}
+	defer res.Body.Close()
+	data, e := io.ReadAll(io.LimitReader(res.Body, 8<<20))
+	if e != nil || !json.Valid(data) {
+		return nil, errors.New("ERR_LOCAL_API")
+	}
+	if res.StatusCode != http.StatusOK {
+		var body struct {
+			Code string `json:"error_code"`
+		}
+		if json.Unmarshal(data, &body) == nil && strings.HasPrefix(body.Code, "ERR_") {
+			return nil, errors.New(body.Code)
+		}
+		return nil, errors.New("ERR_LOCAL_API")
+	}
+	return data, nil
+}

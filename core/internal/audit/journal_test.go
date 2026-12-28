@@ -1,0 +1,73 @@
+package audit
+
+import (
+	"bytes"
+	"encoding/csv"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestJournalRedactionRotationAndRetention(t *testing.T) {
+	j := NewJournal(t.TempDir())
+	j.rotate = 450
+	at := time.Date(2026, 7, 1, 12, 34, 56, 12, time.UTC)
+	j.now = func() time.Time { return at }
+	if err := os.Mkdir(j.dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"audit-2026-06-01.jsonl", "keep.jsonl"} {
+		if err := os.WriteFile(filepath.Join(j.dir, name), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	secret := "octact://connect?v=2&tok=PRIVATE&mkey=SECRET"
+	j.Record(DirectionInbound, secret, secret, secret, time.Second, secret)
+	for i := range 4 {
+		j.Record(DirectionLocal, "cli", "local", "host_status", time.Duration(i)*time.Millisecond, "")
+	}
+	files, _ := filepath.Glob(filepath.Join(j.dir, "audit-*.jsonl"))
+	if len(files) != 5 {
+		t.Fatalf("%d rotations", len(files))
+	}
+	if _, err := os.Stat(filepath.Join(j.dir, "keep.jsonl")); err != nil {
+		t.Fatal(err)
+	}
+	got, err := j.Query(Filter{Direction: DirectionLocal, Since: at, Until: at, Query: "主机", Limit: 2})
+	if err != nil || len(got) != 2 || got[0].Duration != 3 || got[1].Duration != 2 {
+		t.Fatal(got, err)
+	}
+	for _, format := range []string{"jsonl", "csv"} {
+		data, err := j.Export(Filter{}, format)
+		if err != nil || strings.Contains(data, "PRIVATE") || strings.Contains(data, "SECRET") || strings.Contains(data, "octact://") || !strings.Contains(data, "ERR_INTERNAL") {
+			t.Fatal("redaction", err)
+		}
+		if format == "csv" {
+			rows, e := csv.NewReader(strings.NewReader(data)).ReadAll()
+			if e != nil || len(rows) != 6 || len(rows[0]) != 10 {
+				t.Fatal("CSV schema", e)
+			}
+		}
+	}
+}
+func TestJournalWriteFailureIsDiagnostic(t *testing.T) {
+	j := NewJournal(t.TempDir())
+	var b bytes.Buffer
+	j.diag = &b
+	if err := os.WriteFile(j.dir, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	j.Record(DirectionLocal, "cli", "local", "host_status", 0, "")
+	if !strings.Contains(b.String(), "write failed") {
+		t.Fatal("missing diagnostic")
+	}
+	if err := os.Remove(j.dir); err != nil {
+		t.Fatal(err)
+	}
+	j.Record(DirectionLocal, "cli", "local", "host_status", 0, "")
+	if got, err := j.Query(Filter{}); err != nil || len(got) != 1 {
+		t.Fatal(got, err)
+	}
+}
