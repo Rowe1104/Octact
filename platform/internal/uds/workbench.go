@@ -73,6 +73,9 @@ func (s *Surface) Run(ctx context.Context, html []byte, receive func(string)) er
 	defer w.Close()
 	s.stdin = w
 	s.lifetime = ctx
+	if s.frame == nil {
+		s.frame = &ports.WindowState{Width: 1200, Height: 820}
+	}
 	frame, _ := json.Marshal(s.frame)
 	if e = send(w, frame); e == nil {
 		e = send(w, html)
@@ -86,7 +89,7 @@ func (s *Surface) Run(ctx context.Context, html []byte, receive func(string)) er
 	scan.Buffer(nil, 256<<10)
 	for scan.Scan() {
 		if scan.Text() == "closing" {
-			if s.frame.Active() > 0 {
+			if s.frame.Active != nil && s.frame.Active() > 0 {
 				s.Window("confirm")
 			} else {
 				s.Window("quit")
@@ -94,7 +97,8 @@ func (s *Surface) Run(ctx context.Context, html []byte, receive func(string)) er
 			continue
 		}
 		if raw, ok := strings.CutPrefix(scan.Text(), "closed:"); ok {
-			if err := json.Unmarshal([]byte(raw), s.frame); err != nil {
+			var next ports.WindowState
+			if err := json.Unmarshal([]byte(raw), &next); err != nil || !next.Valid() {
 				break
 			}
 			timer := time.AfterFunc(2*time.Second, func() { _ = p.Kill() })
@@ -102,6 +106,8 @@ func (s *Surface) Run(ctx context.Context, html []byte, receive func(string)) er
 			if !timer.Stop() || err != nil || !state.Success() {
 				return errors.New("ERR_UNAVAILABLE · WebKit shutdown")
 			}
+			// Only commit placement after the helper exits successfully.
+			s.frame.Width, s.frame.Height, s.frame.Maximized = next.Width, next.Height, next.Maximized
 			return nil
 		}
 		b, e := base64.StdEncoding.DecodeString(scan.Text())
