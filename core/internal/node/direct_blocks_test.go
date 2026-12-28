@@ -15,15 +15,17 @@ import (
 func TestQUICUpgradeAndBlocks(t *testing.T) {
 	a, _, _ := launch(t)
 	b, _, _ := launch(t)
-	h, err := a.store.AddCode(b.store.Settings().Code(b.addr), "target")
-	if err != nil {
+	if _, err := a.store.AddCode(b.store.Settings().Code(b.addr), "target"); err != nil {
 		t.Fatal(err)
 	}
-	h, _ = a.store.Find("target")
-	if _, _, err = a.remoteStatus(t.Context(), h); err != nil {
+	h, found := a.store.Find("target")
+	if !found {
+		t.Fatal("missing saved target")
+	}
+	if _, _, err := a.remoteStatus(t.Context(), h); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = b.store.AddCode(a.store.Settings().Code(a.addr), "caller"); err != nil {
+	if _, err := b.store.AddCode(a.store.Settings().Code(a.addr), "caller"); err != nil {
 		t.Fatal(err)
 	}
 	back, _ := b.store.Find("caller")

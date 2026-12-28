@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -36,6 +37,11 @@ type Server struct {
 	http *http.Server
 	path string
 	done chan struct{}
+
+	// Track only connections that have not yet sent a complete header.
+	// A nil map means shutdown has begun, including for racing accepts.
+	mu      sync.Mutex
+	pending map[net.Conn]struct{}
 }
 
 func Start(ctx context.Context, fs config.Files, dir, version string, call Dispatch, stop func()) (*Server, error) {
@@ -137,9 +143,11 @@ func Start(ctx context.Context, fs config.Files, dir, version string, call Dispa
 			IdleTimeout:       60 * time.Second,
 			MaxHeaderBytes:    16384,
 		},
-		path: filepath.Join(dir, "runtime.json"),
-		done: make(chan struct{}),
+		path:    filepath.Join(dir, "runtime.json"),
+		done:    make(chan struct{}),
+		pending: make(map[net.Conn]struct{}),
 	}
+	srv.http.ConnState = srv.trackPending
 	data, _ := json.Marshal(rt)
 	if e = ports.SaveState(fs, srv.path, data); e != nil {
 		ln.Close()
@@ -154,7 +162,33 @@ func Start(ctx context.Context, fs config.Files, dir, version string, call Dispa
 	return srv, nil
 }
 
+func (s *Server) trackPending(c net.Conn, state http.ConnState) {
+	s.mu.Lock()
+	switch state {
+	case http.StateNew:
+		if s.pending == nil {
+			s.mu.Unlock()
+			_ = c.Close()
+			return
+		}
+		s.pending[c] = struct{}{}
+	case http.StateActive, http.StateClosed:
+		delete(s.pending, c)
+	}
+	s.mu.Unlock()
+}
+
 func (s *Server) Close(ctx context.Context) error {
+	// net/http gives StateNew sockets five seconds before treating them as
+	// idle. That exceeds the node's shutdown budget. Close unused dials now
+	// and let Shutdown drain active handlers, including the shutdown reply.
+	s.mu.Lock()
+	pending := s.pending
+	s.pending = nil
+	s.mu.Unlock()
+	for c := range pending {
+		_ = c.Close()
+	}
 	err := s.http.Shutdown(ctx)
 	if err != nil {
 		_ = s.http.Close()

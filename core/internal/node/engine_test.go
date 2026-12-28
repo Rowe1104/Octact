@@ -154,6 +154,32 @@ func callJSON(t *testing.T, rt localapi.Runtime, action string, args map[string]
 	return out
 }
 
+// A pooled HTTP client can finish a dial after another connection has
+// already served the request. Such a socket has no request to drain.
+func TestShutdownWithUnusedLocalConnection(t *testing.T) {
+	e, rt, _ := launch(t)
+	spare, err := net.DialTimeout("tcp4", rt.Addr, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer spare.Close()
+
+	// The next connection must be accepted after the spare, without sleeps.
+	callJSON(t, rt, "settings", map[string]any{})
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	if err := e.Stop(ctx); err != nil {
+		t.Fatalf("unused local connection prevented shutdown: %v", err)
+	}
+	if err := spare.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	var b [1]byte
+	if _, err := spare.Read(b[:]); !errors.Is(err, io.EOF) {
+		t.Fatalf("unused socket not closed cleanly: %v", err)
+	}
+}
+
 func TestMultiNodeEndToEndAndSecurity(t *testing.T) {
 	ctrl, ctrlAPI, _ := launch(t)
 	nodeA, apiA, _ := launch(t)

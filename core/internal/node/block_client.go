@@ -222,7 +222,7 @@ func (e *Engine) blockTransfer(ctx context.Context, h config.Host, flow traffic,
 	}
 	start := time.Now()
 	raw, _ := json.Marshal(q)
-	res, path, err := client.request(ctx, "POST", "open", raw, "", false)
+	res, _, err := client.request(ctx, "POST", "open", raw, "", false)
 	if err != nil {
 		return stats, "", true, err
 	}
@@ -258,7 +258,7 @@ func (e *Engine) blockTransfer(ctx context.Context, h config.Host, flow traffic,
 			}
 		}()
 	}
-	path, err = client.copy(ctx, watch, st.Plan, file, dst)
+	path, err := client.copy(ctx, watch, st.Plan, file, dst)
 	if err != nil {
 		return stats, "", true, err
 	}
