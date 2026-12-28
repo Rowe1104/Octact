@@ -25,9 +25,9 @@ const directProtocol = "octact/direct-1"
 const featureHeader = "X-Octact-Features"
 
 type offer struct {
-	Caller, Target string
-	Candidates     []netip.AddrPort
-	LAN, Wide      bool
+	Caller, Target    string
+	Candidates        []netip.AddrPort
+	LAN, Wide, Duplex bool
 }
 
 type answer struct {
@@ -91,6 +91,7 @@ type directSession struct {
 	mu       sync.Mutex
 	active   int
 	draining bool
+	duplex   bool
 }
 
 func (d *directSession) release() {
@@ -98,7 +99,7 @@ func (d *directSession) release() {
 	d.active--
 	closeNow := d.draining && d.active == 0
 	d.mu.Unlock()
-	if closeNow {
+	if closeNow && !d.duplex {
 		d.conn.CloseWithError(0, "retired")
 	}
 }
@@ -111,7 +112,7 @@ func (d *directSession) retire() {
 	d.draining = true
 	idle := d.active == 0
 	d.mu.Unlock()
-	if idle {
+	if idle && !d.duplex {
 		d.conn.CloseWithError(0, "retired")
 	}
 }
@@ -200,14 +201,74 @@ func (e *Engine) handleDirect(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		defer conn.CloseWithError(0, "closed")
-		for {
-			stream, err := conn.AcceptStream(e.ctx)
-			if err != nil {
-				return
+		if q.Duplex {
+			// Reverse use is possible only for a host that has already been
+			// paired and contacted locally. Never learn credentials from an offer.
+			e.mu.Lock()
+			pc := e.cache[q.Caller]
+			e.mu.Unlock()
+			if h, ok := e.store.Find(q.Caller); ok && pc != nil && pc.host == h && h.NodeID == q.Caller {
+				go func() {
+					probe, stop := context.WithTimeout(pc.dialCtx, 5*time.Second)
+					defer stop()
+					pc.promote(probe, &directSession{conn: conn, duplex: true}, true)
+				}()
 			}
-			e.direct.Push(&directStream{Stream: stream, session: conn, peer: q.Caller})
 		}
+		e.acceptDirect(conn, q.Caller)
 	}()
+}
+
+func (e *Engine) acceptDirect(conn *quic.Conn, id string) {
+	for {
+		stream, err := conn.AcceptStream(e.ctx)
+		if err != nil {
+			return
+		}
+		e.direct.Push(&directStream{Stream: stream, session: conn, peer: id})
+	}
+}
+
+// A successful check on the outbound half does not grant reverse
+// authority. Independently verify the saved token and identity in each direction.
+func (pc *peerClient) promote(ctx context.Context, d *directSession, inbound bool) bool {
+	pc.mu.Lock()
+	busy := pc.connecting || pc.session != nil && pc.session.conn.Context().Err() == nil
+	pc.mu.Unlock()
+	if inbound && busy {
+		return false
+	}
+	tr := &http.Transport{DisableKeepAlives: true, DisableCompression: true, MaxResponseHeaderBytes: 16384, DialTLSContext: func(c context.Context, _, _ string) (net.Conn, error) { return d.open(c) }}
+	ping, err := http.NewRequestWithContext(ctx, "GET", "https://"+pc.host.LANAddr+"/v2/status", nil)
+	if err != nil {
+		return false
+	}
+	ping.Header.Set("Authorization", "Bearer "+pc.host.Token)
+	ping.Header.Set("X-Octact-Peer", pc.engine.store.Settings().NodeID)
+	start := time.Now()
+	reply, err := tr.RoundTrip(ping)
+	if err != nil {
+		return false
+	}
+	data, err := io.ReadAll(io.LimitReader(reply.Body, 16384))
+	reply.Body.Close()
+	var status Status
+	if err != nil || reply.StatusCode != 200 || json.Unmarshal(data, &status) != nil || status.NodeID != pc.host.NodeID {
+		return false
+	}
+	pc.mu.Lock()
+	if ctx.Err() != nil || inbound && (pc.connecting || pc.session != nil && pc.session.conn.Context().Err() == nil) {
+		pc.mu.Unlock()
+		return false
+	}
+	old := pc.session
+	pc.session = d
+	pc.blocks.Store(reply.Header.Get(featureHeader) == "direct-1 blocks-1")
+	pc.paths[direct] = pathState{}
+	pc.paths[direct].connect.success(time.Since(start))
+	pc.mu.Unlock()
+	old.retire()
+	return true
 }
 
 func (pc *peerClient) tryDirect(p peerPath, local, remote netip.Addr) {
@@ -240,7 +301,7 @@ func (pc *peerClient) tryDirect(p peerPath, local, remote netip.Addr) {
 		if len(set.Addresses()) == 0 {
 			return
 		}
-		q := offer{Caller: cfg.NodeID, Target: pc.host.NodeID, Candidates: set.Addresses(), LAN: p == lan, Wide: wide}
+		q := offer{Caller: cfg.NodeID, Target: pc.host.NodeID, Candidates: set.Addresses(), LAN: p == lan, Wide: wide, Duplex: e.direct != nil}
 		body, _ := json.Marshal(q)
 		req, err := http.NewRequestWithContext(ctx, "POST", "https://"+pc.host.LANAddr+"/v2/direct", bytes.NewReader(body))
 		if err != nil {
@@ -267,39 +328,15 @@ func (pc *peerClient) tryDirect(p peerPath, local, remote netip.Addr) {
 			win.Conn.Close()
 			return
 		}
-		d := &directSession{conn: conn}
+		d := &directSession{conn: conn, duplex: q.Duplex}
 		context.AfterFunc(conn.Context(), func() { win.Conn.Close() })
 		cut := context.AfterFunc(e.ctx, func() { conn.CloseWithError(0, "shutdown") })
 		context.AfterFunc(conn.Context(), func() { cut() })
-		// Validate the application identity and bearer over the new session
-		// before making it visible to any business request.
-		tr := &http.Transport{DisableKeepAlives: true, DisableCompression: true, MaxResponseHeaderBytes: 16384, DialTLSContext: func(c context.Context, _, _ string) (net.Conn, error) { return d.open(c) }}
-		ping, _ := http.NewRequestWithContext(ctx, "GET", "https://"+pc.host.LANAddr+"/v2/status", nil)
-		ping.Header = req.Header.Clone()
-		start := time.Now()
-		reply, err := tr.RoundTrip(ping)
-		if err != nil {
-			d.retire()
-			return
+		if q.Duplex {
+			go e.acceptDirect(conn, pc.host.NodeID)
 		}
-		data, err = io.ReadAll(io.LimitReader(reply.Body, 16384))
-		reply.Body.Close()
-		var status Status
-		if err != nil || reply.StatusCode != 200 || json.Unmarshal(data, &status) != nil || status.NodeID != pc.host.NodeID {
-			d.retire()
-			return
+		if !pc.promote(ctx, d, false) {
+			conn.CloseWithError(0, "unverified")
 		}
-		pc.mu.Lock()
-		if ctx.Err() != nil {
-			pc.mu.Unlock()
-			d.retire()
-			return
-		}
-		old := pc.session
-		pc.session = d
-		pc.paths[direct] = pathState{}
-		pc.paths[direct].connect.success(time.Since(start))
-		pc.mu.Unlock()
-		old.retire()
 	}()
 }

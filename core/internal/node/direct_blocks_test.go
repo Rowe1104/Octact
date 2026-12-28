@@ -23,6 +23,11 @@ func TestQUICUpgradeAndBlocks(t *testing.T) {
 	if _, _, err = a.remoteStatus(t.Context(), h); err != nil {
 		t.Fatal(err)
 	}
+	if _, err = b.store.AddCode(a.store.Settings().Code(a.addr), "caller"); err != nil {
+		t.Fatal(err)
+	}
+	back, _ := b.store.Find("caller")
+	reverse := b.getPeerClient(back)
 	pc := a.getPeerClient(h)
 	if !pc.blocks.Load() || pc.data[lan] == pc.pools[lan] {
 		t.Fatal("feature or pool reservation missing")
@@ -40,6 +45,18 @@ func TestQUICUpgradeAndBlocks(t *testing.T) {
 	}
 	if _, path, err := a.remoteStatus(t.Context(), h); err != nil || path != "quic" {
 		t.Fatalf("status %s %v", path, err)
+	}
+	for deadline := time.Now().Add(5 * time.Second); ; {
+		if paths := reverse.order(control, time.Now()); len(paths) > 0 && paths[0] == direct {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("return path did not verify independently")
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if _, path, err := b.remoteStatus(t.Context(), back); err != nil || path != "quic" {
+		t.Fatalf("reverse status %s %v", path, err)
 	}
 	root := t.TempDir()
 	for _, download := range []bool{false, true} {

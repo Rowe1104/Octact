@@ -21,8 +21,9 @@ import (
 type CandidateSet struct{ entries []mappedSocket }
 
 type mappedSocket struct {
-	conn  *net.UDPConn
-	addrs []netip.AddrPort
+	conn   *net.UDPConn
+	addrs  []netip.AddrPort
+	subnet netip.Prefix
 }
 
 func (s *CandidateSet) Close() {
@@ -45,12 +46,16 @@ func Gather(ctx context.Context, n ports.Network, local netip.Addr, wide bool) *
 	set := new(CandidateSet)
 	if local.IsValid() && !fakeRange.Contains(local) && !local.IsUnspecified() && local.Zone() == "" {
 		if c, e := net.ListenUDP("udp", net.UDPAddrFromAddrPort(netip.AddrPortFrom(local, 0))); e == nil {
-			set.entries = append(set.entries, mappedSocket{c, []netip.AddrPort{c.LocalAddr().(*net.UDPAddr).AddrPort()}})
+			set.entries = append(set.entries, mappedSocket{conn: c, addrs: []netip.AddrPort{c.LocalAddr().(*net.UDPAddr).AddrPort()}})
 		}
 	}
 	if !wide {
 		return set
 	}
+	// Shared private links may be absent from an old connection code.
+	// Keep these candidates on their own bound sockets, never on a public
+	// STUN socket. Exchange addresses only inside the authenticated channel.
+	set.addPrivateLinks()
 	ctx, cancel := context.WithTimeout(ctx, 2400*time.Millisecond)
 	defer cancel()
 	var mu sync.Mutex
@@ -139,6 +144,44 @@ func Gather(ctx context.Context, n ports.Network, local netip.Addr, wide bool) *
 	}
 	wg.Wait()
 	return set
+}
+
+func (s *CandidateSet) addPrivateLinks() {
+	interfaces, _ := net.Interfaces()
+	for _, iface := range interfaces {
+		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		addrs, _ := iface.Addrs()
+		for _, a := range addrs {
+			prefix, err := netip.ParsePrefix(a.String())
+			if err != nil || !prefix.Addr().Is4() || !prefix.Addr().IsPrivate() || prefix.Bits() < 24 || prefix.Bits() > 30 {
+				continue
+			}
+			if len(s.entries) >= 3 {
+				return
+			}
+			c, err := net.ListenUDP("udp4", net.UDPAddrFromAddrPort(netip.AddrPortFrom(prefix.Addr(), 0)))
+			if err != nil {
+				continue
+			}
+			s.entries = append(s.entries, mappedSocket{conn: c, subnet: prefix, addrs: []netip.AddrPort{c.LocalAddr().(*net.UDPAddr).AddrPort()}})
+		}
+	}
+}
+
+// Never route peer-supplied private candidates across subnets, accept
+// broadcasts or dial the local endpoint. No discovery packets are broadcast.
+func (v mappedSocket) allows(a netip.AddrPort, lan netip.Addr) bool {
+	if !v.subnet.IsValid() {
+		return allowedCandidate(a, lan)
+	}
+	if a.Port() < 1024 || !v.subnet.Contains(a.Addr()) || a.Addr() == v.subnet.Addr() || !a.Addr().IsPrivate() {
+		return false
+	}
+	ip := a.Addr().As4()
+	mask := byte(255 >> (v.subnet.Bits() - 24))
+	return ip[3]&mask != 0 && ip[3]&mask != mask
 }
 
 func globalV6() bool {
@@ -242,7 +285,7 @@ func (s *CandidateSet) Check(ctx context.Context, peer []netip.AddrPort, lan net
 			c := v.conn
 			var dst []netip.AddrPort
 			for _, a := range peer {
-				if allowedCandidate(a, lan) && a.Addr().Is4() == v.addrs[0].Addr().Is4() {
+				if v.allows(a, lan) && a.Addr().Is4() == v.addrs[0].Addr().Is4() {
 					dst = append(dst, a)
 				}
 			}
@@ -262,7 +305,7 @@ func (s *CandidateSet) Check(ctx context.Context, peer []netip.AddrPort, lan net
 					if e != nil {
 						break
 					}
-					if !allowedCandidate(from, lan) {
+					if !v.allows(from, lan) {
 						continue
 					}
 					if client {

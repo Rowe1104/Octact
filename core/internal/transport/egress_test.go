@@ -81,6 +81,15 @@ func TestBoundedAnswers(t *testing.T) {
 	}
 }
 
+func TestPrivatePairScope(t *testing.T) {
+	s := mappedSocket{subnet: netip.MustParsePrefix("192.168.4.1/24")}
+	for raw, want := range map[string]bool{"192.168.4.2:54321": true, "192.168.3.2:54321": false, "192.168.4.1:54321": false, "192.168.4.0:54321": false, "192.168.4.255:54321": false, "192.168.4.2:53": false, "198.18.0.1:54321": false, "8.8.8.8:54321": false} {
+		if s.allows(netip.MustParseAddrPort(raw), netip.Addr{}) != want {
+			t.Error(raw)
+		}
+	}
+}
+
 func TestBindingValidation(t *testing.T) {
 	cookie := []byte{0x21, 0x12, 0xa4, 0x42, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}
 	raw := append([]byte{1, 1, 0, 12}, cookie...)
