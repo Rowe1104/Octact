@@ -54,11 +54,11 @@ func newFakePTY(pid int) *fakePTY {
 	return &fakePTY{pid: pid, pr: pr, pw: pw, done: make(chan struct{})}
 }
 
-func (p *fakePTY) PID() int                      { return p.pid }
-func (p *fakePTY) Read(b []byte) (int, error)    { return p.pr.Read(b) }
-func (p *fakePTY) Write(b []byte) (int, error)   { return p.pw.Write(b) }
-func (p *fakePTY) Resize(ports.PTYSize) error    { return nil }
-func (p *fakePTY) Done() <-chan struct{}         { return p.done }
+func (p *fakePTY) PID() int                    { return p.pid }
+func (p *fakePTY) Read(b []byte) (int, error)  { return p.pr.Read(b) }
+func (p *fakePTY) Write(b []byte) (int, error) { return p.pw.Write(b) }
+func (p *fakePTY) Resize(ports.PTYSize) error  { return nil }
+func (p *fakePTY) Done() <-chan struct{}       { return p.done }
 func (p *fakePTY) Close() error {
 	p.once.Do(func() {
 		_ = p.pw.Close()
@@ -76,9 +76,11 @@ func (fixture) CheckFile(string) error   { return nil }
 func (fixture) Lock(path string) (io.Closer, error) {
 	return os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600)
 }
-func (fixture) Replace(temp, target string) error                       { return os.Rename(temp, target) }
-func (fixture) Desktop() string                                         { return "headless" }
-func (fixture) Overview(string) (uint64, uint64, uint64, uint64, error) { return 1024, 512, 4096, 2048, nil }
+func (fixture) Replace(temp, target string) error { return os.Rename(temp, target) }
+func (fixture) Desktop() string                   { return "headless" }
+func (fixture) Overview(string) (uint64, uint64, uint64, uint64, error) {
+	return 1024, 512, 4096, 2048, nil
+}
 func (fixture) Exec(_ context.Context, req ports.ExecRequest) (ports.ExecResult, error) {
 	if req.Command == "fail" {
 		return ports.ExecResult{ExitCode: 2, Stderr: []byte("boom")}, nil

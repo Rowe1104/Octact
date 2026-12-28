@@ -59,7 +59,9 @@ func (meshDNS) LookupIP(ctx context.Context, q platform.DNSQuery) ([]netip.Addr,
 	list = slices.DeleteFunc(list, func(ip netip.Addr) bool { return !publicUnderlay(ip.Unmap()) })
 	return list, err
 }
-func (meshDNS) LookupTXT(context.Context, platform.DNSQuery) (string, error) { return "", net.ErrClosed }
+func (meshDNS) LookupTXT(context.Context, platform.DNSQuery) (string, error) {
+	return "", net.ErrClosed
+}
 func (meshDNS) LookupSRV(context.Context, platform.DNSQuery) ([]*net.SRV, error) {
 	return nil, net.ErrClosed
 }
