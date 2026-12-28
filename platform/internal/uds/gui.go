@@ -297,7 +297,7 @@ func (h *helper) Capture(ctx context.Context, w ports.Window) (v image.Image, e 
 }
 func (h *helper) Act(ctx context.Context, w ports.Window, a ports.Action) error {
 	var ok bool
-	if err := h.call(ctx, "gui.act", w, object{"action": a}, &ok, nil); err != nil {
+	if err := h.call(ctx, "gui.act", w, object{"action": a, "block_ms": 0}, &ok, nil); err != nil {
 		return err
 	}
 	if !ok {

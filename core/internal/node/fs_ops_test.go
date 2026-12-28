@@ -168,14 +168,25 @@ func TestFSTransferRejectsSelfOverwriteAndNesting(t *testing.T) {
 	if err := os.WriteFile(dirFile, []byte(wantContent), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	for _, tc := range []struct {
+	dirCases := []struct {
 		name string
 		to   string
 	}{
 		{"same_dir", srcDir},
 		{"existing_subdir", existingSub},
 		{"nonexistent_nested_subdir", filepath.Join(srcDir, "new", "nested")},
-	} {
+	}
+	// Real OS symlink case (always active on Linux and Developer-Mode/elevated Windows).
+	linkToSub := filepath.Join(root, "link-to-sub")
+	if err := os.Symlink(existingSub, linkToSub); err == nil {
+		dirCases = append(dirCases, struct {
+			name string
+			to   string
+		}{"symlinked_subdir_ancestor", filepath.Join(linkToSub, "copy")})
+	} else if runtime.GOOS != "windows" {
+		t.Fatalf("create symlink to subdir: %v", err)
+	}
+	for _, tc := range dirCases {
 		raw, _ := json.Marshal(map[string]any{
 			"from_host": "local",
 			"from_path": srcDir,
@@ -189,6 +200,29 @@ func TestFSTransferRejectsSelfOverwriteAndNesting(t *testing.T) {
 		if err != nil || string(got) != wantContent {
 			t.Fatalf("%s corrupted directory file: got %q (%v)", tc.name, string(got), err)
 		}
+	}
+
+	// Deterministic cross-platform verification of symlinked-ancestor resolution even on unprivileged Windows.
+	aliasDir := filepath.Join(root, "external-alias")
+	if err := os.MkdirAll(aliasDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	origEval := evalSymlinks
+	evalSymlinks = func(p string) (string, error) {
+		if filepath.Clean(p) == filepath.Clean(aliasDir) {
+			return existingSub, nil
+		}
+		return origEval(p)
+	}
+	srcInfo, err := os.Stat(srcDir)
+	if err != nil {
+		evalSymlinks = origEval
+		t.Fatal(err)
+	}
+	err = validateLocalTransferTarget(srcDir, filepath.Join(aliasDir, "copy"), srcInfo)
+	evalSymlinks = origEval
+	if err != protocol.ErrParams {
+		t.Fatalf("symlinked ancestor targeting src subdir: expected ERR_INVALID_PARAMS, got %v", err)
 	}
 
 	// Sibling directory sharing a string prefix must still be allowed.
@@ -598,5 +632,125 @@ func TestNodeManagedProcessDoesNotKillAfterExit(t *testing.T) {
 	}
 	if runningProc.killCount.Load() != 1 {
 		t.Fatalf("closeAllResources expected 1 Kill on running process, got %d", runningProc.killCount.Load())
+	}
+}
+
+func TestFSWritePreservesExistingPermissions(t *testing.T) {
+	_, api, _ := launch(t)
+	dir := t.TempDir()
+
+	origChmod := chmodFile
+	var mu sync.Mutex
+	var recorded []fs.FileMode
+	chmodFile = func(name string, mode fs.FileMode) error {
+		mu.Lock()
+		recorded = append(recorded, mode)
+		mu.Unlock()
+		return origChmod(name, mode)
+	}
+	t.Cleanup(func() { chmodFile = origChmod })
+
+	// Overwriting an existing file preserves its permission bits.
+	target := filepath.Join(dir, "run.sh")
+	if err := os.WriteFile(target, []byte("#!/bin/sh\necho old\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	beforeStat, err := os.Stat(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantMode := safeFileMode(int64(beforeStat.Mode().Perm()))
+
+	callJSON(t, api, "fs_write", map[string]any{
+		"path":    target,
+		"content": "#!/bin/sh\necho new\n",
+		"mode":    "overwrite",
+	})
+	mu.Lock()
+	if len(recorded) != 1 || recorded[0] != wantMode {
+		mu.Unlock()
+		t.Fatalf("overwrite chmod modes = %v, want [%#o]", recorded, wantMode)
+	}
+	mu.Unlock()
+	if runtime.GOOS != "windows" {
+		st, err := os.Stat(target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st.Mode().Perm() != 0o755 {
+			t.Fatalf("overwritten script lost permissions: got %#o, want 0755", st.Mode().Perm())
+		}
+	}
+
+	// Creating a brand-new file via overwrite defaults to 0644 instead of 0600.
+	fresh := filepath.Join(dir, "fresh.conf")
+	callJSON(t, api, "fs_write", map[string]any{
+		"path":    fresh,
+		"content": "hello=1\n",
+		"mode":    "overwrite",
+	})
+	mu.Lock()
+	if len(recorded) != 2 || recorded[1] != 0o644 {
+		mu.Unlock()
+		t.Fatalf("new file chmod modes = %v, want second=0644", recorded)
+	}
+	mu.Unlock()
+}
+
+type failingOSProcHost struct {
+	fixture
+	listErr error
+}
+
+func (h *failingOSProcHost) ListOSProcesses(string) ([]ports.OSProcess, error) {
+	return nil, h.listErr
+}
+
+func TestProcessListPropagatesSystemEnumerationError(t *testing.T) {
+	host := &failingOSProcHost{listErr: os.ErrPermission}
+	d := t.TempDir()
+	store, err := config.Open(host, d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Update(func(c *config.Settings) {
+		c.ListenAddr = "127.0.0.1:0"
+		c.EasyTierEnabled = false
+	}); err != nil {
+		t.Fatal(err)
+	}
+	store.Close()
+
+	e := New(host, d, "test")
+	ctx, cancel := context.WithCancel(t.Context())
+	t.Cleanup(cancel)
+	if err := e.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		stopCtx, stopCancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer stopCancel()
+		_ = e.Stop(stopCtx)
+	})
+	client, err := localapi.Client(host, d)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Managed-only listing succeeds without invoking ListOSProcesses.
+	res := callJSON(t, client, "process_list", map[string]any{"include_system": false})
+	if len(res["system"].([]any)) != 0 {
+		t.Fatalf("unexpected system list: %v", res)
+	}
+
+	// System process enumeration failure must be reported as ERR_IO, never faked as empty success.
+	if _, err := client.Call(t.Context(), "cli", "process_list", json.RawMessage(`{"include_system":true}`)); err == nil || err.Error() != "ERR_IO" {
+		t.Fatalf("expected ERR_IO when ListOSProcesses fails, got %v", err)
+	}
+	if _, err := client.Call(t.Context(), "cli", "process_list", json.RawMessage(`{"filter":"nginx"}`)); err == nil || err.Error() != "ERR_IO" {
+		t.Fatalf("expected ERR_IO when filtered ListOSProcesses fails, got %v", err)
 	}
 }

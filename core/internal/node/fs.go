@@ -260,6 +260,10 @@ func (e *Engine) handleFSWrite(data json.RawMessage) (any, error) {
 		}
 		return result{"path": target, "bytes_written": n, "mode": mode}, nil
 	}
+	perm := fs.FileMode(0o644)
+	if st, statErr := os.Stat(target); statErr == nil && st.Mode().IsRegular() {
+		perm = safeFileMode(int64(st.Mode().Perm()))
+	}
 	tmp, err := os.CreateTemp(filepath.Dir(target), ".octact-write-*")
 	if err != nil {
 		return nil, protocol.ErrIO
@@ -271,6 +275,9 @@ func (e *Engine) handleFSWrite(data json.RawMessage) (any, error) {
 	}
 	if closeErr := tmp.Close(); err == nil {
 		err = closeErr
+	}
+	if err == nil {
+		err = chmodFile(tmpName, perm)
 	}
 	if err != nil {
 		_ = os.Remove(tmpName)
@@ -369,7 +376,10 @@ func (e *Engine) handleLogTail(data json.RawMessage) (any, error) {
 
 const tarCompleteMarker = "/.octact-transfer-complete"
 
-var chmodFile = os.Chmod
+var (
+	chmodFile    = os.Chmod
+	evalSymlinks = filepath.EvalSymlinks
+)
 
 type transferStats struct {
 	Files int   `json:"files"`
@@ -554,7 +564,23 @@ func validateLocalTransferTarget(srcPath, dstPath string, srcInfo fs.FileInfo) e
 	if err != nil {
 		return protocol.ErrParams
 	}
-	cur := absDst
+	// Find the deepest existing ancestor of dstPath, resolve any symlinks in it,
+	// and check every ancestor of that real path against srcInfo.
+	existing := absDst
+	for {
+		if _, err := os.Stat(existing); err == nil {
+			break
+		}
+		parent := filepath.Dir(existing)
+		if parent == existing {
+			return nil
+		}
+		existing = parent
+	}
+	cur := existing
+	if resolved, err := evalSymlinks(existing); err == nil {
+		cur = resolved
+	}
 	for {
 		if st, err := os.Stat(cur); err == nil && os.SameFile(srcInfo, st) {
 			return protocol.ErrParams

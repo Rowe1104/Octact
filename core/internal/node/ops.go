@@ -211,7 +211,10 @@ func (e *Engine) handleProcessList(data json.RawMessage) (any, error) {
 		var err error
 		sysProcs, err = e.native.ListOSProcesses(req.Filter)
 		if err != nil {
-			sysProcs = []ports.OSProcess{}
+			if strings.HasPrefix(err.Error(), "ERR_") {
+				return nil, err
+			}
+			return nil, protocol.ErrIO
 		}
 	} else {
 		sysProcs = []ports.OSProcess{}
