@@ -80,7 +80,7 @@ func forbidden(p pkg) error {
 	}
 	// The embedded EasyTier WASM runtime uses its own platform adapters.
 	module := func(path string) bool { return p.ImportPath == path || strings.HasPrefix(p.ImportPath, path+"/") }
-	if module("github.com/easytier/easytier/easytier-go") || module("github.com/metacubex/wazero") || p.ImportPath == "golang.org/x/sys/windows" {
+	if module("github.com/easytier/easytier/easytier-go") || module("github.com/metacubex/wazero") || module("github.com/quic-go/quic-go") || module("golang.org/x/net") || module("golang.org/x/crypto") || module("golang.org/x/sys") {
 		return nil
 	}
 	const easyTier = "github.com/easytier/easytier/easytier-go"
@@ -91,7 +91,7 @@ func forbidden(p pkg) error {
 		if isRetired(dep) {
 			return fmt.Errorf("retired import %s -> %s", p.ImportPath, dep)
 		}
-		if native && dep == "syscall" || p.ImportPath == "octact/platform/windows" && dep == "unsafe" {
+		if native && dep == "syscall" || native && dep == "net" && fileImport(p, dep, "network_windows.go", "network_linux.go") || p.ImportPath == "octact/platform/windows" && dep == "golang.org/x/sys/windows" && fileImport(p, dep, "network_windows.go") || p.ImportPath == "octact/platform/windows" && dep == "unsafe" {
 			continue
 		}
 		if strings.HasPrefix(dep, "golang.org/x/sys/") && (!unix || dep != "golang.org/x/sys/unix") {
@@ -101,6 +101,9 @@ func forbidden(p pkg) error {
 			return fmt.Errorf("EasyTier outside transport: %s", p.ImportPath)
 		}
 		if (dep == "net" || dep == "net/http") && (p.ImportPath == "octact/core/internal/node" || p.ImportPath == "octact/core/internal/localapi") {
+			continue
+		}
+		if dep == "net" && p.ImportPath == "octact/core/ports" && fileImport(p, dep, "network.go") || dep == "net/http" && p.ImportPath == "octact/core/internal/transport" && fileImport(p, dep, "egress.go") {
 			continue
 		}
 		if dep == "net" && (p.ImportPath == "octact/core/internal/config" || p.ImportPath == "octact/core/internal/transport") {
@@ -130,7 +133,7 @@ func forbidden(p pkg) error {
 		case "octact/core/internal/node":
 			allowed = dep == "octact/core/internal/setup" || dep == "octact/core/internal/mcp" || dep == "octact/core/internal/audit" || dep == "octact/core/internal/config" || dep == "octact/core/internal/localapi" || dep == "octact/core/internal/protocol" || dep == "octact/core/internal/transport" || dep == "octact/core/ports"
 		case "octact/core/internal/transport":
-			allowed = dep == "octact/core/internal/config" || dep == "octact/core/internal/protocol"
+			allowed = dep == "octact/core/internal/config" || dep == "octact/core/internal/protocol" || dep == "octact/core/ports"
 		case "octact/core/internal/config":
 			allowed = dep == "octact/core/ports"
 		case "octact/core/internal/setup":
@@ -152,7 +155,7 @@ func forbidden(p pkg) error {
 
 	updater := p.ImportPath == "octact/core/internal/update" || (native || p.ImportPath == "octact/core/app") && slices.Contains(p.Deps, "octact/core/internal/update")
 	nodeTree := p.ImportPath == "octact/core/internal/node" || p.ImportPath == "octact/core/internal/localapi" || (native || p.ImportPath == "octact/core/app") && slices.Contains(p.Deps, "octact/core/internal/node")
-	network := nodeTree || p.ImportPath == "octact/core/internal/transport" || p.ImportPath == "octact/core/internal/config" || updater
+	network := p.ImportPath == "octact/core/ports" || slices.Contains(p.Deps, "octact/core/ports") || nodeTree || p.ImportPath == "octact/core/internal/transport" || p.ImportPath == "octact/core/internal/config" || updater
 	for _, dep := range p.Deps {
 		if isRetired(dep) {
 			return fmt.Errorf("%s depends on retired %s", p.ImportPath, dep)
@@ -162,7 +165,7 @@ func forbidden(p pkg) error {
 		}
 		if strings.HasPrefix(dep, "octact/platform/") && !(unix && dep == "octact/platform/internal/uds") ||
 			(strings.HasPrefix(dep, "golang.org/x/sys/") && !(unix && dep == "golang.org/x/sys/unix")) ||
-			dep == "runtime/cgo" || dep == "net" && !network || dep == "net/http" && !nodeTree && !updater || dep == "os/exec" {
+			dep == "runtime/cgo" || dep == "net" && !network || dep == "net/http" && !nodeTree && !updater && !(p.ImportPath == "octact/core/internal/transport" && fileImport(p, dep, "egress.go")) || dep == "os/exec" {
 			return fmt.Errorf("%s depends on %s", p.ImportPath, dep)
 		}
 	}

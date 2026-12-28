@@ -4,6 +4,7 @@ package transport
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"net"
@@ -19,8 +20,10 @@ import (
 	et "github.com/easytier/easytier/easytier-go"
 	"github.com/easytier/easytier/easytier-go/platform"
 	"github.com/easytier/easytier/easytier-go/platform/netstd"
+
 	"octact/core/internal/config"
 	p "octact/core/internal/protocol"
+	"octact/core/ports"
 )
 
 const (
@@ -49,26 +52,34 @@ func (r resolvedPeer) URI() string {
 	return fmt.Sprintf("%s://%s:%d", r.Scheme, r.IP.String(), r.Port)
 }
 
-type meshDNS struct{}
+type meshDNS struct{ network ports.Network }
 
-func (meshDNS) LookupIP(ctx context.Context, q platform.DNSQuery) ([]netip.Addr, error) {
+func (d meshDNS) LookupIP(ctx context.Context, q platform.DNSQuery) ([]netip.Addr, error) {
 	if q.Host != "stun.miwifi.com" && q.Host != "stun.cloudflare.com" {
 		return nil, net.ErrClosed
 	}
 	ctx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
 	defer cancel()
+	if d.network != nil && q.IPVersion != 6 {
+		if ips, e := ResolvePublic(ctx, d.network, q.Host, false); e == nil {
+			return ips, nil
+		}
+	}
 	list, err := (netstd.DNSResolver{}).LookupIP(ctx, q)
 	list = slices.DeleteFunc(list, func(ip netip.Addr) bool { return !publicUnderlay(ip.Unmap()) })
 	return list, err
 }
+
 func (meshDNS) LookupTXT(context.Context, platform.DNSQuery) (string, error) {
 	return "", net.ErrClosed
 }
+
 func (meshDNS) LookupSRV(context.Context, platform.DNSQuery) ([]*net.SRV, error) {
 	return nil, net.ErrClosed
 }
 
 type meshSockets struct {
+	network ports.Network
 	allowed []resolvedPeer
 	lookup  func(context.Context, string, string) ([]netip.Addr, error)
 }
@@ -80,12 +91,35 @@ func (s meshSockets) ConnectTCP(ctx context.Context, o platform.TCPConnectOption
 	ap := o.RemoteAddr.AddrPort()
 	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
-	dest, err := s.relayTarget(ctx, ap.Addr().Unmap(), ap.Port())
-	if err != nil {
-		return nil, err
+	system := func(ctx context.Context) (net.Conn, error) {
+		dest, err := s.relayTarget(ctx, ap.Addr().Unmap(), ap.Port())
+		if err != nil {
+			return nil, err
+		}
+		o.RemoteAddr = net.TCPAddrFromAddrPort(dest)
+		return (netstd.SocketFactory{}).ConnectTCP(ctx, o)
 	}
-	o.RemoteAddr = net.TCPAddrFromAddrPort(dest)
-	return (netstd.SocketFactory{}).ConnectTCP(ctx, o)
+	if s.network != nil && o.Bind.Context.SocketMark == nil && o.Bind.Context.NetNS == nil && o.Bind.BindDevice == nil && (o.Bind.LocalAddr == nil || o.Bind.LocalAddr.Port == 0 && o.Bind.LocalAddr.IP.IsUnspecified()) {
+		for _, peer := range s.allowed {
+			if peer.IP == ap.Addr().Unmap() && peer.Port == ap.Port() && trustedPublic(peer.Hostname) && peer.Scheme == "tcp" {
+				return raceTCP(ctx, func(ctx context.Context) (net.Conn, error) {
+					ips, err := ResolvePublic(ctx, s.network, peer.Hostname, false)
+					if err != nil {
+						return nil, err
+					}
+					for _, ip := range ips {
+						var c net.Conn
+						c, err = s.network.DialPhysical(ctx, netip.AddrPortFrom(ip, peer.Port))
+						if err == nil {
+							return c, nil
+						}
+					}
+					return nil, err
+				}, system)
+			}
+		}
+	}
+	return system(ctx)
 }
 
 // The WASM retains the boot-time IP. A new TCP socket must follow the
@@ -129,11 +163,20 @@ func (meshSockets) ListenTCP(ctx context.Context, o platform.TCPListenOptions) (
 	return (&net.ListenConfig{}).Listen(ctx, "tcp4", "127.0.0.1:0")
 }
 
-func (meshSockets) BindUDP(ctx context.Context, o platform.UDPBindOptions) (net.PacketConn, error) {
+func (s meshSockets) BindUDP(ctx context.Context, o platform.UDPBindOptions) (net.PacketConn, error) {
 	switch o.Purpose {
 	case platform.UDPBindHolePunchCandidate, platform.UDPBindHolePunchControl, platform.UDPBindSTUNProbe, platform.UDPBindDirect:
 	default:
 		return nil, net.ErrClosed
+	}
+	if s.network != nil && o.Context.SocketMark == nil && o.Context.NetNS == nil && o.BindDevice == nil && !o.ReuseAddr && !o.ReusePort && !o.OnlyV6 && o.Context.IPVersion != 6 && (o.LocalAddr == nil || o.LocalAddr.IP.IsUnspecified()) {
+		var port uint16
+		if o.LocalAddr != nil {
+			port = uint16(o.LocalAddr.Port)
+		}
+		if c, err := s.network.ListenPhysical(ctx, netip.MustParseAddr("223.5.5.5"), port); err == nil {
+			return publicUDP{c}, nil
+		}
 	}
 	c, e := (netstd.SocketFactory{}).BindUDP(ctx, o)
 	if e != nil {
@@ -153,7 +196,7 @@ func (u publicUDP) WriteTo(b []byte, addr net.Addr) (int, error) {
 }
 
 func publicUnderlay(ip netip.Addr) bool {
-	return ip.Is4() && ip.IsGlobalUnicast() && !ip.IsPrivate() && !netip.MustParsePrefix("100.64.0.0/10").Contains(ip) && ip.As4()[0] != 0
+	return ip.Is4() && publicAddress(ip)
 }
 
 func resolveRelayPeers(ctx context.Context, raw []string, lookup func(context.Context, string, string) ([]netip.Addr, error)) []resolvedPeer {
@@ -253,10 +296,14 @@ type Mesh struct {
 	once        sync.Once
 	dialFn      func(ctx context.Context, targetIP string, port int) (net.Conn, error)
 	closeFn     func() error
+	opened      time.Time
+	health      map[string]relaySample
 	clientConns int // active connections, protected by MeshSupervisor.mu
 }
 
-func OpenMesh(ctx context.Context, cfg MeshConfig) (*Mesh, error) {
+func OpenMesh(ctx context.Context, cfg MeshConfig) (*Mesh, error) { return openMesh(ctx, cfg, nil) }
+
+func openMesh(ctx context.Context, cfg MeshConfig, network ports.Network) (*Mesh, error) {
 	if et.CoreInfo().SHA256 != coreHash {
 		return nil, p.Code("ERR_HASH_MISMATCH")
 	}
@@ -268,14 +315,25 @@ func OpenMesh(ctx context.Context, cfg MeshConfig) (*Mesh, error) {
 	}
 	openCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	peers := resolveRelayPeers(openCtx, cfg.RelayPeers, net.DefaultResolver.LookupNetIP)
+	peers := resolveRelayPeers(openCtx, cfg.RelayPeers, func(ctx context.Context, family, host string) ([]netip.Addr, error) {
+		if network != nil && trustedPublic(host) {
+			trial, stop := context.WithTimeout(ctx, 800*time.Millisecond)
+			defer stop()
+			if ips, e := ResolvePublic(trial, network, host, false); e == nil {
+				return ips, nil
+			}
+		}
+		return net.DefaultResolver.LookupNetIP(ctx, family, host)
+	})
 	if len(peers) == 0 {
 		return nil, p.ErrUnreachable
 	}
+	sockets := meshSockets{allowed: peers, network: network}
 	host, err := et.New(openCtx, et.Options{
 		Platform: platform.Services{
-			Sockets: meshSockets{allowed: peers},
-			DNS:     meshDNS{},
+			Sockets:     sockets,
+			Environment: sockets,
+			DNS:         meshDNS{network},
 		},
 	})
 	if err != nil {
@@ -297,6 +355,7 @@ func OpenMesh(ctx context.Context, cfg MeshConfig) (*Mesh, error) {
 		return nil, p.ErrUnavailable
 	}
 	m.node = inst
+	m.opened = time.Now()
 	ready = true
 	return m, nil
 }
@@ -306,6 +365,52 @@ func (m *Mesh) Listen(port int) (net.Listener, error) {
 		port = VirtualPort
 	}
 	return m.node.Listen("tcp4", ":"+strconv.Itoa(port))
+}
+
+func (m *Mesh) warming() bool { return !m.opened.IsZero() && time.Since(m.opened) < 45*time.Second }
+
+func (m *Mesh) awaitTarget(parent context.Context, ip string) {
+	a, err := netip.ParseAddr(ip)
+	if err != nil || !a.Is4() {
+		return
+	}
+	v := a.As4()
+	want := binary.BigEndian.Uint32(v[:])
+	ctx, cancel := context.WithTimeout(parent, 1500*time.Millisecond)
+	defer cancel()
+	ticker := time.NewTicker(150 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		routes, err := m.node.ListRoute(ctx)
+		if err != nil {
+			return
+		}
+		for _, route := range routes {
+			if route.GetIpv4Addr().GetAddress().GetAddr() == want {
+				return
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+// Prime opens the foreign client without sending any peer request. Concurrent
+// dials share its existing singleflight, even if the first caller times out.
+func (s *MeshSupervisor) Prime(ctx context.Context, h config.Host) {
+	if h.MeshName == "" || h.MeshSecret == "" || h.MeshIP == "" {
+		return
+	}
+	key := h.MeshName + "\x00" + h.MeshSecret
+	s.mu.Lock()
+	skip := !s.enabled || s.runCtx == nil || s.cfg.MeshName == h.MeshName && s.cfg.MeshSecret == h.MeshSecret || s.clients[key] != nil
+	s.mu.Unlock()
+	if !skip {
+		_, _ = s.getOrOpenClientMesh(ctx, h, key, nil)
+	}
 }
 
 func (m *Mesh) Dial(ctx context.Context, targetIP string, port int) (net.Conn, error) {
@@ -318,8 +423,12 @@ func (m *Mesh) Dial(ctx context.Context, targetIP string, port int) (net.Conn, e
 	addr := net.JoinHostPort(targetIP, strconv.Itoa(port))
 	dialCtx, cancel := context.WithTimeout(ctx, meshDialTimeout)
 	defer cancel()
-	var lastErr error
-	for attempt := 0; attempt < 5; attempt++ {
+	if m.warming() {
+		// Wait briefly for the target route. An absent or old management
+		// snapshot is not a hard veto on the actual virtual dial.
+		m.awaitTarget(dialCtx, targetIP)
+	}
+	for {
 		if dialCtx.Err() != nil {
 			return nil, p.ErrUnreachable
 		}
@@ -329,17 +438,13 @@ func (m *Mesh) Dial(ctx context.Context, targetIP string, port int) (net.Conn, e
 		if err == nil {
 			return c, nil
 		}
-		lastErr = err
 		select {
 		case <-dialCtx.Done():
 			return nil, p.ErrUnreachable
 		case <-time.After(300 * time.Millisecond):
 		}
 	}
-	if lastErr != nil {
-		return nil, p.ErrUnreachable
-	}
-	return nil, p.ErrUnreachable
+
 }
 
 func (m *Mesh) Close() error {
@@ -390,14 +495,18 @@ type MeshSupervisor struct {
 	openFn func(context.Context, MeshConfig) (*Mesh, error)
 }
 
-func NewMeshSupervisor(parent context.Context, localID string, onAccept func(net.Conn)) *MeshSupervisor {
+func NewMeshSupervisor(parent context.Context, localID string, onAccept func(net.Conn), native ...ports.Network) *MeshSupervisor {
+	var network ports.Network
+	if len(native) > 0 {
+		network = native[0]
+	}
 	return &MeshSupervisor{
 		parent:   parent,
 		localID:  localID,
 		onAccept: onAccept,
 		clients:  make(map[string]*Mesh),
 		opening:  make(map[string]*meshOpenCall),
-		openFn:   OpenMesh,
+		openFn:   func(ctx context.Context, cfg MeshConfig) (*Mesh, error) { return openMesh(ctx, cfg, network) },
 	}
 }
 
@@ -598,7 +707,7 @@ func (s *MeshSupervisor) DialMesh(ctx context.Context, h config.Host) (net.Conn,
 
 	if cached != nil {
 		c, err := s.dialClient(ctx, cached, key, h.MeshIP)
-		if err == nil || ctx.Err() != nil {
+		if err == nil || ctx.Err() != nil || cached.warming() {
 			return c, err
 		}
 	}
@@ -608,6 +717,9 @@ func (s *MeshSupervisor) DialMesh(ctx context.Context, h config.Host) (net.Conn,
 	}
 	return s.dialClient(ctx, m, key, h.MeshIP)
 }
+
+// IsMesh identifies a connection accepted by the virtual listener.
+func IsMesh(c net.Conn) bool { _, ok := c.(*clientConn); return ok }
 
 type clientConn struct {
 	net.Conn
@@ -637,6 +749,7 @@ func (s *MeshSupervisor) dialClient(ctx context.Context, m *Mesh, key, ip string
 	s.mu.Unlock()
 	return c, nil
 }
+
 func (s *MeshSupervisor) trackLocked(m *Mesh, c net.Conn) net.Conn {
 	m.clientConns++
 	return &clientConn{Conn: c, release: sync.OnceFunc(func() {

@@ -235,7 +235,7 @@ func (s *server) receive(ctx context.Context, line []byte) {
 				s.failure(id, -32002, "Resource not found")
 				return
 			}
-			s.start(ctx, id, func(ctx context.Context) { s.readResource(ctx, id, uri, name, a) })
+			s.start(ctx, id, false, func(ctx context.Context) { s.readResource(ctx, id, uri, name, a) })
 			return
 		case "prompts/get":
 			result := prompt(params)
@@ -263,7 +263,7 @@ func (s *server) receive(ctx context.Context, line []byte) {
 			s.failure(id, -32602, "Invalid tool arguments")
 			return
 		}
-		s.start(ctx, id, func(ctx context.Context) {
+		s.start(ctx, id, name == "fs_transfer", func(ctx context.Context) {
 			r := s.callTool(ctx, name, args)
 			if ctx.Err() == nil {
 				s.result(id, r)
@@ -308,9 +308,10 @@ func (s *server) notify(method string, p object) {
 	}
 }
 
-func (s *server) start(parent context.Context, id any, run func(context.Context)) {
+func (s *server) start(parent context.Context, id any, file bool, run func(context.Context)) {
 	s.mu.Lock()
-	if len(s.active) >= maxCalls {
+	// Reserve two stdio workers for control even during a file flood.
+	if len(s.active) >= maxCalls || file && len(s.active) >= maxCalls-2 {
 		s.mu.Unlock()
 		s.failure(id, -32000, "ERR_BUSY")
 		return

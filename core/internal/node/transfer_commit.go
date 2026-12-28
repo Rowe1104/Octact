@@ -109,9 +109,13 @@ func (b *transferBatch) stage(ctx context.Context, name string, h *tar.Header, r
 
 // The complete archive is checked before the first rename. For a merged tree,
 // preserve old files by hard link until the last replacement succeeds.
-func (b *transferBatch) publish(ctx context.Context) (err error) {
+func (b *transferBatch) publish(ctx context.Context) error { return b.publishChecked(ctx, nil) }
+func (b *transferBatch) publishChecked(ctx context.Context, unchanged func() bool) (err error) {
 	publishMu.Lock()
 	defer publishMu.Unlock()
+	if unchanged != nil && !unchanged() {
+		return protocol.ErrIO
+	}
 	committed := 0
 	defer func() {
 		rollback := err != nil

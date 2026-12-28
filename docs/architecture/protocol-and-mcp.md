@@ -22,7 +22,7 @@ octact v2 log_tail '{"host":"build-linux","path":"/srv/app/run.log","lines":20}'
 | 身份 | — | `connection_code`、`reset_token` | 生成本机连接码或轮换访问密钥，结果勿转发给 AI |
 | 设置与生命周期 | — | `settings`、`settings_update`、`integration_status`、`shutdown` | 查询或更新节点设置、查看客户端接入、退出节点 |
 | 命令 | `exec` | — | 传 `command` 或 `argv`，可选 `cwd`、`env`、`timeout_sec`，检查退出码 |
-| 文件 | `fs_list`、`fs_read`、`fs_write`、`fs_transfer` | — | `path`、行区间或字节范围、`content`。传输使用 `from_host/from_path` 和 `to_host/to_path`，成功结果的 `from_connection` 和 `to_connection` 表示各端路径（local、lan 或 easytier） |
+| 文件 | `fs_list`、`fs_read`、`fs_write`、`fs_transfer` | — | `path`、行区间或字节范围、`content`。传输使用 `from_host/from_path` 和 `to_host/to_path`，成功结果的 `from_connection` 和 `to_connection` 表示各端路径（local、lan、quic 或 easytier） |
 | 日志 | `log_tail` | — | `path`、`lines`、`pattern`、`regex` |
 | 进程 | `process_list`、`process_start`、`process_kill` | — | 查询 `filter`、`include_system`，启动用命令或参数数组，结束前核对 `pid_or_id` |
 | 交互终端 | `pty_open`、`pty_io`、`pty_close` | — | 记录 `pty_id`，用 `input`、行列尺寸、`wait_ms` 交互并显式关闭 |
@@ -34,9 +34,18 @@ octact v2 log_tail '{"host":"build-linux","path":"/srv/app/run.log","lines":20}'
 
 桌面另有两个本机鉴权入口，均要求显式的 UI 来源，不向 CLI、MCP 或远端提供。用户点击显示或复制时，`/v2/mesh_credentials` 以空对象取回网络名和同网密钥。常规 settings 仅提供密钥是否存在、默认中继、活动连接数和重启标记等非秘密信息。`/v2/hosts_update` 要求已有 node_id，并仅接受 alias 或同指纹的新 code 二者之一。两项操作都只审计动作与结果，不记录参数或响应。成功的 UI 本地 settings、integration_status、audit_query 读取不产生审计事件。桌面查询和导出均可传布尔值 only_failures、hide_probes，默认关闭。
 
+## 节点间传输协商
+
+节点的认证状态响应可通过 `X-Octact-Features` 声明 `direct-1 blocks-1`。以下路径仅在节点间使用，不增加本机管理 API 或 MCP 工具。所有请求保留 Bearer 校验。客户端在发送访问密钥前验证节点指纹。独立 stdio 的文件任务最多使用 14 个并发槽位，另留 2 个槽位给控制调用。
+
+- EasyTier 上的已认证状态与 RPC 可通过可选 `X-Octact-Link` 头交换最多三个同网段私网候选，旧端忽略该头。候选只用于当次有界检查，反向使用连接必须另验本机已保存的指纹和密钥。
+- `POST /v2/direct` 交换本次候选。短期 HMAC 校验绑定双方节点 ID，成功后原套接字承载双向证书校验的 QUIC 流。旧端无法协商时继续走原传输。
+- `POST /v2/stream/fs-blocks/open` 创建单个文件的传输会话。后续同前缀的 `GET/PUT part` 传递编号块，`GET status` 查询确认位图和提交结果，`POST commit` 仅执行一次，`DELETE abort` 清理未发布文件。请求以随机传输 ID 和来源关联，确认记录仅在进程内短期有效。具体大小、压缩和超时见[多机连接](../easytier.md)。
+- 传输期间的认证请求、会话状态和块摘要不提供本机管理权限。审计按整笔文件操作记录，不输出凭据、会话 ID 或正文。
+
 ## 文件传输完成条件
 
-接收端先在各目标文件同目录暂存。核对文件长度、归档完成标记、两个零块和传输结束后，逐文件原子替换。发送端在标记的 PAX 字段 OCTACT.sha256 中携带按顺序拼接的文件内容摘要。接收端校验该字段，兼容没有该字段的旧版标记。目录合并不是文件系统级的整体原子事务。覆盖多文件目录时需要同卷硬链接支持以便回滚，符号链接目标不予覆盖。请预留暂存空间，升级实际接收方才能获得保护。若提交后回执丢失，应先回读目的文件和摘要。
+接收端先在各目标文件同目录暂存。分块协议要求全部块确认、原始文件长度和 SHA-256 一致，且预检时目标未变。使用 tar 时核对文件长度、归档完成标记、两个零块和传输结束后，逐文件原子替换。发送端在标记的 PAX 字段 OCTACT.sha256 中携带按顺序拼接的文件内容摘要。接收端校验该字段，兼容没有该字段的旧版标记。目录合并不是文件系统级的整体原子事务。覆盖多文件目录时需要同卷硬链接支持以便回滚，符号链接目标不予覆盖。请预留暂存空间，升级实际接收方才能获得保护。若提交后回执丢失，应先回读目的文件和摘要。
 
 ## MCP 传输与发现
 

@@ -13,6 +13,8 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -35,16 +37,19 @@ import (
 type Native = ports.Host
 
 type Engine struct {
-	native  Native
-	dir     string
-	version string
-	store   *config.Store
-	log     *audit.Journal
-	api     *localapi.Server
-	server  *http.Server
-	mesh    *transport.MeshSupervisor
-	dialer  *transport.PeerDialer
-	addr    string
+	native      Native
+	dir         string
+	version     string
+	store       *config.Store
+	log         *audit.Journal
+	api         *localapi.Server
+	server      *http.Server
+	direct      *chanListener
+	directSlots chan struct{}
+	blocks      blockTable
+	mesh        *transport.MeshSupervisor
+	dialer      *transport.PeerDialer
+	addr        string
 
 	boundConfig string
 
@@ -61,6 +66,8 @@ type Engine struct {
 	guiOnce   sync.Once
 	seq       atomic.Uint64
 
+	generation atomic.Uint64
+	reprobing  atomic.Bool
 	networkMu  sync.Mutex
 	network    string
 	nextSample time.Time
@@ -233,6 +240,8 @@ func (e *Engine) Start(parent context.Context) error {
 	e.ctx = ctx
 
 	multi := newChanListener(ln.Addr())
+	e.direct = newChanListener(ln.Addr())
+	e.directSlots = make(chan struct{}, 16)
 	tlsCfg := &tls.Config{
 		MinVersion:   tls.VersionTLS13,
 		Certificates: []tls.Certificate{s.Certificate()},
@@ -248,7 +257,7 @@ func (e *Engine) Start(parent context.Context) error {
 		TLSNextProto:      make(map[string]func(*http.Server, *tls.Conn, http.Handler)),
 	}
 	// Publish the dialer before the local API can accept its first request.
-	e.mesh = transport.NewMeshSupervisor(ctx, cfg.NodeID, multi.Push)
+	e.mesh = transport.NewMeshSupervisor(ctx, cfg.NodeID, multi.Push, e.networkPort())
 	e.dialer = transport.DefaultPeerDialer(e.mesh)
 	if cfg.EasyTierEnabled {
 		e.mesh.Start(true, transport.MeshConfig{
@@ -269,6 +278,8 @@ func (e *Engine) Start(parent context.Context) error {
 		return err
 	}
 	e.cancel = cancel
+	e.watchNetwork(ctx)
+	go e.reapBlocks(ctx)
 
 	// Pump LAN connections into the shared TLS server.
 	lanDone := make(chan struct{})
@@ -283,6 +294,7 @@ func (e *Engine) Start(parent context.Context) error {
 		}
 	}()
 
+	go func() { _ = e.server.Serve(e.direct) }()
 	served := make(chan struct{})
 	go func() {
 		defer close(served)
@@ -298,6 +310,7 @@ func (e *Engine) Start(parent context.Context) error {
 		e.closeAllResources()
 		_ = ln.Close()
 		_ = multi.Close()
+		_ = e.direct.Close()
 		a := e.server.Close()
 		<-lanDone
 		<-served
@@ -306,6 +319,7 @@ func (e *Engine) Start(parent context.Context) error {
 		}
 		b := e.api.Close(deadline)
 		e.transfers.Wait()
+		e.expireBlocks(true)
 		e.mu.Lock()
 		for _, c := range e.cache {
 			c.closeIdle()
@@ -414,6 +428,7 @@ func (e *Engine) resetToken() error {
 	for _, c := range conns {
 		_ = c.Close()
 	}
+	e.expireBlocks(true)
 	return nil
 }
 
@@ -490,14 +505,23 @@ func (e *Engine) peerSource(r *http.Request) string {
 }
 
 func (e *Engine) handlePeer(w http.ResponseWriter, r *http.Request) {
-	if !e.peerAuthorized(r) {
+	stream, quicStream := r.Context().Value(peerConnKey{}).(*directStream)
+	if !e.peerAuthorized(r) || quicStream && stream.peer != r.Header.Get("X-Octact-Peer") {
 		e.log.Record(audit.DirectionInbound, e.peerSource(r), "local", "host_status", 0, "ERR_AUTH")
 		w.Header().Set("Connection", "close")
 		w.WriteHeader(http.StatusUnauthorized)
 		return
 	}
+	if !quicStream && isControlPath(r.URL.Path) {
+		e.answerLinks(w, r)
+	}
 	switch {
+	case strings.HasPrefix(r.URL.Path, blockPath):
+		e.handleBlocks(w, r)
+	case !quicStream && r.Method == "POST" && r.URL.Path == "/v2/direct":
+		e.handleDirect(w, r)
 	case r.Method == "GET" && r.URL.Path == "/v2/status" && r.URL.RawQuery == "":
+		w.Header().Set(featureHeader, "direct-1 blocks-1")
 		e.handlePeerStatus(w, r)
 	case r.Method == "POST" && strings.HasPrefix(r.URL.Path, "/v2/rpc/"):
 		e.handlePeerRPC(w, r)
@@ -669,15 +693,26 @@ func (e *Engine) remoteStatus(parent context.Context, h config.Host) (Status, st
 	for i, p := range paths {
 		trial := ctx
 		stop := func() {}
-		if i == 0 && len(paths) == 2 {
+		if i < len(paths)-1 {
 			// Leave the other candidate part of the original five-second budget.
 			budget := 2 * time.Second
 			if p == mesh {
 				budget = 3 * time.Second
+				if pc.placeholder() && e.networkPort() != nil {
+					budget = 4600 * time.Millisecond
+				}
+			}
+			if p == direct {
+				budget = 4 * time.Second
 			}
 			trial, stop = context.WithTimeout(ctx, budget)
 		}
 		start := time.Now()
+		var local, remote netip.Addr
+		trial = httptrace.WithClientTrace(trial, &httptrace.ClientTrace{GotConn: func(info httptrace.GotConnInfo) {
+			local = addrIP(info.Conn.LocalAddr())
+			remote = addrIP(info.Conn.RemoteAddr())
+		}})
 		res, used, err := pc.send(req.WithContext(trial), p)
 		if errors.Is(err, errAuth) {
 			stop()
@@ -693,6 +728,12 @@ func (e *Engine) remoteStatus(parent context.Context, h config.Host) (Status, st
 					return Status{}, "", errAuth
 				}
 				pc.success(p, statusProbe, time.Since(start), 0)
+				if res.Header.Get(featureHeader) == "direct-1 blocks-1" {
+					pc.blocks.Store(true)
+					if e.networkPort() != nil {
+						pc.tryDirect(p, local, remote)
+					}
+				}
 				return status, p.String(), nil
 			}
 		}
@@ -951,6 +992,7 @@ func (e *Engine) dispatch(ctx context.Context, source, action string, data json.
 				return nil, config.ErrInvalid
 			}
 			e.evictPeer(h.NodeID)
+			e.primeHost(h)
 			return result{"node_id": h.NodeID, "alias": h.Alias, "lan_addr": h.LANAddr, "mesh_ip": h.MeshIP}, nil
 		}
 		if a.Addr == "" || a.Token == "" {
@@ -984,6 +1026,7 @@ func (e *Engine) dispatch(ctx context.Context, source, action string, data json.
 		if err != nil {
 			return nil, config.ErrInvalid
 		}
+		e.primeHost(h)
 		return result{"node_id": h.NodeID, "alias": h.Alias, "lan_addr": h.LANAddr, "mesh_ip": h.MeshIP}, nil
 
 	case "hosts_delete":

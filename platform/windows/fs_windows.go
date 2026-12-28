@@ -112,10 +112,3 @@ func subclass(h uintptr, handle func(nativeMessage) bool) func() {
 	handlers.Store(h, windowHandler{old, handle})
 	return func() { win("SetWindowLongPtrW", h, wndProc, old); handlers.Delete(h) }
 }
-
-func visible(h uintptr) bool {
-	if win("IsWindowVisible", h) == 0 {
-		return false
-	}
-	return defaultDesktop()
-}

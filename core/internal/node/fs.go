@@ -987,6 +987,16 @@ func (e *Engine) handleFSTransfer(ctx context.Context, data json.RawMessage) (re
 			}
 			return nil, auditHost, protocol.ErrIO
 		}
+		if info.Mode().IsRegular() && info.Size() >= blockSize && info.Size() <= blockSize*maxBlocks {
+			var used bool
+			stats, toMode, used, err = e.blockTransfer(ctx, dstHost, upload, req.FromPath, req.ToPath, watch)
+			if used {
+				if err != nil {
+					return nil, auditHost, err
+				}
+				break
+			}
+		}
 		pr, pw := io.Pipe()
 		writeDone := make(chan error, 1)
 		go func() {
@@ -1008,6 +1018,14 @@ func (e *Engine) handleFSTransfer(ctx context.Context, data json.RawMessage) (re
 		}
 
 	case !srcLocal && dstLocal:
+		var used bool
+		stats, fromMode, used, err = e.blockTransfer(ctx, srcHost, download, req.FromPath, req.ToPath, watch)
+		if used {
+			if err != nil {
+				return nil, auditHost, err
+			}
+			break
+		}
 		rc, isDir, err := e.openRemoteFSReader(ctx, srcHost, req.FromPath, &fromMode)
 		if err != nil {
 			return nil, auditHost, err

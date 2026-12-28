@@ -328,8 +328,8 @@ func TestAdaptiveReviewExcludesCoolingFallback(t *testing.T) {
 		t.Fatalf("cooled path returned: %v", paths)
 	}
 	p.failed(lan, upload, false)
-	if len(p.order(upload, time.Now())) != 0 {
-		t.Fatal("no eligible route")
+	if got := p.order(upload, time.Now()); len(got) == 0 || got[0] != mesh {
+		t.Fatal("all cooled routes must still admit a trial", got)
 	}
 }
 func TestAdaptiveReviewMeshFirstStatus(t *testing.T) {
