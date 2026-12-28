@@ -1,159 +1,42 @@
-# 安装与首次运行 · Install and run
+# 安装与首次连接
 
-[中文首页](../README.md) · [English home](../README.en.md) · [GitHub Releases](https://github.com/Rowe1104/Octact/releases)
+从 [Octact Releases](https://github.com/Rowe1104/Octact/releases) 选定一个稳定版本，按[文件名表](../README.md#选择下载包)下载本机包和同页 `SHA256SUMS`。Windows 在系统信息查看 x64 或 ARM64，Linux 用 `uname -m` 区分 x86_64 与 aarch64。
 
-## 桌面版 · Native app
+## 校验与解压
 
-[桌面下载 / Desktop v0.2.0](https://github.com/Rowe1104/Octact/releases/tag/desktop-v0.2.0) · [启动条件与使用说明](desktop.md)
-
-| 系统 | 文件名 |
-| --- | --- |
-| Windows x64 | `Octact-desktop-v0.2.0-windows-amd64.zip` |
-| Linux x64 / ARM64 | `Octact-desktop-v0.2.0-linux-amd64.tar.gz` / `Octact-desktop-v0.2.0-linux-arm64.tar.gz` |
-| macOS Intel / Apple silicon | `Octact-desktop-v0.2.0-darwin-amd64.tar.gz` / `Octact-desktop-v0.2.0-darwin-arm64.tar.gz` |
-
-Windows ARM64 桌面版仍待实机验收。核对桌面发布的不可变标记，下载同页的 SHA256SUMS 和所需文件。用 PowerShell `Get-FileHash -Algorithm SHA256 文件名`、Linux `sha256sum 文件名` 或 macOS `shasum -a 256 文件名`，逐位比对清单内唯一同名行的摘要。匹配后完整解压到本人私有的新目录。Windows 和 Linux 未提供应用发行签名，macOS 仅 ad hoc 签名且未经公证。遇系统拦截时停止，不关闭系统防护。
-
-Use the checksum list from the **desktop** release, verify the exact filename and SHA-256, then extract into a new private folder. Start OctactDesktop.exe, Octact.app or Octact.desktop. There is no Windows ARM64 desktop build. No publisher signature or Apple notarization is provided. Keep system protections enabled.
-
-## 便携版 · Portable CLI and MCP
-
-只从官方发布页下载同一版本的 `SHA256SUMS` 和一个压缩包。将示例标签 `v0.2.0` 换成实际发布标签。没有对应资产时请[从源码构建](development/build.md)。
-
-Get one archive and `SHA256SUMS` from the same official release. Replace the example tag `v0.2.0` with the published tag. If no asset is available, [build from source](development/build.md).
-
-**x86-64 · amd64**
-
-```text
-octact_v0.2.0_windows_amd64.zip
-octact_v0.2.0_linux_amd64.tar.gz
-octact_v0.2.0_darwin_amd64.tar.gz
-```
-
-**ARM64 · arm64**
-
-```text
-octact_v0.2.0_windows_arm64.zip
-octact_v0.2.0_linux_arm64.tar.gz
-octact_v0.2.0_darwin_arm64.tar.gz
-```
-
-macOS 请选 `darwin`。For macOS, choose `darwin`.
-
-在私人下载目录中操作，核对官方仓库、不可变发布标记和版本。以下脚本在用户主目录中新建独立安装目录。先确认只有本人能写入该位置，不要用共享、同步或临时目录。校验失败或目标已存在时停止，切勿覆盖旧安装。解压中断时不要运行残留程序。
-
-Run the examples from a private download directory. Check the official repository, immutable release marker and tag. The scripts create a new installation under your home directory. Make sure only you can write there. Avoid shared, synced or temporary locations. Stop on a checksum mismatch or an existing destination. Never run a partial extraction.
-
-[桌面版](desktop.md)提供独立图形入口。以下是便携核心包的说明。
-
-完整保留程序、`LICENSE`、`THIRD_PARTY_NOTICES.txt`、`SBOM.json`、`OCTACT-MANIFEST.sha256` 和 `desktop/`。便携包不安装系统服务，静态工作台只供预览。
-
-Keep the executable, license, notices, SBOM, manifest and `desktop/` together. No system service is installed. The static workbench is a preview.
-
-## Windows · PowerShell
-
-按实际架构修改 `$arch`，在下载目录执行整个代码块。Set `$arch` and run the whole block in the download directory.
+在空目录核对下载的文件。示例选用 v0.3.0，实际名称要与发布页一致。
 
 ```powershell
-& {
-    $ErrorActionPreference = 'Stop'
-    $tag = 'v0.2.0'
-    $arch = 'amd64'
-    $file = "octact_${tag}_windows_${arch}.zip"
-    $dest = Join-Path $HOME "octact-$tag"
-    $lines = @(Get-Content -LiteralPath SHA256SUMS | Where-Object { $_.EndsWith("  $file") })
-    $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash.ToLowerInvariant()
-    if ($lines.Count -ne 1 -or $lines[0] -cne "$hash  $file") { throw 'SHA256SUMS mismatch' }
-    New-Item -ItemType Directory -Path $dest | Out-Null
-    Expand-Archive -LiteralPath $file -DestinationPath $dest
-    & (Join-Path $dest 'octact.exe') version
-    if ($LASTEXITCODE -ne 0) { throw 'Version check failed' }
-}
-```
-
-## Linux / macOS · sh
-
-按系统和架构修改 `os`、`arch`。macOS 若阻止启动，请停止并核对来源与签名要求。
-
-Set `os` to `linux` or `darwin` and select `arch`. If macOS blocks launch, stop and check provenance and signing requirements.
-
-```sh
-(
-    set -eu
-    umask 077
-    tag=v0.2.0
-    os=linux
-    arch=amd64
-    file="octact_${tag}_${os}_${arch}.tar.gz"
-    dest="$HOME/octact-$tag"
-    case "$os" in
-        linux) sum=$(sha256sum "$file") ;;
-        darwin) sum=$(shasum -a 256 "$file") ;;
-        *) exit 1 ;;
-    esac
-    line=$(awk -v name="$file" '$2 == name { print }' SHA256SUMS)
-    [ "$line" = "${sum%% *}  $file" ] || { echo "SHA256SUMS mismatch" >&2; exit 1; }
-    mkdir "$dest"
-    tar -xzf "$file" -C "$dest"
-    "$dest/octact" version
-)
-```
-
-<a id="local"></a>
-
-## 本机只读体验 · Local check
-
-在两个终端分别运行 `cd "$HOME/octact-v0.2.0"`，按实际标签调整。程序、实例、数据根和密钥目录彼此独立。Windows 使用当前用户的 DPAPI，按[首页示例](../README.md#快速体验)操作。
-
-Run `cd "$HOME/octact-v0.2.0"` in both terminals, adjusting the tag as needed. Keep the installation, instance, data roots and keys separate. Windows uses per-user DPAPI. Follow the [Windows example](../README.en.md#quick-start).
-
-Linux 和 macOS 需要 32 字节二进制随机密钥，文件归运行用户所有，权限为 0600。以下仅供首次创建，目录已存在时停止。后续启动须沿用原密钥。
-
-On Linux and macOS, provision a 32-byte random binary key owned by the runtime user with mode 0600. This one-time example stops if the directory exists. Protect and reuse the same file.
-
-```sh
-(
-    set -eu
-    umask 077
-    mkdir "$HOME/.octact-lab-keys"
-    head -c 32 /dev/urandom > "$HOME/.octact-lab-keys/master"
-    [ "$(wc -c < "$HOME/.octact-lab-keys/master")" -eq 32 ] || exit 1
-    chmod 600 "$HOME/.octact-lab-keys/master"
-)
-```
-
-两个终端使用同一账号、程序和实例绝对路径。保持第一个终端运行，结束时按 Ctrl+C。
-
-Use the same account, executable and absolute instance path in both terminals. Leave the first running until done, then press Ctrl+C.
-
-```sh
-# Terminal 1
-export OCTACT_KEY_FILE="$HOME/.octact-lab-keys/master"
-./octact daemon --instance-dir "$HOME/.octact-lab" --name lab
+$file = 'Octact-desktop-v0.3.0-windows-amd64.zip'
+$hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash.ToLowerInvariant()
+if ((Get-Content SHA256SUMS) -cnotcontains "$hash  $file") { throw 'SHA256 mismatch' }
+Expand-Archive -LiteralPath $file -DestinationPath .\octact-0.3.0
 ```
 
 ```sh
-# Terminal 2
-export OCTACT_KEY_FILE="$HOME/.octact-lab-keys/master"
-./octact inspect --instance-dir "$HOME/.octact-lab" --json
-./octact status --instance-dir "$HOME/.octact-lab" --target local --json
-./octact doctor --instance-dir "$HOME/.octact-lab" --target local --json
+file=octact_v0.3.0_linux_amd64.tar.gz
+grep -F "  $file" SHA256SUMS | sha256sum -c - &&
+  mkdir octact-0.3.0 && tar -xzf "$file" -C octact-0.3.0
 ```
 
-新实例应显示 `enabled: false`、`listening: false`。未配置探测地址时 `tcp: "skipped"` 是正常结果。MCP 使用相同程序、实例及密钥路径，环境变量只存路径。
+摘要不匹配或系统提示来源异常时先停下核对。保留完整目录结构。使用专用普通账户，避免将程序装进共享可写位置。
 
-Expect `enabled: false` and `listening: false` on first launch. Without a probe address, `tcp: "skipped"` is expected. Use the same executable, instance and key path for MCP. Only the path goes in the environment.
+## 启动
 
-<a id="troubleshooting"></a>
+- Windows 桌面需要 WebView2 Runtime。进入解压后的 Octact 目录，启动 `OctactDesktop.exe`。命令行使用 `.\octact.exe`。
+- Linux 桌面需要图形会话、`/usr/bin/python3`、PyGObject、GTK 4 和 WebKitGTK 6。Ubuntu 可安装 `python3-gi gir1.2-gtk-4.0 gir1.2-webkit-6.0`，在 Octact 目录运行 `./octact desktop`。
+- 无头机用 `./octact serve` 或 `.\octact.exe serve`。在同一账户另开终端，运行 `octact version` 和 `octact hosts code`。命令示例假设已设置 PATH，否则写完整路径。
 
-## 排障 · Troubleshooting
+首次启动会生成身份和密钥，默认在 `0.0.0.0:7680` 上监听并启用 EasyTier。只允许可信网络访问，避免将端口转发到公网。一个配置目录只运行一个节点。按[桌面指南](desktop.md)添加主机后，用 `octact status 别名` 核对身份和系统信息。
 
-| 现象 / Symptom | 处理 / Action |
+## 排障
+
+| 现象 | 检查 |
 | --- | --- |
-| `SHA256SUMS mismatch` | 停止解压，核对版本、架构和来源。Stop and check the tag, architecture and source. |
-| `ERR_UNAVAILABLE` | 核对实例权限、密钥与程序路径。执行与 PTY 还需要隔离助手。Check paths, ownership and the key file. Process launch and PTY require an isolation helper. |
-| `ERR_TARGET_DENIED` | 检查出站别名、策略和目标入站授权。Check the outbound alias, policy and inbound grant. |
-| `ERR_REMOTE_PAUSED` | 由目标机管理员用 `inspect` 核查策略、审计和急停后决定是否恢复。Have the target operator inspect policy, audit and stop readiness before resuming. |
-| 写入未决 / Unknown write outcome | 用原身份和请求 ID 在原目标[回查](cli/SKILL.md#判读与停止条件)。Keep the ID and check `request-status` under the same identity on the original target. Never replay blindly. |
+| 启动失败或端口被占 | 检查是否已有桌面或 serve 进程、监听地址冲突和配置目录权限 |
+| `ERR_NODE_UNREACHABLE` | 确认节点运行、账户与 `OCTACT_HOME` 一致，再核对目标地址和[跨网条件](easytier.md) |
+| `ERR_AUTH` | 通过可信渠道重新确认指纹和最新连接码，拒绝来源不明的替换 |
+| 图形功能不可用 | 检查登录会话和[平台组件](architecture/gui-helper.md)，无头主机先用文件和命令工具 |
+| 客户端找不到工具 | 检查 `octact setup --list`、可执行路径及客户端重载结果 |
 
-[更新与回滚 / Updates and rollback](README.md#maintenance) · [漏洞私密报告 / Private reports](../SECURITY.md)
+卸载前按[CLI 示例](cli/SKILL.md)撤回不再需要的集成，退出窗口或停止服务后移除安装目录。用户配置和审计独立保留。

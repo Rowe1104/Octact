@@ -4,7 +4,7 @@
 
 ## 无界触达 · Borderless Reach
 
-Octact 通过已有私网连接 Windows、macOS 与 Linux 节点。方案 1「破界之环」（Open Horizon O）以两道右上开放的圆弧构成字母 O。中心实点代表本机 Agent，开口处的实点代表远端。一次配对只建立一个方向的信任。工作台用箭头明确发起方和目标，反向访问必须另行授权。
+Octact 连接 Windows 和 Linux 节点。「破界之环」（Open Horizon O）以两道右上开放的圆弧构成字母 O。中心实点代表本机 Agent，开口处的实点代表远端。工作台明确显示本机和目标主机。
 
 ## 几何与配色
 
@@ -17,7 +17,7 @@ Octact 通过已有私网连接 Windows、macOS 与 Linux 节点。方案 1「�
 | 本机核心 | 圆心 (64, 64)，半径 6.5 | #22D3EE | #0891B2 |
 | 远端节点 | 圆心 (92, 36)，半径 10.5 | #22D3EE | #0891B2 |
 
-小尺寸需做光学校正。侧栏 24 px 标志线宽为 13 和 10.5，两点半径为 7.5 和 11.5。16 px 托盘省略内环，外环线宽 14，核心半径 11，远端点移至 (93, 35)，半径 13。
+小尺寸需做光学校正。侧栏 24 px 标志线宽为 13 和 10.5，两点半径为 7.5 和 11.5。16 px 使用时优先保证核心与开口可辨。
 
 ## 资产与用途
 
@@ -30,8 +30,5 @@ Octact 通过已有私网连接 Windows、macOS 与 Linux 节点。方案 1「�
 | [octact-mark.svg](../../assets/brand/octact-mark.svg) | 256 × 256 透明标志，深底版。与 [桌面副本](../../desktop/public/octact-mark.svg) 保持字节一致 |
 | [octact-wordmark-dark.svg](../../assets/brand/octact-wordmark-dark.svg) | 深底横排字标，左标志、右 Octact，副标语「无界触达，跨域即行」 |
 | [octact-wordmark-light.svg](../../assets/brand/octact-wordmark-light.svg) | 浅底横排字标，英文副标语。两版均使用无衬线，字重 700，字距 -0.03em |
-| [octact-tray-template.svg](../../assets/brand/octact-tray-template.svg) | 32 × 32 模板，按栏背景设置 currentColor，缩至 16 px 使用 |
-| [octact-tray-controlled.svg](../../assets/brand/octact-tray-controlled.svg) | 32 × 32 受控态，两点 #22D3EE，右下角 #F43F5E。暂停预览改用警告色与文字 |
-| [octact-hero-banner.jpg](../../assets/brand/octact-hero-banner.jpg) | 1280 × 640，#101318 底，左侧标志和双语标语，右侧 Agent · MCP / CLI 指向三端 |
 
-禁止拉伸、透视、渐变、光晕、径向照明、玻璃描边、具象章鱼或触手。避免低对比背景。珊瑚点专用于受控警示，必须配合文字和可操作的急停入口。详见[工作台规范](ui-style.md)与[离线原型](ui-prototype.html)。托盘图标和预览仅说明设计，独立系统托盘仍需原生宿主实现和实机验收。
+禁止拉伸、透视、渐变或光晕。避免低对比背景。状态提示配合文字，不只依赖颜色。详见[工作台规范](ui-style.md)。

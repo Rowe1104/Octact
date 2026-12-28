@@ -1,52 +1,20 @@
-# AGENTS.md — Octact 仓库协作入口
+# Octact 协作入口
 
-本文件是面向人类开发者与 AI 代理的仓库最高优先级工程入口。任何任务开始前，必须先阅读本文件与 `docs/README.md`。
+开始任务前先读本文件与 [文档索引](docs/README.md)，核对任务基线、可修改范围、工作树和远端。实现以当前提交为准，交付时写明实际跑过的验证与待验收项。
 
-## 1. 项目概览与当前阶段
+## v0.3.0 工程边界
 
-- **项目名称**：`Octact`（`Borderless reach. Explicit trust.`）
-- **项目定位**：跨平台（Windows / macOS / Linux）单软件对等节点远程操控与 AI 联调桥，协议为 Apache-2.0。
-- **核心边界**：纯私网直连（依赖局域网或 EasyTier / Tailscale / WireGuard 等私网组网），**不做内网穿透/云中继、不做云账号、不做 WebRTC 实时视频流远控**。
-- **当前阶段**：v1 本地集成版已接入用户态 Daemon、24 个业务 RPC、CLI 和 15 个 stdio MCP 工具。已验证六目标编译与 Windows 回环，生产隔离执行助手、跨系统实机互连、原生桌面与安装验收仍待完成。按[运行指南](docs/development/runtime.md)区分已验证能力与规划。
+- 仅支持 Windows 和 Linux，架构均为 amd64、arm64。协议 v2，重心是 MCP、内置 Skills 与多主机操作。两端运行同一个节点程序，都可以发起和接受连接。
+- `core/` 保持平台无关。系统调用、原生窗口、输入与屏幕能力在 `platform/` 实现，通过 `core/ports` 接入。Linux 无头程序必须为 `CGO_ENABLED=0` 的静态 ELF，禁止动态加载器和图形库强依赖。桌面依赖只在需要图形会话时启用。
+- 桌面启动即开服，关窗取消任务并限时优雅退出。无头用 `octact serve`。默认编入 EasyTier WASM，局域网优先。不得默默改写系统路由、安装服务或放宽防火墙。
+- 使用 TLS 1.3、证书 SHA-256 指纹和随机访问密钥。连接码包含秘密，仅经可信渠道传递。删除主机只改本机记录，撤销旧码需在签发端重置访问密钥。进程权限决定可访问范围，不提供急停条、目录策略或逐操作审批。
+- 运行中的节点通过同一本机认证通道服务 UI、CLI 和 MCP。独立 stdio 会话只用工具目录和主机快照。禁止把本机令牌或节点管理能力暴露给远端。扩展工具要同步参数、错误处理、Skills、文档与测试。副作用结果不明时先查状态，禁止盲目重放。
+- 保留可读审计，记录来源、方向、目标、操作、耗时和结果。不得记录完整连接码、Token、私钥或文件正文。无显示、权限不足、网络失败和审计写入异常须如实报告，不得伪造成功。
+- 源码、文档和配置统一 UTF-8 无 BOM、LF（Windows 脚本除外）。输出与系统错误须正确解码，测试中文和特殊字符，禁止透传 U+FFFD。界面遵循[工作台规范](docs/design/ui-style.md)与[品牌规范](docs/design/brand-and-ui.md)。
 
-## 2. 文档入口（按需查阅）
+## 开发和交付
 
-- [docs/README.md](./docs/README.md) — 文档总索引
-- [docs/product/roadmap.md](./docs/product/roadmap.md) — 功能规划与 Phase 1/2/3 里程碑
-- [docs/architecture/overview.md](./docs/architecture/overview.md) — 跨平台系统架构、三端 OS Adapter 与技术栈选型
-- [docs/architecture/protocol-and-mcp.md](./docs/architecture/protocol-and-mcp.md) — 传输、配对、RPC 清单、错误码与 MCP 工具规范
-- [ADR-001](docs/architecture/adr-001.md) · [接口映射](docs/architecture/interfaces.md) · [策略](docs/architecture/policy.md) · [Schema](docs/architecture/v1.schema.json)
-- [UI 工作台规范](docs/design/ui-style.md) · [贡献与评审](CONTRIBUTING.md)
-- [docs/design/brand-and-ui.md](./docs/design/brand-and-ui.md) — 品牌 VI 与资产用途
-- [docs/design/ui-prototype.html](./docs/design/ui-prototype.html) — 高保真交互 UI 原型
-- [docs/development/guidelines.md](./docs/development/guidelines.md) — 开发、编码、测试与 GitHub PR 规范 · [构建与验证](./docs/development/build.md)
-
-## 3. 不可妥协的工程与安全红线
-
-1. **严格分层与零图形库强依赖**
-   - `core/` 必须保持 100% 平台无关；所有 Win32/WinRT、macOS Cocoa/ScreenCaptureKit/AXUI、Linux X11/Wayland/AT-SPI 代码严格隔离在 `platform/<os>/`。
-   - Linux 构建产物绝不能强链接 `libX11`/`libgtk` 等图形库；无桌面服务器（Headless Linux）必须零图形依赖直接运行。
-2. **默认零暴露与单向授权**
-   - 软件初次安装默认关闭入站网络监听（`server.enabled: false`）；开启后默认仅允许私网与回环入站。
-   - A 配对 B 绝不自动授予 B 反控 A 的权限；`outbound_peers` 与 `inbound_peers` 严格物理隔离。
-3. **被控端硬策略护栏**
-   - 权限位（`readonly` / `exec` / `sync` / `gui.inspect` / `gui.input` / `tunnel`）、目录白名单（`allowed_write_roots`）与保护后缀（`protected_globs`，如 `*.db`）**必须由被控端本地强制裁决**，客户端参数无法绕过。local 同样过独立策略。文件规则不限制任意外部程序的系统权限，exec 必须隔离执行身份。
-   - 任何带副作用的 RPC（`exec.run`、`sync.apply`、`gui.act`、`process.kill`）必须带 `request_id` 幂等保护，断网后禁止盲目重放。
-4. **禁止静默降级与假成功**
-   - 锁屏、无显示器黑屏、Windows UIPI 管理员隔离、macOS TCC 权限缺失、Wayland 未授权、路径被策略拦截时，必须返回标准机器可读错误码（如 `ERR_DESKTOP_LOCKED`、`ERR_UIPI_BLOCKED`、`ERR_OS_PERMISSION_REQUIRED`），严禁静默回退或返回伪造成功。
-5. **全局 UTF-8 与零乱码**
-   - 源码、文档、配置文件统一 UTF-8（无 BOM）+ LF（Windows 脚本 `.ps1/.bat` 除外）；所有跨平台命令输出与系统错误信息须严格转合法 UTF-8，禁止 `U+FFFD` 乱码透传。
-6. **版本库纯净**
-   - 构建产物、临时测试脚本、日志、真实私钥/证书、本地配对状态、`policy.local.yaml` 与 `.db` 一律禁止提交至 Git 或 PR；不提交未授权的临时测试代码。
-
-## 4. 品牌与 UI 规范红线
-
-- 界面布局、组件与无障碍按 `docs/design/ui-style.md`，品牌遵循 `docs/design/brand-and-ui.md` 定义的 **无界触达（Borderless Reach）**，支持深色（默认）与浅色双主题。
-- 界面文案简洁克制，禁用口语化解释小字、营销卖点列表与冗余底层术语。
-- 远程受控状态必须具备醒目视觉标识（珊瑚红 `#F43F5E` 脉冲提示）与随时可触发的**一键暂停/切断远控**入口。
-
-## 5. 开发与协作流程（启动编码阶段后适用）
-
-- 先核实远端并 fetch，无远端则记录本地 `main` 提交且不自行绑定。有远端默认基于最新远端 `main` 在独立分支 / 独立 worktree 开发，提交信息遵循 Conventional Commits。
-- Windows 本机临时构建、测试输出与归档目录优先使用非系统盘，严禁占用系统盘临时空间。
-- 推送远端、创建/合并 GitHub PR、打标签、发布 Release 或修改开源协议前，须取得项目维护者明确授权；合并前确保 `git diff --check`、自动化测试、跨平台编译与 UI 实拍/验收集齐。开 PR 的执行者负责跟进至可合并，协调者复核。
+1. 有远端先 fetch，默认以最新远端 main 建独立分支与工作树。指定基线的任务按指定提交开展。无远端记录本地 main，不自行绑定。
+2. Windows 临时目录、下载缓存、构建、测试和归档全部放非系统盘。严禁提交产物、临时脚本、日志、凭据、证书、主机记录、审计或本地数据库。
+3. 遵循 Conventional Commits。按[构建指南](docs/development/build.md)与[贡献规范](docs/development/guidelines.md)检查完整差异、编码、`git diff --check`、自动化测试和四目标构建。涉及 UI 要附脱敏实拍，明确区分交叉编译、原生执行与跨机验证。
+4. 未经维护者明确授权，不推送、不创建或合并 PR、不打标签、不发布 Release、不修改许可证。开 PR 的执行者跟进至可合并。单一稳定 tag 的候选生产、校验与发布见[发布指南](docs/development/releasing.md)。
