@@ -65,7 +65,6 @@ var webCallbacks = [4]uintptr{
 func (s *webSurface) StartupStage(value string) { s.stage.Store(value) }
 
 type webSurface struct {
-	revealCancel          atomic.Pointer[context.CancelFunc]
 	stage                 atomic.Value
 	profile               string
 	ctx                   context.Context
@@ -248,6 +247,7 @@ func (s *webSurface) Run(ctx context.Context, html []byte, receive func(string))
 		return os.ErrPermission
 	}
 	defer win("DestroyWindow", s.hwnd)
+	defer context.AfterFunc(ctx, func() { win("PostMessageW", s.hwnd, 0x10, 0, 0) })()
 	s.StartupStage("window-frame")
 	restore := s.installFrame(func(m nativeMessage) bool {
 		switch m.kind {

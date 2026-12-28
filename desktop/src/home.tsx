@@ -1,722 +1,345 @@
-import { useEffect, useState, type ReactNode } from "react";
-import { Device, Illustration } from "./art.tsx";
-import {
-  Icon,
-  Rows,
-  useRead,
-  useConsole,
-  AuditBoundary,
-  ErrorNote,
-} from "./common.tsx";
-import { period } from "./bridge/audit.ts";
-import {
-  errorText,
-  type Result,
-  type Machine,
-  type AuditEntry,
-} from "./bridge/schema.ts";
-import { systemName } from "./system.ts";
-import { usePrompt } from "./prompt.tsx";
-
-type Identity = Result<"readIdentity">;
-type Session = Extract<NonNullable<Identity["session"]>, { peer: string }>;
-type Mode = "lan" | "cross";
-
-function RecentRecords({ items }: { items?: Machine[] }) {
-  const { client, revision, self, open } = useConsole();
-  const records = useRead(
-    async () => {
-      const range = period();
-      const pages = await Promise.all(
-        (["inbound", "outbound"] as const).map((direction) =>
-          client.call("readAudit", {
-            ...range,
-            direction,
-            method: "node.status",
-            result: "OK",
-          }),
-        ),
-      );
-      const rows: AuditEntry[] = [];
-      for (const page of pages) {
-        if (!("items" in page)) throw Error("ERR_INVALID_REQUEST");
-        for (const row of page.items) {
-          if (
-            row.direction !== "local" &&
-            row.result === "OK" &&
-            row.method === "node.status" &&
-            !rows.some(
-              (r) => r.direction === row.direction && r.subject === row.subject,
-            )
-          )
-            rows.push(row);
-        }
-      }
-      return rows
-        .sort((a, b) => b.utc.localeCompare(a.utc) || b.seq - a.seq)
-        .slice(0, 2);
-    },
-    [
-      revision,
-      self?.network,
-      self?.session && "peer" in self.session && self.session.connected,
-    ].join(":"),
-  );
-  if (records.error)
-    return <ErrorNote message={"记录读取失败 · " + records.error} />;
-  return records.data?.length ? (
-    records.data.map((r) => {
-      const inbound = r.direction === "inbound";
-      const name =
-        (!inbound && items?.find((n) => n.subject === r.subject)?.name) ||
-        r.subject;
-      const direction = inbound ? "对方访问本机" : "我连接的主机";
-      const date = new Date(r.utc);
-      return (
-        <button
-          className="hrow"
-          key={r.seq}
-          onClick={() =>
-            open({
-              title: "连接记录",
-              body: (
-                <Rows
-                  rows={[
-                    ["方向", direction],
-                    ["审计主体", r.subject],
-                    ["时间", r.utc],
-                    ["方法", r.method],
-                    ["结果", r.result],
-                    ["状态调用耗时", r.duration + " ms"],
-                  ]}
-                />
-              ),
-            })
-          }
-        >
-          <Device local={inbound} />
-          <span className="grow">
-            <span className="histName">{name}</span>
-            <span className="smallLine">{direction}</span>
-          </span>
-          <span className="histPath">状态读取成功</span>
-          <time className="histTime" dateTime={r.utc}>
-            {date.toLocaleString("zh-CN", {
-              month: "numeric",
-              day: "numeric",
-              hour: "2-digit",
-              minute: "2-digit",
-            })}
-          </time>
-          <Icon id="right" />
-        </button>
-      );
-    })
-  ) : (
-    <div className="empty">
-      <Icon id="audit" />
-      <h3>{records.data ? "暂无连接记录" : "正在读取记录"}</h3>
-      <p>
-        {records.data && "完成首次连接后，可在这里查看近 7 天的状态访问记录。"}
-      </p>
-    </div>
+import { useState } from "react";
+import { api, Btn, Copy, Icon, Modal, useAction } from "./common.tsx";
+import type { Host, Settings } from "./bridge/schema.ts";
+function Network() {
+  return (
+    <svg className="network" viewBox="0 0 360 200" fill="none" aria-hidden>
+      <g stroke="currentColor">
+        {[50, 82, 116, 152].map((r, i) => (
+          <circle
+            key={r}
+            cx="196"
+            cy="102"
+            r={r}
+            opacity={0.5 - i * 0.1}
+            strokeDasharray={i === 1 ? "3 5" : undefined}
+          />
+        ))}
+        <path
+          opacity=".65"
+          d="M42 160l60-60h94l54-54h99M196 102l52 52h45l30 30M63 24h50l36 36h47v42"
+        />
+        {[
+          [102, 100],
+          [250, 46],
+          [293, 154],
+          [149, 60],
+        ].map(([x, y]) => (
+          <g key={x}>
+            <circle cx={x} cy={y} r="11" fill="currentColor" opacity=".12" />
+            <circle cx={x} cy={y} r="4" fill="currentColor" />
+          </g>
+        ))}
+      </g>
+      <g transform="translate(164 70) scale(.5)" strokeLinecap="round">
+        <path
+          d="M102 64A38 38 0 1 1 64 26"
+          stroke="currentColor"
+          strokeWidth="11"
+        />
+        <path
+          opacity=".65"
+          d="M84 64A20 20 0 1 1 64 44"
+          stroke="currentColor"
+          strokeWidth="9"
+        />
+        <g fill="#22D3EE">
+          <circle cx="64" cy="64" r="6.5" />
+          <circle cx="92" cy="36" r="10.5" />
+        </g>
+      </g>
+    </svg>
   );
 }
-
-function Recent({ items, audit }: { items?: Machine[]; audit: () => void }) {
+type Dialog = "add" | "reset" | Host;
+type Props = {
+  cfg?: Settings;
+  hosts: Host[];
+  online: boolean;
+  probing: boolean;
+  refresh: () => Promise<void>;
+};
+export function Home({ cfg, hosts, online, probing, refresh }: Props) {
+  const [dialog, show] = useState<Dialog>(),
+    [note, notify] = useState("");
+  const mesh =
+    !cfg || !online
+      ? "—"
+      : !cfg.easytier_enabled
+        ? "已关闭"
+        : cfg.easytier_connected
+          ? "在线"
+          : "重连中";
   return (
     <>
-      <div className="spread secTitle">
-        <h2>最近连接</h2>
-        <button className="minor" onClick={audit}>
-          全部记录 <Icon id="right" />
-        </button>
-      </div>
-      <section className="panel" aria-label="最近连接">
-        <AuditBoundary>
-          <RecentRecords items={items} />
-        </AuditBoundary>
+      <section className="hero">
+        <Network />
+        <div className="row">
+          <i className={online ? "online" : ""} />
+          {online ? "本机服务运行中" : cfg ? "本机服务不可用" : "正在连接本机"}
+        </div>
+        <h2>{cfg?.name || "—"}</h2>
+        <div className="facts">
+          <span>
+            <Icon name="lan" />
+            {cfg?.listen_addr || "—"}
+          </span>
+          <span>
+            <Icon name="mesh" />
+            EasyTier {mesh}
+          </span>
+        </div>
+        <div className="row">
+          <Copy
+            label="复制本机连接码"
+            value={
+              online
+                ? async () => (await api("connection_code")).code
+                : undefined
+            }
+            primary
+          />
+          <Btn
+            disabled={!online}
+            className="outline"
+            icon="key"
+            onClick={() => show("reset")}
+          >
+            重置连接密钥
+          </Btn>
+        </div>
       </section>
+      <div className="between heading">
+        <h2>
+          远程主机 <small>{hosts.length}</small>
+        </h2>
+        <div className="row">
+          <Btn
+            title="刷新探测"
+            icon="refresh"
+            className={probing ? "spin" : ""}
+            disabled={probing}
+            onClick={refresh}
+          />
+          <Btn icon="plus" className="primary" onClick={() => show("add")}>
+            添加主机
+          </Btn>
+        </div>
+      </div>
+      {note && (
+        <div role="status" className="between">
+          {note}
+          <Btn title="关闭提示" icon="close" onClick={() => notify("")} />
+        </div>
+      )}
+      <div className="cards">
+        {hosts.map((h) => (
+          <HostCard
+            key={h.node_id + String(probing)}
+            h={h}
+            remove={() => show(h)}
+          />
+        ))}
+      </div>
+      {!hosts.length && (
+        <div className="empty">
+          {probing ? "正在探测主机…" : "暂无远程主机"}
+        </div>
+      )}
+      {dialog && (
+        <HostDialog
+          dialog={dialog}
+          close={() => show(undefined)}
+          done={(msg) => {
+            notify(msg);
+            show(undefined);
+            void refresh();
+          }}
+        />
+      )}
     </>
   );
 }
-
-function Doctor({ target }: { target: string }) {
-  const { client } = useConsole();
-  const { data, error } = useRead(
-    () => client.call("runDoctor", { target }),
-    target,
-  );
-  return data ? (
-    <Rows
-      rows={[
-        ["主机", target],
-        ["端点探测", data.tcp === "skipped" ? "未指定端点" : data.tcp],
-        ["磁盘可用", data.freeGiB + " GiB"],
-        ["桌面环境", data.state === "OK" ? "可用 · 未授予远控" : data.state],
-      ]}
-    />
-  ) : (
-    <p role="status">{error ?? "正在体检"}</p>
-  );
-}
-function SessionView({
-  session,
-  identity,
-  node,
-  details,
-  end,
-}: {
-  session: Session;
-  identity: Identity;
-  node?: Machine;
-  details: () => void;
-  end: () => void;
-}) {
-  const { client, open, busy, locked, refresh } = useConsole();
-  const inbound = identity.network !== "paired";
-  const canRead =
-    !inbound &&
-    !locked &&
-    node?.temporary &&
-    node.allowed &&
-    node.scopes?.length === 1 &&
-    node.scopes[0] === "readonly";
-  const [status, set] = useState<Result<"readStatus">>();
-  const [error, fail] = useState("");
-  useEffect(() => {
-    if (!canRead) return;
-    let live = true,
-      timer: number;
-    async function inspect() {
-      try {
-        const result = await client.call("readStatus", {
-          target: session.peer,
-        });
-        if (!live) return;
-        set(result);
-        fail("");
-      } catch (e) {
-        if (!live) return;
-        set(undefined);
-        fail(errorText(e));
-      }
-      timer = window.setTimeout(inspect, 5000);
-    }
-    void inspect();
-    return () => {
-      live = false;
-      clearTimeout(timer);
-    };
-  }, [canRead, session.peer]);
-  const connected = session.connected && (inbound || (!!status && canRead));
-  const path = inbound ? session.path : status?.path;
-  const route = !connected
-    ? "路径待确认"
-    : session.mode === "lan"
-      ? "局域网直连"
-      : path === "udp"
-        ? "跨网 · UDP 直连"
-        : path === "relay"
-          ? "EasyTier 中继"
-          : "路径未知";
-  const ms = connected ? status?.history.at(-1) : undefined;
-  const host = (local: boolean) => (
-    <div className="endpoint">
-      <Device local={local} />
-      <b>{local ? identity.name : session.peer}</b>
-      <p className="dim">
-        {local
-          ? "本机 · " + systemName(identity.os)
-          : inbound
-            ? "访问方"
-            : "远端" + (status?.os ? " · " + systemName(status.os) : "")}
-      </p>
-    </div>
-  );
+function HostCard({ h, remove }: { h: Host; remove: () => void }) {
+  const { busy, run, error } = useAction();
+  const [result, set] = useState<{
+    ms: number;
+    os: string;
+    arch: string;
+  } | null>();
+  const online = result === undefined ? h.online : !!result;
+  const os = result?.os || h.os,
+    arch = result?.arch || h.arch;
   return (
-    <section className={"panel sessionPane " + (inbound ? "in" : "out")}>
-      <div className="spread sessionHead">
-        <h2 className="row">
-          <i
-            className={"led " + (inbound ? "red" : connected ? "" : "amber")}
+    <section className="panel host">
+      <div className="row">
+        <div className={"tile " + os}>
+          <Icon
+            name={
+              os === "linux" ? "linux" : os === "windows" ? "windows" : "hosts"
+            }
+            size={21}
           />
-          {inbound
-            ? "正在分享本机"
-            : connected
-              ? "已连接主机"
-              : error
-                ? "状态读取失败"
-                : "正在确认连接"}
-        </h2>
-        <span className={"tag " + (inbound ? "down" : "up")}>
-          <Icon id="lock" />
-          本轮只读
-        </span>
-      </div>
-      <div className="direction">
-        {host(!inbound)}
-        <div className="track">
-          <div className="routeBadge">
-            <Icon id={session.mode === "lan" ? "wifi" : "globe"} />
-            {route}
-          </div>
-          <div className="trackLine" />
-          <div className="dim">单向访问</div>
         </div>
-        {host(inbound)}
-      </div>
-      <div className="sessionFoot">
-        <span>
-          {inbound
-            ? connected
-              ? "对方仅可只读访问"
-              : "已批准 · 等待认证会话"
-            : error ||
-              (!canRead
-                ? "等待核实出站授权"
-                : ms != null
-                  ? "状态调用耗时 " + ms + " ms · 非网络时延"
-                  : "正在读取主机状态")}
-        </span>
-        <div className="row">
-          <button className="btn soft" onClick={details}>
-            {inbound ? "授权详情" : "连接详情"}
-          </button>
-          {!inbound &&
-            (connected ? (
-              <button
-                className="btn blueBtn"
-                disabled={busy}
-                onClick={() =>
-                  open({
-                    title: "只读体检",
-                    body: <Doctor target={session.peer} />,
-                  })
-                }
-              >
-                <Icon id="activity" />
-                体检
-              </button>
-            ) : (
-              <button className="btn soft" onClick={refresh}>
-                回查状态
-              </button>
-            ))}
-          <button
-            className={"btn " + (inbound ? "danger" : "outlineRed")}
-            disabled={busy}
-            onClick={end}
-          >
-            <Icon id="power" />
-            {inbound ? "结束分享" : "断开"}
-          </button>
-        </div>
-      </div>
-    </section>
-  );
-}
-
-function Pane({
-  share = false,
-  children,
-}: {
-  share?: boolean;
-  children: ReactNode;
-}) {
-  return (
-    <section className={"pane " + (share ? "share" : "connect")}>
-      <div className="paneHero">
         <div>
-          <h2>{share ? "分享本机" : "连接主机"}</h2>
-          <p>{share ? "邀请对方访问这台电脑" : "访问另一台电脑"}</p>
+          <h3>{h.alias}</h3>
+          <small>
+            {os ? (os === "windows" ? "Windows" : "Linux") : "系统未知"}{" "}
+            {arch && " · " + arch}
+          </small>
         </div>
-        <Illustration share={share} />
-      </div>
-      <div className="paneBody">{children}</div>
-    </section>
-  );
-}
-function countdown(end: string) {
-  const s = Math.max(0, Math.ceil((Date.parse(end) - Date.now()) / 1000));
-  return [Math.floor(s / 60), s % 60]
-    .map((i) => String(i).padStart(2, "0"))
-    .join(":");
-}
-export function Home({
-  identity,
-  items,
-  audit,
-  manage,
-  details,
-  cancel,
-  progress,
-  mode,
-  choose,
-  message,
-  operation,
-}: {
-  identity: Identity;
-  items?: Machine[];
-  audit: () => void;
-  manage: () => void;
-  details: (name: string) => void;
-  cancel: () => void;
-  progress: string;
-  mode: Mode;
-  choose: (mode: Mode) => void;
-  message: string;
-  operation?: string;
-}) {
-  const { client, busy, submit, open, locked, revision } = useConsole();
-  const { network, session, application: pending, paused, maximum } = identity;
-  const sharing = network === "lan" || network === "cross";
-  const paired = network === "paired";
-  const expires =
-    pending?.expires_at ??
-    (session && "expires_at" in session ? session.expires_at : "");
-  const [, tick] = useState(0);
-  useEffect(() => {
-    if (!expires) return;
-    const t = setInterval(() => tick((i) => i + 1), 1000);
-    return () => clearInterval(t);
-  }, [expires]);
-  useEffect(() => {
-    if (!pending || locked) return;
-    const frame = requestAnimationFrame(
-      () =>
-        void client
-          .call("applicationShown", { id: pending.id })
-          .catch(() => {}),
-    );
-    return () => cancelAnimationFrame(frame);
-  }, [pending?.id, client, locked]);
-  const active = !locked && session && "peer" in session ? session : null;
-  const connect = () =>
-    void submit({ op: "requestPair", args: { temporary: true } });
-  const end = () =>
-    void submit({ op: "requestServe", args: { enabled: false } });
-  const disabled =
-    locked || busy || sharing || paired || !!pending || !!progress;
-  const reason =
-    identity.restricted || identity.indicator === false
-      ? "ERR_UNAVAILABLE · 无独立受控指示器"
-      : identity.valid === false
-        ? "策略无效"
-        : identity.audit === false
-          ? "审计不可用"
-          : !maximum?.includes("readonly")
-            ? "未确认只读权限"
-            : "";
-  const waiting = operation === "requestInvite" ? "" : progress;
-  const progressHint =
-    network === "offering"
-      ? "请在原生窗口确认身份"
-      : network === "joining"
-        ? "连接建立后将申请只读访问"
-        : "对方批准后仅本轮只读";
-  const failed = message.startsWith("ERR_");
-  const invite = () => void submit({ op: "requestInvite", args: { mode } });
-  const hint = (s: string) => (
-    <div className="hint">
-      <Icon id="shield" />
-      {s}
-    </div>
-  );
-  const expired = expires && countdown(expires) === "00:00";
-  return (
-    <div className="desk">
-      {failed && (
-        <div role="alert" className="strip pause">
-          {message}
-        </div>
-      )}
-      {paused && (
-        <div className="strip pause">已急停 · 旧邀请与临时授权已失效</div>
-      )}
-      {active ? (
-        <SessionView
-          key={revision + ":" + active.peer}
-          session={active}
-          identity={identity}
-          node={items?.find((n) => n.name === active.peer)}
-          details={() => (paired ? details(active.peer) : manage())}
-          end={paired ? cancel : end}
+        <Btn
+          icon="trash"
+          title={"删除 " + h.alias}
+          className="delete"
+          onClick={remove}
         />
-      ) : (
-        <div
-          className="panes"
-          data-offer={!!pending || sharing || operation === "requestInvite"}
-        >
-          <Pane>
-            <div className="spread slotline">
-              <h3>一次性邀请</h3>
-              <button
-                className="minor"
-                onClick={() =>
-                  open({
-                    title: "如何获取邀请",
-                    body: "请对方在工作台选择分享方式，生成邀请后通过可信渠道发给你。在本机原生面板粘贴，核对双方完整指纹。跨网需双方分别同意使用公共节点。手动配对请前往我的主机。",
-                  })
-                }
-              >
-                如何获取 <Icon id="help" />
-              </button>
-            </div>
-            {waiting ? (
-              <div className="field" role="status">
-                <span>{waiting}</span>
-                <Icon id="clock" />
-              </div>
-            ) : (
-              <button className="field" disabled={disabled} onClick={connect}>
-                <span>
-                  {paused
-                    ? "连接已暂停"
-                    : sharing || pending
-                      ? "正在处理本机分享"
-                      : operation === "requestPair"
-                        ? "请在原生窗口粘贴并核对"
-                        : "粘贴对方发来的邀请"}
-                </span>
-                <Icon id={disabled ? "lock" : "clip"} />
-              </button>
-            )}
-            {waiting ? (
-              <button
-                className="btn mainBtn"
-                disabled={operation === "requestCancelConnect"}
-                onClick={cancel}
-              >
-                取消连接
-              </button>
-            ) : (
-              <button
-                className="btn mainBtn"
-                disabled={disabled}
-                onClick={connect}
-              >
-                <Icon id="link" />
-                {failed && message.includes("配对")
-                  ? "粘贴新邀请"
-                  : "粘贴邀请并连接"}
-              </button>
-            )}
-            {hint(
-              paused
-                ? "请先在本机恢复"
-                : sharing || pending
-                  ? "结束本次分享后可连接主机"
-                  : waiting
-                    ? progressHint
-                    : "核对双方指纹后申请只读访问",
-            )}
-          </Pane>
-          <Pane share>
-            {paused || reason ? (
-              <>
-                <h3 className="slotline">
-                  {paused ? "分享已暂停" : "当前环境仅支持连接主机"}
-                </h3>
-                <div className="compactStatus err">
-                  {paused ? "本机不接受访问" : reason}
-                </div>
-                <button className="btn mainBtn" disabled>
-                  <Icon id="lock" />
-                  本机分享不可用
-                </button>
-                <div className="hint">
-                  <button className="minor" onClick={manage}>
-                    查看限制原因
-                  </button>
-                </div>
-              </>
-            ) : pending ? (
-              <>
-                <div className="spread slotline">
-                  <h3>收到访问申请</h3>
-                  <span className="tag wait">
-                    {sharing ? "仅本轮只读" : pending.scopes.join(" · ")}
-                  </span>
-                </div>
-                <div className="compactStatus">
-                  <Icon id="laptop" />
-                  <b className="grow">{pending.name}</b>
-                  <span className="cd">{expires && countdown(expires)}</span>
-                </div>
-                <div className="ops">
-                  <button
-                    className="btn greenBtn"
-                    disabled={
-                      busy ||
-                      locked ||
-                      !identity.enabled ||
-                      !!expired ||
-                      !pending.scopes.every((s) => maximum?.includes(s))
-                    }
-                    onClick={() =>
-                      void submit({
-                        op: "requestApprove",
-                        args: { id: pending.id },
-                      })
-                    }
-                  >
-                    <Icon id="shield" />
-                    核对指纹
-                  </button>
-                  <button
-                    className="btn outlineRed"
-                    disabled={busy || locked || !!expired}
-                    onClick={() =>
-                      void submit({
-                        op: "requestReject",
-                        args: { id: pending.id },
-                      })
-                    }
-                  >
-                    拒绝
-                  </button>
-                </div>
-                {hint(
-                  expired
-                    ? "ERR_PAIR_EXPIRED · 请重新签发"
-                    : "请在原生窗口核对后决定是否批准",
-                )}
-              </>
-            ) : sharing ? (
-              <>
-                <div className="spread slotline">
-                  <h3>
-                    {network === "lan" ? "局域网" : "跨网"}邀请
-                    {expired ? "已过期" : "已生成"}
-                  </h3>
-                </div>
-                <div className="compactStatus normal">
-                  <Icon id="clock" />
-                  <span className="grow">剩余有效时间</span>
-                  <span className="cd">
-                    {expires ? countdown(expires) : "待回查"}
-                  </span>
-                </div>
-                <button
-                  className="btn mainBtn"
-                  disabled={busy}
-                  onClick={cancel}
-                >
-                  取消邀请
-                </button>
-                {hint("复制请使用原生窗口 · 等待对方申请")}
-              </>
-            ) : identity.configured || identity.enabled ? (
-              <>
-                <h3>已开启手动入站</h3>
-                <div className="compactStatus">
-                  关闭手动入站后可发起临时分享
-                </div>
-                <button className="btn mainBtn" onClick={manage}>
-                  管理入站
-                </button>
-                {hint("保留已有配对与授权")}
-              </>
-            ) : (
-              <>
-                <div className="spread slotline">
-                  <h3>分享方式</h3>
-                  <button
-                    className="minor"
-                    onClick={() =>
-                      open({
-                        title: "如何选择分享方式",
-                        body: "同一私网优先使用局域网。跨网需双方在原生窗口确认使用 EasyTier 第三方公共节点和 STUN 服务，可能经中继并暴露公网地址、连接时间等元数据。连接失败不会自动切换方式。",
-                      })
-                    }
-                  >
-                    如何选择 <Icon id="help" />
-                  </button>
-                </div>
-                <div className="switch" role="group" aria-label="选择分享方式">
-                  {(["lan", "cross"] as const).map((m) => (
-                    <button
-                      key={m}
-                      aria-pressed={mode === m}
-                      disabled={disabled}
-                      onClick={() => choose(m)}
-                    >
-                      <Icon id={m === "lan" ? "wifi" : "globe"} />
-                      {m === "lan" ? "局域网" : "跨网"}
-                    </button>
-                  ))}
-                </div>
-                {progress && operation === "requestInvite" ? (
-                  <button className="btn mainBtn" onClick={cancel}>
-                    取消分享
-                  </button>
-                ) : (
-                  <button
-                    className="btn mainBtn"
-                    disabled={disabled}
-                    onClick={invite}
-                  >
-                    <Icon id="share" />
-                    {operation === "requestInvite"
-                      ? "等待原生确认"
-                      : message.includes("过期")
-                        ? "重新生成邀请"
-                        : "生成邀请"}
-                  </button>
-                )}
-                <div className="hint">
-                  <Icon id="clock" />
-                  {waiting
-                    ? "取消申请后可分享本机"
-                    : mode === "lan"
-                      ? "邀请 5 分钟有效 · 本轮只读"
-                      : "第三方公共节点 · 可能经中继"}
-                </div>
-              </>
-            )}
-          </Pane>
-        </div>
-      )}
-      <Recent items={items} audit={audit} />
-    </div>
+      </div>
+      <div className="row stats">
+        <i className={online ? "online" : ""} />
+        {online ? "在线" : "离线"}
+        {h.connection && (
+          <small className="tag">
+            {h.connection === "lan" ? "LAN" : "EasyTier"}
+          </small>
+        )}
+        <small>{online ? (result?.ms ?? h.latency_ms) + " ms" : "—"}</small>
+        <Btn
+          title={"测试连通 " + h.alias}
+          icon="ping"
+          disabled={busy}
+          className={busy ? "spin" : ""}
+          onClick={() =>
+            run(async () => {
+              const start = performance.now();
+              try {
+                const info = await api("host_status", { host: h.node_id });
+                set({
+                  ms: Math.round(performance.now() - start),
+                  os: info.os,
+                  arch: info.arch,
+                });
+              } catch (e) {
+                set(null);
+                throw e;
+              }
+            })
+          }
+        />
+      </div>
+      {error}
+    </section>
   );
 }
-
-export function Settings({
-  theme,
-  light,
+function HostDialog({
+  dialog,
+  close,
+  done,
 }: {
-  theme: () => void;
-  light: boolean;
+  dialog: Dialog;
+  close: () => void;
+  done: (msg: string) => void;
 }) {
-  const preview = usePrompt();
-  const { submit, busy, simulate, self } = useConsole();
+  const [manual, switchTo] = useState(false);
+  const { busy, error, run } = useAction();
+  const add = dialog === "add",
+    reset = dialog === "reset";
   return (
-    <section className="card">
-      <h2>设置</h2>
-      <div className="title">
-        <span className="grow">外观 · {light ? "浅色" : "深色"}</span>
-        <button onClick={theme}>{light ? "切换深色" : "切换浅色"}</button>
-      </div>
-      <div className="title">
-        <span className="grow">AI 安装提示词</span>
-        <button onClick={() => preview()}>查看提示词</button>
-      </div>
-      <div className="title">
-        <span className="grow">
-          {self?.name} · {systemName(self?.os ?? "")}
-        </span>
-        <button
-          disabled={busy || !!simulate}
-          onClick={() => void submit({ op: "requestFingerprint", args: {} })}
-        >
-          查看本机指纹
-        </button>
-      </div>
-      <p>
-        急停快捷键　<kbd>Alt + Shift + S</kbd>
-      </p>
-    </section>
+    <Modal
+      title={add ? "添加主机" : reset ? "重置连接密钥" : "删除主机"}
+      close={() => {
+        if (!busy) close();
+      }}
+    >
+      <form
+        autoComplete="off"
+        onSubmit={(e) => {
+          e.preventDefault();
+          const data = new FormData(e.currentTarget);
+          const field = (name: string) => String(data.get(name) || "").trim();
+          void run(async () => {
+            if (add) {
+              const result = await api("hosts_add", {
+                alias: field("alias"),
+                ...(manual
+                  ? { addr: field("addr"), token: field("token") }
+                  : { code: field("code") }),
+              });
+              done("已添加 " + result.alias);
+            } else if (reset) {
+              await api("reset_token");
+              done("已重置密钥，请重新复制连接码");
+            } else {
+              await api("hosts_delete", { node_id: dialog.node_id });
+              done("已删除 " + dialog.alias);
+            }
+          });
+        }}
+      >
+        {add ? (
+          <>
+            <div className="segment">
+              {["粘贴连接码", "手动地址"].map((name, i) => (
+                <button
+                  type="button"
+                  key={name}
+                  aria-pressed={manual === !!i}
+                  onClick={() => switchTo(!!i)}
+                >
+                  {name}
+                </button>
+              ))}
+            </div>
+            {manual ? (
+              <>
+                <label>
+                  地址
+                  <input required name="addr" placeholder="192.168.1.20:7680" />
+                </label>
+                <label>
+                  访问密钥
+                  <input
+                    required
+                    type="password"
+                    autoComplete="new-password"
+                    name="token"
+                  />
+                </label>
+              </>
+            ) : (
+              <label>
+                连接码
+                <textarea
+                  required
+                  rows={4}
+                  maxLength={4096}
+                  name="code"
+                  placeholder="octact://connect?…"
+                />
+              </label>
+            )}
+            <label>
+              主机别名 {!manual && <small>可选</small>}
+              <input name="alias" required={manual} />
+            </label>
+          </>
+        ) : (
+          <p>
+            {reset
+              ? "现有连接将断开，旧连接码和密钥将失效。"
+              : "从主机列表中移除 " + dialog.alias + "？"}
+          </p>
+        )}
+        {error}
+        <div className="actions">
+          <button type="button" disabled={busy} onClick={close}>
+            取消
+          </button>
+          <button disabled={busy} className={add ? "primary" : "danger"}>
+            {add ? "添加" : reset ? "确认重置" : "确认删除"}
+          </button>
+        </div>
+      </form>
+    </Modal>
   );
 }

@@ -7,7 +7,7 @@ import (
 	"octact/core/app"
 )
 
-type platform struct{ startup *webSurface }
+type platform struct{}
 
 func (platform) Target() (string, string) { return runtime.GOOS, runtime.GOARCH }
 

@@ -1,171 +1,102 @@
-import * as v from "valibot";
 import {
-  failure,
-  operations,
-  validate,
+  parse,
+  results,
+  type Call,
   type Args,
-  type Client,
   type Op,
   type Result,
 } from "./schema.ts";
-
-type Port = { postMessage: (data: string) => void };
-type Binding = { nonce: string; origin: string; api: Port; stop: Port };
-type Pending = { op: Op; finish: (error?: string, result?: unknown) => void };
-const origins = ["https://octact.invalid", "octact://app"];
-const documents = new WeakSet<Window>();
-const maxSize = 65536;
-const encoder = new TextEncoder();
-export function bounded(s: string) {
-  return s.length <= maxSize && encoder.encode(s).length <= maxSize;
+type Runtime = {
+  origin: string;
+  nonce: string;
+  addr: string;
+  token: string;
+  postMessage: (text: string) => void;
+};
+declare global {
+  interface Window {
+    octact?: Runtime;
+  }
 }
-const header = { v: v.literal(1), nonce: v.string(), id: v.string() };
-const reply = v.union([
-  v.strictObject({ ...header, result: v.unknown() }),
-  v.strictObject({ ...header, error: failure }),
-]);
-
-export function connect(win: Window, binding: Binding, timeout = 30000) {
-  const { nonce, origin, api, stop } = binding;
+type Finish = (err?: string, result?: unknown) => void;
+export function connect(
+  win: Window,
+  runtime = win.octact,
+  timeout = 61000,
+): Call {
   if (
-    documents.has(win) ||
+    !runtime ||
     win.top !== win ||
-    !origins.includes(origin) ||
-    origin !== win.location.origin ||
-    typeof nonce !== "string" ||
-    !/^[\w-]{22,128}$/.test(nonce) ||
-    typeof api.postMessage !== "function" ||
-    typeof stop.postMessage !== "function" ||
-    stop === api
+    runtime.origin !== "https://octact.invalid" ||
+    win.location.origin !== runtime.origin ||
+    !/^127\.0\.0\.1:[1-9]\d{0,4}$/.test(runtime.addr) ||
+    Number(runtime.addr.split(":")[1]) > 65535 ||
+    ![runtime.nonce, runtime.token].every((s) => /^[\w-]{43}$/.test(s))
   )
-    throw Error("ERR_AUTH_FAILED");
-  documents.add(win);
-  let version = 0;
-  const authorized = new Set<string>();
-  const pending = new Map<string, Pending>();
-  let counter = 0,
+    throw Error("ERR_AUTH");
+  const { nonce, origin, token, addr } = runtime;
+  const pending = new Map<string, Finish>();
+  let seq = 0,
     closed = false;
-  function receive(event: MessageEvent<unknown>) {
+  win.addEventListener("message", (e) => {
     if (
-      event.source !== win ||
-      event.origin !== origin ||
-      typeof event.data !== "string" ||
-      !bounded(event.data)
+      e.source !== win ||
+      e.origin !== origin ||
+      typeof e.data !== "string" ||
+      !e.data.startsWith("{")
     )
       return;
-    let message: unknown;
+    let m;
     try {
-      message = JSON.parse(event.data);
+      m = JSON.parse(e.data);
     } catch {
       return;
     }
-    const parsed = v.safeParse(reply, message);
-    if (!parsed.success || parsed.output.nonce !== nonce) return;
-    const data = parsed.output;
-    const item = pending.get(data.id);
-    if (!item) return;
-    if ("error" in data) item.finish(data.error.data.error_code);
-    else item.finish(undefined, data.result);
-  }
-  function dispose() {
-    closed = true;
-    win.removeEventListener("message", receive);
-    win.removeEventListener("pagehide", dispose);
-    for (const entry of pending.values()) entry.finish("ERR_CANCELLED");
-  }
-  async function call<K extends Op>(op: K, args: Args<K>): Promise<Result<K>> {
-    if (closed) throw Error("ERR_CANCELLED");
-    validate({ op, args });
-    const id = String(++counter);
-    const payload = JSON.stringify({ v: 1, nonce, id, op, args });
-    if (!bounded(payload)) throw Error("ERR_LIMIT");
-    // Revalidate the serialized arguments: a toJSON hook must never change the contract.
-    const sent: { op: Op; args: unknown } = JSON.parse(payload);
-    validate(sent);
-    const exporting =
-      op === "readAudit" && Object.hasOwn(Object(sent.args), "export");
-    if (
-      (op === "runDoctor" || op === "readStatus") &&
-      !authorized.has((sent.args as Args<"readStatus">).target)
-    )
-      throw Error("ERR_TARGET_DENIED");
-    if (
-      op === "listNodes" ||
-      op === "pause" ||
-      op === "requestPair" ||
-      op === "requestCancelConnect" ||
-      op === "requestPolicy" ||
-      op === "requestRoute" ||
-      op === "requestForget"
-    ) {
-      version++;
-      authorized.clear();
-    }
-    const atVersion = version;
-    if (pending.size >= 8) {
-      if (op !== "pause") throw Error("ERR_BUSY");
-      const victim =
-        [...pending.values()].find((p) => !p.op.startsWith("request")) ??
-        pending.values().next().value;
-      victim?.finish("ERR_CANCELLED");
-    }
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(
-        () => finish("ERR_TIMEOUT"),
-        op.startsWith("request") || exporting
-          ? 300000
-          : op === "readIdentity"
-            ? Math.min(timeout, 5000)
-            : timeout,
+    if (m?.v === 1 && m.nonce === nonce && typeof m.id === "string")
+      pending.get(m.id)?.(
+        m.error ? m.error.code || "ERR_LOCAL_API" : undefined,
+        m.result,
       );
-      function finish(error?: string, value?: unknown) {
-        if (!pending.delete(id)) return;
+  });
+  win.addEventListener("pagehide", () => {
+    closed = true;
+    for (const finish of pending.values()) finish("ERR_CANCELLED");
+  });
+  return async function call<K extends Op>(op: K, args: Args = {}) {
+    if (closed || !Object.hasOwn(results, op))
+      throw Error("ERR_INVALID_REQUEST");
+    const id = String(++seq);
+    const url =
+      op === "check_update"
+        ? "window:check-update"
+        : "http://" + addr + "/v2/" + op;
+    const message = JSON.stringify({
+      v: 1,
+      nonce,
+      id,
+      url,
+      authorization: "Bearer " + token,
+      args,
+    });
+    if (new TextEncoder().encode(message).length > 65535)
+      throw Error("ERR_LIMIT");
+    return new Promise<Result<K>>((resolve, reject) => {
+      const timer = setTimeout(() => pending.get(id)?.("ERR_TIMEOUT"), timeout);
+      pending.set(id, (err, data) => {
         clearTimeout(timer);
-        if (error) return reject(Error(error));
-        const parsed = v.safeParse(operations[op][1], value);
-        if (
-          !parsed.success ||
-          (op === "readAudit" &&
-            exporting !== Object.hasOwn(Object(parsed.output), "panel"))
-        )
-          return reject(Error("ERR_INVALID_REQUEST"));
-        if (op === "listNodes" && atVersion === version) {
-          authorized.clear();
-          for (const n of parsed.output as Result<"listNodes">)
-            if (n.allowed && n.state !== "ERR_TARGET_DENIED")
-              authorized.add(n.name);
+        pending.delete(id);
+        try {
+          if (err) throw Error(err);
+          resolve(parse(op, data));
+        } catch (e) {
+          reject(e);
         }
-        resolve(parsed.output as Result<K>);
-      }
-      pending.set(id, { op, finish });
+      });
       try {
-        (op === "pause" ? stop : api).postMessage(payload);
+        runtime.postMessage(message);
       } catch {
-        finish("ERR_UNAVAILABLE");
+        pending.get(id)?.("ERR_LOCAL_API");
       }
     });
-  }
-  win.addEventListener("message", receive);
-  win.addEventListener("pagehide", dispose);
-  return { call, dispose };
-}
-export function native(
-  win: Window & {
-    octact?: Binding;
-    chrome?: { webview?: unknown };
-    webkit?: { messageHandlers?: unknown };
-  },
-): Client | null {
-  if (win.top !== win) throw Error("ERR_AUTH_FAILED");
-  if ("octact" in win) {
-    if (!win.octact) throw Error("ERR_UNAVAILABLE");
-    return connect(win, win.octact);
-  }
-  if (
-    win.chrome?.webview ||
-    win.webkit?.messageHandlers ||
-    origins.includes(win.location.origin)
-  )
-    throw Error("ERR_UNAVAILABLE");
-  return null;
+  };
 }
