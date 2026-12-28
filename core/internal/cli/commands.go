@@ -4,13 +4,19 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"runtime"
 	"strconv"
 	"strings"
 
 	"octact/core/internal/protocol"
 )
 
-const Usage = `Usage: octact <command>
+func Usage() string {
+	name := "octact"
+	if runtime.GOOS == "windows" {
+		name = "octact-cli.exe"
+	}
+	return "Usage: " + name + ` <command>
   serve                         Start the node
   mcp                           Serve MCP over stdio
   setup [--list | --agent <id|all> | --remove <id> | --skills-dir <dir> | --prompt]
@@ -24,6 +30,7 @@ const Usage = `Usage: octact <command>
   update ...                    Manage software updates
   version
 `
+}
 
 func Setup(args []string) (string, string, error) {
 	if len(args) == 0 {

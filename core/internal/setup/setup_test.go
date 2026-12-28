@@ -21,7 +21,7 @@ func sandbox(t *testing.T) Manager {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m.Binary = filepath.Join(m.Home, "程序 Files", "octact.exe")
+	m.Binary = filepath.Join(m.Home, "程序 Files", "octact-cli.exe")
 	return m
 }
 

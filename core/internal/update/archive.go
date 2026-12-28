@@ -21,7 +21,7 @@ var deviceName = regexp.MustCompile(`(?i)^(con|prn|aux|nul|com[1-9]|lpt[1-9])\.`
 
 func program(system string) string {
 	if system == "windows" {
-		return "octact.exe"
+		return "octact-cli.exe"
 	}
 	return "octact"
 }

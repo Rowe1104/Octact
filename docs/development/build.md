@@ -20,10 +20,10 @@ git diff --check
 
 ```sh
 CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -mod=readonly -trimpath -o out/octact ./platform/linux
-CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -mod=readonly -trimpath -o out/octact.exe ./platform/windows
+CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -mod=readonly -trimpath -o out/octact-cli.exe ./platform/windows
 ```
 
-PowerShell 通过 `$env:CGO_ENABLED='0'` 等设置环境。测试本机入口前恢复本机 GOOS 与 GOARCH。`octact version` 应列出协议 2.0 和当前动作。
+PowerShell 通过 `$env:CGO_ENABLED='0'` 等设置环境。测试本机入口前恢复本机 GOOS 与 GOARCH。Windows 使用 `.\octact-cli.exe version`，Linux 使用 `octact version`，应列出协议 2.0 和当前动作。
 
 ## 可分发目录的开发构建
 

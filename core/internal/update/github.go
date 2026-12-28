@@ -14,6 +14,7 @@ import (
 	"io"
 	"net/http"
 	"regexp"
+	"runtime"
 	"strings"
 	"time"
 	"unicode"
@@ -257,7 +258,7 @@ func parse(b []byte) (map[string]string, error) {
 // Desktop never enters the portable installer, including the Windows dialog.
 func Desktop(ctx context.Context, h Host, current string, args []string, out, diag io.Writer) int {
 	if len(args) != 1 || args[0] != "check" {
-		fmt.Fprintln(diag, "ERR_UPDATE_INVALID · 桌面版仅支持 octact update check，请另行下载并解压至新目录")
+		fmt.Fprintln(diag, "ERR_UPDATE_INVALID · 桌面版仅支持 "+program(runtime.GOOS)+" update check，请另行下载并解压至新目录")
 		return 50
 	}
 	c := github()

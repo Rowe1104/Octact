@@ -126,6 +126,18 @@ class Packaging(Scratch):
         with self.assertRaises(ValueError):
             bundle.verify(Path("a.zip"), files, "octact")
 
+    def test_windows_cli_manifest(self):
+        for exe in ("octact-cli.exe", "octact.exe", "Octact.exe", "OctactDesktop.exe"):
+            files = dict.fromkeys([exe, "LICENSE", "THIRD_PARTY_NOTICES.txt", "SBOM.json",
+                                   "desktop/index.html", "desktop/octact-mark.svg",
+                                   "desktop/assets/a.js", "desktop/assets/a.css"], b"sample")
+            files[bundle.MANIFEST] = bundle.sums(files)
+            if exe == "octact-cli.exe":
+                bundle.validate_payload(files, exe)
+            else:
+                with self.assertRaises(ValueError):
+                    bundle.validate_payload(files, exe)
+
     def test_sums(self):
         tag = "v1.0.0"
         data = dict.fromkeys(bundle.asset_names(tag), b"test")

@@ -8,6 +8,16 @@ import (
 	"octact/core/testdata/updatefixture"
 )
 
+func TestWindowsPortableEntry(t *testing.T) {
+	for _, name := range []string{"octact-cli.exe", "octact.exe", "Octact.exe", "OctactDesktop.exe"} {
+		f := updatefixture.Sample(name, "test")
+		_, err := unpack(updatefixture.Pack(t, "windows", f, "", false), "windows")
+		if (err == nil) != (name == "octact-cli.exe") {
+			t.Fatalf("unexpected portable entry %q: %v", name, err)
+		}
+	}
+}
+
 func TestArchives(t *testing.T) {
 	for _, system := range []string{"windows", "linux"} {
 		f := updatefixture.Sample(program(system), "first")

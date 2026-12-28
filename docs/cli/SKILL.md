@@ -1,6 +1,6 @@
 # Octact CLI 操作参考
 
-这里是命令示例。客户端可安装的五份标准 Skill 随程序内置。示例假设 `octact` 在 PATH 中，Windows 可改用 `.\octact.exe`。
+这里是命令示例。客户端可安装的五份标准 Skill 随程序内置。示例假设 `octact` 在 PATH 中，Windows 请改用 `.\octact-cli.exe`。
 
 ## 连接和验证
 
@@ -32,6 +32,12 @@ octact audit --host build-linux --limit 10
 
 ```json
 {"mcpServers":{"octact":{"command":"/opt/Octact/octact","args":["mcp"]}}}
+```
+
+Windows 示例使用 CLI 的绝对路径。已有旧版接入时，先备份客户端配置，再核对并更新 command。
+
+```json
+{"mcpServers":{"octact":{"command":"D:\\Apps\\Octact\\octact-cli.exe","args":["mcp"]}}}
 ```
 
 更多示例见[本机 API 和 MCP](../architecture/protocol-and-mcp.md)。

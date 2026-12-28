@@ -11,6 +11,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 )
@@ -21,7 +22,7 @@ var (
 	idPattern      = regexp.MustCompile(`^[0-9a-f]{24}$`)
 	errConflict    = errors.New("ERR_UPDATE_CONFLICT · 请检查便携包完整性、同名文件及目录权限")
 	errBusy        = errors.New("ERR_BUSY · 请在本机暂停并退出此安装的所有实例")
-	errInterrupted = errors.New("ERR_UPDATE_PENDING · 更新未完成，请运行 octact update recover")
+	errInterrupted = errors.New("ERR_UPDATE_PENDING · 更新未完成，请运行 " + program(runtime.GOOS) + " update recover")
 	errRolledBack  = errors.New("ERR_UPDATE_ROLLED_BACK · 安装失败，原版本已恢复")
 )
 

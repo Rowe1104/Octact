@@ -15,7 +15,7 @@ def require(value, label):
 
 wix = ElementTree.fromstring(read("windows/octact.wxs"))
 require(wix.find(".//{*}MajorUpgrade") is not None, "WiX upgrade")
-require(wix.find(".//{*}File").get("Name") == "octact.exe", "MSI core")
+require(wix.find(".//{*}File").get("Name") == "octact-cli.exe", "MSI core")
 require(not any("Service" in elem.tag or "CustomAction" in elem.tag for elem in wix.iter()), "MSI side effects")
 wv = json.loads(read("windows/webview2.json"))
 require({a["arch"] for a in wv["artifacts"]} == {"x64","arm64"} and not wv["requiredByCore"], "offline WebView2")

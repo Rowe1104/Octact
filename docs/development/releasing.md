@@ -19,7 +19,7 @@
 | `Octact-source-<tag>.zip` | 1 |
 | `SHA256SUMS` | 1 |
 
-校验表逐行列出其他九份文件，按文件名排序，小写 SHA-256 与文件名之间为两个空格，LF 结尾。每个资产最多 96 MiB，校验表最多 4096 字节。桌面包包含 skills 目录的可读文档。便携包按更新器允许的固定路径，把同一组文档附在 THIRD_PARTY_NOTICES.txt 内，可用 `octact setup --skills-dir <目录>` 导出。源码包含本仓库提交、两份固定来源的 EasyTier 源码与[重建说明](../easytier.md)。
+校验表逐行列出其他九份文件，按文件名排序，小写 SHA-256 与文件名之间为两个空格，LF 结尾。每个资产最多 96 MiB，校验表最多 4096 字节。Windows 桌面包根目录仅有 Octact.exe、octact-cli.exe 和 resources，技能文档在 resources/skills。Linux 桌面包保留 skills 目录。Windows 便携包入口为 octact-cli.exe。便携包按更新器允许的固定路径，把同一组文档附在 THIRD_PARTY_NOTICES.txt 内，可用 `octact setup --skills-dir <目录>` 导出。源码包含本仓库提交、两份固定来源的 EasyTier 源码与[重建说明](../easytier.md)。
 
 ## 审核与发布
 

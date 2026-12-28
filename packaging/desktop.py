@@ -18,7 +18,8 @@ import zipfile
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "release"))
-from bundle import desktop_name, inventory, skills, verify_desktop, verify_easytier
+from bundle import (WINDOWS_CLI, WINDOWS_GUI, desktop_member, desktop_name, inventory,
+                    skills, verify_desktop, verify_easytier)
 from version import checked_notes, clean, require
 
 SDK = "5ea526bbd728adda0da4d31219267e96460494a427e4894c4e09d9f320f4b9aa"
@@ -122,24 +123,28 @@ def build(args, root):
     win = system == "windows"
     home = root / "Octact"
     home.mkdir()
-    for name, data in skills().items():
-        path = home / name
+
+    def member(name):
+        path = home / desktop_member(system, name)
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(data)
-    html = home / "workbench.html"
+        return path
+
+    for name, data in skills().items():
+        member(name).write_bytes(data)
+    html = member("workbench.html")
     shutil.copyfile("desktop/dist/workbench.html", html)
     if b"OCTACT_DOCUMENT_TOKEN" not in html.read_bytes():
         raise ValueError("run pnpm native first")
     from PIL import Image
     icon = Image.open("assets/brand/octact-app-icon.jpg")
-    native = home / ("WebView2Loader.dll" if win else "workbench.py")
+    native = member("WebView2Loader.dll" if win else "workbench.py")
     if win:
         if not args.sdk or digest(args.sdk) != SDK:
             raise ValueError("expected Microsoft.Web.WebView2 1.0.3537.50 nupkg")
         cpu = "x64" if arch == "amd64" else "arm64"
         with zipfile.ZipFile(args.sdk) as sdk:
             native.write_bytes(sdk.read("build/native/" + cpu + "/WebView2Loader.dll"))
-            (home / "WebView2-LICENSE.txt").write_bytes(sdk.read("LICENSE.txt"))
+            member("WebView2-LICENSE.txt").write_bytes(sdk.read("LICENSE.txt"))
     else:
         icon.resize((256, 256)).save(home / "octact.png")
         shutil.copyfile("platform/linux/helper/workbench.py", native)
@@ -147,7 +152,7 @@ def build(args, root):
         if args.tag:
             entry += f"\nX-Octact-Version={args.tag}\n".encode()
         (home / "Octact.desktop").write_bytes(entry)
-    binary = home / ("octact.exe" if win else "octact")
+    binary = home / (WINDOWS_CLI if win else "octact")
     flags = ("-s -w -X octact/core/app.revision=" + args.sha +
              " -X octact/core/app.modified=false -X octact/core/app.DesktopHash=" +
              digest(html) + " -X octact/core/app.NativeHash=" + digest(native))
@@ -167,7 +172,7 @@ def build(args, root):
         env["GOWORK"] = "off"
         with windows_source(root / "icon.syso", env) as module:
             compile_go("./platform/windows", binary, flags, module)
-            compile_go("./platform/windows/launcher", home / "OctactDesktop.exe",
+            compile_go("./platform/windows/launcher", home / WINDOWS_GUI,
                        "-s -w -H windowsgui -X main.digest=" + digest(binary), module)
     else:
         compile_go("./platform/" + system, binary, flags)
@@ -175,15 +180,15 @@ def build(args, root):
                         Path("desktop/dist/THIRD-PARTY.txt").read_bytes())
     sbom = json.loads(payload.pop("SBOM.json"))
     for name, data in payload.items():
-        (home / name).write_bytes(data)
-    (home / "REVISION").write_bytes((args.sha + "\n").encode())
-    shutil.copy("docs/easytier.md", home / "easytier.md")
-    shutil.copy("packaging/GPL-3.0.txt", home / "GPL-3.0.txt")
-    shutil.copy("docs/desktop.md", home / "README.md")
+        member(name).write_bytes(data)
+    member("REVISION").write_bytes((args.sha + "\n").encode())
+    shutil.copy("docs/easytier.md", member("easytier.md"))
+    shutil.copy("packaging/GPL-3.0.txt", member("GPL-3.0.txt"))
+    shutil.copy("docs/desktop.md", member("README.md"))
     if win:
         sbom["components"].append({"type": "library", "name": "Microsoft.Web.WebView2Loader",
                                    "version": "1.0.3537.50", "hashes": [{"alg": "SHA-256", "content": digest(native)}]})
-    (home / "SBOM.json").write_bytes((json.dumps(sbom, indent=2) + "\n").encode())
+    member("SBOM.json").write_bytes((json.dumps(sbom, indent=2) + "\n").encode())
     if subprocess.check_output(["go", "env", "GOHOSTOS"], text=True).strip() == system and \
             subprocess.check_output(["go", "env", "GOHOSTARCH"], text=True).strip() == arch:
         version = subprocess.check_output([binary, "version"]).decode()

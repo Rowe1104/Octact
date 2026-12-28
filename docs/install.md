@@ -23,9 +23,9 @@ grep -F "  $file" SHA256SUMS | sha256sum -c - &&
 
 ## 启动
 
-- Windows 桌面需要 WebView2 Runtime。进入解压后的 Octact 目录，启动 `OctactDesktop.exe`。命令行使用 `.\octact.exe`。
+- Windows 桌面需要 WebView2 Runtime。进入解压后的 Octact 目录，启动 `Octact.exe`。命令行使用 `.\octact-cli.exe`。以下命令中的 `octact` 在 Windows 上均替换为 `.\octact-cli.exe`。保留桌面包的两个程序与 `resources` 文件夹，说明、许可和版本信息分别见其 `docs`、`licenses` 和 `metadata` 子目录。升级请先读[旧版路径变更](development/updates.md)。
 - Linux 桌面需要图形会话、`/usr/bin/python3`、PyGObject、GTK 4 和 WebKitGTK 6。Ubuntu 可安装 `python3-gi gir1.2-gtk-4.0 gir1.2-webkit-6.0`，在 Octact 目录运行 `./octact desktop`。
-- 无头机用 `./octact serve` 或 `.\octact.exe serve`。在同一账户另开终端，运行 `octact version` 和 `octact hosts code`。命令示例假设已设置 PATH，否则写完整路径。
+- 无头机用 `./octact serve` 或 `.\octact-cli.exe serve`。在同一账户另开终端，运行 `octact version` 和 `octact hosts code`。命令示例假设已设置 PATH，否则写完整路径。
 
 首次启动会生成身份和密钥，默认在 `0.0.0.0:7680` 上监听并启用 EasyTier。只允许可信网络访问，避免将端口转发到公网。一个配置目录只运行一个节点。按[桌面指南](desktop.md)添加主机后，用 `octact status 别名` 核对身份和系统信息。
 

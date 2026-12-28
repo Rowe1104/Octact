@@ -281,7 +281,7 @@ func Transaction(t *testing.T, n update.Host) {
 	dir := installDir(t)
 	exe := "octact"
 	if runtime.GOOS == "windows" {
-		exe += ".exe"
+		exe = "octact-cli.exe"
 	}
 	image := filepath.Join(dir, exe)
 	root := filepath.Join("..", "..")

@@ -1,6 +1,8 @@
 # Octact 桌面指南
 
-Windows 双击 `OctactDesktop.exe`。Linux 在解压后的 Octact 目录运行 `./octact desktop`，需要当前用户图形会话、Python 3、PyGObject、GTK 4 和 WebKitGTK 6。命令行与桌面共用用户目录。关窗会停止由该窗口启动的节点，长时间运行的无头主机请单独用便携包启动 `octact serve`。
+Windows 双击 `Octact.exe`。Linux 在解压后的 Octact 目录运行 `./octact desktop`，需要当前用户图形会话、Python 3、PyGObject、GTK 4 和 WebKitGTK 6。命令行与桌面共用用户目录。关窗会停止由该窗口启动的节点，长时间运行的无头主机请用便携包，在 Windows 上运行 `.\octact-cli.exe serve`，在 Linux 上运行 `./octact serve`。
+
+Windows 的命令行、服务和 MCP 使用 `octact-cli.exe`。下文命令中的 `octact` 在 Windows 上替换为 `.\octact-cli.exe`。桌面包请完整解压到新目录，保留两个 EXE 和 `resources`。其中 `runtime` 存放界面和 WebView2 加载器，`skills` 存放技能，`docs` 存放说明，`licenses` 存放许可与第三方通知，`metadata` 存放提交号及软件物料清单。
 
 ## 主机
 

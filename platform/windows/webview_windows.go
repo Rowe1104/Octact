@@ -65,6 +65,7 @@ var webCallbacks = [4]uintptr{
 func (s *webSurface) StartupStage(value string) { s.stage.Store(value) }
 
 type webSurface struct {
+	resources             string
 	stage                 atomic.Value
 	profile               string
 	ctx                   context.Context
@@ -208,8 +209,7 @@ func (s *webSurface) Run(ctx context.Context, html []byte, receive func(string))
 	defer runtime.UnlockOSThread()
 	s.StartupStage("loader")
 	s.ctx = ctx
-	exe, _ := os.Executable()
-	dll := filepath.Join(filepath.Dir(exe), "WebView2Loader.dll")
+	dll := filepath.Join(s.resources, "WebView2Loader.dll")
 	if _, e := app.VerifiedResource(dll, app.NativeHash); e != nil {
 		return e
 	}
