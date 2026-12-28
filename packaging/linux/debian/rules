@@ -4,7 +4,8 @@
 
 override_dh_auto_build:
 	test -x payload/octact
-	test -f payload/desktop/index.html
+	test -f payload/desktop/workbench.html
+	test -x payload/desktop/octact
 
 override_dh_auto_install:
 

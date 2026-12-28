@@ -1,7 +1,5 @@
-# Linux 离线打包输入
+# Linux 打包
 
-Debian 目录与 spec 是离线打包元数据。分发前替换维护者占位符，核准发行版的桌面库包名、架构、许可、源码包和 SBOM。以匹配目标架构的静态二进制填入 payload/octact，已验离线前端放入 payload/desktop。RPM 使用同一核心文件、用户单元和经路径与摘要检查的桌面资源归档，归档根含 index.html。桌面包仅含资源，仍需独立原生宿主。
+官方分发为两类 tar.gz，均由同一 tag 构建。桌面包保留整个 Octact 目录，运行 `./octact desktop`。桌面宿主依赖系统 Python 3、PyGObject、GTK 4 和 WebKit 6.0。无头入口为 `./octact serve`。
 
-octact-core 不依赖图形库或桌面包。逐个检查最终 DEB/RPM 的依赖和文件清单，并对解包后的核心执行 readelf -h -d。图形库或动态依赖阻断交付。
-
-用户单元默认不启用。由管理员在用户目录单独配置 key.env，只写 OCTACT_KEY_FILE 的受保护绝对路径，密钥文件 0600。首次启动默认关闭监听，纯终端入站另需审核 headless 与独立急停。Unix 交互管理依赖控制终端。升级卸载前暂停并停止该用户的单元，确认进程、端口清空，禁止删除用户状态或自动恢复。
+Debian、RPM 文件仅是内部离线模板。预备经核验的便携程序、用户单元和完整桌面目录（Debian 的 payload/desktop 或 RPM 的 desktop.tar.gz 根层）。分别保留两个程序及其许可证，按目标发行版核实依赖、安装位置和权限后另行验收。用户单元默认不启用，启动会监听网络。升级前退出实例，保留用户数据。

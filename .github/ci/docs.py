@@ -6,9 +6,11 @@ import subprocess
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
-# Explicit file list. In particular, desktop.md, easytier.md, interfaces.md,
-# CHANGELOG.md and the embedded schema/vector tree are build/test inputs.
+# Only ordinary docs edits qualify. The two packaged guides are checked here too.
 ALLOWED = {
+    "AGENTS.md", "docs/desktop.md", "docs/easytier.md", "docs/architecture/overview.md",
+    "docs/architecture/adr-001.md", "docs/architecture/interfaces.md", "docs/bot/SOUL.md", "docs/cli/SKILL.md",
+    "docs/architecture/protocol-and-mcp.md", "docs/architecture/gui-helper.md",
     "README.md", "README.en.md", "CONTRIBUTING.md", "CODE_OF_CONDUCT.md", "SECURITY.md",
     "docs/README.md", "docs/install.md", "docs/product/roadmap.md",
     "docs/development/build.md", "docs/development/guidelines.md",

@@ -15,7 +15,7 @@ import zipfile
 
 from version import REPO, checked_notes, clean, require
 
-TARGETS = [(system, arch) for system in ("windows", "linux", "darwin") for arch in ("amd64", "arm64")]
+TARGETS = [(system, arch) for system in ("windows", "linux") for arch in ("amd64", "arm64")]
 MANIFEST = "OCTACT-MANIFEST.sha256"
 METADATA = {"LICENSE.txt", "THIRD-PARTY.txt", "dist-manifest.json", "SHA256SUMS.txt"}
 FIXED = {"index.html", "octact-mark.svg"}
@@ -24,8 +24,67 @@ DEVICE = re.compile(r"(con|prn|aux|nul|com[1-9]|lpt[1-9])\.", re.I)
 
 
 def filename(tag, system, arch):
+    require((system, arch) in TARGETS, "unsupported target")
     ext = "zip" if system == "windows" else "tar.gz"
     return f"octact_{tag}_{system}_{arch}.{ext}"
+
+
+WASM = "23184c6e2619e1848e5d682d055911f4625eae77cc35020fcc83df1a4dd792ba"
+# GitHub zipball commits for the Go module and the embedded Rust/WASM source.
+WASM_COMMIT = "469614084533781d4352668042a31594718f604a"
+SOURCES = {
+    "2d5d1c9ee8538dbed4e3111f4f19e73a279a7d3c": "966475bc5dbd787b3cded45a159089e0ce63833651705cc1bf1e6d7b9c5a5b66",
+    WASM_COMMIT: "2f96088b9879e5b7f5063bc9e6de58eb1a208376e696b70b7f4492a922420c22",
+}
+
+
+def desktop_name(tag, system, arch):
+    require((system, arch) in TARGETS, "unsupported release desktop")
+    return f"Octact-desktop-{tag}-{system}-{arch}" + (".zip" if system == "windows" else ".tar.gz")
+
+
+def asset_names(tag):
+    return {fn(tag, *target) for target in TARGETS for fn in (filename, desktop_name)} | {f"Octact-source-{tag}.zip"}
+
+
+def source_bundle(sha, fetch):
+    data = BytesIO()
+    with zipfile.ZipFile(data, "w") as out:
+        code = subprocess.check_output(["git", "archive", "--format=zip", "--prefix=Octact/", sha])
+        out.writestr("Octact-" + sha + ".zip", code)
+        for commit, expected in SOURCES.items():
+            raw = fetch(commit)
+            require(digest(raw) == expected, "upstream archive changed at " + commit)
+            out.writestr("EasyTier-" + commit + ".zip", raw)
+        out.write("docs/easytier.md", "REBUILD.md")
+    return data.getvalue()
+
+
+def verify_easytier():
+    path = go("list", "-mod=readonly", "-m", "-f", "{{.Dir}}", "github.com/easytier/easytier/easytier-go")
+    wasm = Path(path) / "internal/artifact/easytier_core.wasm"
+    require(path and wasm.is_file() and digest(wasm.read_bytes()) == WASM, "EasyTier WASM missing or invalid")
+
+
+def skills():
+    # Only package readable, regular skill documents, never local configuration.
+    root = Path("skills")
+    result = {}
+    for path in sorted(root.glob("*/SKILL.md")):
+        for item in (root, path.parent, path):
+            require(not item.is_symlink() and not getattr(item.lstat(), "st_file_attributes", 0)
+                    & stat.FILE_ATTRIBUTE_REPARSE_POINT, "linked skill")
+        require(re.fullmatch("[a-z0-9_-]+", path.parent.name) and path.is_file(), "invalid skill path")
+        data = path.read_bytes()
+        require(data.decode().strip() and b"\0" not in data, "invalid skill document")
+        result[path.as_posix()] = data
+    return result
+
+
+def skill_text():
+    # The portable updater accepts only a fixed set of paths. Preserve each
+    # readable document verbatim in the notices file, with its relative name.
+    return b"".join(b"\n\n--- " + name.encode() + b" ---\n" + data for name, data in skills().items())
 
 
 def digest(data):
@@ -37,10 +96,10 @@ def sums(files):
 
 
 def check_assets(folder, tag):
-    names = {filename(tag, *target) for target in TARGETS}
+    names = asset_names(tag)
     require({p.name for p in folder.iterdir()} == names | {"SHA256SUMS"}, "wrong asset set")
     for p in folder.iterdir():
-        require(p.is_file() and not p.is_symlink() and p.stat().st_nlink == 1 and p.stat().st_size,
+        require(p.is_file() and not p.is_symlink() and p.stat().st_nlink == 1 and 0 < p.stat().st_size <= 96 << 20,
                 "invalid release file")
     files = {name: (folder / name).read_bytes() for name in names}
     checksum = (folder / "SHA256SUMS").read_bytes()
@@ -97,8 +156,11 @@ def go(*args, **env):
 
 
 def inventory(binary, tag, sha, system, arch, notices):
+    linked = [line.strip().split("\t") for line in go("version", "-m", str(binary)).splitlines()
+              if line.startswith("\tdep\t")]
+    require(linked and all(len(row) == 4 for row in linked), "unexpected dependency or local replacement")
     modules = dict(line.split("\t", 1) for line in go("list", "-mod=readonly", "-m", "-f",
-                   "{{if .Dir}}{{.Path}}\t{{.Dir}}{{end}}", "all").splitlines() if line)
+                   "{{if .Dir}}{{.Path}}\t{{.Dir}}{{end}}", *(row[1] for row in linked)).splitlines() if line)
     goroot = Path(go("env", "GOROOT"))
     texts = [notices, b"Go go1.27.5", (goroot / "LICENSE").read_bytes(), (goroot / "PATENTS").read_bytes()]
     components = [{"type": "library", "name": "Go runtime and standard library", "version": "go1.27.5"}]
@@ -109,10 +171,7 @@ def inventory(binary, tag, sha, system, arch, notices):
         components.append({"type": "library", "name": name, "version": version,
                            "purl": f"pkg:npm/{name}@{version}"})
     lock = Path("go.sum").read_text().splitlines()
-    for line in go("version", "-m", str(binary)).splitlines():
-        if not line.startswith("\tdep\t"):
-            continue
-        _, name, version, checksum = line.strip().split("\t")
+    for _, name, version, checksum in linked:
         require(f"{name} {version} {checksum}" in lock, "unexpected linked module")
         folder = Path(modules[name])
         licenses = sorted(p for p in folder.iterdir() if p.name.upper().startswith(
@@ -124,7 +183,11 @@ def inventory(binary, tag, sha, system, arch, notices):
         texts.extend(p.read_bytes() for p in licenses)
         components.append({"type": "library", "name": name, "version": version,
                            "purl": f"pkg:golang/{name}@{version}"})
-    require(any(c["name"] == "github.com/hashicorp/yamux" for c in components), "missing Go modules")
+    require(any(c["name"] == "github.com/easytier/easytier/easytier-go" for c in components),
+            "missing linked EasyTier module")
+    components.append({"type": "library", "name": "easytier_core.wasm", "version": WASM_COMMIT,
+                       "hashes": [{"alg": "SHA-256", "content": WASM}]})
+    texts.append(Path("packaging/GPL-3.0.txt").read_bytes())
     app = {"type": "application", "name": "Octact", "version": tag,
            "hashes": [{"alg": "SHA-256", "content": digest(binary.read_bytes())}],
            "externalReferences": [{"type": "vcs", "url": f"https://github.com/{REPO}/tree/{sha}"}],
@@ -207,40 +270,154 @@ def verify(path, expected, exe):
             sums({k: v for k, v in expected.items() if k != MANIFEST}), "incomplete archive")
 
 
-def build(folder, tag, sha):
-    checked_notes(tag, sha)
-    require(not folder.exists(), "use a new output directory")
+def verify_source(data, sha):
+    with zipfile.ZipFile(BytesIO(data)) as src:
+        require(len(src.infolist()) == 4 and sum(e.file_size for e in src.infolist()) <= 96 << 20,
+                "source bundle limits")
+        for commit, expected in SOURCES.items():
+            require(digest(src.read(f"EasyTier-{commit}.zip")) == expected, "wrong EasyTier source")
+        require(src.read("REBUILD.md") == Path("docs/easytier.md").read_bytes(), "rebuild guide")
+        with zipfile.ZipFile(BytesIO(src.read(f"Octact-{sha}.zip"))) as code:
+            require(code.comment == sha.encode(), "wrong application source")
+            expected = subprocess.check_output(["git", "archive", "--format=zip", "--prefix=Octact/", sha])
+            with zipfile.ZipFile(BytesIO(expected)) as tree:
+                require(code.namelist() == tree.namelist(), "incomplete source")
+                for entry in tree.infolist():
+                    require(code.getinfo(entry.filename).file_size == entry.file_size and
+                            code.read(entry.filename) == tree.read(entry), "source mismatch " + entry.filename)
+
+
+def unpack(data, system):
+    win = system == "windows"
+    require(0 < len(data) <= 96 << 20, "archive size")
+    files = {}
+    with (zipfile.ZipFile(BytesIO(data)) if win else tarfile.open(fileobj=BytesIO(data), mode="r:gz")) as src:
+        left = 160 << 20
+        for entry in src.infolist() if win else src:
+            name = entry.filename if win else entry.name
+            size = entry.file_size if win else entry.size
+            regular = (entry.filename == entry.orig_filename and
+                       stat.S_IFMT(entry.external_attr >> 16) in (0, stat.S_IFREG)
+                       if win else entry.type == tarfile.REGTYPE and not entry.linkname and not entry.pax_headers)
+            require(regular and name not in files and len(files) < 65 and 0 < size <= left, "invalid member")
+            if not win:
+                require(entry.mode == (0o755 if name in ("octact", "Octact/octact", "Octact/Octact.desktop")
+                                       else 0o644), "invalid file mode")
+            files[name] = src.read(entry) if win else src.extractfile(entry).read()
+            left -= size
+    return files
+
+
+def verify_binary(files, root, tag, sha, system, arch):
+    binary = root + ("octact.exe" if system == "windows" else "octact")
+    bom = json.loads(files[root + "SBOM.json"], object_pairs_hook=unique)
+    app = bom["metadata"]["component"]
+    props = {p["name"]: p["value"] for p in app["properties"]}
+    require(app["version"] == tag and props["commit"] == sha and props["GOOS"] == system
+            and props["GOARCH"] == arch
+            and app["hashes"] == [{"alg": "SHA-256", "content": digest(files[binary])}], "binary SBOM")
+    components = {c["name"]: c for c in bom["components"]}
+    wasm = components["easytier_core.wasm"]
+    require(wasm["version"] == WASM_COMMIT and wasm["hashes"] == [{"alg": "SHA-256", "content": WASM}]
+            and props["go.sum.sha256"] == digest(Path("go.sum").read_bytes())
+            and props["pnpm-lock.yaml.sha256"] == digest(Path("desktop/pnpm-lock.yaml").read_bytes()),
+            "component or lock mismatch")
+    notices = files[root + "THIRD_PARTY_NOTICES.txt"]
+    require(files[root + "LICENSE"] == Path("LICENSE").read_bytes() and
+            b"GNU LESSER GENERAL PUBLIC LICENSE" in notices and
+            Path("packaging/GPL-3.0.txt").read_bytes() in notices, "license")
+    require(sha.encode() in files[binary] and tag.encode() in files[binary], "wrong binary version")
+    return components
+
+
+def verify_desktop(data, tag, sha, system, arch):
+    desktop_name(tag, system, arch)
+    win = system == "windows"
+    files = unpack(data, system)
+    root = "Octact/"
+    binary = root + ("octact.exe" if win else "octact")
+    native = "WebView2Loader.dll" if win else "workbench.py"
+    expected = {binary, root + "SBOM.json"} | {root + n for n in ("LICENSE", "THIRD_PARTY_NOTICES.txt",
+                "REVISION", "GPL-3.0.txt", "README.md", "easytier.md", "workbench.html", native)}
+    for name, content in {**skills(), "README.md": Path("docs/desktop.md").read_bytes(),
+                          "easytier.md": Path("docs/easytier.md").read_bytes(),
+                          "REVISION": (sha + "\n").encode()}.items():
+        expected.add(root + name)
+        require(files.get(root + name) == content, "wrong desktop member " + name)
+    if win:
+        expected.update({root + "OctactDesktop.exe", root + "WebView2-LICENSE.txt"})
+        require(digest(files[binary]).encode() in files[root + "OctactDesktop.exe"], "launcher binding")
+        for exe in (() if tag == "dev" else (binary, root + "OctactDesktop.exe")):
+            require((tag[1:] + "\0").encode("utf-16le") in files[exe], "PE version")
+    else:
+        expected.update({root + "Octact.desktop", root + "octact.png"})
+        if tag != "dev":
+            require(f"X-Octact-Version={tag}\n".encode() in files[root + "Octact.desktop"], "Linux version")
+    require(files.keys() == expected and all(files.values()), "desktop file set")
+    components = verify_binary(files, root, tag, sha, system, arch)
+    if win:
+        loader = components["Microsoft.Web.WebView2Loader"]
+        require(loader["version"] == "1.0.3537.50" and loader["hashes"] ==
+                [{"alg": "SHA-256", "content": digest(files[root + native])}], "wrong WebView2 loader")
+    html = files[root + "workbench.html"]
+    require(b"OCTACT_DOCUMENT_TOKEN" in html and b"DEMO-" not in html and
+            all(v.encode() in files[binary] for v in (sha, digest(html), digest(files[root + native]))),
+            "desktop resource binding")
+    require(files[root + "GPL-3.0.txt"] == Path("packaging/GPL-3.0.txt").read_bytes(), "GPL text")
+
+
+def verify_release(files, tag, sha):
+    names = asset_names(tag)
+    require(files.keys() == names | {"SHA256SUMS"} and all(0 < len(v) <= 96 << 20 for v in files.values())
+            and files["SHA256SUMS"] == sums({k: files[k] for k in names}), "release checksum set")
+    for system, arch in TARGETS:
+        portable = unpack(files[filename(tag, system, arch)], system)
+        validate_payload(portable, "octact.exe" if system == "windows" else "octact")
+        verify_binary(portable, "", tag, sha, system, arch)
+        require(portable["THIRD_PARTY_NOTICES.txt"].endswith(skill_text()), "missing skills")
+        verify_desktop(files[desktop_name(tag, system, arch)], tag, sha, system, arch)
+    verify_source(files[f"Octact-source-{tag}.zip"], sha)
+
+
+def build(folder, tag, sha, system, arch):
+    require(re.fullmatch("[0-9a-f]{40}", sha), "expected full SHA")
+    if tag != "dev":
+        checked_notes(tag, sha)
+    verify_easytier()
+    output = folder / filename(tag, system, arch)
     require(go("env", "GOVERSION") == "go1.27.5", "wrong Go toolchain")
     go("mod", "verify")
     assets, notices = desktop(Path("desktop/dist"))
-    folder.mkdir(parents=True)
+    folder.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as tmp:
         inspector = Path(tmp) / ("inspect" + go("env", "GOEXE"))
         go("build", "-mod=readonly", "-o", str(inspector), "packaging/release/inspect.go")
-        for system, arch in TARGETS:
-            exe = "octact.exe" if system == "windows" else "octact"
-            binary = Path(tmp) / exe
-            flags = (f"-X octact/core/app.Version={tag} -X octact/core/app.revision={sha} "
-                     "-X octact/core/app.modified=false")
-            go("build", "-mod=readonly", "-trimpath", "-buildvcs=false", "-ldflags", flags,
-               "-o", str(binary), "./platform/" + system, GOOS=system, GOARCH=arch, CGO_ENABLED="0")
-            subprocess.run([inspector, binary, system, arch, tag, sha], check=True)
-            if system == go("env", "GOHOSTOS") and arch == go("env", "GOHOSTARCH"):
-                result = subprocess.check_output([binary, "version"]).decode()
-                require(result.startswith(f"Octact {tag} {system}/{arch} go1.27.5 revision={sha} modified=false "),
-                        "runtime version mismatch")
-            files = {exe: binary.read_bytes(), **assets, **inventory(binary, tag, sha, system, arch, notices)}
-            files[MANIFEST] = sums(files)
-            archive(folder / filename(tag, system, arch), files, exe)
-    clean(sha)
-    (folder / "SHA256SUMS").write_bytes(sums({p.name: p.read_bytes() for p in folder.iterdir()}))
-    print(check_assets(folder, tag)["SHA256SUMS"].decode(), end="")
+        exe = "octact.exe" if system == "windows" else "octact"
+        binary = Path(tmp) / exe
+        flags = (f"-X octact/core/app.Version={tag} -X octact/core/app.revision={sha} "
+                 "-X octact/core/app.modified=false")
+        go("build", "-mod=readonly", "-trimpath", "-buildvcs=false", "-ldflags", flags,
+           "-o", str(binary), "./platform/" + system, GOOS=system, GOARCH=arch, CGO_ENABLED="0")
+        subprocess.run([inspector, binary, system, arch, tag, sha], check=True)
+        if system == go("env", "GOHOSTOS") and arch == go("env", "GOHOSTARCH"):
+            result = subprocess.check_output([binary, "version"]).decode()
+            require(result.startswith(f"Octact {tag} {system}/{arch} go1.27.5 revision={sha} modified=false protocol=2.0 ") and
+                    result == subprocess.check_output([binary, "--version"]).decode(),
+                    "runtime version mismatch")
+        files = {exe: binary.read_bytes(), **assets, **inventory(binary, tag, sha, system, arch, notices)}
+        files["THIRD_PARTY_NOTICES.txt"] += skill_text()
+        files[MANIFEST] = sums(files)
+        archive(output, files, exe)
+        print(digest(output.read_bytes()), output.name)
+    if tag != "dev":
+        clean(sha)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("output", type=Path)
+    parser.add_argument("folder", type=Path)
     parser.add_argument("tag")
     parser.add_argument("sha")
-    args = parser.parse_args()
-    build(args.output, args.tag, args.sha)
+    parser.add_argument("system", choices=["windows", "linux"])
+    parser.add_argument("arch", choices=["amd64", "arm64"])
+    build(**vars(parser.parse_args()))

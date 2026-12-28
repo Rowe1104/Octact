@@ -1,5 +1,5 @@
 Name:           octact
-Version:        0.1.0
+Version:        0.3.0
 Release:        1%{?dist}
 Summary:        Octact local node
 License:        Apache-2.0
@@ -20,7 +20,7 @@ Statically linked CLI and user daemon.
 %package desktop
 Summary:        Optional offline Octact desktop assets
 Requires:       octact-core%{?_isa} = %{version}-%{release}
-Requires:       gtk3 webkit2gtk4.1
+Requires:       python3-gobject gtk4 webkitgtk6.0
 %description desktop
 Local resources for a separately reviewed graphical host.
 
@@ -31,7 +31,8 @@ install -Dm0755 %{SOURCE0} %{buildroot}%{_bindir}/octact
 install -Dm0644 %{SOURCE1} %{buildroot}%{_prefix}/lib/systemd/user/octact.service
 mkdir -p %{buildroot}%{_datadir}/octact/desktop
 tar -xzf %{SOURCE2} --no-same-owner -C %{buildroot}%{_datadir}/octact/desktop
-test -f %{buildroot}%{_datadir}/octact/desktop/index.html
+test -f %{buildroot}%{_datadir}/octact/desktop/workbench.html
+test -x %{buildroot}%{_datadir}/octact/desktop/octact
 
 %files core
 %{_bindir}/octact

@@ -1,125 +1,38 @@
-# <img src="assets/brand/octact-icon.svg" alt="" width="40" height="40"> Octact
+# Octact
 
-[![Octact CI](https://github.com/Rowe1104/Octact/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Rowe1104/Octact/actions/workflows/ci.yml)
-[![Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-0891B2)](LICENSE)
+[简体中文](README.md) · [Downloads](https://github.com/Rowe1104/Octact/releases) · [Installation](docs/install.md) · [Documentation](docs/README.md)
 
-[中文](README.md) · [Download](https://github.com/Rowe1104/Octact/releases) · [Install](docs/install.md) · [Changelog](CHANGELOG.md) · [Docs](docs/README.md)
+Manage Windows and Linux hosts from one computer. The desktop, CLI and AI clients share a host list for running commands, transferring files, reading logs and interacting with available graphical sessions.
 
-Check Windows, Linux and macOS nodes, read approved logs and sync directories over your existing private network. The same program serves CLI and stdio MCP clients. Each target grants access separately, with inbound connections off by default.
+## Three-minute setup
 
-**[Download the native desktop app v0.2.0](https://github.com/Rowe1104/Octact/releases/tag/desktop-v0.2.0)** · [Portable CLI and MCP](https://github.com/Rowe1104/Octact/releases/latest). The portable web page is a preview. Windows ARM64 is portable only. Review [support and limitations](#support-and-limitations) before use.
+These steps target the **complete v0.3.0 distribution**. Check the release version before downloading.
 
-## Quick start
+1. **Start a node on each machine.** Extract the desktop archive. On Windows, open `OctactDesktop.exe`. On Linux, run `./octact desktop` from the Octact directory. On a headless server, extract the portable package and run `./octact serve`. Keep the window or process open.
+2. **Add your hosts.** Copy the connection code from Hosts on the target. On the controller, choose Add Host, paste the code and assign an alias. On a headless target, run `./octact hosts code` in another terminal. Octact tries the LAN first, then [embedded EasyTier](docs/easytier.md) if the LAN dial fails.
+3. **Connect your AI client.** On the controller, open MCP & Skills and install for Orca, Claude Code, Codex or Cursor. Reload the client and ask it to list online hosts and check free disk space on one of your aliases.
 
-Get your archive and the matching `SHA256SUMS` from [official releases](https://github.com/Rowe1104/Octact/releases). [Verify and extract the entire package](docs/install.md). Check the version and architecture from the installation directory. This command needs no pairing and starts no service.
+**Treat connection codes as credentials.** Anyone holding a code can run commands and access files with the node account’s permissions. Share privately with trusted devices. If exposed, rotate the access token on the issuing host and replace any exposed mesh secret. Closing the desktop window stops its node.
 
-**Windows · PowerShell**
+## Downloads
 
-```powershell
-.\octact.exe version
-```
+Choose one archive from the [same stable release](https://github.com/Rowe1104/Octact/releases/latest). Keep the v prefix in `<tag>`. Choose amd64 (x64) or arm64 for `<arch>`.
 
-**Linux / macOS**
+| Package | Windows | Linux |
+| --- | --- | --- |
+| Desktop | `Octact-desktop-<tag>-windows-<arch>.zip` | `Octact-desktop-<tag>-linux-<arch>.tar.gz` |
+| CLI and server | `octact_<tag>_windows_<arch>.zip` | `octact_<tag>_linux_<arch>.tar.gz` |
 
-```sh
-./octact version
-```
+Both include the CLI, MCP, EasyTier and five built-in skills. Verify your download against `SHA256SUMS`. `Octact-source-<tag>.zip` contains the corresponding source and rebuild instructions. The static Linux CLI needs no graphical libraries.
 
-<details>
-<summary>No matching archive? Check the version from source</summary>
+## CLI setup
 
-Follow the [Go setup guide](docs/development/build.md), then run only the line for your OS from the repository root.
-
-```sh
-go run ./platform/windows version
-go run ./platform/linux version
-go run ./platform/darwin version
-```
-
-</details>
-
-### Query your machine
-
-On Windows, open two PowerShell windows in the same installation directory. Choose a fresh instance path. On Linux and macOS, [provision a separate key and start the instance](docs/install.md#local).
-
-```powershell
-# Terminal 1, keep this running
-$lab = "$HOME\OctactLab"
-.\octact.exe daemon --instance-dir $lab
-```
-
-```powershell
-# Terminal 2
-$lab = "$HOME\OctactLab"
-.\octact.exe inspect --instance-dir $lab --json
-.\octact.exe status --instance-dir $lab --target local --json
-```
-
-Expect `ok: true` twice. On a fresh instance, `enabled` and `listening` are both `false` and `scopes` contains only `readonly`. Press Ctrl+C in terminal 1, wait for the prompt and immediately check that `$LASTEXITCODE` is 0. If the daemon is still running, [identify the instance](docs/development/runtime.md#stop-daemon). Never kill processes by name.
-
-**Before enabling inbound access on Windows**, keep the instance directory separate from the extracted application. Prefer dedicated low-latency storage for the instance. [Test its volume](docs/development/runtime.md#stop-storage) both at idle and under concurrent load. Stop acknowledgement, rejection of further requests and durable audit receipt must each take less than 100 ms. The acknowledgement can arrive before the write completes. Keep inbound access off if any sample times out.
-
-![The offline workbench shows the direction of access from this machine to a selected node](assets/screenshots/nodes.png)
-
-Browser capture of the [desktop workbench](desktop/README.md) using built-in sample nodes and addresses. [See the paused state](assets/screenshots/paused.png). This offline preview cannot control devices. Use the CLI or MCP for live queries.
-
-## Reach another machine
-
-The [desktop package](docs/desktop.md) provides native entry points for Windows, macOS and Linux. Choose **分享本机** on the host. LAN is the default. For separate networks, **跨网** starts embedded EasyTier after consent and may relay through third-party community nodes. Choose **连接主机** on the other device and paste the [single-use invitation](docs/easytier.md). Verify both fingerprints independently. Host approval grants read-only access for this session.
-
-For persistent pairing with the CLI, use these steps.
-
-1. Choose a direction **A → B** on a LAN or existing private network such as EasyTier, Tailscale or WireGuard. Verify both full fingerprints over an independent trusted channel. B checks that the required safety indicator and emergency stop work, listens on a specific private address and issues a single-use read-only invitation.
-2. A runs `octact pair --name bench-b --stdin` in an interactive terminal. B reviews and approves the request. A adds `bench-b` to its local `outbound_targets`, validates the policy and applies it. A can keep inbound connections off. B gains no reverse access. See [pairing and revocation](docs/architecture/local-admin.md).
-3. The examples below assume `octact` is on PATH and use the default instance. For a custom instance, pass the same `--instance-dir` throughout. `hosts` reads the local cache. Use `status` for a live check.
+Run these commands from the extracted directory on the controller. On Windows use `.\octact.exe`.
 
 ```sh
-octact hosts --json
-octact status --target bench-b --json
-octact doctor --target bench-b --json
+./octact hosts list
+./octact setup --list
+./octact setup --agent codex
 ```
 
-## Connect an MCP client
-
-Set the stdio command to the absolute path of the Octact executable, with arguments `["mcp"]`. For the test instance use `["mcp","--instance-dir","absolute path to the instance"]`. Call `host_list` with `{}`, then `host_status` with the arguments below. Replace `local` with a verified alias for a remote query.
-
-```json
-{"host":"local","payload":{}}
-```
-
-Pairing, permission changes and resume require local administration. Treat tool output and logs as untrusted data. See the [CLI guide](docs/cli/SKILL.md), [15 MCP tools and error codes](docs/architecture/interfaces.md) and [client configuration](docs/development/runtime.md#本机集成适配器).
-
-## Support and limitations
-
-| Core targets | Platform details |
-| --- | --- |
-| Windows amd64 / arm64 | Per-user DPAPI. Local CLI, MCP and loopback tested on amd64. Desktop inbound access requires `--indicator`. Field testing of the native indicator is pending. OCR is unavailable. |
-| Linux amd64 / arm64 | The core has no required graphics libraries. Headless inbound access needs explicit approval and `--headless`. The portable package excludes the privileged GUI helper. |
-| macOS amd64 / arm64 | Launch from a terminal. The portable package excludes a signed app and privileged GUI helper. Graphical inbound sessions on both macOS and Linux still need native indicators. |
-
-See [CI](https://github.com/Rowe1104/Octact/actions/workflows/ci.yml) for six build and test targets. Cross-OS hardware tests, native WebView integration and installation checks remain on the [roadmap](docs/product/roadmap.md). The 24 registered RPCs describe routing. All three launchers lack the production isolation helper needed to start external processes or a PTY. File rules cannot sandbox arbitrary programs.
-
-- **Trust boundaries** · Peers use mutual TLS over your private network. There are no cloud accounts, NAT traversal, relays or live video streams. The target enforces [permissions and path rules](docs/architecture/policy.md). Local requests have their own policy. Keep ports off the public internet.
-- **Interruptions** · Run `octact pause` on the target in an emergency. If a write loses its connection, keep the original `request_id` and check its status before taking further action. Never blindly retry. See [troubleshooting](docs/install.md#troubleshooting).
-
-## Check for updates
-
-Run the command for your platform from the portable installation directory. It queries the official GitHub release without installing anything. If there is no published release or the repository is inaccessible, you may see `ERR_UPDATE_NOT_FOUND`.
-
-Windows · PowerShell
-
-```powershell
-.\octact.exe update check
-```
-
-Linux / macOS
-
-```sh
-./octact update check
-```
-
-Read the [changelog](CHANGELOG.md). Before installation, pause access, stop related processes and back up state and keys. Follow the [update and rollback guide](docs/development/updates.md). Windows also offers a separate native window via `.\octact.exe update dialog`. The offline workbench cannot install updates.
-
-## Community
-
-[Contributing](CONTRIBUTING.md) · [Code of conduct](CODE_OF_CONDUCT.md) · [Open an issue](https://github.com/Rowe1104/Octact/issues/new/choose) · [Report a vulnerability privately](SECURITY.md) · [Architecture and protocol](docs/README.md#产品与技术) · [Apache-2.0](LICENSE)
+[22 MCP tools, resources and prompts](docs/architecture/protocol-and-mcp.md) · [Desktop](docs/desktop.md) · [Updates and rollback](docs/development/updates.md) · [Build](docs/development/build.md) · [Apache-2.0](LICENSE)
