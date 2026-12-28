@@ -664,12 +664,17 @@ func (e *Engine) remoteStatus(parent context.Context, h config.Host) (Status, st
 	}
 	req.Header.Set("Authorization", "Bearer "+h.Token)
 	req.Header.Set("X-Octact-Peer", e.store.Settings().NodeID)
-	paths := pc.order(control, time.Now())
+	paths := pc.order(statusProbe, time.Now())
 	for i, p := range paths {
 		trial := ctx
 		stop := func() {}
-		if i == 0 && p == lan && len(paths) == 2 {
-			trial, stop = context.WithTimeout(ctx, 2*time.Second)
+		if i == 0 && len(paths) == 2 {
+			// Leave the other candidate part of the original five-second budget.
+			budget := 2 * time.Second
+			if p == mesh {
+				budget = 3 * time.Second
+			}
+			trial, stop = context.WithTimeout(ctx, budget)
 		}
 		start := time.Now()
 		res, used, err := pc.send(req.WithContext(trial), p)
@@ -686,7 +691,7 @@ func (e *Engine) remoteStatus(parent context.Context, h config.Host) (Status, st
 				if status.NodeID != h.NodeID {
 					return Status{}, "", errAuth
 				}
-				pc.success(p, control, time.Since(start), 0)
+				pc.success(p, statusProbe, time.Since(start), 0)
 				return status, p.String(), nil
 			}
 		}
@@ -694,7 +699,7 @@ func (e *Engine) remoteStatus(parent context.Context, h config.Host) (Status, st
 		if parent.Err() != nil {
 			break
 		}
-		pc.failed(p, control, !used)
+		pc.failed(p, statusProbe, !used)
 		if ctx.Err() != nil {
 			break
 		}

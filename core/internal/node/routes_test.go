@@ -107,7 +107,7 @@ func TestAdaptiveDirectionAndRecovery(t *testing.T) {
 	now := time.Now()
 	pc.success(lan, upload, 12*time.Second, 256<<10)
 	pc.success(lan, control, 2*time.Millisecond, 0)
-	if pc.order(upload, now)[0] != mesh || pc.order(download, now)[0] != lan || pc.order(control, now)[0] != lan {
+	if pc.order(upload, now)[0] != lan || pc.order(download, now)[0] != lan || pc.order(control, now)[0] != lan {
 		t.Fatal("file quality leaked across classes")
 	}
 	pc.success(mesh, upload, time.Second, 256<<10)
@@ -122,8 +122,8 @@ func TestAdaptiveDirectionAndRecovery(t *testing.T) {
 	if pc.order(upload, time.Now())[0] != lan {
 		t.Fatal("ping masked stall")
 	}
-	if pc.order(upload, now.Add(time.Minute))[0] != mesh {
-		t.Fatal("no recovery trial")
+	if pc.order(upload, now.Add(time.Minute))[0] != lan {
+		t.Fatal("status rehabilitated a stalled upload")
 	}
 	changed := h
 	changed.Token = config.Secret()
@@ -178,7 +178,7 @@ func TestAdaptiveDialFailureAndUnsignalledRecovery(t *testing.T) {
 	e.dialer.LANDial = original
 	pc.mu.Lock()
 	pc.paths[lan].connect.retry = time.Time{}
-	pc.probeAfter[control] = time.Time{}
+	pc.probeAfter = time.Time{}
 	pc.mu.Unlock()
 	if _, mode, err := e.remoteStatus(t.Context(), h); err != nil || mode != "lan" {
 		t.Fatal(mode, err)
@@ -231,7 +231,7 @@ func TestAdaptiveConcurrentCooldownAndHostIsolation(t *testing.T) {
 		})
 	}
 	wg.Wait()
-	if got := recovered.Load(); got != 1 {
+	if got := recovered.Load(); got != 0 {
 		t.Fatalf("concurrent trials=%d", got)
 	}
 	for range 10 {
@@ -284,5 +284,158 @@ func TestAdaptiveStaleAuthRecordNotReused(t *testing.T) {
 	h.Token = config.Secret()
 	if _, _, err := e.remoteStatus(t.Context(), h); err != errAuth || other.Load() != 0 {
 		t.Fatal("rotated token accepted or bypassed")
+	}
+}
+
+func TestAdaptiveReviewT1Sequence(t *testing.T) {
+	e, h, _ := adaptivePair(t, nil)
+	p := e.getPeerClient(h)
+	now := time.Now()
+	for _, ms := range []int{16579, 14812, 23844, 43687} {
+		n := int64(1 << 20)
+		if ms == 43687 {
+			n *= 4
+		}
+		p.success(lan, upload, time.Duration(ms)*time.Millisecond, n)
+		if first := p.order(upload, now)[0]; first != lan {
+			t.Errorf("T1 %d ms: unproven route %s", ms, first)
+		}
+		now = now.Add(time.Minute)
+	}
+	p.success(mesh, upload, 60*time.Second, 1<<20)
+	if p.order(upload, now)[0] != lan {
+		t.Error("slower alternate preferred")
+	}
+	for range 4 {
+		p.failed(mesh, upload, false)
+		p.success(mesh, control, time.Millisecond, 0)
+		now = now.Add(time.Minute)
+		if p.order(upload, now)[0] != lan {
+			t.Error("failed upload preferred after status success")
+		}
+	}
+	p.success(lan, control, 3*time.Second, 0)
+	p.failed(mesh, control, false)
+	if p.order(control, now.Add(time.Minute))[0] != lan {
+		t.Error("RPC used as probe")
+	}
+}
+func TestAdaptiveReviewExcludesCoolingFallback(t *testing.T) {
+	e, h, _ := adaptivePair(t, nil)
+	p := e.getPeerClient(h)
+	p.failed(mesh, upload, false)
+	if paths := p.order(upload, time.Now()); len(paths) != 1 || paths[0] != lan {
+		t.Fatalf("cooled path returned: %v", paths)
+	}
+	p.failed(lan, upload, false)
+	if len(p.order(upload, time.Now())) != 0 {
+		t.Fatal("no eligible route")
+	}
+}
+func TestAdaptiveReviewMeshFirstStatus(t *testing.T) {
+	e, h, calls := adaptivePair(t, nil)
+	e.dialer.MeshDial = func(ctx context.Context, _ config.Host) (net.Conn, error) {
+		calls.Add(1)
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	p := e.getPeerClient(h)
+	p.success(lan, statusProbe, 600*time.Millisecond, 0)
+	p.success(mesh, statusProbe, 50*time.Millisecond, 0)
+	p.probeAfter = time.Now().Add(time.Minute)
+	_, path, err := e.remoteStatus(t.Context(), h)
+	if path != "lan" || err != nil || calls.Load() != 1 {
+		t.Fatalf("no TCP opportunity: %q %v mesh dials=%d", path, err, calls.Load())
+	}
+}
+func TestAdaptiveReviewTruncatedArchive(t *testing.T) {
+	e, h, _ := adaptivePair(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write(make([]byte, 128<<10)) }))
+	pc := e.getPeerClient(h)
+	var mode string
+	body, _, err := e.openRemoteFSReader(t.Context(), h, "src", &mode)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer body.Close()
+	if _, err = io.ReadAll(body); err != nil {
+		t.Fatal(err)
+	}
+	if pc.paths[lan].usage[download].cost > 0 {
+		t.Fatal("HTTP EOF rewarded an invalid archive")
+	}
+}
+func TestAdaptiveReviewReceiverTimeout(t *testing.T) {
+	e, h, _ := adaptivePair(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.Copy(io.Discard, r.Body)
+		w.WriteHeader(http.StatusBadRequest)
+		io.WriteString(w, "{\"error_code\":\"ERR_TIMEOUT\"}")
+	}))
+	var mode string
+	_, err := e.pushRemoteFSStream(t.Context(), h, "dst", false, strings.NewReader("body"), &mode)
+	if err == nil || err.Error() != "ERR_TIMEOUT" {
+		t.Fatal(err)
+	}
+	p := e.getPeerClient(h)
+	if p.paths[lan].usage[upload].failures != 1 || p.order(download, time.Now())[0] != lan {
+		t.Fatal("receiver stall not isolated to upload")
+	}
+}
+
+func TestAdaptiveReviewProbeBudget(t *testing.T) {
+	e, h, _ := adaptivePair(t, nil)
+	pc := e.getPeerClient(h)
+	pc.success(lan, statusProbe, 2*time.Second, 0)
+	now := time.Now()
+	var trials atomic.Int32
+	var wg sync.WaitGroup
+	for range 32 {
+		wg.Go(func() {
+			if pc.order(statusProbe, now)[0] == mesh {
+				trials.Add(1)
+			}
+		})
+	}
+	wg.Wait()
+	if trials.Load() != 1 {
+		t.Fatalf("status trials=%d", trials.Load())
+	}
+	pc.failed(mesh, statusProbe, false)
+	if pc.order(statusProbe, now.Add(5*time.Second))[0] != lan {
+		t.Fatal("short cooldown overwrote probe budget")
+	}
+	if pc.order(statusProbe, now.Add(21*time.Second))[0] != mesh {
+		t.Fatal("no read-only recovery check")
+	}
+}
+func TestAdaptiveReviewRecoveryRequiresEvidence(t *testing.T) {
+	e, h, _ := adaptivePair(t, nil)
+	for _, flow := range []traffic{control, upload, download} {
+		p := e.getPeerClient(h)
+		p.success(lan, flow, time.Second, 256<<10)
+		p.success(mesh, flow, 5*time.Second, 256<<10)
+		p.failed(lan, flow, false)
+		if got := p.order(flow, time.Now()); len(got) != 1 || got[0] != mesh {
+			t.Fatalf("fallback %v", got)
+		}
+		p.success(mesh, flow, 6*time.Second, 256<<10)
+		after := time.Now().Add(time.Minute)
+		p.success(lan, statusProbe, time.Millisecond, 0)
+		for range 5 {
+			if got := p.order(flow, after); got[0] != mesh {
+				t.Fatalf("status changed flow %d to %v", flow, got)
+			}
+		}
+		p.paths[lan].usage[flow].retry = time.Time{}
+		p.failed(mesh, flow, true)
+		if got := p.order(flow, time.Now()); len(got) != 1 || got[0] != lan {
+			t.Fatalf("no recovery after loss: %v", got)
+		}
+		p.success(lan, flow, time.Second, 256<<10)
+		for range 10 {
+			if got := p.order(flow, after); got[0] != lan {
+				t.Fatalf("unstable flow %d: %v", flow, got)
+			}
+		}
+		e.clearPeerPools()
 	}
 }

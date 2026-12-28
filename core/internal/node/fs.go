@@ -800,7 +800,7 @@ func (e *Engine) handleStreamFS(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(stats)
 }
 
-func (e *Engine) openRemoteFSReader(ctx context.Context, h config.Host, remotePath string, mode *string) (io.ReadCloser, bool, error) {
+func (e *Engine) openRemoteFSReader(ctx context.Context, h config.Host, remotePath string, mode *string) (*downloadSample, bool, error) {
 	pc := e.getPeerClient(h)
 	u := "https://" + h.LANAddr + "/v2/stream/fs?path=" + url.QueryEscape(remotePath)
 	req, err := http.NewRequestWithContext(ctx, "GET", u, nil)
@@ -869,6 +869,10 @@ func (e *Engine) pushRemoteFSStream(ctx context.Context, h config.Host, remotePa
 			Code string `json:"error_code"`
 		}
 		if json.Unmarshal(data, &errBody) == nil && strings.HasPrefix(errBody.Code, "ERR_") {
+			if errBody.Code == protocol.ErrTimeout.Error() {
+				pc.failed(path, upload, false)
+				return transferStats{}, protocol.ErrTimeout
+			}
 			return transferStats{}, errors.New(errBody.Code)
 		}
 		return transferStats{}, protocol.ErrIO
@@ -1013,6 +1017,7 @@ func (e *Engine) handleFSTransfer(ctx context.Context, data json.RawMessage) (re
 		if err != nil {
 			return nil, auditHost, err
 		}
+		rc.accepted(stats.Bytes)
 
 	case !srcLocal && !dstLocal:
 		if srcHost.NodeID == dstHost.NodeID && filepath.Clean(req.FromPath) == filepath.Clean(req.ToPath) {
@@ -1028,6 +1033,7 @@ func (e *Engine) handleFSTransfer(ctx context.Context, data json.RawMessage) (re
 		if err != nil {
 			return nil, auditHost, err
 		}
+		rc.accepted(stats.Bytes)
 	}
 
 	fromLabel := req.FromHost

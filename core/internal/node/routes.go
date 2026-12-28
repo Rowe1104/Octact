@@ -39,11 +39,14 @@ const (
 	control traffic = iota
 	upload
 	download
+	statusProbe
+	trafficCount
 )
 
 // Only real requests update quality. The three classes share connection
 // failures, but a successful status must not clear a file stall.
 type quality struct {
+	completed    bool
 	cost, jitter time.Duration
 	loss         int // exponentially weighted failures, per mille
 	failures     int
@@ -57,6 +60,7 @@ func (q *quality) fail(now time.Time) {
 }
 
 func (q *quality) success(cost time.Duration) {
+	q.completed = true
 	if cost > 0 {
 		if q.cost == 0 {
 			q.cost = cost
@@ -72,7 +76,7 @@ func (q *quality) success(cost time.Duration) {
 
 type pathState struct {
 	connect quality
-	usage   [3]quality
+	usage   [trafficCount]quality
 }
 
 type peerClient struct {
@@ -81,8 +85,8 @@ type peerClient struct {
 	pools      [2]*http.Transport
 	mu         sync.Mutex
 	paths      [2]pathState
-	preferred  [3]peerPath
-	probeAfter [3]time.Time
+	preferred  [trafficCount]peerPath
+	probeAfter time.Time
 }
 
 func (pc *peerClient) closeIdle() {
@@ -93,10 +97,23 @@ func (pc *peerClient) closeIdle() {
 	}
 }
 
-func (pc *peerClient) order(flow traffic, now time.Time) []peerPath {
+// Ranking is directional. A past failure can become eligible as a fallback
+// after cooldown, but only another success in this class rehabilitates it.
+func (p *pathState) score(f traffic) time.Duration {
+	q := p.usage[f]
+	if q.cost == 0 {
+		return 0
+	}
+	return q.cost + q.jitter + p.connect.cost/8 + p.connect.jitter/4 + time.Duration(q.loss+p.connect.loss)*time.Millisecond
+}
+
+const statusProbeInterval = 20 * time.Second
+
+func (pc *peerClient) order(f traffic, now time.Time) []peerPath {
 	if pc.pools[mesh] == nil && pc.pools[lan] == nil {
 		return nil
 	}
+	// No alternative exists on a single-path pairing.
 	if pc.pools[mesh] == nil {
 		return []peerPath{lan}
 	}
@@ -105,40 +122,38 @@ func (pc *peerClient) order(flow traffic, now time.Time) []peerPath {
 	}
 	pc.mu.Lock()
 	defer pc.mu.Unlock()
-	a := pc.preferred[flow]
+	a := pc.preferred[f]
 	b := 1 - a
 	blocked := func(p peerPath) bool {
-		return now.Before(pc.paths[p].connect.retry) || now.Before(pc.paths[p].usage[flow].retry)
-	}
-	score := func(p peerPath) time.Duration {
-		path := pc.paths[p]
-		q := path.usage[flow]
-		if q.cost == 0 {
-			return 0
-		}
-		return q.cost + q.jitter + path.connect.cost/8 + path.connect.jitter/4 + time.Duration(q.loss+path.connect.loss)*time.Millisecond
-	}
-	if blocked(a) && blocked(b) {
-		return nil
+		state := &pc.paths[p]
+		return now.Before(state.connect.retry) || now.Before(state.usage[f].retry)
 	}
 	if blocked(a) {
+		if blocked(b) {
+			return nil
+		}
+		return []peerPath{b}
+	}
+	if blocked(b) {
+		return []peerPath{a}
+	}
+	healthy := func(p peerPath) bool {
+		state := &pc.paths[p]
+		return state.connect.failures == 0 && state.usage[f].failures == 0
+	}
+	// A good but slow route is preferable to an unverified or failing one.
+	// Only compare costs when both paths have comparable completed samples.
+	ca, cb := pc.paths[a].score(f), pc.paths[b].score(f)
+	if healthy(b) && (!healthy(a) || cb > 0 && ca > 0 && cb+cb/4+20*time.Millisecond < ca) {
 		a, b = b, a
 	}
-	// Explore only on a later, independent request. A real success is
-	// required before the sampled route can become preferred.
-	ca, cb := score(a), score(b)
-	weak := ca > time.Second
-	if flow != control {
-		weak = ca > 4*time.Second
-	}
-	trial := !blocked(b) && !now.Before(pc.probeAfter[flow]) &&
-		(pc.paths[b].usage[flow].failures > 0 || pc.paths[b].connect.failures > 0 || weak || b == lan && (cb == 0 || ca > 0 && cb > ca))
-	if trial {
-		pc.probeAfter[flow] = now.Add(20 * time.Second)
-		return []peerPath{b, a}
-	}
-	if !blocked(b) && cb > 0 && ca > 0 && cb+cb/4+20*time.Millisecond < ca {
-		a, b = b, a
+	if f == statusProbe && !now.Before(pc.probeAfter) {
+		// Only an explicitly requested, read-only status may explore. Reserve
+		// the budget under the same lock so parallel callers don't all probe.
+		if !healthy(b) || pc.paths[a].score(f) > time.Second || b == lan && !pc.paths[b].usage[f].completed {
+			pc.probeAfter = now.Add(statusProbeInterval)
+			a, b = b, a
+		}
 	}
 	return []peerPath{a, b}
 }
@@ -152,10 +167,6 @@ func (pc *peerClient) failed(path peerPath, flow traffic, link bool) {
 	}
 	q.fail(now)
 	repeated := q.failures >= 2
-	if pc.preferred[flow] == path && pc.pools[1-path] != nil {
-		pc.preferred[flow] = 1 - path
-	}
-	pc.probeAfter[flow] = q.retry
 	pc.mu.Unlock()
 	pc.pools[path].CloseIdleConnections()
 	if repeated && path == mesh && pc.engine.mesh != nil {
@@ -164,7 +175,7 @@ func (pc *peerClient) failed(path peerPath, flow traffic, link bool) {
 }
 
 func (pc *peerClient) success(p peerPath, f traffic, elapsed time.Duration, n int64) {
-	if f != control {
+	if f == upload || f == download {
 		// Estimate time for 256 KiB. Tiny archives don't measure throughput.
 		if n < 64<<10 {
 			elapsed = 0
@@ -177,7 +188,8 @@ func (pc *peerClient) success(p peerPath, f traffic, elapsed time.Duration, n in
 	state := &pc.paths[p]
 	state.usage[f].success(elapsed)
 	other := &pc.paths[1-p].usage[f]
-	if other.cost == 0 || other.failures != 0 || state.usage[f].cost > 0 && state.usage[f].cost*5 < other.cost*4 {
+	cost, alternative := state.score(f), pc.paths[1-p].score(f)
+	if !other.completed || other.failures > 0 || cost > 0 && alternative > 0 && cost+cost/4+20*time.Millisecond < alternative {
 		pc.preferred[f] = p
 	}
 }
@@ -404,20 +416,28 @@ type downloadSample struct {
 	path  peerPath
 	start time.Time
 	ctx   context.Context
-	n     int64
+	eof   atomic.Bool
 	done  bool
 }
 
 func (r *downloadSample) Read(buf []byte) (int, error) {
 	n, err := r.ReadCloser.Read(buf)
-	r.n += int64(n)
+
 	if !r.done && err != nil {
 		r.done = true
 		if err == io.EOF {
-			r.pc.success(r.path, download, time.Since(r.start), r.n)
+			r.eof.Store(true)
 		} else if r.ctx.Err() == nil || context.Cause(r.ctx) == protocol.ErrTimeout {
 			r.pc.failed(r.path, download, false)
 		}
 	}
 	return n, err
+}
+
+// EOF by itself is not a receipt. The local receiver or the downstream
+// peer must accept the complete archive before the source earns credit.
+func (r *downloadSample) accepted(bytes int64) {
+	if r.eof.Load() {
+		r.pc.success(r.path, download, time.Since(r.start), bytes)
+	}
 }
