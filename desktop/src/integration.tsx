@@ -266,11 +266,15 @@ function Quick({ data }: { data: Integration }) {
     </section>
   );
 }
-function Markdown({ text }: { text: string }) {
+function Markdown({ text, summary }: { text: string; summary?: string }) {
   const lines = text
     .replace(/\r/g, "")
     .replace(/^---\n[\s\S]*?\n---\n/, "")
     .split("\n");
+  const title = lines
+    .find((line) => line.trim())
+    ?.match(/^#\s+(.+)$/)?.[1]
+    .trim();
   const blocks = [];
   const inline = (line: string) =>
     line
@@ -301,7 +305,14 @@ function Markdown({ text }: { text: string }) {
       );
     } else blocks.push(<p key={i}>{inline(line)}</p>);
   }
-  return <article>{blocks}</article>;
+  return (
+    <>
+      {summary && summary.trim() !== title && (
+        <p className="muted">{summary}</p>
+      )}
+      <article>{blocks}</article>
+    </>
+  );
 }
 function Catalog({ data }: { data: Integration }) {
   const [tab, select] = useState(0),
@@ -495,8 +506,7 @@ function Catalog({ data }: { data: Integration }) {
                 <small>SKILL.md</small>
                 <Copy label="复制原文" value={preview.text} />
               </div>
-              <p className="muted">{preview.summary}</p>
-              <Markdown text={preview.text} />
+              <Markdown text={preview.text} summary={preview.summary} />
             </>
           )}
         </Modal>

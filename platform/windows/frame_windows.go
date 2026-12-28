@@ -107,15 +107,18 @@ func edgeHit(r winRect, x, y, e int32) uintptr {
 	return 1
 }
 
+func (s *webSurface) backgroundColor() uintptr {
+	if s.light {
+		return 0xfdfbfa
+	}
+	return 0x1a1410
+}
+
 func (s *webSurface) background(dc uintptr) {
 	var r winRect
 	win("GetClientRect", s.hwnd, uintptr(unsafe.Pointer(&r)))
-	color := uintptr(0x1a1410)
-	if s.light {
-		color = 0xfdfbfa
-	}
 	gdi := syscall.NewLazyDLL("gdi32.dll")
-	brush, _, _ := gdi.NewProc("CreateSolidBrush").Call(color)
+	brush, _, _ := gdi.NewProc("CreateSolidBrush").Call(s.backgroundColor())
 	if brush != 0 {
 		win("FillRect", dc, uintptr(unsafe.Pointer(&r)), brush)
 		gdi.NewProc("DeleteObject").Call(brush)

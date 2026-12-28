@@ -124,6 +124,20 @@ func (s *webSurface) fail() {
 	win("PostQuitMessage", 1)
 }
 
+// Set the initial surface before navigation, scoped to this controller. The
+// node already serves requests, so process-wide overrides would leak to jobs.
+func (s *webSurface) setControllerBackground() bool {
+	iid := syscall.GUID{Data1: 0xc979903e, Data2: 0xd4ca, Data3: 0x4228, Data4: [8]byte{0x92, 0xeb, 0x47, 0xee, 0x3f, 0xa9, 0x6e, 0xab}}
+	var controller2 *webCOM
+	if s.controller.call(0, uintptr(unsafe.Pointer(&iid)), uintptr(unsafe.Pointer(&controller2))) != 0 || controller2 == nil {
+		return false
+	}
+	defer controller2.call(2)
+	// ICoreWebView2Controller2::put_DefaultBackgroundColor receives the four
+	// bytes A, R, G, B by value. COLORREF already has R in the low byte.
+	return controller2.call(27, s.backgroundColor()<<8|0xff) == 0
+}
+
 func (s *webSurface) configure(html []byte, receive func(string)) bool {
 	v := s.controller.get(25)
 	if v == nil {
@@ -246,15 +260,6 @@ func (s *webSurface) Run(ctx context.Context, html []byte, receive func(string))
 	s.StartupStage("window-create")
 	dpi := max(96, win("GetDpiForSystem"))
 	s.light = s.frame.Theme == "light" || s.frame.Theme == "system" && systemLight()
-	// Match the WebView compositor's initial blank surface to GDI.
-	color := "FF10141A"
-	if s.light {
-		color = "FFFAFBFD"
-	}
-	if err := os.Setenv("WEBVIEW2_DEFAULT_BACKGROUND_COLOR", color); err != nil {
-		return err
-	}
-	defer os.Unsetenv("WEBVIEW2_DEFAULT_BACKGROUND_COLOR")
 	s.hwnd = workbenchWindow(uintptr(s.frame.Width)*dpi/96, uintptr(s.frame.Height)*dpi/96)
 	if s.hwnd == 0 {
 		return os.ErrPermission
@@ -311,7 +316,7 @@ func (s *webSurface) Run(ctx context.Context, html []byte, receive func(string))
 		s.StartupStage("webview-configure")
 		c.call(1)
 		s.controller = c
-		if !s.configure(html, receive) {
+		if !s.setControllerBackground() || !s.configure(html, receive) {
 			s.fail()
 			return
 		}

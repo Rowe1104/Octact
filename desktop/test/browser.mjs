@@ -189,6 +189,17 @@ try {
   await page.locator(".client-name").first().click();
   for (const [i, label] of ["MCP JSON", "MCP TOML"].entries()) {
     await click(label);
+    if (label === "MCP JSON") {
+      const box = await page.locator(".quick pre").evaluate((el) => ({
+        height: el.clientHeight,
+        content: el.scrollHeight,
+        overflow: getComputedStyle(el).overflowY,
+        complete: el.textContent.trimEnd().endsWith("}"),
+      }));
+      assert.equal(box.overflow, "auto");
+      assert.ok(box.complete && box.content <= box.height, JSON.stringify(box));
+      console.log("MCP JSON", box);
+    }
     await shot(18 + i + "-preview");
     await click("复制 " + label);
     assert.match(await page.evaluate(() => window.copied), /mcp/i);
@@ -219,6 +230,9 @@ try {
   await shot("24-skills-list");
   await page.getByText("octact-multi-host-dev", { exact: true }).click();
   await page.getByText("SKILL.md").waitFor();
+  const skill = page.getByRole("dialog");
+  const title = await skill.locator("article h3").first().innerText();
+  assert.equal(await skill.getByText(title, { exact: true }).count(), 1);
   await shot("07-skills");
   await page.keyboard.press("Escape");
   await page.setViewportSize({ width: 1280, height: 990 });
