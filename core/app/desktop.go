@@ -97,7 +97,7 @@ func (d *document) receive(ctx context.Context, s Surface, line string) {
 			s.Deliver(string(b))
 		}
 	}
-	if !ok || !(check && len(argsObj) == 0 || local && slices.Contains([]string{
+	if !ok || !(check && len(argsObj) == 0 || local && op == "mcp" && len(argsObj) == 0 || local && slices.Contains([]string{
 		"hosts_list", "host_status", "hosts_add", "hosts_delete", "connection_code", "reset_token",
 		"settings", "settings_update", "audit_query", "audit_export", "integration_status", "setup_apply", "setup_remove", "shutdown",
 	}, op)) {
@@ -136,6 +136,10 @@ func (d *document) receive(ctx context.Context, s Surface, line string) {
 		}
 		// The verified document is deliberately offline. Only this native adapter
 		// can POST to the authenticated loopback runtime. Never follow a renderer URL.
+		if op == "mcp" {
+			// Only the fixed read-only probe is available to the renderer.
+			raw = json.RawMessage(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"hosts_list","arguments":{"ping":true}}}`)
+		}
 		res, err := d.client.Call(c, "ui", op, raw)
 		if err == nil && op == "audit_export" {
 			res, err = saveAudit(d.dir, res)

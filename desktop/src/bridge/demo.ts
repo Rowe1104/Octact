@@ -143,7 +143,7 @@ function createDemo(): Call {
     "截取窗口画面",
     "建立端口转发",
     "打开交互终端",
-    "更新设置",
+    "写入文件",
   ];
   const events: Audit[] = actions.map((summary, i) => {
     const direction = (["local", "outbound", "inbound", "outbound"] as const)[
@@ -169,7 +169,7 @@ function createDemo(): Call {
         "gui_capture",
         "tunnel_open",
         "pty_open",
-        "settings_update",
+        "fs_write",
       ][i],
       duration_ms: [2, 128, 8, 5, 423, 12, 47, 79, 16, 31, 8, 2][i],
       status: i === 5 ? "error" : "ok",
@@ -193,6 +193,15 @@ function createDemo(): Call {
         if (hosts[0].status) hosts[0].status.name = settings.name;
         return settings;
       }
+      case "mcp":
+        return {
+          jsonrpc: "2.0",
+          id: 1,
+          result: {
+            isError: false,
+            content: [{ type: "text", text: JSON.stringify(hosts) }],
+          },
+        };
       case "hosts_list":
         return hosts;
       case "host_status":

@@ -118,6 +118,14 @@ export function checkSetup(
     throw Error("ERR_SETUP");
 }
 export const results = {
+  mcp: v.object({
+    jsonrpc: v.literal("2.0"),
+    id: v.literal(1),
+    result: v.object({
+      isError: bool,
+      content: v.tuple([v.object({ type: v.literal("text"), text: str })]),
+    }),
+  }),
   hosts_list: v.array(host),
   host_status: status,
   hosts_add: v.object({ alias: str, node_id: str }),

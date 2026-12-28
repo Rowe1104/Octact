@@ -69,6 +69,11 @@ try {
           };
           const results = {
             hosts_list: [],
+            mcp: {
+              jsonrpc: "2.0",
+              id: 1,
+              result: { isError: false, content: [{ type: "text", text: "[]" }] },
+            },
             settings,
             settings_update: { ...settings, ...m.args },
             integration_status: legacy
@@ -125,6 +130,9 @@ try {
     await page.getByTitle("MCP & Skills").click();
     await page.getByText("当前版本未提供客户端检测信息").waitFor();
     await page.getByText("MCP Tools · 1").waitFor();
+    await page.getByText("试调 hosts_list").click();
+    await page.getByRole("dialog").locator("pre").getByText("[]").waitFor();
+    await page.keyboard.press("Escape");
     await page.getByTitle("重新检测").click();
     await page.getByText("一键安装").click();
     await page.getByText("ERR_CONFIG_WRITE").waitFor();
@@ -141,6 +149,7 @@ try {
       "close",
     ]);
     assert.ok(events.includes("light"));
+    assert.deepEqual(events.find((e) => e[0] === "mcp"), ["mcp", {}]);
     assert.deepEqual(events.find((e) => e[0] === "setup_apply")[1], {
       agent: "orca",
       install_mcp: true,

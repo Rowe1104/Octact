@@ -1,6 +1,6 @@
 import { useState, useEffect } from "react";
 import { api, Btn, Copy, Icon, Modal, useAction } from "./common.tsx";
-import { checkSetup, toolGroups, type Integration } from "./bridge/schema.ts";
+import { checkSetup, parse, toolGroups, type Integration } from "./bridge/schema.ts";
 
 type Client = Integration["clients"][number];
 function installed(label: string, value: boolean) {
@@ -167,10 +167,13 @@ function Catalog({ data }: { data: Integration }) {
             disabled={busy}
             onClick={() =>
               run(async () => {
-                const result = await api("hosts_list", { ping: true });
+                const { result } = await api("mcp");
+                const text = result.content[0].text;
+                if (result.isError) throw Error(text);
+                const hosts = parse("hosts_list", JSON.parse(text));
                 open({
                   title: "hosts_list",
-                  text: JSON.stringify(result, null, 2),
+                  text: JSON.stringify(hosts, null, 2),
                 });
               })
             }
