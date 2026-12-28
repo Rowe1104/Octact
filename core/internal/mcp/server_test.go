@@ -46,7 +46,7 @@ func TestMCPServeV2Tools(t *testing.T) {
 	send(`{"jsonrpc":"2.0","method":"notifications/initialized"}`)
 	send(`{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}`)
 	listResp := readLine()
-	for _, tool := range []string{`"hosts_list"`, `"exec"`, `"fs_transfer"`, `"log_tail"`, `"process_start"`, `"pty_open"`, `"tunnel_open"`, `"gui_windows"`, `"audit_export"`} {
+	for _, tool := range []string{`"hosts_list"`, `"exec"`, `"fs_transfer"`, `"log_tail"`, `"process_start"`, `"pty_open"`, `"tunnel_open"`, `"gui_windows"`, `"audit_query"`} {
 		if !strings.Contains(listResp, tool) {
 			t.Fatalf("tools/list missing %s: %s", tool, listResp)
 		}

@@ -4,86 +4,229 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"slices"
+	"strings"
+	"unicode/utf8"
 )
 
 type CallFunc func(context.Context, string, string, json.RawMessage) (json.RawMessage, error)
 
 type toolSpec struct {
-	name        string
-	description string
-	schema      object
+	name, category, description string
+	schema                      object
 }
 
-func v2Tools() []toolSpec {
-	str := object{"type": "string"}
-	num := object{"type": "number"}
-	integer := object{"type": "integer"}
+// Build both the protocol inventory and the enforcement rules from one allowlist.
+var tools = inventory()
+
+func inventory() []toolSpec {
+	text := object{"type": "string"}
+	str := object{"type": "string", "minLength": 1}
+	host := object{"type": "string", "minLength": 1, "maxLength": 128, "default": "local", "description": "Saved alias or node ID. Defaults to local."}
+	local := object{"type": "string", "enum": []string{"local"}, "default": "local", "description": "Local registry."}
+	integer := func(lo, hi int64) object { return object{"type": "integer", "minimum": lo, "maximum": hi} }
+	choice := func(v ...string) object { return object{"type": "string", "enum": v} }
 	boolean := object{"type": "boolean"}
-	strArr := object{"type": "array", "items": str}
-	strMap := object{"type": "object", "additionalProperties": str}
+	num := object{"type": "number"}
+	argv := object{"type": "array", "items": text, "minItems": 1}
+	env := object{"type": "array", "minItems": 1, "items": str, "description": "Environment overrides, one KEY=value string per item."}
+	size := integer(1, 500)
+	window := object{"type": "string", "minLength": 1, "description": "Window ID from gui_windows or a title substring."}
 	obj := func(props object, required ...string) object {
+		if props["host"] == nil {
+			props["host"] = host
+		}
 		s := object{"type": "object", "properties": props, "additionalProperties": false}
 		if len(required) > 0 {
 			s["required"] = required
 		}
 		return s
 	}
-	return []toolSpec{
-		{"hosts_list", "List local and saved remote hosts. Set ping=true to probe online status and latency.", obj(object{"ping": boolean})},
-		{"host_status", "Read OS, CPU, memory, disk, shell, display and mesh status for local or a remote host.", obj(object{"host": str})},
-		{"hosts_add", "Add or refresh a remote host using an octact://connect?v=2... code or manual addr+token.", obj(object{"code": str, "alias": str, "addr": str, "token": str, "fp": str, "mesh_name": str, "mesh_secret": str, "mesh_ip": str})},
-		{"hosts_delete", "Delete a saved remote host by node_id or alias.", obj(object{"node_id": str, "alias": str, "host": str})},
-		{"connection_code", "Generate this node's shareable v2 connection code.", obj(object{})},
-		{"reset_token", "Rotate this node's access token and immediately disconnect existing inbound peers.", obj(object{})},
-		{"settings", "Read current node settings.", obj(object{})},
-		{"settings_update", "Update node name, listen address, EasyTier mesh settings, relay peers, or theme.", obj(object{"name": str, "listen_addr": str, "easytier_enabled": boolean, "mesh_name": str, "mesh_secret": str, "relay_peers": strArr, "theme": str})},
-		{"exec", "Execute a shell command or argv on local or a remote host with process-tree cleanup.", obj(object{"host": str, "command": str, "argv": strArr, "cwd": str, "env": strMap, "timeout_sec": integer})},
-		{"fs_list", "List files and directories on local or a remote host.", obj(object{"host": str, "path": str, "recursive": boolean, "max_depth": integer}, "path")},
-		{"fs_read", "Read a file (by line range or byte offset/limit) on local or a remote host.", obj(object{"host": str, "path": str, "start_line": integer, "end_line": integer, "offset": integer, "limit": integer}, "path")},
-		{"fs_write", "Write or append content to a file on local or a remote host.", obj(object{"host": str, "path": str, "content": str, "mode": str, "mkdir": boolean}, "path", "content")},
-		{"fs_transfer", "Stream a file or directory between local and remote hosts (including remote-to-remote).", obj(object{"from_host": str, "from_path": str, "to_host": str, "to_path": str}, "from_path", "to_path")},
-		{"log_tail", "Read the last N lines of a log file with optional substring or regex filtering.", obj(object{"host": str, "path": str, "lines": integer, "pattern": str, "regex": boolean}, "path")},
-		{"process_list", "List managed background processes (and optional OS processes) on local or a remote host.", obj(object{"host": str, "filter": str, "include_system": boolean})},
-		{"process_start", "Start a background managed process on local or a remote host.", obj(object{"host": str, "command": str, "argv": strArr, "cwd": str, "env": strMap})},
-		{"process_kill", "Terminate a managed process or OS PID on local or a remote host.", obj(object{"host": str, "pid_or_id": str, "force": boolean}, "pid_or_id")},
-		{"pty_open", "Open an interactive pseudo-terminal session on local or a remote host.", obj(object{"host": str, "command": str, "argv": strArr, "cwd": str, "rows": integer, "cols": integer})},
-		{"pty_io", "Write input, resize, and read output from an open PTY session.", obj(object{"host": str, "pty_id": str, "input": str, "wait_ms": integer, "resize": obj(object{"rows": integer, "cols": integer}, "rows", "cols")}, "pty_id")},
-		{"pty_close", "Close an interactive PTY session.", obj(object{"host": str, "pty_id": str}, "pty_id")},
-		{"tunnel_open", "Forward a remote TCP address to a local 127.0.0.1 loopback port.", obj(object{"host": str, "remote_addr": str, "local_port": integer}, "remote_addr")},
-		{"tunnel_list", "List active TCP port-forwarding tunnels.", obj(object{})},
-		{"tunnel_close", "Close an active TCP port-forwarding tunnel.", obj(object{"tunnel_id": str}, "tunnel_id")},
-		{"gui_windows", "Enumerate visible desktop windows on local or a remote host.", obj(object{"host": str})},
-		{"gui_snapshot", "Read semantic UI controls of a desktop window.", obj(object{"host": str, "window": str})},
-		{"gui_capture", "Capture a PNG screenshot of a desktop window.", obj(object{"host": str, "window": str})},
-		{"gui_act", "Perform a desktop UI action (click, type_text, press_key, hotkey, scroll, focus, set_value).", obj(object{"host": str, "window": str, "action": str, "ref": str, "x": num, "y": num, "text": str, "keys": strArr, "delta": integer}, "action")},
-		{"audit_query", "Query local human-readable audit records.", obj(object{"host": str, "direction": str, "action": str, "since": str, "until": str, "query": str, "limit": integer})},
-		{"audit_export", "Export local audit records as jsonl or csv.", obj(object{"host": str, "direction": str, "action": str, "since": str, "until": str, "query": str, "limit": integer, "format": str}, "format")},
+	command := func(timeout bool) object {
+		props := object{"command": str, "argv": argv, "cwd": str, "env": env}
+		if timeout {
+			props["timeout_sec"] = integer(1, 3600)
+		}
+		s := obj(props)
+		s["oneOf"] = []object{{"required": []string{"command"}}, {"required": []string{"argv"}}}
+		return s
 	}
+	return []toolSpec{
+		{"hosts_list", "hosts", "Discover local and saved hosts. Set ping=true for live latency and availability. 列举主机并可探测在线状态。", obj(object{"host": local, "ping": boolean})},
+		{"host_status", "hosts", "Inspect OS, shell, memory, disk, display and mesh. 查看主机环境与资源余量。", obj(object{})},
+		{"exec", "command", "Run a shell command or exact argv, with a 60 s default timeout. 执行命令并返回退出码和输出。", command(true)},
+		{"fs_list", "files", "List up to 5000 entries. Recursive depth defaults to 3. 列出目录并可限制递归深度。", obj(object{"path": str, "recursive": boolean, "max_depth": integer(1, 5000)}, "path")},
+		{"fs_read", "files", "Read text by 1-based line range or byte offset and byte limit. 按行或字节分片读取文本。", obj(object{"path": str, "start_line": integer(1, 1<<53-1), "end_line": integer(1, 1<<53-1), "offset": integer(0, 1<<53-1), "limit": integer(1, 4<<20)}, "path")},
+		{"fs_write", "files", "Write UTF-8 text, overwriting by default. 写入或追加文本，mkdir 可创建父目录。", obj(object{"path": str, "content": text, "mode": choice("overwrite", "append"), "mkdir": boolean}, "path", "content")},
+		{"fs_transfer", "files", "Stream files or trees between hosts via this node. host is shorthand for to_host. 跨机流式传输文件或目录。", obj(object{"from_host": host, "from_path": str, "to_host": host, "to_path": str}, "from_path", "to_path")},
+		{"log_tail", "logs", "Tail the last matching lines (default 100) using text or regex. 筛选日志尾部。", obj(object{"path": str, "lines": integer(1, 5000), "pattern": str, "regex": boolean}, "path")},
+		{"process_list", "process", "Inspect managed output and optionally system processes. 查询托管与系统进程。", obj(object{"filter": str, "include_system": boolean})},
+		{"process_start", "process", "Start a managed background command or argv. 启动后台进程并返回 process_id。", command(false)},
+		{"process_kill", "process", "Stop a verified process by managed ID or decimal PID string. 按托管 ID 或 PID 终止进程。", obj(object{"pid_or_id": str, "force": boolean}, "pid_or_id")},
+		{"pty_open", "terminal", "Open an interactive shell or program and return pty_id. 创建交互终端。", obj(object{"command": str, "argv": argv, "cwd": str, "rows": size, "cols": size})},
+		{"pty_io", "terminal", "Send input, optionally resize with rows and cols, then drain output. 读写终端并可调整尺寸。", obj(object{"pty_id": str, "input": text, "wait_ms": integer(0, 30000), "rows": size, "cols": size}, "pty_id")},
+		{"pty_close", "terminal", "Close a terminal on its original host. 释放指定终端。", obj(object{"pty_id": str}, "pty_id")},
+		{"tunnel_open", "tunnels", "Forward local loopback to host-side address:port. Port 0 allocates a port. 建立本机回环端口转发。", obj(object{"remote_addr": str, "local_port": integer(0, 65535)}, "remote_addr")},
+		{"tunnel_list", "tunnels", "List active forwards owned by this node. 查看本机转发列表。", obj(object{"host": local})},
+		{"tunnel_close", "tunnels", "Close a local forward by tunnel ID. 按 ID 关闭本机转发。", obj(object{"host": local, "tunnel_id": str}, "tunnel_id")},
+		{"gui_windows", "desktop", "List windows and display geometry. 列出窗口 ID、标题和边界。", obj(object{})},
+		{"gui_snapshot", "desktop", "Inspect semantic controls and current refs. 获取窗口控件树和引用。", obj(object{"window": window})},
+		{"gui_capture", "desktop", "Capture a window as PNG for verification. 截图核验窗口状态。", obj(object{"window": window})},
+		{"gui_act", "desktop", "Operate a control by ref or point. Put modifiers before the last key. 操作控件、输入文本或发送按键。", obj(object{"window": window, "action": choice("click", "type_text", "press_key", "hotkey", "scroll", "focus", "set_value"), "ref": str, "x": num, "y": num, "text": text, "keys": object{"type": "array", "items": str, "minItems": 1}, "delta": integer(-2147483648, 2147483647)}, "action")},
+		{"audit_query", "audit", "Filter the local audit by host, action or RFC3339 time. The default filter is local. 查询本机脱敏审计。", obj(object{"host": host, "direction": choice("local", "inbound", "outbound"), "action": str, "since": str, "until": str, "query": str, "limit": integer(1, 2000)})},
+	}
+}
+
+func lookup(name string) *toolSpec {
+	for i := range tools {
+		if tools[i].name == name {
+			return &tools[i]
+		}
+	}
+	return nil
+}
+func Allowed(name string) bool { return lookup(name) != nil }
+
+func matches(s object, v any) bool {
+	switch s["type"] {
+	case "string":
+		x, ok := v.(string)
+		if !ok {
+			return false
+		}
+		if s["minLength"] != nil && x == "" {
+			return false
+		}
+		if limit, ok := s["maxLength"].(int); ok && utf8.RuneCountInString(x) > limit {
+			return false
+		}
+		choices, ok := s["enum"].([]string)
+		return !ok || slices.Contains(choices, x)
+	case "boolean":
+		_, ok := v.(bool)
+		return ok
+	case "number", "integer":
+		n, ok := v.(json.Number)
+		if !ok {
+			return false
+		}
+		if s["type"] == "number" {
+			_, err := n.Float64()
+			return err == nil
+		}
+		i, err := n.Int64()
+		return err == nil && i >= s["minimum"].(int64) && i <= s["maximum"].(int64)
+	case "array":
+		a, ok := v.([]any)
+		if !ok || len(a) == 0 {
+			return false
+		}
+		for _, x := range a {
+			if !matches(s["items"].(object), x) {
+				return false
+			}
+		}
+		return true
+	}
+	return false
+}
+
+// Normalize only after validating the complete input, before routing to a host.
+func normalize(t *toolSpec, a object) bool {
+	required, _ := t.schema["required"].([]string)
+	for _, key := range required {
+		if a[key] == nil {
+			return false
+		}
+	}
+	props := t.schema["properties"].(object)
+	for k, v := range a {
+		field, ok := props[k].(object)
+		if !ok || !matches(field, v) {
+			return false
+		}
+	}
+	switch t.name {
+	case "exec", "process_start", "pty_open":
+		if entries, ok := a["env"].([]any); ok {
+			env := map[string]string{}
+			for _, v := range entries {
+				key, value, hasEquals := strings.Cut(v.(string), "=")
+				if _, dup := env[key]; dup || key == "" || !hasEquals || strings.ContainsRune(v.(string), 0) {
+					return false
+				}
+				env[key] = value
+			}
+			a["env"] = env
+		}
+		if a["command"] != nil && a["argv"] != nil {
+			return false
+		}
+		if argv, ok := a["argv"].([]any); ok && argv[0] == "" {
+			return false
+		}
+		return t.name == "pty_open" || a["command"] != nil || a["argv"] != nil
+	case "audit_query":
+		if a["host"] == nil {
+			a["host"] = "local"
+		}
+	case "hosts_list", "tunnel_list", "tunnel_close":
+		delete(a, "host")
+	case "fs_read":
+		return a["offset"] == nil || a["start_line"] == nil && a["end_line"] == nil
+	case "fs_transfer":
+		if h := a["host"]; h != nil {
+			if a["to_host"] == nil {
+				a["to_host"] = h
+			} else if h != "local" && h != a["to_host"] {
+				return false
+			}
+			delete(a, "host")
+		}
+	case "pty_io":
+		if (a["rows"] == nil) != (a["cols"] == nil) {
+			return false
+		}
+		if a["rows"] != nil {
+			a["resize"] = object{"rows": a["rows"], "cols": a["cols"]}
+			delete(a, "rows")
+			delete(a, "cols")
+		}
+	case "gui_act":
+		if (a["x"] == nil) != (a["y"] == nil) {
+			return false
+		}
+		switch a["action"] {
+		case "click":
+			return a["ref"] != nil || a["x"] != nil
+		case "hotkey", "press_key":
+			return a["keys"] != nil
+		case "scroll":
+			return a["delta"] != nil
+		case "type_text", "set_value":
+			return a["text"] != nil
+		}
+	}
+	return true
 }
 
 func Serve(ctx context.Context, in io.ReadCloser, out io.Writer, version string, call CallFunc) error {
-	specs := v2Tools()
-	tools := make([]object, 0, len(specs))
-	allowed := make(map[string]bool, len(specs))
-	for _, s := range specs {
-		allowed[s.name] = true
-		tools = append(tools, object{
-			"name":        s.name,
-			"description": s.description,
-			"inputSchema": s.schema,
-		})
-	}
-	return serve(ctx, in, out, version, object{"tools": tools}, allowed, call)
+	return serve(ctx, in, out, version, call)
 }
 
 func (s *server) callTool(ctx context.Context, name string, args object) object {
-	data, err := json.Marshal(args)
-	if err != nil {
-		return object{"isError": true, "content": []object{{"type": "text", "text": "ERR_INVALID_PARAMS"}}}
-	}
+	data, _ := json.Marshal(args)
 	reply, err := s.call(ctx, "mcp", name, data)
 	if err != nil {
 		return object{"isError": true, "content": []object{{"type": "text", "text": err.Error()}}}
+	}
+	if name == "gui_capture" {
+		var img struct {
+			Data string `json:"data_base64"`
+		}
+		if json.Unmarshal(reply, &img) == nil && img.Data != "" {
+			return object{"content": []object{{"type": "image", "mimeType": "image/png", "data": img.Data}}}
+		}
 	}
 	return object{"isError": false, "content": []object{{"type": "text", "text": string(reply)}}}
 }

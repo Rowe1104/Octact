@@ -11,6 +11,7 @@ import (
 	"runtime/debug"
 
 	"octact/core/cmd/octact"
+	"octact/core/internal/cli"
 	"octact/core/internal/protocol"
 	"octact/core/internal/update"
 	"octact/core/ports"
@@ -67,8 +68,12 @@ func GuardHelper(h update.Native) (io.Closer, error) { return update.Guard(h) }
 
 func Execute(ctx context.Context, h ports.Host, args []string, in io.ReadCloser, out, diag io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprintln(diag, "usage: octact serve | mcp | v2 <action> [json|-] | version | update")
+		fmt.Fprint(diag, cli.Usage)
 		return 2
+	}
+	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h" || args[0] == "help") {
+		fmt.Fprint(out, cli.Usage)
+		return 0
 	}
 	if err := runV2(ctx, h, args, in, out); err != nil {
 		fmt.Fprintln(diag, err)

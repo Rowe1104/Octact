@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"mime"
 	"net"
 	"net/http"
 	"net/netip"
@@ -19,6 +20,7 @@ import (
 	"unicode/utf8"
 
 	"octact/core/internal/config"
+	"octact/core/internal/mcp"
 	"octact/core/ports"
 )
 
@@ -36,21 +38,67 @@ type Server struct {
 	done chan struct{}
 }
 
-func Start(ctx context.Context, fs config.Files, dir string, call Dispatch, stop func()) (*Server, error) {
+func Start(ctx context.Context, fs config.Files, dir, version string, call Dispatch, stop func()) (*Server, error) {
 	ln, e := net.Listen("tcp4", "127.0.0.1:0")
 	if e != nil {
 		return nil, e
 	}
 	rt := Runtime{Addr: ln.Addr().String(), Token: config.Secret(), PID: os.Getpid()}
+	slots := make(chan struct{}, 16)
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Content-Type", "application/json")
-		origin := r.Header.Get("Origin")
-		if r.Host != rt.Addr || r.Method != "POST" || origin != "" && origin != "http://"+rt.Addr || !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") || subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+rt.Token)) != 1 {
+		origins := r.Header.Values("Origin")
+		if len(origins) > 1 || len(origins) == 1 && origins[0] != "http://"+rt.Addr {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		if r.Host != rt.Addr || len(r.Header.Values("Authorization")) != 1 || subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+rt.Token)) != 1 {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
+		if r.Method != "POST" {
+			w.Header().Set("Allow", "POST")
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+		if err != nil || media != "application/json" || len(r.Header.Values("Content-Type")) != 1 {
+			w.WriteHeader(http.StatusUnsupportedMediaType)
+			return
+		}
 		action, ok := strings.CutPrefix(r.URL.Path, "/v2/")
+		if action == "mcp" && ok && r.URL.RawQuery == "" {
+			if versions := r.Header.Values("MCP-Protocol-Version"); len(versions) > 1 || len(versions) == 1 && versions[0] != mcp.Version {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			select {
+			case slots <- struct{}{}:
+				defer func() { <-slots }()
+			default:
+				w.WriteHeader(http.StatusTooManyRequests)
+				return
+			}
+			body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 4<<20))
+			if err != nil {
+				w.WriteHeader(http.StatusRequestEntityTooLarge)
+				return
+			}
+			response := mcp.Respond(r.Context(), body, version, func(ctx context.Context, source, name string, args json.RawMessage) (json.RawMessage, error) {
+				value, err := call(ctx, source, name, args)
+				if err != nil {
+					return nil, err
+				}
+				return json.Marshal(value)
+			})
+			if len(response) == 0 {
+				w.WriteHeader(http.StatusAccepted)
+				return
+			}
+			_, _ = w.Write(response)
+			return
+		}
 		data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 16<<20))
 		if !ok || r.URL.RawQuery != "" || strings.Contains(action, "/") || err != nil || !utf8.Valid(data) || !json.Valid(data) || !bytes.HasPrefix(bytes.TrimSpace(data), []byte("{")) {
 			w.WriteHeader(http.StatusBadRequest)
@@ -60,7 +108,12 @@ func Start(ctx context.Context, fs config.Files, dir string, call Dispatch, stop
 		if source != "mcp" && source != "cli" {
 			source = "ui"
 		}
-		v, err := call(r.Context(), source, action, data)
+		if source == "mcp" && !mcp.Allowed(action) {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		ctx := context.WithValue(r.Context(), urlKey{}, "http://"+rt.Addr+"/v2/mcp")
+		v, err := call(ctx, source, action, data)
 		if err != nil {
 			w.WriteHeader(http.StatusBadRequest)
 			_ = json.NewEncoder(w).Encode(map[string]string{"error_code": err.Error()})
@@ -113,11 +166,14 @@ func (s *Server) Close(ctx context.Context) error {
 func Client(fs config.Files, dir string) (Runtime, error) {
 	var r Runtime
 	path := filepath.Join(dir, "runtime.json")
+	if _, e := os.Lstat(path); e != nil {
+		return r, e
+	}
 	if e := fs.CheckFile(path); e != nil {
 		return r, e
 	}
 	b, e := os.ReadFile(path)
-	if e != nil || len(b) > 4096 || json.Unmarshal(b, &r) != nil || len(r.Token) != 43 {
+	if e != nil || len(b) > 4096 || json.Unmarshal(b, &r) != nil || !config.ValidSecret(r.Token) {
 		return Runtime{}, config.ErrInvalid
 	}
 	ap, e := netip.ParseAddrPort(r.Addr)
@@ -138,8 +194,7 @@ func (r Runtime) Call(ctx context.Context, source, action string, args json.RawM
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+r.Token)
 	req.Header.Set("X-Octact-Source", source)
-	tr := &http.Transport{DisableKeepAlives: true}
-	res, e := tr.RoundTrip(req)
+	res, e := loopback.RoundTrip(req)
 	if e != nil {
 		return nil, errors.New("ERR_NODE_UNREACHABLE")
 	}
@@ -158,4 +213,31 @@ func (r Runtime) Call(ctx context.Context, source, action string, args json.RawM
 		return nil, errors.New("ERR_LOCAL_API")
 	}
 	return data, nil
+}
+
+type urlKey struct{}
+
+func MCPURL(ctx context.Context) string {
+	url, _ := ctx.Value(urlKey{}).(string)
+	return url
+}
+
+var loopback = &http.Transport{MaxIdleConnsPerHost: 16, IdleConnTimeout: 30 * time.Second, DisableCompression: true}
+
+// Probe before selecting the stdio backend. Never retry a user operation.
+func Running(ctx context.Context, fs config.Files, dir string) (Runtime, bool, error) {
+	rt, err := Client(fs, dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return Runtime{}, false, nil
+	}
+	if err != nil {
+		return Runtime{}, false, err
+	}
+	probe, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	_, err = rt.Call(probe, "mcp", "hosts_list", nil)
+	if err != nil && err.Error() == "ERR_NODE_UNREACHABLE" && probe.Err() == nil {
+		return Runtime{}, false, nil
+	}
+	return rt, err == nil, err
 }
