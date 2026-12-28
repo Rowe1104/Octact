@@ -1,28 +1,31 @@
 package ports
 
-// ManagedCommand has no environment or shell escape. Dir must be the exact trusted
-// working directory provisioned for a dedicated low-privilege execution host.
-// Check is repeated after pinning, immediately before native launch.
-type ManagedCommand struct {
-	Argv  []string
-	Dir   string
-	Check func() error
+// ProcessRequest describes a background process started via process_start.
+type ProcessRequest struct {
+	Command string            `json:"command,omitempty"`
+	Argv    []string          `json:"argv,omitempty"`
+	Cwd     string            `json:"cwd,omitempty"`
+	Env     map[string]string `json:"env,omitempty"`
 }
 
-type Birth struct {
-	PID     int
-	Started uint64
+// OSProcess describes an operating system process returned by process_list.
+type OSProcess struct {
+	PID  int    `json:"pid"`
+	Name string `json:"name"`
 }
 
-// Process is a unique owned kernel process/tree handle. It is never reopened
-// by PID. Stop must verify birth, terminate descendants and confirm exit even
-// when the leader has already exited. Done reports leader exit.
-type Process interface {
-	Birth() Birth
+// ManagedProcess owns a running background process tree (JobObject / ProcessGroup).
+type ManagedProcess interface {
+	PID() int
+	Running() bool
+	ExitCode() (int, bool)
+	Output() []byte
+	Kill(force bool) error
 	Done() <-chan struct{}
-	Stop(Birth) error
 }
 
-type Processes interface {
-	Start(ManagedCommand) (Process, error)
+type ProcessManager interface {
+	StartProcess(req ProcessRequest) (ManagedProcess, error)
+	ListOSProcesses(filter string) ([]OSProcess, error)
+	KillOSProcess(pid int, force bool) error
 }

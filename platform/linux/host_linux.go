@@ -12,8 +12,8 @@ import (
 )
 
 var _ ports.Host = platform{}
+var _ ports.GUIHost = platform{}
 
-func (platform) IPC(dir string) ports.LocalIPC { return newLocalIPC(filepath.Join(dir, "run")) }
 func (platform) Secure(dir string) error {
 	if e := os.MkdirAll(dir, 0700); e != nil {
 		return e
@@ -24,6 +24,7 @@ func (platform) Secure(dir string) error {
 	}
 	return nil
 }
+
 func (platform) CheckFile(path string) error {
 	st, e := os.Lstat(path)
 	if e != nil || !st.Mode().IsRegular() || st.Mode().Perm()&0077 != 0 {
@@ -36,23 +37,11 @@ func (platform) CheckFile(path string) error {
 	return nil
 }
 
-// The administrator provisions an independent binary 32-byte key.
-// Never put its content on argv, in the environment or in the instance tree.
-func (h platform) MasterKey(dir string, _ bool) (k [32]byte, e error) {
-	path := os.Getenv("OCTACT_KEY_FILE")
-	if !filepath.IsAbs(path) || filepath.Clean(path) != path || strings.HasPrefix(path, dir+"/") || h.CheckFile(path) != nil {
-		return k, os.ErrPermission
-	}
-	data, e := os.ReadFile(path)
-	defer clear(data)
-	if e != nil || len(data) != 32 {
-		return k, os.ErrPermission
-	}
-	copy(k[:], data)
-	return k, nil
-}
-func (platform) Isolated() (ports.Executor, string, map[string]string) { return nil, "", nil }
-func (platform) IsExclusiveTTY() bool                                  { _, err := unix.IoctlGetTermios(0, getTerm); return err == nil }
+const getTerm = unix.TCGETS
+const setTerm = unix.TCSETS
+
+func (platform) IsExclusiveTTY() bool { _, err := unix.IoctlGetTermios(0, getTerm); return err == nil }
+
 func (h platform) RevealSecret(ctx context.Context, b []byte) error {
 	if !h.IsExclusiveTTY() || ctx.Err() != nil {
 		return os.ErrPermission
@@ -67,6 +56,7 @@ func (h platform) RevealSecret(ctx context.Context, b []byte) error {
 	}
 	return e
 }
+
 func (h platform) ReadSecretLine(ctx context.Context, prompt string) ([]byte, error) {
 	term, e := unix.IoctlGetTermios(0, getTerm)
 	if e != nil {
@@ -103,18 +93,6 @@ func (h platform) ReadSecretLine(ctx context.Context, prompt string) ([]byte, er
 	}
 	return nil, ctx.Err()
 }
-func (h platform) Review(ctx context.Context, action, detail string) bool {
-	if desktop != nil {
-		_, ok := desktop.Prompt(ctx, "confirm", "本机复核 · "+action+"\n"+detail)
-		return ok && ctx.Err() == nil
-	}
-	b, e := h.ReadSecretLine(ctx, "Verify and type the full value for "+action+"\n"+detail)
-	defer clear(b)
-	return e == nil && strings.TrimSpace(string(b)) == detail
-}
-
-const getTerm = unix.TCGETS
-const setTerm = unix.TCSETS
 
 func (platform) Desktop() string {
 	if os.Getenv("WAYLAND_DISPLAY") != "" {
@@ -129,7 +107,10 @@ func (platform) Desktop() string {
 	if list, err := os.ReadDir("/run/systemd/sessions"); err == nil {
 		for _, entry := range list {
 			data, e := os.ReadFile(filepath.Join("/run/systemd/sessions", entry.Name()))
-			if e != nil || strings.Contains(string(data), "TYPE=wayland") {
+			if e != nil {
+				continue
+			}
+			if strings.Contains(string(data), "TYPE=wayland") {
 				return "wayland"
 			}
 			if strings.Contains(string(data), "TYPE=x11") {
@@ -139,15 +120,3 @@ func (platform) Desktop() string {
 	}
 	return "headless"
 }
-func (platform) Processes() (int, error) {
-	list, e := os.ReadDir("/proc")
-	n := 0
-	for _, d := range list {
-		if d.IsDir() && d.Name()[0] >= '0' && d.Name()[0] <= '9' {
-			n++
-		}
-	}
-	return n, e
-}
-
-func (platform) KeyDirectory() string { return filepath.Dir(os.Getenv("OCTACT_KEY_FILE")) }

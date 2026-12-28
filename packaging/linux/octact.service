@@ -1,11 +1,9 @@
 [Unit]
 Description=Octact user node
-ConditionPathExists=%h/.config/octact/key.env
 
 [Service]
 Type=simple
-EnvironmentFile=%h/.config/octact/key.env
-ExecStart=/usr/bin/octact daemon
+ExecStart=/usr/bin/octact serve
 NoNewPrivileges=yes
 UMask=0077
 Restart=no

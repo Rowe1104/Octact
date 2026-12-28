@@ -66,7 +66,6 @@ type asset struct {
 	URL    string `json:"browser_download_url"`
 }
 type release struct {
-	Commit            string `json:"target_commitish"`
 	Tag               string `json:"tag_name"`
 	Body              string
 	Immutable         bool
@@ -83,13 +82,14 @@ func archiveName(tag, system, arch string) string {
 }
 
 func (r release) catalog() (map[string]asset, error) {
-	if !r.Immutable || r.Draft == nil || *r.Draft || r.Prerelease == nil || *r.Prerelease || !tagPattern.MatchString(r.Tag) || len(r.Assets) != 7 || strings.ContainsRune(r.Body, utf8.RuneError) {
+	if !r.Immutable || r.Draft == nil || *r.Draft || r.Prerelease == nil || *r.Prerelease || !tagPattern.MatchString(r.Tag) || strings.ContainsRune(r.Body, utf8.RuneError) {
 		return nil, errInvalid
 	}
-	expected := map[string]bool{sums: true}
-	for _, s := range []string{"windows", "linux", "darwin"} {
+	expected := map[string]bool{sums: true, "Octact-source-" + r.Tag + ".zip": true}
+	for _, s := range []string{"windows", "linux"} {
 		for _, a := range []string{"amd64", "arm64"} {
 			expected[archiveName(r.Tag, s, a)] = true
+			expected[desktopName(r.Tag, s, a)] = true
 		}
 	}
 	return r.validateAssets(expected)
@@ -158,7 +158,7 @@ func get(ctx context.Context, c *http.Client, url string, max int64) ([]byte, er
 	case 403, 429:
 		return nil, errLimited
 	case 404:
-		if url == latest || strings.HasPrefix(url, desktopTags) {
+		if url == latest {
 			return nil, errAbsent
 		}
 		return nil, errInvalid
@@ -227,7 +227,7 @@ func fetch(ctx context.Context, c *http.Client, r release, system, arch string) 
 		return nil, e
 	}
 	hashes, e := parse(data)
-	if e != nil || len(hashes) != 6 {
+	if e != nil || len(hashes) != len(items)-1 {
 		return nil, errInvalid
 	}
 	for name, item := range items {
@@ -253,10 +253,6 @@ func parse(b []byte) (map[string]string, error) {
 	}
 	return fields, nil
 }
-
-const desktopTags = "https://api.github.com/repos/Rowe1104/Octact/releases/tags/desktop-"
-
-var commitPattern = regexp.MustCompile("^[0-9a-f]{40}$")
 
 // Desktop never enters the portable installer, including the Windows dialog.
 func Desktop(ctx context.Context, h Host, current string, args []string, out, diag io.Writer) int {
@@ -284,8 +280,6 @@ func desktopName(tag, system, arch string) string {
 	return "Octact-desktop-" + tag + "-" + system + "-" + arch + ext
 }
 
-// Only a complete pair enters the desktop channel. During the publication
-// interval the previous portable latest still selects the previous desktop.
 func desktopCheck(ctx context.Context, c *http.Client, current, system, arch string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
@@ -293,31 +287,13 @@ func desktopCheck(ctx context.Context, c *http.Client, current, system, arch str
 	if err != nil {
 		return "", err
 	}
-	if !commitPattern.MatchString(stable.Commit) {
-		return "", errInvalid
-	}
-	data, err := get(ctx, c, desktopTags+stable.Tag, 1<<20)
+	name := desktopName(stable.Tag, system, arch)
+	items, err := stable.catalog()
 	if err != nil {
 		return "", err
 	}
-	var r release
-	if !utf8.Valid(data) || json.Unmarshal(data, &r) != nil || r.Tag != "desktop-"+stable.Tag || r.Commit != stable.Commit || !r.Immutable || r.Draft == nil || *r.Draft || r.Prerelease == nil || *r.Prerelease || strings.ContainsRune(r.Body, utf8.RuneError) {
-		return "", errInvalid
-	}
-	expected := map[string]bool{sums: true, "Octact-source-" + stable.Tag + ".zip": true}
-	for _, os := range []string{"windows", "darwin", "linux"} {
-		for _, cpu := range []string{"amd64", "arm64"} {
-			if os != "windows" || cpu != "arm64" {
-				expected[desktopName(stable.Tag, os, cpu)] = true
-			}
-		}
-	}
-	name := desktopName(stable.Tag, system, arch)
-	if !expected[name] {
+	if _, ok := items[name]; !ok {
 		return "", errAbsent
-	}
-	if _, err := r.validateAssets(expected); err != nil {
-		return "", err
 	}
 	if current != "dev" {
 		cmp, e := compare(current, stable.Tag)
@@ -328,5 +304,5 @@ func desktopCheck(ctx context.Context, c *http.Client, current, system, arch str
 			return "桌面版已是最新版本 " + current, nil
 		}
 	}
-	return "桌面版 " + stable.Tag + " · 请校验 SHA256SUMS，完整解压到新目录\n" + name + "\nhttps://github.com/Rowe1104/Octact/releases/tag/" + r.Tag, nil
+	return "桌面版 " + stable.Tag + " · 请校验 SHA256SUMS，完整解压到新目录\n" + name + "\nhttps://github.com/Rowe1104/Octact/releases/tag/" + stable.Tag, nil
 }

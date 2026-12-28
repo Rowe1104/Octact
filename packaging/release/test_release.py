@@ -41,12 +41,12 @@ class Versions(Scratch):
         version.git("tag", "v3.0.0-rc.1")
         self.assertEqual(version.plan(), (None, "v0.1.0", []))
         sha = version.git("rev-parse", "HEAD")
+        version.git("tag", "v0.1.0")
         self.assertIn(sha, version.checked_notes("v0.1.0", sha))
         with self.assertRaises(ValueError):
             version.checked_notes("v0.2.0", sha)
         with self.assertRaises(ValueError):
             version.checked_notes("v0.1.0", "0" * 40)
-        version.git("tag", "v0.1.0")
         self.assertEqual(version.plan()[1], None)
         self.commit("docs: release process")
         self.assertEqual(version.plan()[1], None)
@@ -58,7 +58,6 @@ class Versions(Scratch):
         version.git("tag", "v0.1.0")
         self.commit("fix(net): timeout")
         version.git("tag", "v1.0.0-beta.3")
-        version.git("tag", "desktop-v9.0.0")
         version.git("tag", "v01.2.3")
         self.assertEqual(version.plan()[1], "v0.1.1")
         self.commit("feat(cli): version")
@@ -75,8 +74,8 @@ class Versions(Scratch):
         version.changelog(*version.plan(), write=True)
         self.assertEqual(saved, version.LOG.read_bytes())
         self.commit("chore(release): v1.0.0")
-        version.checked_notes("v1.0.0", version.git("rev-parse", "HEAD"))
         version.git("tag", "v1.0.0")
+        version.checked_notes("v1.0.0", version.git("rev-parse", "HEAD"))
         self.commit("fix: new patch")
         self.assertEqual(version.plan()[:2], ("v1.0.0", "v1.0.1"))
         with self.assertRaises(ValueError):
@@ -129,18 +128,18 @@ class Packaging(Scratch):
 
     def test_sums(self):
         tag = "v1.0.0"
-        data = {bundle.filename(tag, *target): b"test" for target in bundle.TARGETS}
+        data = dict.fromkeys(bundle.asset_names(tag), b"test")
         for name in data:
             Path(name).write_bytes(data[name])
         checksum = bundle.sums(data)
-        self.assertEqual(len(checksum.splitlines()), 6)
+        self.assertEqual(len(checksum.splitlines()), 9)
         for bad in [checksum + checksum, checksum.replace(b"\n", b"\r\n"), checksum[:-1],
                     checksum.replace(b"  ", b" "), checksum.upper()]:
             Path("SHA256SUMS").write_bytes(bad)
             with self.assertRaises(ValueError):
                 bundle.check_assets(Path("."), tag)
         Path("SHA256SUMS").write_bytes(checksum)
-        self.assertEqual(len(bundle.check_assets(Path("."), tag)), 7)
+        self.assertEqual(len(bundle.check_assets(Path("."), tag)), 10)
         Path("extra").touch()
         with self.assertRaises(ValueError):
             bundle.check_assets(Path("."), tag)
@@ -176,38 +175,32 @@ class Packaging(Scratch):
             bundle.desktop(dist)
 
 
-class DesktopContract(unittest.TestCase):
-    def test_release_targets_and_source_pin(self):
-        desktop = publish.desktop_release
-        names = desktop.names("v0.2.0")
-        self.assertEqual(len(names), 6)
-        self.assertIn("Octact-source-v0.2.0.zip", names)
-        self.assertIn("Octact-desktop-v0.2.0-windows-amd64.zip", names)
-        with self.assertRaises(ValueError):
-            desktop.filename("v0.2.0", "windows", "arm64")
-        with patch.object(subprocess, "check_output", return_value=b"code"), self.assertRaises(ValueError):
-            desktop.source_bundle("a"*40, lambda _: b"unreviewed")
-        with self.assertRaises(ValueError):
-            desktop.verify({"SHA256SUMS": b"bad"}, "v0.2.0", "a"*40)
+class Catalog(Scratch):
+    def test_release_names_and_source(self):
+        tag = "v0.3.0"
+        expected = {f"Octact-source-{tag}.zip"}
+        for system, ext in (("windows", "zip"), ("linux", "tar.gz")):
+            for arch in ("amd64", "arm64"):
+                expected.add(f"Octact-desktop-{tag}-{system}-{arch}.{ext}")
+                expected.add(f"octact_{tag}_{system}_{arch}.{ext}")
+        self.assertEqual(bundle.asset_names(tag), expected)
+        for fn in (bundle.filename, bundle.desktop_name):
+            with self.assertRaises(ValueError):
+                fn(tag, "windows", "386")
+        with patch.object(subprocess, "check_output", return_value=b"archive"), self.assertRaises(ValueError):
+            bundle.source_bundle("a"*40, lambda commit: b"modified")
 
-
-class Client(unittest.TestCase):
-    def test_gh_targets_and_payload_use_only_official_hosts(self):
-        # Never execute a real gh process in tests.
-        with patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, b"{}")) as run:
-            publish.api("/user")
-            self.assertEqual(run.call_args.args[0][:7],
-                             ["gh", "api", "--hostname", "github.com", "--method", "GET",
-                              "https://api.github.com/user"])
-            publish.api("/releases/7/assets?name=SHA256SUMS", "POST", b"data")
-            command = run.call_args.args[0]
-            self.assertEqual(command[6], "https://uploads.github.com/repos/Rowe1104/Octact/releases/7/assets?name=SHA256SUMS")
-            self.assertIn("Content-Length: 4", command)
-            self.assertEqual(run.call_args.kwargs["input"], b"data")
-            run.return_value = subprocess.CompletedProcess([], 1, b"private", b"private")
-            with self.assertRaises(ValueError) as error:
-                publish.api("/user")
-            self.assertNotIn("private", str(error.exception))
+    def test_skills_preserve_text_and_exclude_local_data(self):
+        self.assertEqual(bundle.skills(), {})
+        skill = Path("skills/octact-test/SKILL.md")
+        skill.parent.mkdir(parents=True)
+        skill.write_bytes("# 主机\n".encode())
+        (skill.parent / "secret.key").write_bytes(b"private")
+        self.assertEqual(bundle.skills(), {skill.as_posix(): skill.read_bytes()})
+        self.assertTrue(bundle.skill_text().endswith(skill.read_bytes()))
+        skill.write_bytes(b"\0")
+        with self.assertRaises(ValueError):
+            bundle.skills()
 
 
 class Gates(Scratch):
@@ -224,31 +217,20 @@ class Gates(Scratch):
                        head_repository=repo, repository=repo, status="completed", conclusion="success")
         self.jobs = [dict(name=name, conclusion="success", head_sha=self.sha) for name in publish.CHECKS]
         self.run = dict(self.ci, id=5, workflow_id=42, run_attempt=1, actor=self.user,
-                        triggering_actor=self.user, event="workflow_dispatch", path=publish.WORKFLOW)
-        self.assets = {bundle.filename(self.tag, *target): b"demo" for target in bundle.TARGETS}
+                        triggering_actor=self.user, head_branch=self.tag, path=publish.WORKFLOW)
+        self.assets = dict.fromkeys(bundle.asset_names(self.tag), b"demo")
         self.assets["SHA256SUMS"] = bundle.sums(self.assets)
         self.candidate = publish.Candidate(self.tag, self.sha, 5, 1, bundle.digest(self.assets["SHA256SUMS"]))
         self.item = dict(name=self.candidate.name, expired=False, id=6,
-                         workflow_run=dict(id=5, head_sha=self.sha, head_branch="main",
+                         workflow_run=dict(id=5, head_sha=self.sha, head_branch=self.tag,
                                            repository_id=repo["id"], head_repository_id=repo["id"]))
         self.make_zip(self.assets)
         self.remote = []
         self.drafts = []
         self.writes = []
         self.reads = []
-        self.refs = [{"ref": "refs/tags/v0.1.0"}]
-        self.desktop_refs = []
-        self.latest = dict(id=4, tag_name="v0.1.0", immutable=True, prerelease=False, draft=False)
-        self.desktop_remote = []
-        files = {n: b"native" for n in publish.desktop_release.names(self.tag)}
-        files["SHA256SUMS"] = bundle.sums(files)
-        self.desktop = publish.replace(self.candidate, desktop=True, checksum=bundle.digest(files["SHA256SUMS"]))
-        with zipfile.ZipFile("desktop.zip", "w") as archive:
-            for name, data in files.items():
-                archive.writestr(name, data)
-        self.desktop_data = Path("desktop.zip").read_bytes()
-        self.desktop_item = dict(self.item, id=9, name=self.desktop.name, size_in_bytes=len(self.desktop_data),
-                                 digest="sha256:" + bundle.digest(self.desktop_data))
+        self.refs = [{"ref": "refs/tags/" + self.tag}]
+        self.latest = {}
         self.immutable = True
         fake = patch.object(publish, "api", side_effect=self.fake)
         fake.start()
@@ -267,7 +249,7 @@ class Gates(Scratch):
             if path.startswith("/actions/workflows/ci.yml/runs?"):
                 return {"workflow_runs": [self.ci]}
             if path.startswith("/actions/runs/5/artifacts?"):
-                item = self.desktop_item if "?name=desktop-" in path else self.item
+                item = self.item
                 return {"total_count": 1, "artifacts": [item]}
             if path.startswith("/actions/runs/1/jobs?"):
                 return {"total_count": len(self.jobs), "jobs": self.jobs}
@@ -275,29 +257,23 @@ class Gates(Scratch):
                 return self.drafts
             if path == "/releases/latest":
                 return self.latest
-            if path == "/git/matching-refs/tags/desktop-" + self.tag:
-                return self.desktop_refs
-            for i, assets in enumerate((self.remote, self.desktop_remote)):
-                if path == f"/releases/{7+i}/assets?per_page=100":
-                    return assets
-                if path == f"/releases/{7+i}":
-                    return self.drafts[i]
-            if path in ("/actions/artifacts/6/zip", "/actions/artifacts/9/zip"):
+            if path == "/releases/7/assets?per_page=100":
+                return self.remote
+            if path == "/releases/7":
+                return self.drafts[0]
+            if path == "/actions/artifacts/6/zip":
                 self.assertTrue(binary)
-                return self.data if "/6/" in path else self.desktop_data
+                return self.data
             return {
                 "/user": self.user, "": self.repo, "/branches/main": self.branch,
                 "/immutable-releases": {"enabled": self.immutable},
                 "/git/matching-refs/tags/v": self.refs,
                 "/actions/workflows/release.yml": {"id": 42, "path": publish.WORKFLOW, "state": "active"},
                 "/actions/runs/5": self.run,
-                "/releases/tags/v0.1.0": {"id": 4},
-                "/git/ref/tags/v0.1.0": {"object": {"sha": "b"*40}},
                 "/git/ref/tags/" + self.tag: {"object": {"sha": self.sha, "type": "commit"}},
-                "/git/ref/tags/desktop-" + self.tag: {"object": {"sha": self.sha, "type": "commit"}},
             }[path]
         for required in ["/user", "/branches/main", "/actions/runs/5", "/immutable-releases",
-                         "/git/matching-refs/tags/v", "/releases?per_page=100&page=1", "/releases/latest"]:
+                         "/git/matching-refs/tags/v", "/releases?per_page=100&page=1", "/git/ref/tags/" + self.tag]:
             self.assertIn(required, self.reads)
         self.assertTrue(any(p.startswith("/actions/runs/1/jobs?") for p in self.reads))
         self.reads.clear()
@@ -305,44 +281,64 @@ class Gates(Scratch):
         if path == "/releases":
             self.drafts.append(dict(payload, id=7+len(self.drafts), author=self.user))
             return self.drafts[-1]
-        i = int(path.split("/")[2])-7
-        assets = (self.remote, self.desktop_remote)[i]
         if method == "PATCH":
-            self.assertEqual(payload, {"draft": False, "make_latest": "false" if i else "true"})
-            self.assertEqual(len(self.desktop_remote), 7)
-            self.assertEqual(len(self.remote), 7)
-            self.drafts[i].update(draft=False, immutable=True)
-            if i:
-                self.desktop_refs = [{"ref": "refs/tags/desktop-"+self.tag,
-                                      "object": {"type": "commit", "sha": self.sha}}]
-            else:
-                self.latest = self.drafts[i]
+            self.assertEqual(payload, {"draft": False, "make_latest": "true"})
+            self.assertEqual(len(self.remote), 10)
+            self.drafts[0].update(draft=False, immutable=True)
+            self.latest = self.drafts[0]
         else:
-            assets.append(dict(name=path.split("=")[1], state="uploaded", size=len(payload),
-                               digest="sha256:" + bundle.digest(payload)))
+            self.remote.append(dict(name=path.split("=")[1], state="uploaded", size=len(payload),
+                                    digest="sha256:" + bundle.digest(payload)))
 
     def execute(self, mode, rid=None):
-        with patch.object(publish, "git", return_value="b"*40), patch.object(publish.desktop_release, "verify"):
-            publish.release(mode, self.candidate, self.desktop.checksum, "notes", "v0.1.0", [rid, 8])
+        with patch.object(bundle, "verify_release"):
+            publish.release(mode, self.candidate, "notes", rid)
 
     def test_read_only_preview_and_ci(self):
         self.execute("preview")
-        env = dict(GITHUB_REPOSITORY=version.REPO, GITHUB_REF="refs/heads/main", GITHUB_ACTIONS="true",
-                   GITHUB_EVENT_NAME="workflow_dispatch", GITHUB_REF_PROTECTED="true", GITHUB_OUTPUT="out",
-                   EXPECTED_SHA=self.sha, GITHUB_SHA=self.sha, GITHUB_ACTOR_ID=str(publish.OWNER_ID),
+        env = dict(GITHUB_REPOSITORY=version.REPO, GITHUB_REF="refs/tags/" + self.tag, GITHUB_ACTIONS="true",
+                   GITHUB_EVENT_NAME="push", GITHUB_REF_NAME=self.tag,
+                   GITHUB_SHA=self.sha, GITHUB_ACTOR_ID=str(publish.OWNER_ID),
                    GITHUB_TRIGGERING_ACTOR=publish.OWNER,
-                   GITHUB_WORKFLOW_REF=f"{version.REPO}/{publish.WORKFLOW}@refs/heads/main")
-        with patch.object(publish, "plan", return_value=(None, self.tag, [])), patch.object(publish, "checked_notes"):
+                   GITHUB_WORKFLOW_REF=f"{version.REPO}/{publish.WORKFLOW}@refs/tags/{self.tag}")
+        with patch.object(publish, "checked_notes"):
             publish.ci(env)
-            self.assertEqual(Path("out").read_text(), f"tag={self.tag}\n")
-            for key in env.keys() - {"GITHUB_OUTPUT"}:
+            for key in env:
                 with self.subTest(key=key), self.assertRaises(ValueError):
                     publish.ci({**env, key: "untrusted"})
         self.assertFalse(self.writes)
 
+    def test_collect_one_attempt_only(self):
+        env = dict(GITHUB_REF_NAME=self.tag, GITHUB_SHA=self.sha, GITHUB_RUN_ID="5", GITHUB_RUN_ATTEMPT="1")
+        listing, payloads = [], {}
+        for index, target in enumerate(bundle.TARGETS):
+            path = Path(f"pair-{index}.zip")
+            with zipfile.ZipFile(path, "w") as out:
+                for fn in (bundle.filename, bundle.desktop_name):
+                    out.writestr(fn(self.tag, *target), b"demo")
+            data = path.read_bytes()
+            name = f"packages-5-1-{self.sha}-" + "-".join(target)
+            listing.append(dict(self.item, id=index, name=name, size_in_bytes=len(data),
+                                digest="sha256:" + bundle.digest(data)))
+            payloads[f"/actions/artifacts/{index}/zip"] = data
+
+        def serve(path, *, binary=False):
+            if binary:
+                return payloads[path]
+            return {"artifacts": listing, "total_count": len(listing)}
+
+        with patch.object(publish, "api", side_effect=serve), patch.object(publish, "ci"), \
+                patch.object(bundle, "source_bundle", return_value=b"demo"), patch.object(bundle, "verify_release"):
+            publish.collect(Path("out"), env)
+            self.assertEqual(bundle.check_assets(Path("out"), self.tag), self.assets)
+            with self.assertRaises(ValueError):
+                publish.collect(Path("retry"), dict(env, GITHUB_RUN_ATTEMPT="2"))
+            with patch.dict(listing[0], digest="wrong"), self.assertRaises(ValueError):
+                publish.collect(Path("invalid"), env)
+
     def test_parallel_candidate_and_main_job_boundaries(self):
         # Only protected main has a fixed job count. The candidate is verified
-        # by workflow/run identity and both bound bundles, not step positions.
+        # by workflow/run identity and the bound candidate, not step positions.
         for job in self.jobs:
             job.update(run_attempt=2, steps=[dict(name="Run shared action", conclusion="success")])
         self.execute("preview")
@@ -356,15 +352,12 @@ class Gates(Scratch):
                     dict(triggering_actor=dict(id=41898282, login="github-actions[bot]"))):
             with patch.dict(self.run, run), self.assertRaises(ValueError):
                 self.execute("preview")
-        for candidate, item in ((self.candidate, self.item), (self.desktop, self.desktop_item)):
-            later = publish.replace(candidate, attempt=2)
-            with patch.dict(self.run, run_attempt=2):
-                with self.assertRaises(ValueError):
-                    later.artifact()  # old sibling cannot fill the missing attempt
-                with patch.dict(item, name=later.name):
-                    self.assertEqual(later.artifact()[0], item["id"])
-                    with patch.dict(self.run, triggering_actor=dict(id=41898282)), self.assertRaises(ValueError):
-                        later.artifact()
+        later = publish.Candidate(self.tag, self.sha, 5, 2, self.candidate.checksum)
+        with patch.dict(self.run, run_attempt=2):
+            with self.assertRaises(ValueError):
+                later.artifact()
+            with patch.dict(self.item, name=later.name):
+                self.assertEqual(later.artifact()[0], self.item["id"])
         self.assertFalse(self.writes)
 
     def test_local_authority(self):
@@ -416,12 +409,12 @@ class Gates(Scratch):
         self.execute("draft")
         self.execute("preview")
         self.execute("draft")
-        self.assertEqual(len(self.writes), 16)
+        self.assertEqual(len(self.writes), 11)
         self.remote.pop()
         with self.assertRaises(ValueError):
             self.execute("publish", 7)
         self.execute("draft")
-        self.assertEqual(len(self.writes), 17)
+        self.assertEqual(len(self.writes), 12)
         with self.assertRaises(ValueError):
             self.execute("publish", 9)
         for change in [{"name": "extra"}, {"digest": "bad"}, {"state": "starter"}, {"size": 1}]:
@@ -430,15 +423,7 @@ class Gates(Scratch):
         for change in [{"body": "other candidate"}, {"target_commitish": "other"}, {"draft": False}]:
             with patch.dict(self.drafts[0], change), self.assertRaises(ValueError):
                 self.execute("publish", 7)
-        self.assertEqual(len(self.writes), 17)
-        with self.assertRaises(ValueError):
-            self.execute("publish", 7)
-        self.execute("publish-desktop", 7)
-        self.assertEqual(self.writes[-1], ("PATCH", "/releases/8"))
-        with self.assertRaises(ValueError):
-            self.execute("publish-desktop", 7)
-        with patch.dict(self.desktop_remote[0], digest="wrong"), self.assertRaises(ValueError):
-            self.execute("publish", 7)
+        self.assertEqual(len(self.writes), 12)
         self.execute("publish", 7)
         self.assertEqual(self.writes[-1], ("PATCH", "/releases/7"))
         with self.assertRaises(ValueError):
@@ -457,51 +442,21 @@ class Gates(Scratch):
             self.execute("draft")
         self.assertEqual(len(self.writes), 2)
         self.immutable = True
-        self.refs = [{"ref": "refs/tags/" + self.tag}]
+        self.refs.append({"ref": "refs/tags/v9.0.0"})
         with self.assertRaises(ValueError):
             self.execute("draft")
         self.assertEqual(len(self.writes), 2)
 
-    def test_wrong_latest_or_desktop_is_blocking(self):
-        with patch.dict(self.latest, tag_name="desktop-v0.1.0"), self.assertRaises(ValueError):
-            self.execute("draft")
-        with patch.dict(self.desktop_item, name=self.item["name"]), self.assertRaises(ValueError):
-            self.execute("draft")
-        with patch.dict(self.desktop_item, digest="wrong"), self.assertRaises(ValueError):
-            self.execute("draft")
-        self.assertFalse(self.writes)
+    def test_wrong_latest_stops_publication(self):
         self.execute("draft")
-        self.desktop_remote.pop()
-        with self.assertRaises(ValueError):
-            self.execute("publish-desktop", 7)
-        self.execute("draft")
-        original = self.fake
+        def stale(path, *args, **kwargs):
+            if path == "/releases/latest":
+                return dict(self.latest, id=100)
+            return self.fake(path, *args, **kwargs)
 
-        def wrong_latest(path, method="GET", *args, **kwargs):
-            result = original(path, method, *args, **kwargs)
-            if method == "PATCH":
-                self.latest = self.drafts[1]
-            return result
-
-        with patch.object(publish, "api", side_effect=wrong_latest), self.assertRaises(ValueError):
-            self.execute("publish-desktop", 7)
-        with self.assertRaises(ValueError):
+        with patch.object(publish, "api", side_effect=stale), self.assertRaises(ValueError):
             self.execute("publish", 7)
-        self.assertNotIn(("PATCH", "/releases/7"), self.writes)
-
-    def test_bad_post_publication_state_is_not_success(self):
-        self.execute("draft")
-        original = self.fake
-
-        def mutable(path, method="GET", *args, **kwargs):
-            result = original(path, method, *args, **kwargs)
-            if method == "PATCH":
-                self.drafts[1]["immutable"] = False
-            return result
-
-        with patch.object(publish, "api", side_effect=mutable), self.assertRaises(ValueError):
-            self.execute("publish-desktop", 7)
-        self.assertEqual(self.writes.count(("PATCH", "/releases/8")), 1)
+        self.assertEqual(self.writes.count(("PATCH", "/releases/7")), 1)
 
 
 if __name__ == "__main__":

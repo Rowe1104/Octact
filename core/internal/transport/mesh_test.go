@@ -1,0 +1,300 @@
+package transport
+
+import (
+	"context"
+	"errors"
+	"net"
+	"net/netip"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"octact/core/internal/config"
+)
+
+func TestBuildMeshTOMLAndRelayResolution(t *testing.T) {
+	lookup := func(_ context.Context, _, host string) ([]netip.Addr, error) {
+		switch host {
+		case "relay1.example":
+			return []netip.Addr{netip.MustParseAddr("203.0.113.10")}, nil
+		case "relay2.example":
+			return []netip.Addr{netip.MustParseAddr("198.51.100.20")}, nil
+		default:
+			return nil, errors.New("nxdomain")
+		}
+	}
+	peers := resolveRelayPeers(t.Context(), []string{"tcp://relay1.example:11010", "tcp://192.0.2.5:12000", "udp://relay2.example:11011"}, lookup)
+	if len(peers) != 3 {
+		t.Fatalf("expected 3 resolved peers, got %d", len(peers))
+	}
+	toml := buildMeshTOML(MeshConfig{
+		Hostname:   "workstation",
+		MeshName:   "team-alpha",
+		MeshSecret: "secret-key",
+		IPv4:       "10.79.67.42",
+	}, peers)
+	for _, want := range []string{
+		`hostname="workstation"`,
+		`ipv4="10.79.67.42/24"`,
+		`network_name="team-alpha"`,
+		`network_secret="secret-key"`,
+		`uri="tcp://203.0.113.10:11010"`,
+		`uri="tcp://192.0.2.5:12000"`,
+		`uri="udp://198.51.100.20:11011"`,
+		`enable_encryption=true`,
+	} {
+		if !strings.Contains(toml, want) {
+			t.Errorf("missing %s in TOML:\n%s", want, toml)
+		}
+	}
+}
+
+func TestPeerDialerPrefersLANAndFallsBackToEasyTier(t *testing.T) {
+	h := config.Host{
+		Alias:      "remote-a",
+		NodeID:     config.NodeID([]byte("remote-a")),
+		LANAddr:    "192.0.2.99:7680",
+		MeshName:   "team-alpha",
+		MeshSecret: config.Secret(),
+		MeshIP:     "10.79.67.15",
+		Token:      config.Secret(),
+	}
+
+	// Case 1: LAN succeeds -> returns "lan" and never calls MeshDial.
+	meshCalled := false
+	d := &PeerDialer{
+		LANTimeout: 100 * time.Millisecond,
+		LANDial: func(_ context.Context, addr string) (net.Conn, error) {
+			a, b := net.Pipe()
+			b.Close()
+			return a, nil
+		},
+		MeshDial: func(context.Context, config.Host) (net.Conn, error) {
+			meshCalled = true
+			return nil, errors.New("should not dial mesh")
+		},
+	}
+	c, mode, err := d.Dial(t.Context(), h)
+	if err != nil || mode != "lan" || meshCalled {
+		t.Fatalf("lan case failed: mode=%q err=%v meshCalled=%v", mode, err, meshCalled)
+	}
+	c.Close()
+
+	// Case 2: LAN times out -> falls back seamlessly to EasyTier mesh.
+	var lanElapsed time.Duration
+	d2 := &PeerDialer{
+		LANTimeout: 80 * time.Millisecond,
+		LANDial: func(ctx context.Context, _ string) (net.Conn, error) {
+			start := time.Now()
+			<-ctx.Done()
+			lanElapsed = time.Since(start)
+			return nil, ctx.Err()
+		},
+		MeshDial: func(_ context.Context, got config.Host) (net.Conn, error) {
+			if got.MeshIP != "10.79.67.15" {
+				return nil, errors.New("wrong mesh ip")
+			}
+			a, b := net.Pipe()
+			b.Close()
+			return a, nil
+		},
+	}
+	c, mode, err = d2.Dial(t.Context(), h)
+	if err != nil || mode != "easytier" {
+		t.Fatalf("fallback case failed: mode=%q err=%v", mode, err)
+	}
+	c.Close()
+	if lanElapsed < 50*time.Millisecond || lanElapsed > 500*time.Millisecond {
+		t.Fatalf("unexpected LAN timeout duration: %v", lanElapsed)
+	}
+
+	// Case 3: Both fail -> ERR_NODE_UNREACHABLE.
+	d3 := &PeerDialer{
+		LANTimeout: 30 * time.Millisecond,
+		LANDial:    func(context.Context, string) (net.Conn, error) { return nil, errors.New("refused") },
+		MeshDial:   func(context.Context, config.Host) (net.Conn, error) { return nil, errors.New("mesh down") },
+	}
+	if _, _, err := d3.Dial(t.Context(), h); err == nil || err.Error() != "ERR_NODE_UNREACHABLE" {
+		t.Fatalf("expected ERR_NODE_UNREACHABLE, got %v", err)
+	}
+}
+
+func TestMeshSupervisorNonBlockingOfflineRetry(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var attempts atomic.Int32
+	sup := NewMeshSupervisor(ctx, config.NodeID([]byte("local")), nil)
+	sup.openFn = func(ctx context.Context, _ MeshConfig) (*Mesh, error) {
+		attempts.Add(1)
+		return nil, errors.New("offline relay")
+	}
+	start := time.Now()
+	sup.Start(true, MeshConfig{
+		Hostname:   "local",
+		MeshName:   "team-alpha",
+		MeshSecret: config.Secret(),
+		IPv4:       "10.79.67.2",
+	})
+	if time.Since(start) > 200*time.Millisecond {
+		t.Fatalf("Start blocked when relay offline: %v", time.Since(start))
+	}
+	deadline := time.Now().Add(time.Second)
+	for attempts.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if attempts.Load() == 0 || sup.Connected() {
+		t.Fatalf("expected async retry with connected=false, attempts=%d connected=%v", attempts.Load(), sup.Connected())
+	}
+	sup.Close()
+}
+
+func TestMeshSupervisorConcurrentForeignDialReusesFirstInstance(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	sup := NewMeshSupervisor(ctx, config.NodeID([]byte("local")), nil)
+	primarySecret := config.Secret()
+	foreignSecret := config.Secret()
+
+	type fakeMeshRecord struct {
+		mesh   *Mesh
+		closed atomic.Bool
+		dials  atomic.Int32
+		fail   atomic.Bool
+	}
+
+	var mu sync.Mutex
+	var foreignMeshes []*fakeMeshRecord
+	openGate := make(chan struct{})
+	firstEntered := make(chan struct{}, 1)
+
+	sup.openFn = func(openCtx context.Context, cfg MeshConfig) (*Mesh, error) {
+		if cfg.MeshName == "primary-mesh" {
+			// Keep primary offline so only foreign mesh dialing is exercised.
+			<-openCtx.Done()
+			return nil, openCtx.Err()
+		}
+		select {
+		case firstEntered <- struct{}{}:
+		default:
+		}
+		select {
+		case <-openGate:
+		case <-openCtx.Done():
+			return nil, openCtx.Err()
+		}
+		rec := &fakeMeshRecord{}
+		rec.mesh = &Mesh{
+			cfg: cfg,
+			dialFn: func(_ context.Context, _ string, _ int) (net.Conn, error) {
+				if rec.closed.Load() {
+					return nil, net.ErrClosed
+				}
+				if rec.fail.Load() {
+					return nil, errors.New("stale mesh")
+				}
+				rec.dials.Add(1)
+				a, b := net.Pipe()
+				_ = b.Close()
+				return a, nil
+			},
+			closeFn: func() error {
+				rec.closed.Store(true)
+				return nil
+			},
+		}
+		mu.Lock()
+		foreignMeshes = append(foreignMeshes, rec)
+		mu.Unlock()
+		return rec.mesh, nil
+	}
+
+	sup.Start(true, MeshConfig{
+		Hostname:   "local",
+		MeshName:   "primary-mesh",
+		MeshSecret: primarySecret,
+		IPv4:       "10.79.67.2",
+	})
+	defer sup.Close()
+
+	foreignHost := config.Host{
+		Alias:      "remote-foreign",
+		NodeID:     config.NodeID([]byte("remote-foreign")),
+		MeshName:   "foreign-mesh",
+		MeshSecret: foreignSecret,
+		MeshIP:     "10.79.67.55",
+	}
+
+	const concurrency = 6
+	var wg sync.WaitGroup
+	errs := make(chan error, concurrency)
+	for i := 0; i < concurrency; i++ {
+		wg.Go(func() {
+			c, err := sup.DialMesh(t.Context(), foreignHost)
+			if err != nil {
+				errs <- err
+				return
+			}
+			_ = c.Close()
+		})
+	}
+	<-firstEntered
+	time.Sleep(30 * time.Millisecond)
+	close(openGate)
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("concurrent DialMesh failed: %v", err)
+	}
+
+	mu.Lock()
+	created := len(foreignMeshes)
+	first := foreignMeshes[0]
+	mu.Unlock()
+	if created != 1 {
+		t.Fatalf("expected 1 singleflight foreign mesh open, got %d", created)
+	}
+	if first.closed.Load() {
+		t.Fatal("active first foreign mesh instance was closed during concurrent dial")
+	}
+	if first.dials.Load() != concurrency {
+		t.Fatalf("expected all %d concurrent dials on shared instance, got %d", concurrency, first.dials.Load())
+	}
+
+	// Simulate stale cached mesh failing under concurrent fallback: must replace once and keep replacement alive.
+	first.fail.Store(true)
+	errs2 := make(chan error, concurrency)
+	for i := 0; i < concurrency; i++ {
+		wg.Go(func() {
+			c, err := sup.DialMesh(t.Context(), foreignHost)
+			if err != nil {
+				errs2 <- err
+				return
+			}
+			_ = c.Close()
+		})
+	}
+	wg.Wait()
+	close(errs2)
+	for err := range errs2 {
+		t.Fatalf("concurrent reconnect DialMesh failed: %v", err)
+	}
+	mu.Lock()
+	totalCreated := len(foreignMeshes)
+	second := foreignMeshes[1]
+	mu.Unlock()
+	if totalCreated != 2 {
+		t.Fatalf("expected exactly 1 replacement mesh open, total=%d", totalCreated)
+	}
+	if !first.closed.Load() {
+		t.Fatal("stale replaced mesh should be closed")
+	}
+	if second.closed.Load() {
+		t.Fatal("active replacement mesh must not be closed by concurrent dialers")
+	}
+	if second.dials.Load() != concurrency {
+		t.Fatalf("expected all %d dials on replacement mesh, got %d", concurrency, second.dials.Load())
+	}
+}

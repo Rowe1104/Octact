@@ -1,0 +1,1283 @@
+// Package node owns the Octact v2 peer-to-peer engine. Every node acts as both
+// inbound server (LAN TLS 1.3 + EasyTier cross-network mesh) and outbound client
+// for multi-host concurrent operations, controlled locally via /v2/* loopback API.
+package node
+
+import (
+	"bytes"
+	"context"
+	"crypto/subtle"
+	"crypto/tls"
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+	"unicode/utf8"
+
+	"octact/core/internal/audit"
+	"octact/core/internal/config"
+	"octact/core/internal/localapi"
+	"octact/core/internal/protocol"
+	"octact/core/internal/setup"
+	"octact/core/internal/transport"
+	"octact/core/ports"
+)
+
+type Native = ports.Host
+
+type Engine struct {
+	native  Native
+	dir     string
+	version string
+	store   *config.Store
+	log     *audit.Journal
+	api     *localapi.Server
+	server  *http.Server
+	mesh    *transport.MeshSupervisor
+	dialer  *transport.PeerDialer
+	addr    string
+
+	mu       sync.Mutex
+	closing  bool
+	sockets  map[net.Conn]struct{}
+	hijacked map[net.Conn]struct{}
+	cache    map[string]*peerClient
+	procs    map[string]*managedProc
+	ptys     map[string]*managedPTY
+	tunnels  map[string]*activeTunnel
+	gui      ports.Desktop
+	guiOnce  sync.Once
+	seq      atomic.Uint64
+
+	lifecycle sync.Mutex
+	ctx       context.Context
+	cancel    context.CancelFunc
+	done      chan struct{}
+	closeErr  error
+}
+
+type peerClient struct {
+	host config.Host
+	tr   *http.Transport
+	mode atomic.Value // "lan" or "easytier"
+}
+
+func New(native Native, dir, version string) *Engine {
+	return &Engine{
+		native:   native,
+		dir:      dir,
+		version:  version,
+		done:     make(chan struct{}),
+		log:      audit.NewJournal(dir),
+		sockets:  make(map[net.Conn]struct{}),
+		hijacked: make(map[net.Conn]struct{}),
+		cache:    make(map[string]*peerClient),
+		procs:    make(map[string]*managedProc),
+		ptys:     make(map[string]*managedPTY),
+		tunnels:  make(map[string]*activeTunnel),
+	}
+}
+
+type chanListener struct {
+	addr   net.Addr
+	conns  chan net.Conn
+	closed chan struct{}
+	once   sync.Once
+}
+
+func newChanListener(addr net.Addr) *chanListener {
+	return &chanListener{
+		addr:   addr,
+		conns:  make(chan net.Conn, 64),
+		closed: make(chan struct{}),
+	}
+}
+
+func (l *chanListener) Push(c net.Conn) {
+	select {
+	case l.conns <- c:
+	case <-l.closed:
+		_ = c.Close()
+	}
+}
+
+func (l *chanListener) Accept() (net.Conn, error) {
+	select {
+	case c := <-l.conns:
+		return c, nil
+	case <-l.closed:
+		return nil, net.ErrClosed
+	}
+}
+
+func (l *chanListener) Close() error {
+	l.once.Do(func() {
+		close(l.closed)
+		for {
+			select {
+			case c := <-l.conns:
+				_ = c.Close()
+			default:
+				return
+			}
+		}
+	})
+	return nil
+}
+
+func (l *chanListener) Addr() net.Addr { return l.addr }
+
+func listenLAN(addr string) (net.Listener, error) {
+	h, p, e := net.SplitHostPort(addr)
+	if e != nil {
+		return nil, e
+	}
+	port, _ := strconv.Atoi(p)
+	for i := 0; i < 32 && port+i <= 65535; i++ {
+		ln, err := net.Listen("tcp", net.JoinHostPort(h, strconv.Itoa(port+i)))
+		if err == nil {
+			return ln, nil
+		}
+		e = err
+		if port != 7680 {
+			break
+		}
+	}
+	return nil, e
+}
+
+func advertise(bound *net.TCPAddr) string {
+	port := strconv.Itoa(bound.Port)
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return net.JoinHostPort("127.0.0.1", port)
+	}
+	var candidates []net.IP
+	for _, iface := range ifaces {
+		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagRunning == 0 || iface.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		addrs, err := iface.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, a := range addrs {
+			n, ok := a.(*net.IPNet)
+			if !ok {
+				continue
+			}
+			ip4 := n.IP.To4()
+			if ip4 != nil && ip4.IsPrivate() {
+				candidates = append(candidates, ip4)
+			}
+		}
+	}
+	if len(candidates) == 0 {
+		return net.JoinHostPort("127.0.0.1", port)
+	}
+	// Prefer the OS default-route interface IP when available (UDP Dial does a
+	// pure local routing table lookup without transmitting any packet).
+	if c, err := net.Dial("udp4", "192.0.2.1:80"); err == nil {
+		localIP := c.LocalAddr().(*net.UDPAddr).IP.To4()
+		_ = c.Close()
+		if localIP != nil {
+			for _, ip := range candidates {
+				if ip.Equal(localIP) {
+					return net.JoinHostPort(ip.String(), port)
+				}
+			}
+		}
+	}
+	return net.JoinHostPort(candidates[0].String(), port)
+}
+
+func (e *Engine) Addr() string { return e.addr }
+
+func (e *Engine) Start(parent context.Context) error {
+	e.lifecycle.Lock()
+	defer e.lifecycle.Unlock()
+	if e.cancel != nil {
+		return errors.New("ERR_ALREADY_STARTED")
+	}
+	if parent.Err() != nil {
+		return parent.Err()
+	}
+	s, err := config.Open(e.native, e.dir)
+	if err != nil {
+		return err
+	}
+	cfg := s.Settings()
+	ln, err := listenLAN(cfg.ListenAddr)
+	if err != nil {
+		s.Close()
+		return err
+	}
+	e.store = s
+	e.addr = ln.Addr().String()
+	if bound, ok := ln.Addr().(*net.TCPAddr); ok && bound.IP.IsUnspecified() {
+		e.addr = advertise(bound)
+	}
+	ctx, cancel := context.WithCancel(parent)
+	e.ctx = ctx
+
+	multi := newChanListener(ln.Addr())
+	tlsCfg := &tls.Config{
+		MinVersion:   tls.VersionTLS13,
+		Certificates: []tls.Certificate{s.Certificate()},
+	}
+	e.server = &http.Server{
+		Handler:           http.HandlerFunc(e.handlePeer),
+		ReadHeaderTimeout: 5 * time.Second,
+		IdleTimeout:       60 * time.Second,
+		MaxHeaderBytes:    16384,
+		ConnState:         e.track,
+		BaseContext:       func(net.Listener) context.Context { return ctx },
+		TLSNextProto:      make(map[string]func(*http.Server, *tls.Conn, http.Handler)),
+	}
+	e.api, err = localapi.Start(ctx, e.native, e.dir, e.version, e.dispatch, cancel)
+	if err != nil {
+		cancel()
+		ln.Close()
+		multi.Close()
+		s.Close()
+		return err
+	}
+	e.cancel = cancel
+
+	// Start EasyTier cross-network mesh asynchronously so offline relays never block LAN startup.
+	e.mesh = transport.NewMeshSupervisor(ctx, cfg.NodeID, multi.Push)
+	e.dialer = transport.DefaultPeerDialer(e.mesh)
+	if cfg.EasyTierEnabled {
+		e.mesh.Start(true, transport.MeshConfig{
+			Hostname:   cfg.Name,
+			MeshName:   cfg.MeshName,
+			MeshSecret: cfg.MeshSecret,
+			IPv4:       cfg.MeshIP(),
+			RelayPeers: cfg.RelayPeers,
+		})
+	}
+
+	// Pump LAN connections into the shared TLS server.
+	lanDone := make(chan struct{})
+	go func() {
+		defer close(lanDone)
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			multi.Push(c)
+		}
+	}()
+
+	served := make(chan struct{})
+	go func() {
+		defer close(served)
+		if !errors.Is(e.server.Serve(tls.NewListener(multi, tlsCfg)), http.ErrServerClosed) {
+			cancel()
+		}
+	}()
+
+	go func() {
+		<-ctx.Done()
+		deadline, stop := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+		defer stop()
+		e.closeAllResources()
+		_ = ln.Close()
+		_ = multi.Close()
+		a := e.server.Close()
+		<-lanDone
+		<-served
+		if e.mesh != nil {
+			e.mesh.Close()
+		}
+		b := e.api.Close(deadline)
+		e.mu.Lock()
+		for _, c := range e.cache {
+			c.tr.CloseIdleConnections()
+		}
+		e.mu.Unlock()
+		e.closeErr = errors.Join(a, b, s.Close())
+		close(e.done)
+	}()
+	return nil
+}
+
+func (e *Engine) closeAllResources() {
+	e.mu.Lock()
+	e.closing = true
+	procs := make([]*managedProc, 0, len(e.procs))
+	for _, p := range e.procs {
+		procs = append(procs, p)
+	}
+	ptys := make([]*managedPTY, 0, len(e.ptys))
+	for _, t := range e.ptys {
+		ptys = append(ptys, t)
+	}
+	tunnels := make([]*activeTunnel, 0, len(e.tunnels))
+	for _, t := range e.tunnels {
+		tunnels = append(tunnels, t)
+	}
+	hijacked := make([]net.Conn, 0, len(e.hijacked))
+	for c := range e.hijacked {
+		hijacked = append(hijacked, c)
+	}
+	e.mu.Unlock()
+
+	for _, t := range tunnels {
+		t.close()
+	}
+	for _, c := range hijacked {
+		_ = c.Close()
+	}
+	for _, p := range procs {
+		_ = p.killIfRunning(true)
+	}
+	for _, t := range ptys {
+		t.close()
+	}
+}
+
+func (e *Engine) Done() <-chan struct{} { return e.done }
+
+func (e *Engine) Stop(ctx context.Context) error {
+	e.lifecycle.Lock()
+	cancel := e.cancel
+	e.lifecycle.Unlock()
+	if cancel == nil {
+		return nil
+	}
+	cancel()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-e.done:
+		return e.closeErr
+	}
+}
+
+func (e *Engine) track(c net.Conn, state http.ConnState) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	switch state {
+	case http.StateNew:
+		e.sockets[c] = struct{}{}
+	case http.StateClosed, http.StateHijacked:
+		delete(e.sockets, c)
+	}
+}
+
+func (e *Engine) trackHijacked(c net.Conn) func() {
+	e.mu.Lock()
+	if e.closing {
+		e.mu.Unlock()
+		_ = c.Close()
+		return func() {}
+	}
+	e.hijacked[c] = struct{}{}
+	e.mu.Unlock()
+	return func() {
+		e.mu.Lock()
+		delete(e.hijacked, c)
+		e.mu.Unlock()
+		_ = c.Close()
+	}
+}
+
+func (e *Engine) resetToken() error {
+	if err := e.store.Update(func(c *config.Settings) { c.Token = config.Secret() }); err != nil {
+		return err
+	}
+	e.mu.Lock()
+	conns := make([]net.Conn, 0, len(e.sockets)+len(e.hijacked))
+	for c := range e.sockets {
+		conns = append(conns, c)
+	}
+	for c := range e.hijacked {
+		conns = append(conns, c)
+	}
+	e.mu.Unlock()
+	for _, c := range conns {
+		_ = c.Close()
+	}
+	return nil
+}
+
+type Status struct {
+	NodeID            string `json:"node_id"`
+	Name              string `json:"name"`
+	Hostname          string `json:"hostname"`
+	OS                string `json:"os"`
+	Arch              string `json:"arch"`
+	Display           bool   `json:"has_display"`
+	Shell             string `json:"default_shell"`
+	Version           string `json:"version"`
+	CPUs              int    `json:"cpu_count"`
+	Memory            uint64 `json:"memory_bytes"`
+	Available         uint64 `json:"available_memory_bytes"`
+	Disk              uint64 `json:"disk_bytes"`
+	Free              uint64 `json:"disk_free_bytes"`
+	Active            int    `json:"active_sessions"`
+	EasyTierEnabled   bool   `json:"easytier_enabled"`
+	EasyTierConnected bool   `json:"easytier_connected"`
+	MeshIP            string `json:"mesh_ip"`
+}
+
+func (e *Engine) localStatus() (Status, error) {
+	c := e.store.Settings()
+	e.mu.Lock()
+	active := len(e.sockets) + len(e.hijacked)
+	e.mu.Unlock()
+	hostname, err := os.Hostname()
+	if err != nil {
+		return Status{}, err
+	}
+	mem, avail, disk, free, err := e.native.Overview(e.dir)
+	if err != nil {
+		return Status{}, err
+	}
+	shell := os.Getenv("SHELL")
+	if shell == "" {
+		shell = "/bin/sh"
+	}
+	if runtime.GOOS == "windows" {
+		shell = "cmd.exe"
+	}
+	etConn := e.mesh != nil && e.mesh.Connected()
+	return Status{
+		NodeID:            c.NodeID,
+		Name:              c.Name,
+		Hostname:          hostname,
+		OS:                runtime.GOOS,
+		Arch:              runtime.GOARCH,
+		Display:           e.native.Desktop() != "headless",
+		Shell:             shell,
+		Version:           e.version,
+		CPUs:              runtime.NumCPU(),
+		Memory:            mem,
+		Available:         avail,
+		Disk:              disk,
+		Free:              free,
+		Active:            active,
+		EasyTierEnabled:   c.EasyTierEnabled,
+		EasyTierConnected: etConn,
+		MeshIP:            c.MeshIP(),
+	}, nil
+}
+
+func (e *Engine) peerAuthorized(r *http.Request) bool {
+	return subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+e.store.Settings().Token)) == 1
+}
+
+func (e *Engine) peerSource(r *http.Request) string {
+	id := r.Header.Get("X-Octact-Peer")
+	if config.ValidFingerprint(id) {
+		return "remote:" + id
+	}
+	return "remote:unknown"
+}
+
+func (e *Engine) handlePeer(w http.ResponseWriter, r *http.Request) {
+	if !e.peerAuthorized(r) {
+		e.log.Record(audit.DirectionInbound, e.peerSource(r), "local", "host_status", 0, "ERR_AUTH")
+		w.Header().Set("Connection", "close")
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+	switch {
+	case r.Method == "GET" && r.URL.Path == "/v2/status" && r.URL.RawQuery == "":
+		e.handlePeerStatus(w, r)
+	case r.Method == "POST" && strings.HasPrefix(r.URL.Path, "/v2/rpc/"):
+		e.handlePeerRPC(w, r)
+	case r.URL.Path == "/v2/stream/fs" && (r.Method == "GET" || r.Method == "PUT"):
+		e.handleStreamFS(w, r)
+	case r.Method == "POST" && r.URL.Path == "/v2/stream/tunnel":
+		e.handleStreamTunnel(w, r)
+	default:
+		w.WriteHeader(http.StatusNotFound)
+	}
+}
+
+func (e *Engine) handlePeerStatus(w http.ResponseWriter, r *http.Request) {
+	start := time.Now()
+	source := e.peerSource(r)
+	v, err := e.localStatus()
+	if err != nil {
+		e.log.Record(audit.DirectionInbound, source, "local", "host_status", time.Since(start), "ERR_STATUS")
+		w.WriteHeader(http.StatusInternalServerError)
+		return
+	}
+	raw, err := json.Marshal(v)
+	if err != nil {
+		e.log.Record(audit.DirectionInbound, source, "local", "host_status", time.Since(start), "ERR_IO")
+		w.WriteHeader(http.StatusInternalServerError)
+		return
+	}
+	e.log.Record(audit.DirectionInbound, source, "local", "host_status", time.Since(start), "")
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = w.Write(append(raw, '\n'))
+}
+
+func isRemoteCallable(action string) bool {
+	switch action {
+	case "host_status", "exec",
+		"fs_list", "fs_read", "fs_write",
+		"log_tail",
+		"process_list", "process_start", "process_kill",
+		"pty_open", "pty_io", "pty_close",
+		"gui_windows", "gui_snapshot", "gui_capture", "gui_act":
+		return true
+	}
+	return false
+}
+
+func (e *Engine) handlePeerRPC(w http.ResponseWriter, r *http.Request) {
+	action, _ := strings.CutPrefix(r.URL.Path, "/v2/rpc/")
+	start := time.Now()
+	source := e.peerSource(r)
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	if !isRemoteCallable(action) || strings.Contains(action, "/") {
+		code := "ERR_UNKNOWN_METHOD"
+		e.log.Record(audit.DirectionInbound, source, "local", action, time.Since(start), code)
+		w.WriteHeader(http.StatusBadRequest)
+		_ = json.NewEncoder(w).Encode(map[string]string{"error_code": code})
+		return
+	}
+	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 16<<20))
+	if err != nil || !utf8.Valid(data) || !json.Valid(data) {
+		code := "ERR_INVALID_PARAMS"
+		e.log.Record(audit.DirectionInbound, source, "local", action, time.Since(start), code)
+		w.WriteHeader(http.StatusBadRequest)
+		_ = json.NewEncoder(w).Encode(map[string]string{"error_code": code})
+		return
+	}
+	v, err := e.executeLocal(r.Context(), action, data)
+	if err != nil {
+		code := err.Error()
+		e.log.Record(audit.DirectionInbound, source, "local", action, time.Since(start), code)
+		w.WriteHeader(http.StatusBadRequest)
+		_ = json.NewEncoder(w).Encode(map[string]string{"error_code": code})
+		return
+	}
+	raw, err := json.Marshal(v)
+	if err != nil {
+		code := "ERR_IO"
+		e.log.Record(audit.DirectionInbound, source, "local", action, time.Since(start), code)
+		w.WriteHeader(http.StatusInternalServerError)
+		_ = json.NewEncoder(w).Encode(map[string]string{"error_code": code})
+		return
+	}
+	// Persist inbound audit synchronously before writing response bytes.
+	e.log.Record(audit.DirectionInbound, source, "local", action, time.Since(start), "")
+	_, _ = w.Write(append(raw, '\n'))
+}
+
+func pinnedTLSConfig(pin string) *tls.Config {
+	return &tls.Config{
+		MinVersion:         tls.VersionTLS13,
+		InsecureSkipVerify: true,
+		VerifyConnection: func(cs tls.ConnectionState) error {
+			if len(cs.PeerCertificates) != 1 {
+				return errAuth
+			}
+			leaf := cs.PeerCertificates[0]
+			now := time.Now()
+			if config.NodeID(leaf.Raw) != pin || now.Before(leaf.NotBefore) || now.After(leaf.NotAfter) || leaf.CheckSignature(leaf.SignatureAlgorithm, leaf.RawTBSCertificate, leaf.Signature) != nil {
+				return errAuth
+			}
+			return nil
+		},
+	}
+}
+
+func (e *Engine) getPeerClient(h config.Host) *peerClient {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if old, ok := e.cache[h.NodeID]; ok {
+		if old.host.LANAddr == h.LANAddr && old.host.MeshName == h.MeshName && old.host.MeshSecret == h.MeshSecret && old.host.MeshIP == h.MeshIP && old.host.Token == h.Token {
+			return old
+		}
+		old.tr.CloseIdleConnections()
+	}
+	pc := &peerClient{host: h}
+	pc.mode.Store("lan")
+	tlsCfg := pinnedTLSConfig(h.NodeID)
+	pc.tr = &http.Transport{
+		MaxIdleConnsPerHost:    16,
+		MaxConnsPerHost:        32,
+		IdleConnTimeout:        30 * time.Second,
+		MaxResponseHeaderBytes: 16384,
+		DisableCompression:     true,
+		ForceAttemptHTTP2:      false,
+		DialTLSContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			raw, mode, err := e.dialer.Dial(ctx, h)
+			if err != nil {
+				return nil, err
+			}
+			tconn := tls.Client(raw, tlsCfg.Clone())
+			if err := tconn.HandshakeContext(ctx); err != nil {
+				_ = raw.Close()
+				return nil, err
+			}
+			pc.mode.Store(mode)
+			return tconn, nil
+		},
+	}
+	e.cache[h.NodeID] = pc
+	return pc
+}
+
+func (e *Engine) dialPeerTLS(ctx context.Context, h config.Host) (net.Conn, string, error) {
+	raw, mode, err := e.dialer.Dial(ctx, h)
+	if err != nil {
+		return nil, "", err
+	}
+	tconn := tls.Client(raw, pinnedTLSConfig(h.NodeID))
+	if err := tconn.HandshakeContext(ctx); err != nil {
+		_ = raw.Close()
+		if errors.Is(err, errAuth) {
+			return nil, "", errAuth
+		}
+		return nil, "", errOffline
+	}
+	return tconn, mode, nil
+}
+
+// probeTOFU dials an unpinned address once during manual hosts_add without fp,
+// verifies the access token via /v2/status, and extracts the leaf cert SHA-256 fingerprint.
+func (e *Engine) probeTOFU(ctx context.Context, addr, token string) (string, Status, error) {
+	probeCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	var d net.Dialer
+	raw, err := d.DialContext(probeCtx, "tcp", addr)
+	if err != nil {
+		return "", Status{}, errOffline
+	}
+	var fp string
+	tconn := tls.Client(raw, &tls.Config{
+		MinVersion:         tls.VersionTLS13,
+		InsecureSkipVerify: true,
+		VerifyConnection: func(cs tls.ConnectionState) error {
+			if len(cs.PeerCertificates) != 1 {
+				return errAuth
+			}
+			leaf := cs.PeerCertificates[0]
+			now := time.Now()
+			if now.Before(leaf.NotBefore) || now.After(leaf.NotAfter) || leaf.CheckSignature(leaf.SignatureAlgorithm, leaf.RawTBSCertificate, leaf.Signature) != nil {
+				return errAuth
+			}
+			fp = config.NodeID(leaf.Raw)
+			return nil
+		},
+	})
+	if err := tconn.HandshakeContext(probeCtx); err != nil {
+		_ = raw.Close()
+		return "", Status{}, errAuth
+	}
+	_ = tconn.Close()
+	if !config.ValidFingerprint(fp) {
+		return "", Status{}, errAuth
+	}
+	tmpHost := config.Host{Alias: "probe", NodeID: fp, LANAddr: addr, Token: token}
+	st, _, err := e.remoteStatus(probeCtx, tmpHost)
+	if err != nil {
+		return "", Status{}, err
+	}
+	return fp, st, nil
+}
+
+var errAuth = errors.New("ERR_AUTH")
+var errOffline = errors.New("ERR_NODE_UNREACHABLE")
+
+func (e *Engine) remoteStatus(parent context.Context, h config.Host) (Status, string, error) {
+	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
+	defer cancel()
+	pc := e.getPeerClient(h)
+	req, err := http.NewRequestWithContext(ctx, "GET", "https://"+h.LANAddr+"/v2/status", nil)
+	if err != nil {
+		return Status{}, "", errOffline
+	}
+	req.Header.Set("Authorization", "Bearer "+h.Token)
+	req.Header.Set("X-Octact-Peer", e.store.Settings().NodeID)
+	res, err := pc.tr.RoundTrip(req)
+	if errors.Is(err, errAuth) {
+		return Status{}, "", errAuth
+	}
+	if err != nil {
+		return Status{}, "", errOffline
+	}
+	defer res.Body.Close()
+	if res.StatusCode == http.StatusUnauthorized {
+		return Status{}, "", errAuth
+	}
+	data, err := io.ReadAll(io.LimitReader(res.Body, 16384))
+	var status Status
+	if err != nil || len(data) >= 16384 || res.StatusCode != http.StatusOK || json.Unmarshal(data, &status) != nil || status.NodeID != h.NodeID {
+		return Status{}, "", errOffline
+	}
+	mode, _ := pc.mode.Load().(string)
+	if mode == "" {
+		mode = "lan"
+	}
+	return status, mode, nil
+}
+
+func (e *Engine) callRemoteRPC(ctx context.Context, h config.Host, action string, body json.RawMessage) (json.RawMessage, error) {
+	pc := e.getPeerClient(h)
+	req, err := http.NewRequestWithContext(ctx, "POST", "https://"+h.LANAddr+"/v2/rpc/"+action, bytes.NewReader(body))
+	if err != nil {
+		return nil, errOffline
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+h.Token)
+	req.Header.Set("X-Octact-Peer", e.store.Settings().NodeID)
+	res, err := pc.tr.RoundTrip(req)
+	if errors.Is(err, errAuth) {
+		return nil, errAuth
+	}
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, protocol.ErrTimeout
+		}
+		return nil, errOffline
+	}
+	defer res.Body.Close()
+	if res.StatusCode == http.StatusUnauthorized {
+		return nil, errAuth
+	}
+	data, err := io.ReadAll(io.LimitReader(res.Body, 32<<20))
+	if err != nil {
+		return nil, protocol.ErrIO
+	}
+	if res.StatusCode != http.StatusOK {
+		var errBody struct {
+			Code string `json:"error_code"`
+		}
+		if json.Unmarshal(data, &errBody) == nil && strings.HasPrefix(errBody.Code, "ERR_") {
+			return nil, errors.New(errBody.Code)
+		}
+		return nil, errOffline
+	}
+	return json.RawMessage(data), nil
+}
+
+type Entry struct {
+	Alias      string  `json:"alias"`
+	NodeID     string  `json:"node_id"`
+	Online     bool    `json:"online"`
+	OS         string  `json:"os,omitempty"`
+	Arch       string  `json:"arch,omitempty"`
+	Display    bool    `json:"has_display"`
+	Connection string  `json:"connection"`
+	Latency    int64   `json:"latency_ms"`
+	Status     *Status `json:"status,omitempty"`
+	Error      string  `json:"error_code,omitempty"`
+}
+
+func (e *Engine) listHosts(ctx context.Context, source string, ping bool) ([]Entry, error) {
+	local, err := e.localStatus()
+	if err != nil {
+		return nil, errors.New("ERR_STATUS")
+	}
+	hosts := e.store.Hosts()
+	out := make([]Entry, 1+len(hosts))
+	out[0] = Entry{
+		Alias:      "local",
+		NodeID:     local.NodeID,
+		Online:     true,
+		OS:         local.OS,
+		Arch:       local.Arch,
+		Display:    local.Display,
+		Connection: "local",
+		Status:     &local,
+	}
+	var group sync.WaitGroup
+	slots := make(chan struct{}, 16)
+	for i, h := range hosts {
+		item := &out[i+1]
+		item.Alias = h.Alias
+		item.NodeID = h.NodeID
+		if !ping {
+			continue
+		}
+		select {
+		case <-ctx.Done():
+			group.Wait()
+			return nil, protocol.ErrCancelled
+		case slots <- struct{}{}:
+		}
+		group.Go(func() {
+			defer func() { <-slots }()
+			start := time.Now()
+			v, mode, err := e.remoteStatus(ctx, h)
+			item.Latency = time.Since(start).Milliseconds()
+			if err != nil {
+				item.Error = err.Error()
+			} else {
+				item.Online = true
+				item.OS = v.OS
+				item.Arch = v.Arch
+				item.Display = v.Display
+				item.Status = &v
+				item.Connection = mode
+			}
+			e.log.Record(audit.DirectionOutbound, source, h.NodeID, "host_status", time.Since(start), item.Error)
+		})
+	}
+	group.Wait()
+	return out, nil
+}
+
+type result = map[string]any
+
+func (e *Engine) settingsPayload() result {
+	c := e.store.Settings()
+	return result{
+		"node_id":            c.NodeID,
+		"name":               c.Name,
+		"listen_addr":        e.addr,
+		"configured_listen":  c.ListenAddr,
+		"easytier_enabled":   c.EasyTierEnabled,
+		"easytier_connected": e.mesh != nil && e.mesh.Connected(),
+		"mesh_name":          c.MeshName,
+		"mesh_secret_set":    c.MeshSecret != "",
+		"mesh_ip":            c.MeshIP(),
+		"relay_peers":        c.RelayPeers,
+		"theme":              c.Theme,
+	}
+}
+
+func (e *Engine) resolveHost(name string) (config.Host, bool, error) {
+	if name == "" || name == "local" {
+		return config.Host{}, true, nil
+	}
+	h, ok := e.store.Find(name)
+	if !ok {
+		return config.Host{}, false, errors.New("ERR_UNKNOWN_HOST")
+	}
+	return h, false, nil
+}
+
+func extractHostField(raw json.RawMessage) string {
+	var probe struct {
+		Host string `json:"host"`
+	}
+	_ = json.Unmarshal(raw, &probe)
+	return probe.Host
+}
+
+func stripHostField(raw json.RawMessage) json.RawMessage {
+	var m map[string]json.RawMessage
+	if json.Unmarshal(raw, &m) != nil {
+		return raw
+	}
+	delete(m, "host")
+	b, err := json.Marshal(m)
+	if err != nil {
+		return raw
+	}
+	return b
+}
+
+func (e *Engine) dispatch(ctx context.Context, source, action string, data json.RawMessage) (v any, err error) {
+	start := time.Now()
+	direction, hostID := audit.DirectionLocal, "local"
+	defer func() {
+		code := ""
+		if err != nil {
+			code = err.Error()
+		}
+		e.log.Record(direction, source, hostID, action, time.Since(start), code)
+	}()
+
+	// Route remote-capable business actions when "host" targets a remote node.
+	if isRemoteCallable(action) {
+		target := extractHostField(data)
+		h, isLocal, rerr := e.resolveHost(target)
+		if rerr != nil {
+			return nil, rerr
+		}
+		if !isLocal {
+			direction, hostID = audit.DirectionOutbound, h.NodeID
+			if action == "host_status" {
+				st, _, serr := e.remoteStatus(ctx, h)
+				return st, serr
+			}
+			return e.callRemoteRPC(ctx, h, action, stripHostField(data))
+		}
+		return e.executeLocal(ctx, action, data)
+	}
+
+	switch action {
+	case "hosts_list":
+		var a struct {
+			Ping bool `json:"ping"`
+		}
+		if err := decodeStrict(data, &a); err != nil {
+			return nil, err
+		}
+		return e.listHosts(ctx, source, a.Ping)
+
+	case "hosts_add":
+		var a struct {
+			Code       string `json:"code"`
+			Alias      string `json:"alias"`
+			Addr       string `json:"addr"`
+			Token      string `json:"token"`
+			FP         string `json:"fp"`
+			MeshName   string `json:"mesh_name"`
+			MeshSecret string `json:"mesh_secret"`
+			MeshIP     string `json:"mesh_ip"`
+		}
+		if err := decodeStrict(data, &a); err != nil {
+			return nil, err
+		}
+		if a.Code != "" {
+			h, err := e.store.AddCode(a.Code, a.Alias)
+			if err != nil {
+				return nil, config.ErrInvalid
+			}
+			return result{"node_id": h.NodeID, "alias": h.Alias, "lan_addr": h.LANAddr, "mesh_ip": h.MeshIP}, nil
+		}
+		if a.Addr == "" || a.Token == "" {
+			return nil, protocol.ErrParams
+		}
+		fp := a.FP
+		alias := a.Alias
+		if fp == "" {
+			var st Status
+			var err error
+			fp, st, err = e.probeTOFU(ctx, a.Addr, a.Token)
+			if err != nil {
+				return nil, err
+			}
+			if alias == "" {
+				alias = st.Name
+			}
+		}
+		if alias == "" {
+			alias = "oct-" + fp[:min(12, len(fp))]
+		}
+		h, err := e.store.AddManual(config.Host{
+			Alias:      alias,
+			NodeID:     fp,
+			LANAddr:    a.Addr,
+			Token:      a.Token,
+			MeshName:   a.MeshName,
+			MeshSecret: a.MeshSecret,
+			MeshIP:     a.MeshIP,
+		}, a.Alias)
+		if err != nil {
+			return nil, config.ErrInvalid
+		}
+		return result{"node_id": h.NodeID, "alias": h.Alias, "lan_addr": h.LANAddr, "mesh_ip": h.MeshIP}, nil
+
+	case "hosts_delete":
+		var a struct {
+			ID    string `json:"node_id"`
+			Alias string `json:"alias"`
+			Host  string `json:"host"`
+		}
+		if err := decodeStrict(data, &a); err != nil {
+			return nil, err
+		}
+		target := a.ID
+		if target == "" {
+			target = a.Alias
+		}
+		if target == "" {
+			target = a.Host
+		}
+		if target == "" {
+			return nil, protocol.ErrParams
+		}
+		removed, err := e.store.Delete(target)
+		if err != nil {
+			return nil, errors.New("ERR_HOST_DELETE")
+		}
+		e.evictPeer(removed.NodeID)
+		return result{"ok": true, "node_id": removed.NodeID, "alias": removed.Alias}, nil
+
+	case "connection_code":
+		if err := decodeStrict(data, &struct{}{}); err != nil {
+			return nil, err
+		}
+		c := e.store.Settings()
+		return result{"code": c.Code(e.addr), "node_id": c.NodeID, "lan_addr": e.addr, "mesh_ip": c.MeshIP()}, nil
+
+	case "reset_token":
+		if err := decodeStrict(data, &struct{}{}); err != nil {
+			return nil, err
+		}
+		if err := e.resetToken(); err != nil {
+			return nil, config.ErrInvalid
+		}
+		return result{"ok": true}, nil
+
+	case "settings":
+		if err := decodeStrict(data, &struct{}{}); err != nil {
+			return nil, err
+		}
+		return e.settingsPayload(), nil
+
+	case "settings_update":
+		var a struct {
+			Name            *string  `json:"name"`
+			ListenAddr      *string  `json:"listen_addr"`
+			EasyTierEnabled *bool    `json:"easytier_enabled"`
+			MeshName        *string  `json:"mesh_name"`
+			MeshSecret      *string  `json:"mesh_secret"`
+			RelayPeers      []string `json:"relay_peers"`
+			Theme           *string  `json:"theme"`
+		}
+		if err := decodeStrict(data, &a); err != nil {
+			return nil, err
+		}
+		if a.Name == nil && a.ListenAddr == nil && a.EasyTierEnabled == nil && a.MeshName == nil && a.MeshSecret == nil && a.RelayPeers == nil && a.Theme == nil {
+			return nil, protocol.ErrParams
+		}
+		before := e.store.Settings()
+		if err := e.store.Update(func(c *config.Settings) {
+			if a.Name != nil {
+				c.Name = *a.Name
+			}
+			if a.ListenAddr != nil {
+				c.ListenAddr = *a.ListenAddr
+			}
+			if a.EasyTierEnabled != nil {
+				c.EasyTierEnabled = *a.EasyTierEnabled
+			}
+			if a.MeshName != nil {
+				c.MeshName = *a.MeshName
+			}
+			if a.MeshSecret != nil {
+				c.MeshSecret = *a.MeshSecret
+			}
+			if a.RelayPeers != nil {
+				c.RelayPeers = a.RelayPeers
+			}
+			if a.Theme != nil {
+				c.Theme = *a.Theme
+			}
+		}); err != nil {
+			return nil, config.ErrInvalid
+		}
+		after := e.store.Settings()
+		if e.mesh != nil && (before.EasyTierEnabled != after.EasyTierEnabled || before.MeshName != after.MeshName || before.MeshSecret != after.MeshSecret || before.Name != after.Name || !stringSlicesEqual(before.RelayPeers, after.RelayPeers)) {
+			e.mesh.Start(after.EasyTierEnabled, transport.MeshConfig{
+				Hostname:   after.Name,
+				MeshName:   after.MeshName,
+				MeshSecret: after.MeshSecret,
+				IPv4:       after.MeshIP(),
+				RelayPeers: after.RelayPeers,
+			})
+		}
+		return e.settingsPayload(), nil
+
+	case "fs_transfer":
+		res, destHost, err := e.handleFSTransfer(ctx, data)
+		if destHost != "" {
+			direction, hostID = audit.DirectionOutbound, destHost
+		}
+		return res, err
+
+	case "tunnel_open":
+		res, targetID, err := e.handleTunnelOpen(ctx, data)
+		if targetID != "" {
+			direction, hostID = audit.DirectionOutbound, targetID
+		}
+		return res, err
+
+	case "tunnel_list":
+		if err := decodeStrict(data, &struct{}{}); err != nil {
+			return nil, err
+		}
+		return e.handleTunnelList(), nil
+
+	case "tunnel_close":
+		return e.handleTunnelClose(data)
+
+	case "audit_query":
+		var a audit.Filter
+		if err := decodeStrict(data, &a); err != nil {
+			return nil, err
+		}
+		if h, ok := e.store.Find(a.Host); ok {
+			a.Host = h.NodeID
+		}
+		events, err := e.log.Query(a)
+		if err != nil {
+			return nil, errors.New("ERR_AUDIT_QUERY")
+		}
+		return events, nil
+
+	case "audit_export":
+		var a struct {
+			audit.Filter
+			Format string `json:"format"`
+		}
+		if err := decodeStrict(data, &a); err != nil {
+			return nil, err
+		}
+		if h, ok := e.store.Find(a.Host); ok {
+			a.Host = h.NodeID
+		}
+		text, err := e.log.Export(a.Filter, a.Format)
+		if err != nil {
+			return nil, errors.New("ERR_AUDIT_EXPORT")
+		}
+		return result{"format": a.Format, "content": text}, nil
+
+	case "integration_status":
+		if err := decodeStrict(data, &struct{}{}); err != nil {
+			return nil, err
+		}
+		m, err := setup.Current()
+		if err != nil {
+			return nil, config.ErrInvalid
+		}
+		m.InstanceDir = e.setupInstanceDir()
+		return m.Status(localapi.MCPURL(ctx)), nil
+	case "setup_apply", "setup_remove":
+		var req setup.Request
+		if action == "setup_remove" {
+			var arg struct {
+				Agent string `json:"agent"`
+			}
+			if err := decodeStrict(data, &arg); err != nil {
+				return nil, err
+			}
+			req.Agent = arg.Agent
+		} else if err := decodeStrict(data, &req); err != nil {
+			return nil, err
+		}
+		m, err := setup.Current()
+		if err != nil {
+			return nil, config.ErrInvalid
+		}
+		m.InstanceDir = e.setupInstanceDir()
+		return m.Change(req, action == "setup_remove")
+
+	case "shutdown":
+		if err := decodeStrict(data, &struct{}{}); err != nil {
+			return nil, err
+		}
+		return result{"ok": true}, nil
+
+	default:
+		return nil, errors.New("ERR_UNKNOWN_METHOD")
+	}
+}
+
+func (e *Engine) executeLocal(ctx context.Context, action string, data json.RawMessage) (any, error) {
+	switch action {
+	case "host_status":
+		v, err := e.localStatus()
+		if err != nil {
+			return nil, errors.New("ERR_STATUS")
+		}
+		return v, nil
+	case "exec":
+		return e.handleExec(ctx, data)
+	case "fs_list":
+		return e.handleFSList(data)
+	case "fs_read":
+		return e.handleFSRead(data)
+	case "fs_write":
+		return e.handleFSWrite(data)
+	case "log_tail":
+		return e.handleLogTail(data)
+	case "process_list":
+		return e.handleProcessList(data)
+	case "process_start":
+		return e.handleProcessStart(data)
+	case "process_kill":
+		return e.handleProcessKill(data)
+	case "pty_open":
+		return e.handlePTYOpen(data)
+	case "pty_io":
+		return e.handlePTYIO(ctx, data)
+	case "pty_close":
+		return e.handlePTYClose(data)
+	case "gui_windows":
+		return e.handleGUIWindows(ctx, data)
+	case "gui_snapshot":
+		return e.handleGUISnapshot(ctx, data)
+	case "gui_capture":
+		return e.handleGUICapture(ctx, data)
+	case "gui_act":
+		return e.handleGUIAct(ctx, data)
+	default:
+		return nil, errors.New("ERR_UNKNOWN_METHOD")
+	}
+}
+
+func (e *Engine) evictPeer(nodeID string) {
+	e.mu.Lock()
+	if c, ok := e.cache[nodeID]; ok {
+		c.tr.CloseIdleConnections()
+		delete(e.cache, nodeID)
+	}
+	var drop []*activeTunnel
+	for id, t := range e.tunnels {
+		if t.hostID == nodeID {
+			drop = append(drop, t)
+			delete(e.tunnels, id)
+		}
+	}
+	e.mu.Unlock()
+	for _, t := range drop {
+		t.close()
+	}
+}
+
+func (e *Engine) setupInstanceDir() string {
+	dir := filepath.Clean(e.dir)
+	if dir == "" || !filepath.IsAbs(dir) {
+		return ""
+	}
+	if def, err := config.DefaultHome(); err == nil {
+		if runtime.GOOS == "windows" && strings.EqualFold(dir, def) || dir == def {
+			return ""
+		}
+	}
+	return dir
+}
+
+func decodeStrict(data json.RawMessage, dst any) error {
+	if len(bytes.TrimSpace(data)) == 0 {
+		data = json.RawMessage("{}")
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(dst); err != nil {
+		return protocol.ErrParams
+	}
+	if err := dec.Decode(new(any)); err != io.EOF {
+		return protocol.ErrParams
+	}
+	return nil
+}
+
+func stringSlicesEqual(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}

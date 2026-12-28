@@ -1,10 +1,14 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"io"
 	"os"
-	"strconv"
+	"path/filepath"
+	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -14,70 +18,202 @@ import (
 
 var _ ports.Executor = platform{}
 
-// Only the separately provisioned execution helper can implement this
-// port. The runtime must verify its account and ACLs at admission.
-func (platform) Execute(ctx context.Context, c ports.Command) (int64, error) {
-	// The execution helper must inherit NoNewPrivileges from its supervisor.
-	// This also blocks privilege gain through file capabilities.
-	restricted, err := unix.PrctlRetInt(unix.PR_GET_NO_NEW_PRIVS, 0, 0, 0, 0)
-	if err != nil || restricted != 1 || os.Geteuid() == 0 || os.Getuid() != os.Geteuid() {
-		return 0, ports.ErrIsolation
+func lookPathUnix(name, dir string) (string, error) {
+	if name == "" {
+		return "", errors.New("ERR_INVALID_PARAMS")
 	}
-	pins, err := c.Pin(platform{})
-	if err != nil {
-		return 0, err
+	if strings.Contains(name, "/") {
+		cand := name
+		if !filepath.IsAbs(cand) && dir != "" {
+			cand = filepath.Join(dir, cand)
+		}
+		st, err := os.Stat(cand)
+		if err == nil && !st.IsDir() && st.Mode()&0111 != 0 {
+			return filepath.Abs(cand)
+		}
+		return "", errors.New("ERR_NOT_FOUND")
 	}
-	defer pins.Close()
-	image := pins.Program.(*handle)
-	var st unix.Stat_t
-	if unix.Fstat(int(image.Fd()), &st) != nil || st.Mode&0111 == 0 || st.Mode&06000 != 0 || int(st.Uid) == os.Geteuid() {
-		return 0, ports.ErrProgram
+	pathEnv := os.Getenv("PATH")
+	if pathEnv == "" {
+		pathEnv = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 	}
-	// CLOEXEC descriptors remain live through chdir and execve lookup.
-	fdName := func(h ports.Handle) string { return "/proc/self/fd/" + strconv.Itoa(int(h.(*handle).Fd())) }
-	path, dir := fdName(image), fdName(pins.Directory)
-	if e := unix.Access(path, unix.W_OK); e != unix.EACCES && e != unix.EROFS {
-		return 0, ports.ErrProgram
-	}
-	return c.Capture(ctx, func(files []*os.File) (int64, error) {
-		if err := c.BeforeStart(); err != nil {
-			return 0, err
-		}
-		if err := ctx.Err(); err != nil {
-			return 0, err
-		}
-		proc, err := os.StartProcess(path, c.Argv, &os.ProcAttr{Dir: dir, Env: c.Env, Files: files, Sys: &syscall.SysProcAttr{Setpgid: true}})
-		if err != nil {
-			return 0, err
-		}
-		// Observe exit without reaping. Keep the leader PID reserved until
-		// the whole managed group has been signalled, including on success.
-		err = observe(ctx, proc.Pid)
-		if e := unix.Kill(-proc.Pid, unix.SIGKILL); e != nil && e != unix.ESRCH {
-			err = errors.Join(err, e, proc.Kill())
-		}
-		state, e := proc.Wait()
-		// A successful signal alone does not prove cleanup. Probe only,
-		// never signal a numeric group again after releasing the leader PID.
-		until := time.Now().Add(2 * time.Second)
-		for {
-			probe := unix.Kill(-proc.Pid, 0)
-			if probe == unix.ESRCH {
-				break
+	for _, pdir := range filepath.SplitList(pathEnv) {
+		if pdir == "" || pdir == "." {
+			if dir != "" {
+				pdir = dir
+			} else {
+				pdir = "."
 			}
-			if probe != nil || time.Now().After(until) {
-				return 0, errors.Join(err, e, probe, os.ErrDeadlineExceeded)
-			}
-			time.Sleep(10 * time.Millisecond)
 		}
-		if err != nil || e != nil {
-			return 0, errors.Join(err, e)
+		cand := filepath.Join(pdir, name)
+		if st, err := os.Stat(cand); err == nil && !st.IsDir() && st.Mode()&0111 != 0 {
+			return filepath.Abs(cand)
 		}
-		return int64(state.ExitCode()), nil
-	})
+	}
+	return "", errors.New("ERR_NOT_FOUND")
 }
 
-func observe(ctx context.Context, pid int) error {
+func buildUnixCommand(command string, argv []string, dir string) (exePath string, args []string, err error) {
+	if command != "" {
+		return "/bin/sh", []string{"/bin/sh", "-c", command}, nil
+	}
+	if len(argv) == 0 {
+		return "", nil, errors.New("ERR_INVALID_PARAMS")
+	}
+	exePath, err = lookPathUnix(argv[0], dir)
+	if err != nil {
+		return "", nil, err
+	}
+	args = append([]string{exePath}, argv[1:]...)
+	return exePath, args, nil
+}
+
+func buildUnixEnv(extra map[string]string) []string {
+	merged := make(map[string]string)
+	for _, pair := range os.Environ() {
+		k, v, ok := strings.Cut(pair, "=")
+		if ok && k != "" {
+			merged[k] = v
+		}
+	}
+	if _, ok := merged["LANG"]; !ok {
+		merged["LANG"] = "C.UTF-8"
+	}
+	for k, v := range extra {
+		merged[k] = v
+	}
+	out := make([]string, 0, len(merged))
+	for k, v := range merged {
+		out = append(out, k+"="+v)
+	}
+	return out
+}
+
+func resolveUnixCwd(cwd string) (string, error) {
+	if cwd == "" {
+		return os.Getwd()
+	}
+	st, err := os.Stat(cwd)
+	if err != nil || !st.IsDir() {
+		return "", errors.New("ERR_INVALID_PATH")
+	}
+	return filepath.Abs(cwd)
+}
+
+type cappedWriter struct {
+	mu        sync.Mutex
+	buf       bytes.Buffer
+	limit     int
+	truncated bool
+}
+
+func (w *cappedWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.limit <= 0 {
+		w.buf.Write(p)
+		return len(p), nil
+	}
+	remain := w.limit - w.buf.Len()
+	if remain > 0 {
+		if len(p) <= remain {
+			w.buf.Write(p)
+		} else {
+			w.buf.Write(p[:remain])
+			w.truncated = true
+		}
+	} else if len(p) > 0 {
+		w.truncated = true
+	}
+	return len(p), nil
+}
+
+func (platform) Exec(ctx context.Context, req ports.ExecRequest) (ports.ExecResult, error) {
+	var out ports.ExecResult
+	dir, err := resolveUnixCwd(req.Cwd)
+	if err != nil {
+		return out, err
+	}
+	exePath, args, err := buildUnixCommand(req.Command, req.Argv, dir)
+	if err != nil {
+		return out, err
+	}
+	devNull, err := os.Open(os.DevNull)
+	if err != nil {
+		return out, err
+	}
+	defer devNull.Close()
+	outR, outW, err := os.Pipe()
+	if err != nil {
+		return out, err
+	}
+	errR, errW, err := os.Pipe()
+	if err != nil {
+		outR.Close()
+		outW.Close()
+		return out, err
+	}
+
+	proc, err := os.StartProcess(exePath, args, &os.ProcAttr{
+		Dir:   dir,
+		Env:   buildUnixEnv(req.Env),
+		Files: []*os.File{devNull, outW, errW},
+		Sys:   &syscall.SysProcAttr{Setpgid: true},
+	})
+	outW.Close()
+	errW.Close()
+	if err != nil {
+		outR.Close()
+		errR.Close()
+		return out, err
+	}
+
+	maxOut := req.MaxOut
+	if maxOut <= 0 {
+		maxOut = 512 << 10
+	}
+	stdoutBuf := &cappedWriter{limit: maxOut}
+	stderrBuf := &cappedWriter{limit: maxOut}
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		defer outR.Close()
+		_, _ = io.Copy(stdoutBuf, outR)
+	}()
+	go func() {
+		defer wg.Done()
+		defer errR.Close()
+		_, _ = io.Copy(stderrBuf, errR)
+	}()
+
+	err = observeLeader(ctx, proc.Pid)
+	if errors.Is(err, context.DeadlineExceeded) {
+		out.TimedOut = true
+	}
+	// Always terminate the entire process group before releasing leader PID.
+	_ = unix.Kill(-proc.Pid, unix.SIGKILL)
+	state, waitErr := proc.Wait()
+
+	drainTimer := time.AfterFunc(2*time.Second, func() {
+		outR.Close()
+		errR.Close()
+	})
+	wg.Wait()
+	drainTimer.Stop()
+
+	if waitErr == nil && state != nil {
+		out.ExitCode = state.ExitCode()
+	} else {
+		out.ExitCode = -1
+	}
+	out.Stdout = stdoutBuf.buf.Bytes()
+	out.Stderr = stderrBuf.buf.Bytes()
+	out.Truncated = stdoutBuf.truncated || stderrBuf.truncated
+	return out, nil
+}
+
+func observeLeader(ctx context.Context, pid int) error {
 	tick := time.NewTicker(20 * time.Millisecond)
 	defer tick.Stop()
 	for {

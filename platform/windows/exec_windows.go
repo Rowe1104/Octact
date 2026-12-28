@@ -1,12 +1,15 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	"unicode/utf16"
@@ -18,7 +21,6 @@ import (
 var _ ports.Executor = platform{}
 
 var (
-	reopenFile     = kernel.NewProc("ReOpenFile")
 	createJob      = kernel.NewProc("CreateJobObjectW")
 	setJob         = kernel.NewProc("SetInformationJobObject")
 	stopJob        = kernel.NewProc("TerminateJobObject")
@@ -27,302 +29,367 @@ var (
 	setAttribute   = kernel.NewProc("UpdateProcThreadAttribute")
 	freeAttributes = kernel.NewProc("DeleteProcThreadAttributeList")
 	resumeThread   = kernel.NewProc("ResumeThread")
-	imageName      = kernel.NewProc("QueryFullProcessImageNameW")
 )
 
-// Runs exclusively in the separately provisioned low privilege helper.
-// Never start under an elevated, unrestricted or LocalSystem token.
-func (platform) Execute(ctx context.Context, c ports.Command) (int64, error) {
-	token, err := syscall.OpenCurrentProcessToken()
-	if err != nil {
-		return 0, ports.ErrIsolation
+func resolveWinExe(name, dir string) (string, error) {
+	if name == "" {
+		return "", errors.New("ERR_INVALID_PARAMS")
 	}
-	defer token.Close()
-	user, err := token.GetTokenUser()
-	if err != nil {
-		return 0, ports.ErrIsolation
+	if strings.ContainsAny(name, `/\`) {
+		cand := name
+		if !filepath.IsAbs(cand) && dir != "" {
+			cand = filepath.Join(dir, cand)
+		}
+		if info, err := os.Stat(cand); err == nil && !info.IsDir() {
+			return filepath.Abs(cand)
+		}
+		if filepath.Ext(cand) == "" {
+			if info, err := os.Stat(cand + ".exe"); err == nil && !info.IsDir() {
+				return filepath.Abs(cand + ".exe")
+			}
+		}
+		return "", errors.New("ERR_NOT_FOUND")
 	}
-	sid, err := user.User.Sid.String()
-	if err != nil || sid == "S-1-5-18" || sid == "S-1-5-19" || sid == "S-1-5-20" {
-		return 0, ports.ErrIsolation
+	exts := []string{""}
+	if filepath.Ext(name) == "" {
+		exts = []string{".exe", ".cmd", ".bat", ".com"}
 	}
-	for class, want := range map[uint32]uint32{syscall.TokenElevation: 0, syscall.TokenHasRestrictions: 1} {
-		var flag, n uint32
-		if syscall.GetTokenInformation(token, class, (*byte)(unsafe.Pointer(&flag)), 4, &n) != nil || flag != want {
-			return 0, ports.ErrIsolation
+	for _, pdir := range filepath.SplitList(os.Getenv("PATH")) {
+		if pdir == "" {
+			continue
+		}
+		if pdir == "." && dir != "" {
+			pdir = dir
+		}
+		for _, ext := range exts {
+			cand := filepath.Join(pdir, name+ext)
+			if info, err := os.Stat(cand); err == nil && !info.IsDir() {
+				return filepath.Abs(cand)
+			}
 		}
 	}
-	pins, err := c.Pin(platform{})
-	if err != nil {
-		return 0, err
-	}
-	defer pins.Close()
-	if !immutableImage(pins.Program.(*handle)) {
-		return 0, ports.ErrProgram
-	}
-	return runJob(ctx, c, pins)
+	return "", errors.New("ERR_NOT_FOUND")
 }
 
-// Check individual rights on the pinned object before taking our own
-// deny-write lock. Sharing violations are not evidence of a safe ACL.
-func immutableImage(image *handle) bool {
-	defer runtime.KeepAlive(image)
-	// Write data, append, delete, write DACL or take ownership.
-	for _, right := range []uintptr{2, 4, 0x10000, 0x40000, 0x80000} {
-		h, _, e := reopenFile.Call(image.Fd(), right, share|syscall.FILE_SHARE_DELETE, syscall.FILE_FLAG_OPEN_REPARSE_POINT)
-		if syscall.Handle(h) != syscall.InvalidHandle {
-			syscall.CloseHandle(syscall.Handle(h))
-			return false
-		}
-		if e != syscall.ERROR_ACCESS_DENIED {
-			return false
+func defaultWinShell() string {
+	if comspec := os.Getenv("ComSpec"); comspec != "" {
+		if info, err := os.Stat(comspec); err == nil && !info.IsDir() {
+			return comspec
 		}
 	}
-	return true
+	if sysRoot := os.Getenv("SystemRoot"); sysRoot != "" {
+		return filepath.Join(sysRoot, "System32", "cmd.exe")
+	}
+	return `C:\Windows\System32\cmd.exe`
 }
 
-func runJob(ctx context.Context, c ports.Command, pins *ports.PinnedPaths) (int64, error) {
-	path := filepath.FromSlash(c.Argv[0])
-	if !strings.EqualFold(filepath.Ext(path), ".exe") {
-		return 0, ports.ErrProgram
+func buildWinCommand(command string, argv []string, dir string) (exePath string, cmdLine string, err error) {
+	if command != "" {
+		shell := defaultWinShell()
+		return shell, syscall.EscapeArg(shell) + ` /d /s /c "` + command + `"`, nil
 	}
-	// Hold a deny-write and deny-delete handle through image creation.
-	name, err := syscall.UTF16PtrFromString(path)
+	if len(argv) == 0 {
+		return "", "", errors.New("ERR_INVALID_PARAMS")
+	}
+	exePath, err = resolveWinExe(argv[0], dir)
 	if err != nil {
-		return 0, ports.ErrProgram
+		return "", "", err
 	}
-	fd, err := syscall.CreateFile(name, syscall.GENERIC_READ, syscall.FILE_SHARE_READ, nil, syscall.OPEN_EXISTING, flags, 0)
-	if err != nil {
-		return 0, ports.ErrProgram
+	parts := make([]string, len(argv))
+	parts[0] = syscall.EscapeArg(exePath)
+	for i := 1; i < len(argv); i++ {
+		parts[i] = syscall.EscapeArg(argv[i])
 	}
-	locked, err := inspect(fd, nil)
-	if err != nil {
-		return 0, ports.ErrProgram
+	return exePath, strings.Join(parts, " "), nil
+}
+
+func buildWinEnvBlock(extra map[string]string) []uint16 {
+	merged := make(map[string]string)
+	keys := make(map[string]string)
+	for _, pair := range os.Environ() {
+		k, v, ok := strings.Cut(pair, "=")
+		if !ok || k == "" {
+			continue
+		}
+		upper := strings.ToUpper(k)
+		keys[upper] = k
+		merged[upper] = v
 	}
-	defer locked.Close()
-	if locked.ID() != pins.Program.ID() {
-		return 0, ports.ErrProgram
+	for k, v := range extra {
+		upper := strings.ToUpper(k)
+		keys[upper] = k
+		merged[upper] = v
 	}
+	var pairs []string
+	for upper, v := range merged {
+		pairs = append(pairs, keys[upper]+"="+v)
+	}
+	return utf16.Encode([]rune(strings.Join(pairs, "\x00") + "\x00\x00"))
+}
+
+func resolveCwd(cwd string) (string, error) {
+	if cwd == "" {
+		return os.Getwd()
+	}
+	info, err := os.Stat(cwd)
+	if err != nil || !info.IsDir() {
+		return "", errors.New("ERR_INVALID_PATH")
+	}
+	return filepath.Abs(cwd)
+}
+
+type cappedWriter struct {
+	mu        sync.Mutex
+	buf       bytes.Buffer
+	limit     int
+	truncated bool
+}
+
+func (w *cappedWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.limit <= 0 {
+		w.buf.Write(p)
+		return len(p), nil
+	}
+	remain := w.limit - w.buf.Len()
+	if remain > 0 {
+		if len(p) <= remain {
+			w.buf.Write(p)
+		} else {
+			w.buf.Write(p[:remain])
+			w.truncated = true
+		}
+	} else if len(p) > 0 {
+		w.truncated = true
+	}
+	return len(p), nil
+}
+
+func newKillOnCloseJob() (uintptr, error) {
 	job, _, err := createJob.Call(0, 0)
 	if job == 0 {
 		return 0, err
 	}
-	defer syscall.CloseHandle(syscall.Handle(job))
-	// JOBOBJECT_EXTENDED_LIMIT_INFORMATION on win64. LimitFlags is at 16.
 	var limits [18]uint64
 	limits[2] = 0x2000 // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
 	if ok, _, err := setJob.Call(job, 9, uintptr(unsafe.Pointer(&limits)), unsafe.Sizeof(limits)); ok == 0 {
+		syscall.CloseHandle(syscall.Handle(job))
 		return 0, err
 	}
-	return c.Capture(ctx, func(files []*os.File) (int64, error) {
-		pi, err := spawn(ctx, c, files, job, name)
-		if err != nil {
-			return 0, err
-		}
-		defer syscall.CloseHandle(pi.Process)
-		defer syscall.CloseHandle(pi.Thread)
-		// Verify the actual suspended process (including image redirection)
-		// before permitting its first user instruction.
-		err = verifyImage(pi.Process, pins.Program.ID())
-		if err == nil {
-			err = c.BeforeStart()
-		}
-		if err == nil {
-			err = ctx.Err()
-		}
-		if err == nil {
-			if n, _, e := resumeThread.Call(uintptr(pi.Thread)); uint32(n) != 1 {
-				err = e
-			}
-		}
-		for err == nil {
-			if err = ctx.Err(); err != nil {
-				break
-			}
-			event, e := syscall.WaitForSingleObject(pi.Process, 20)
-			if e != nil {
-				err = e
-				break
-			}
-			if event == syscall.WAIT_OBJECT_0 {
-				break
-			}
-		}
-		// Also reap descendants which outlived a normally exiting leader.
-		if e := terminate(job); e != nil {
-			return 0, errors.Join(err, e)
-		}
-		if err != nil {
-			return 0, err
-		}
-		var code uint32
-		if err = syscall.GetExitCodeProcess(pi.Process, &code); err != nil {
-			return 0, err
-		}
-		return int64(code), nil
-	})
+	return job, nil
 }
 
-// ActiveProcesses can reach zero before process handles are signaled.
-// Retain handles across termination so completion is positively observed.
-func members(job uintptr) ([]syscall.Handle, error) {
-	for size := 16; size <= 1<<20; size *= 2 {
-		ids := make([]uintptr, size)
-		ok, _, err := queryJob.Call(job, 3, uintptr(unsafe.Pointer(&ids[0])), uintptr(len(ids))*unsafe.Sizeof(ids[0]), 0)
-		if ok == 0 {
-			if err == syscall.ERROR_MORE_DATA {
-				continue
-			}
-			return nil, err
-		}
-		var handles []syscall.Handle
-		for _, id := range ids[1 : 1+(ids[0]>>32)] {
-			h, err := syscall.OpenProcess(syscall.SYNCHRONIZE, false, uint32(id))
-			if err != nil {
-				if err == syscall.Errno(87) {
-					continue
-				}
-				return handles, err
-			}
-			handles = append(handles, h)
-		}
-		return handles, nil
-	}
-	return nil, os.ErrInvalid
-}
-
-func terminate(job uintptr) error {
-	handles, lookup := members(job)
-	for _, h := range handles {
-		defer syscall.CloseHandle(h)
-	}
-	if ok, _, err := stopJob.Call(job, 1); ok == 0 {
-		return err
-	}
-	until := time.Now().Add(5 * time.Second)
-	for {
-		var accounting [12]uint32
-		if ok, _, err := queryJob.Call(job, 1, uintptr(unsafe.Pointer(&accounting)), unsafe.Sizeof(accounting), 0); ok == 0 {
-			return err
-		}
-		if accounting[10] == 0 {
-			for _, h := range handles {
-				wait := time.Until(until)
-				if wait <= 0 {
-					return os.ErrDeadlineExceeded
-				}
-				event, err := syscall.WaitForSingleObject(h, uint32(wait.Milliseconds()))
-				if err != nil {
-					return err
-				}
-				if event != syscall.WAIT_OBJECT_0 {
-					return os.ErrDeadlineExceeded
-				}
-			}
-			return lookup
-		}
-		if time.Now().After(until) {
-			return os.ErrDeadlineExceeded
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-}
-
-func verifyImage(proc syscall.Handle, expected ports.Identity) error {
-	buf := make([]uint16, 32768)
-	size := uint32(len(buf))
-	ok, _, _ := imageName.Call(uintptr(proc), 0, uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(&size)))
-	if ok == 0 {
-		return ports.ErrProgram
-	}
-	fd, err := syscall.CreateFile(&buf[0], syscall.GENERIC_READ, syscall.FILE_SHARE_READ, nil, syscall.OPEN_EXISTING, flags, 0)
-	if err != nil {
-		return ports.ErrProgram
-	}
-	h, err := inspect(fd, nil)
-	if err != nil {
-		return ports.ErrProgram
-	}
-	defer h.Close()
-	if h.ID() != expected {
-		return ports.ErrProgram
-	}
-	return nil
-}
-
-func commandLine(c ports.Command) (*uint16, error) {
-	args := make([]string, len(c.Argv))
-	for i, a := range c.Argv {
-		args[i] = syscall.EscapeArg(a)
-	}
-	if c.CmdScript {
-		// cmd /d /s /c removes exactly the enclosing pair. Its script is
-		// shell text, not a CommandLineToArgvW argument.
-		if len(args) != 5 {
-			return nil, ports.ErrProgram
-		}
-		args[4] = "\"" + c.Argv[4] + "\""
-	}
-	return syscall.UTF16PtrFromString(strings.Join(args, " "))
-}
-
-func spawn(ctx context.Context, c ports.Command, files []*os.File, job uintptr, name *uint16) (syscall.ProcessInformation, error) {
+func spawnWithJob(exePath, cmdLine, dir string, env []uint16, files []*os.File, job uintptr, console uintptr) (syscall.ProcessInformation, error) {
 	var pi syscall.ProcessInformation
-	dir, err := syscall.UTF16PtrFromString(filepath.FromSlash(c.Dir))
+	appPtr, err := syscall.UTF16PtrFromString(exePath)
 	if err != nil {
 		return pi, err
 	}
-	line, err := commandLine(c)
+	linePtr, err := syscall.UTF16PtrFromString(cmdLine)
 	if err != nil {
 		return pi, err
 	}
-	env := utf16.Encode([]rune(strings.Join(c.Env, "\x00") + "\x00\x00"))
+	dirPtr, err := syscall.UTF16PtrFromString(dir)
+	if err != nil {
+		return pi, err
+	}
 	current, err := syscall.GetCurrentProcess()
 	if err != nil {
 		return pi, err
 	}
 	var inherited [3]syscall.Handle
-	for i, f := range files {
-		if err = syscall.DuplicateHandle(current, syscall.Handle(f.Fd()), current, &inherited[i], 0, true, syscall.DUPLICATE_SAME_ACCESS); err != nil {
-			return pi, err
+	hasHandles := len(files) == 3
+	if hasHandles {
+		for i, f := range files {
+			if err = syscall.DuplicateHandle(current, syscall.Handle(f.Fd()), current, &inherited[i], 0, true, syscall.DUPLICATE_SAME_ACCESS); err != nil {
+				for j := 0; j < i; j++ {
+					syscall.CloseHandle(inherited[j])
+				}
+				return pi, err
+			}
+			defer syscall.CloseHandle(inherited[i])
 		}
-		defer syscall.CloseHandle(inherited[i])
+	}
+
+	count := uintptr(1)
+	if hasHandles {
+		count++
+	}
+	if console != 0 {
+		count++
 	}
 	var size uintptr
-	initAttributes.Call(0, 2, 0, uintptr(unsafe.Pointer(&size)))
-	if size == 0 {
+	initAttributes.Call(0, count, 0, uintptr(unsafe.Pointer(&size)))
+	if size == 0 || size > 65536 {
 		return pi, os.ErrInvalid
 	}
 	buf := make([]byte, size)
+	var pin runtime.Pinner
+	pin.Pin(&buf[0])
+	defer pin.Unpin()
 	list := uintptr(unsafe.Pointer(&buf[0]))
-	defer runtime.KeepAlive(buf)
-	if ok, _, e := initAttributes.Call(list, 2, 0, uintptr(unsafe.Pointer(&size))); ok == 0 {
+	if ok, _, e := initAttributes.Call(list, count, 0, uintptr(unsafe.Pointer(&size))); ok == 0 {
 		return pi, e
 	}
 	defer freeAttributes.Call(list)
-	// Explicit handle list and atomic job assignment at process creation.
-	if ok, _, e := setAttribute.Call(list, 0, 0x20002, uintptr(unsafe.Pointer(&inherited)), unsafe.Sizeof(inherited), 0, 0); ok == 0 {
+
+	jobs := []uintptr{job}
+	pin.Pin(&jobs[0])
+	if ok, _, e := setAttribute.Call(list, 0, 0x2000d, uintptr(unsafe.Pointer(&jobs[0])), unsafe.Sizeof(job), 0, 0); ok == 0 {
 		return pi, e
 	}
-	if ok, _, e := setAttribute.Call(list, 0, 0x2000d, uintptr(unsafe.Pointer(&job)), unsafe.Sizeof(job), 0, 0); ok == 0 {
-		return pi, e
+	if hasHandles {
+		pin.Pin(&inherited[0])
+		if ok, _, e := setAttribute.Call(list, 0, 0x20002, uintptr(unsafe.Pointer(&inherited[0])), unsafe.Sizeof(inherited), 0, 0); ok == 0 {
+			return pi, e
+		}
 	}
+	if console != 0 {
+		if ok, _, e := setAttribute.Call(list, 0, 0x20016, console, unsafe.Sizeof(console), 0, 0); ok == 0 {
+			return pi, e
+		}
+	}
+
 	si := struct {
 		syscall.StartupInfo
 		List *byte
 	}{List: &buf[0]}
 	si.Cb = uint32(unsafe.Sizeof(si))
-	si.Flags = syscall.STARTF_USESTDHANDLES | syscall.STARTF_USESHOWWINDOW
-	si.StdInput, si.StdOutput, si.StdErr = inherited[0], inherited[1], inherited[2]
-	const flags = syscall.CREATE_UNICODE_ENVIRONMENT | 0x80000 | 0x08000000 | 4 // extended, no window, suspended
-	if err = c.BeforeStart(); err != nil {
-		return pi, err
+	if hasHandles {
+		si.Flags = syscall.STARTF_USESTDHANDLES | syscall.STARTF_USESHOWWINDOW
+		si.StdInput, si.StdOutput, si.StdErr = inherited[0], inherited[1], inherited[2]
+	} else {
+		si.Flags = syscall.STARTF_USESTDHANDLES
+		if console == 0 {
+			si.Flags |= syscall.STARTF_USESHOWWINDOW
+		}
 	}
-	if err = ctx.Err(); err != nil {
-		return pi, err
+	createFlags := uint32(syscall.CREATE_UNICODE_ENVIRONMENT | 0x80000 | 4) // extended, unicode, suspended
+	if console == 0 {
+		createFlags |= 0x08000000 // CREATE_NO_WINDOW
 	}
-	err = syscall.CreateProcess(name, line, nil, nil, true, flags, &env[0], dir, &si.StartupInfo, &pi)
+	err = syscall.CreateProcess(appPtr, linePtr, nil, nil, hasHandles, createFlags, &env[0], dirPtr, &si.StartupInfo, &pi)
+	runtime.KeepAlive(env)
 	runtime.KeepAlive(inherited)
-	runtime.KeepAlive(&job)
+	runtime.KeepAlive(jobs)
 	return pi, err
+}
+
+func terminateJobTree(job uintptr) {
+	stopJob.Call(job, 1)
+	until := time.Now().Add(2 * time.Second)
+	var info struct {
+		Times                             [4]int64
+		Faults, Total, Active, Terminated uint32
+	}
+	for time.Now().Before(until) {
+		if ok, _, _ := queryJob.Call(job, 1, uintptr(unsafe.Pointer(&info)), unsafe.Sizeof(info), 0); ok == 0 || info.Active == 0 {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func (platform) Exec(ctx context.Context, req ports.ExecRequest) (ports.ExecResult, error) {
+	var out ports.ExecResult
+	dir, err := resolveCwd(req.Cwd)
+	if err != nil {
+		return out, err
+	}
+	exePath, cmdLine, err := buildWinCommand(req.Command, req.Argv, dir)
+	if err != nil {
+		return out, err
+	}
+	env := buildWinEnvBlock(req.Env)
+	job, err := newKillOnCloseJob()
+	if err != nil {
+		return out, err
+	}
+	defer syscall.CloseHandle(syscall.Handle(job))
+
+	devNull, err := os.Open(os.DevNull)
+	if err != nil {
+		return out, err
+	}
+	defer devNull.Close()
+	outR, outW, err := os.Pipe()
+	if err != nil {
+		return out, err
+	}
+	errR, errW, err := os.Pipe()
+	if err != nil {
+		outR.Close()
+		outW.Close()
+		return out, err
+	}
+
+	pi, err := spawnWithJob(exePath, cmdLine, dir, env, []*os.File{devNull, outW, errW}, job, 0)
+	outW.Close()
+	errW.Close()
+	if err != nil {
+		outR.Close()
+		errR.Close()
+		return out, err
+	}
+	defer syscall.CloseHandle(pi.Process)
+	defer syscall.CloseHandle(pi.Thread)
+
+	maxOut := req.MaxOut
+	if maxOut <= 0 {
+		maxOut = 512 << 10
+	}
+	stdoutBuf := &cappedWriter{limit: maxOut}
+	stderrBuf := &cappedWriter{limit: maxOut}
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		defer outR.Close()
+		_, _ = io.Copy(stdoutBuf, outR)
+	}()
+	go func() {
+		defer wg.Done()
+		defer errR.Close()
+		_, _ = io.Copy(stderrBuf, errR)
+	}()
+
+	if n, _, e := resumeThread.Call(uintptr(pi.Thread)); uint32(n) == 0xffffffff {
+		terminateJobTree(job)
+		outR.Close()
+		errR.Close()
+		wg.Wait()
+		return out, e
+	}
+
+	waitDone := make(chan struct{})
+	go func() {
+		_, _ = syscall.WaitForSingleObject(pi.Process, syscall.INFINITE)
+		close(waitDone)
+	}()
+
+	select {
+	case <-waitDone:
+	case <-ctx.Done():
+		out.TimedOut = errors.Is(ctx.Err(), context.DeadlineExceeded)
+		terminateJobTree(job)
+		<-waitDone
+	}
+	// Always reap any lingering descendants spawned by the command.
+	terminateJobTree(job)
+
+	drainTimer := time.AfterFunc(2*time.Second, func() {
+		outR.Close()
+		errR.Close()
+	})
+	wg.Wait()
+	drainTimer.Stop()
+
+	var code uint32
+	_ = syscall.GetExitCodeProcess(pi.Process, &code)
+	out.ExitCode = int(code)
+	out.Stdout = stdoutBuf.buf.Bytes()
+	out.Stderr = stderrBuf.buf.Bytes()
+	out.Truncated = stdoutBuf.truncated || stderrBuf.truncated
+	return out, nil
 }

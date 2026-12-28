@@ -103,11 +103,20 @@ def changelog(base, tag, changes, write=False):
 
 
 def checked_notes(tag, sha):
+    # On a tag push the tag is already in history. The reviewed changelog,
+    # not a second automatic version bump, determines the published notes.
     clean(sha)
-    base, target, changes = plan()
-    require(target == tag and target, "version does not match release plan")
-    require(all(len(part) <= 18 for part in STABLE.fullmatch(tag).groups()), "version exceeds updater limit")
-    return changelog(base, tag, changes) + f"\n\n[源码 {sha}](https://github.com/{REPO}/tree/{sha})"
+    match = STABLE.fullmatch(tag)
+    require(match and all(len(part) <= 18 and int(part) <= 65535 for part in match.groups()),
+            "invalid stable tag or PE version")
+    require(git("tag", "--points-at", sha, "--list", tag) == tag, "wrong tag target")
+    text = LOG.read_bytes().decode()
+    prefix = HEADER + f"## {tag}\n\n"
+    require(text.startswith(prefix) and "\r" not in text and "\ufffd" not in text and
+            text.count(f"\n## {tag}\n") == 1, "review CHANGELOG.md for this tag")
+    notes = text[len(prefix):].partition("\n## ")[0].strip()
+    require(notes, "empty release notes")
+    return notes + f"\n\n[源码 {sha}](https://github.com/{REPO}/tree/{sha})"
 
 
 if __name__ == "__main__":

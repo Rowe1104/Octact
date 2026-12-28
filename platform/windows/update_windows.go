@@ -7,8 +7,6 @@ import (
 	"unsafe"
 )
 
-// The lock is beyond the last permitted byte, so that hash reads and
-// image mapping remain possible. The handle follows a renamed image.
 func (platform) UpdateLock(path string, exclusive bool) (*os.File, error) {
 	p, e := syscall.UTF16PtrFromString(path)
 	if e != nil {
@@ -30,23 +28,17 @@ func (platform) UpdateLock(path string, exclusive bool) (*os.File, error) {
 	}
 	return f, nil
 }
+
 func (platform) UpdateSafe(f *os.File) bool {
 	var st syscall.ByHandleFileInformation
 	return syscall.GetFileInformationByHandle(syscall.Handle(f.Fd()), &st) == nil && st.FileAttributes&syscall.FILE_ATTRIBUTE_REPARSE_POINT == 0 && (st.FileAttributes&syscall.FILE_ATTRIBUTE_DIRECTORY != 0 || st.NumberOfLinks == 1)
 }
-func (platform) PinUpdateImage(exe string) (func(), error) {
-	return pinNative(exe, false, false)
-}
+
 func (platform) UpdateMove(from *os.File, src string, to *os.File, dst string) error {
 	for _, d := range []*os.File{from, to} {
-		release, e := pinNative(filepath.Clean(d.Name()), true, false)
-		if e != nil {
-			return e
-		}
-		defer release()
-		pinned, e := os.Stat(d.Name())
-		if e != nil {
-			return e
+		pinned, e := os.Lstat(d.Name())
+		if e != nil || !pinned.IsDir() {
+			return os.ErrPermission
 		}
 		opened, e := d.Stat()
 		if e != nil || !os.SameFile(pinned, opened) {
@@ -61,7 +53,7 @@ func (platform) UpdateMove(from *os.File, src string, to *os.File, dst string) e
 	if e != nil {
 		return e
 	}
-	// MOVEFILE_WRITE_THROUGH only. Never replace a file created during preflight.
+	// MOVEFILE_WRITE_THROUGH only. Never replace an existing target.
 	ok, _, e := moveFileEx.Call(uintptr(unsafe.Pointer(a)), uintptr(unsafe.Pointer(b)), 8)
 	if ok == 0 {
 		return e
@@ -79,6 +71,5 @@ func (platform) UpdateDialog(body string, confirm bool) bool {
 	if confirm {
 		flags = 0x134
 	}
-	// No owner. The daemon and emergency indicator keep their own UI threads.
 	return win("MessageBoxW", 0, uintptr(unsafe.Pointer(text)), uintptr(unsafe.Pointer(title)), flags) == 6
 }

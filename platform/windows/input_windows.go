@@ -122,7 +122,7 @@ func mouseEvents(h uintptr, a ports.Action) ([]winInput, ports.GUIError) {
 	}
 	return events, ""
 }
-func inputGate(w ports.Window, a ports.Action, blockMS int) ports.GUIError {
+func inputGate(w ports.Window, a ports.Action) ports.GUIError {
 	h, e := targetWindow(w)
 	if e != "" {
 		return e
@@ -140,14 +140,6 @@ func inputGate(w ports.Window, a ports.Action, blockMS int) ports.GUIError {
 	}
 	if target > own {
 		return "ERR_UIPI_BLOCKED"
-	}
-	var last = [2]uint32{8}
-	if win("GetLastInputInfo", uintptr(unsafe.Pointer(&last))) == 0 {
-		return deniedGUI
-	}
-	tick, _, _ := kernel.NewProc("GetTickCount64").Call()
-	if uint32(tick)-last[1] < uint32(blockMS) {
-		return "ERR_BUSY"
 	}
 	if a.Target != nil {
 		child := handleID(a.Target.ID)
@@ -274,17 +266,17 @@ func semantic(h uintptr, a ports.Action, gate func() error) error {
 	}
 	return nil
 }
-func (g *nativeGUI) Act(ctx context.Context, w ports.Window, a ports.Action, block int, admit func() error) error {
+func (g *nativeGUI) Act(ctx context.Context, w ports.Window, a ports.Action) error {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	gate := func() error {
 		if e := g.check(ctx, w.Session); e != "" {
 			return e
 		}
-		if e := inputGate(w, a, block); e != "" {
+		if e := inputGate(w, a); e != "" {
 			return e
 		}
-		return admit()
+		return nil
 	}
 	if err := gate(); err != nil {
 		return err

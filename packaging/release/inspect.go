@@ -6,13 +6,11 @@ import (
 	"bytes"
 	"debug/buildinfo"
 	"debug/elf"
-	"debug/macho"
 	"debug/pe"
 	"encoding/binary"
 	"fmt"
 	"log"
 	"os"
-	"strings"
 )
 
 type image struct {
@@ -56,17 +54,6 @@ func load(path, system string) image {
 		for _, s := range f.Sections {
 			if s.Size > 0 {
 				img.sections[base+uint64(s.VirtualAddress)] = must(s.Data())
-			}
-		}
-	case "darwin":
-		f := must(macho.Open(path))
-		defer f.Close()
-		for _, s := range f.Symtab.Syms {
-			img.symbols[strings.TrimPrefix(s.Name, "_")] = s.Value
-		}
-		for _, s := range f.Sections {
-			if s.Offset != 0 && s.Size > 0 {
-				img.sections[s.Addr] = must(s.Data())
 			}
 		}
 	default:

@@ -1,196 +1,128 @@
 package main
 
 import (
-	"bytes"
-	"fmt"
-	"io"
-	"os"
-	"path/filepath"
-	"strconv"
 	"strings"
-	"syscall"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"octact/core/ports"
 )
 
-// This test-only child can only re-execute the test image. It takes no
-// arbitrary command or endpoint and runs with a clean environment.
-func TestNativeChild(t *testing.T) {
-	if len(os.Args) < 4 || os.Args[2] != "--" {
-		return
+func TestWindowsProcessAndConPTY(t *testing.T) {
+	p := platform{}
+	mp, err := p.StartProcess(ports.ProcessRequest{
+		Command: "echo bg-ok && ping -n 10 127.0.0.1 >nul",
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if os.Getenv("OCTACT_TEST_SECRET") != "" {
-		os.Exit(2)
+	if mp.PID() <= 0 || !mp.Running() {
+		t.Fatalf("expected running process, pid=%d", mp.PID())
 	}
-	switch os.Args[3] {
-	case "tree":
-		child, err := os.StartProcess(os.Args[0], []string{os.Args[0], "-test.run=^TestNativeChild$", "--", "wait"}, &os.ProcAttr{Files: []*os.File{nil, nil, nil}, Sys: &syscall.SysProcAttr{HideWindow: true}})
-		if err != nil {
-			os.Exit(3)
-		}
-		if os.WriteFile("child.pid", []byte(strconv.Itoa(child.Pid)), 0600) != nil {
-			os.Exit(4)
-		}
-		time.Sleep(time.Minute)
-	case "wait":
-		time.Sleep(time.Minute)
-	case "volume":
-		for range 20000 {
-			fmt.Println(strings.Repeat("x", 78))
-		}
-		time.Sleep(time.Minute)
-	case "console":
-		fmt.Println("终端就绪")
-		var line string
-		if _, err := fmt.Fscanln(os.Stdin, &line); err != nil {
-			os.Exit(5)
-		}
-		fmt.Println("收到" + line)
+	deadline := time.Now().Add(3 * time.Second)
+	for !strings.Contains(string(mp.Output()), "bg-ok") && time.Now().Before(deadline) {
+		time.Sleep(30 * time.Millisecond)
 	}
-	os.Exit(0)
-}
+	if !strings.Contains(string(mp.Output()), "bg-ok") {
+		t.Fatalf("missing process output: %q", string(mp.Output()))
+	}
+	if err := mp.Kill(true); err != nil {
+		t.Fatal(err)
+	}
+	if mp.Running() {
+		t.Fatal("process still running after Kill")
+	}
 
-func testCommand(t *testing.T, mode string) ports.ManagedCommand {
-	t.Helper()
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
+	list, err := p.ListOSProcesses("")
+	if err != nil || len(list) == 0 {
+		t.Fatalf("ListOSProcesses failed: %d %v", len(list), err)
 	}
-	t.Setenv("OCTACT_TEST_SECRET", "must-not-inherit")
-	return ports.ManagedCommand{Argv: []string{exe, "-test.run=^TestNativeChild$", "--", mode}, Dir: t.TempDir(), Check: func() error { return nil }}
-}
 
-func TestNativeJobTree(t *testing.T) {
-	c := testCommand(t, "tree")
-	if _, err := (executionHost{}).Start(c); err == nil {
-		t.Fatal("unprovisioned host")
-	}
-	job, err := startJob(c, 0, false)
+	// ConPTY real interactive test.
+	pty, err := p.OpenPTY(ports.PTYRequest{Rows: 24, Cols: 80})
 	if err != nil {
 		t.Fatal(err)
 	}
-	stopped := false
-	defer func() {
-		if !stopped {
-			job.Stop(job.Birth())
-		}
-	}()
-	var pid int
-	for until := time.Now().Add(5 * time.Second); time.Now().Before(until); {
-		data, _ := os.ReadFile(filepath.Join(c.Dir, "child.pid"))
-		if pid, _ = strconv.Atoi(string(data)); pid > 0 {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	if pid <= 0 {
-		t.Fatal("descendant not observed")
-	}
-	child, err := syscall.OpenProcess(syscall.SYNCHRONIZE, false, uint32(pid))
-	if err != nil {
+	defer pty.Close()
+	if err := pty.Resize(ports.PTYSize{Rows: 30, Cols: 100}); err != nil {
 		t.Fatal(err)
 	}
-	defer syscall.CloseHandle(child)
-	if err = job.Stop(ports.Birth{PID: job.Birth().PID}); err == nil {
-		t.Fatal("wrong creation time")
-	}
-	if result, _ := syscall.WaitForSingleObject(child, 0); result != syscall.WAIT_TIMEOUT {
-		t.Fatal("child not live")
-	}
-	stopped = true
-	if err = job.Stop(job.Birth()); err != nil {
+	if _, err := pty.Write([]byte("echo CONPTY_OK\r\nexit\r\n")); err != nil {
 		t.Fatal(err)
 	}
-	if result, err := syscall.WaitForSingleObject(child, 1000); err != nil || result != syscall.WAIT_OBJECT_0 {
-		t.Fatal("residual", result, err)
-	}
-	t.Log("job active count zero and separate descendant handle signaled")
-}
-
-func TestNativeConPTY(t *testing.T) {
-	c := testCommand(t, "console")
-	term, err := startConsole(c, ports.Size{Rows: 25, Cols: 80}, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() {
-		if err := term.Stop(term.Birth()); err != nil {
-			t.Error(err)
-		}
-		if err := term.Close(); err != nil {
-			t.Error(err)
-		}
-	}()
-	ready := make(chan struct{}, 1)
-	output := make(chan string, 1)
+	var collected string
+	buf := make([]byte, 4096)
+	readDone := make(chan struct{})
 	go func() {
-		var b bytes.Buffer
-		buf := make([]byte, 256)
+		defer close(readDone)
 		for {
-			n, err := term.Read(buf)
-			b.Write(buf[:n])
-			if strings.Contains(b.String(), "终端就绪") {
-				select {
-				case ready <- struct{}{}:
-				default:
+			n, err := pty.Read(buf)
+			if n > 0 {
+				collected += string(buf[:n])
+				if strings.Contains(collected, "CONPTY_OK") {
+					return
 				}
 			}
 			if err != nil {
-				if err != io.EOF {
-					output <- "non-EOF"
-					return
-				}
-				output <- b.String()
 				return
 			}
 		}
 	}()
 	select {
-	case <-ready:
+	case <-readDone:
 	case <-time.After(5 * time.Second):
-		t.Fatal("console startup timeout")
-	case out := <-output:
-		t.Fatalf("premature EOF %q", out)
+		t.Fatalf("ConPTY timed out, collected=%q", collected)
 	}
-	if err = term.Resize(ports.Size{Rows: 40, Cols: 110}); err != nil {
-		t.Fatal(err)
+	if !strings.Contains(collected, "CONPTY_OK") {
+		t.Fatalf("ConPTY missing CONPTY_OK: %q", collected)
 	}
-	text := "中文测试\r"
-	if n, err := term.Write([]byte(text)); err != nil || n != len(text) {
-		t.Fatal(n, err)
-	}
-	select {
-	case <-time.After(5 * time.Second):
-		t.Fatal("console exit timeout")
-	case s := <-output:
-		if !strings.Contains(s, "收到中文测试") {
-			t.Fatalf("console output %q", s)
-		}
-	}
-	t.Log("ConPTY resized, UTF-8 input and response confirmed, EOF")
 }
 
-func TestNativeProgramGuard(t *testing.T) {
-	c := testCommand(t, "wait")
-	for _, name := range []string{"relative.exe", filepath.Join(c.Dir, "missing.exe"), filepath.Join(c.Dir, "file.cmd")} {
-		if release, err := pinNative(name, false, true); err == nil {
-			release()
-			t.Fatal("unapproved image")
-		}
+func TestWindowsPTYCloseDoesNotTerminateReapedJob(t *testing.T) {
+	origTerm := ptyTerminateJob
+	var termCalls atomic.Int32
+	ptyTerminateJob = func(job uintptr) {
+		termCalls.Add(1)
+		origTerm(job)
 	}
-	file := filepath.Join(c.Dir, "writable.exe")
-	if err := os.WriteFile(file, []byte("fixture"), 0600); err != nil {
+	t.Cleanup(func() { ptyTerminateJob = origTerm })
+
+	p := platform{}
+	sess, err := p.OpenPTY(ports.PTYRequest{
+		Command: "exit /b 0",
+		Rows:    24,
+		Cols:    80,
+	})
+	if err != nil {
 		t.Fatal(err)
 	}
-	if release, err := pinNative(file, false, true); err == nil {
-		release()
-		t.Fatal("writable image")
+	cp := sess.(*conPTY)
+	select {
+	case <-cp.Done():
+	case <-time.After(5 * time.Second):
+		_ = sess.Close()
+		t.Fatal("ConPTY exit timed out")
 	}
-	c.Check = func() error { return os.ErrPermission }
-	if job, err := startJob(c, 0, false); err == nil {
-		job.Stop(job.Birth())
-		t.Fatal("ignored revocation")
+	select {
+	case <-cp.closed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("ConPTY cleanup timed out")
+	}
+	cp.mu.Lock()
+	jobAfterExit := cp.job
+	cp.mu.Unlock()
+	if jobAfterExit != 0 {
+		t.Fatalf("expected job handle to be zeroed after exit cleanup, got %v", jobAfterExit)
+	}
+	beforeClose := termCalls.Load()
+	if err := sess.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := sess.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if got := termCalls.Load(); got != beforeClose {
+		t.Fatalf("Close terminated job handle after natural exit cleanup: before=%d after=%d", beforeClose, got)
 	}
 }

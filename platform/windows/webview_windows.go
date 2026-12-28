@@ -65,9 +65,6 @@ var webCallbacks = [4]uintptr{
 func (s *webSurface) StartupStage(value string) { s.stage.Store(value) }
 
 type webSurface struct {
-	revealCancel          atomic.Pointer[context.CancelFunc]
-	barFailure            atomic.Value
-	barProgress           atomic.Value
 	stage                 atomic.Value
 	profile               string
 	ctx                   context.Context
@@ -250,6 +247,7 @@ func (s *webSurface) Run(ctx context.Context, html []byte, receive func(string))
 		return os.ErrPermission
 	}
 	defer win("DestroyWindow", s.hwnd)
+	defer context.AfterFunc(ctx, func() { win("PostMessageW", s.hwnd, 0x10, 0, 0) })()
 	s.StartupStage("window-frame")
 	restore := s.installFrame(func(m nativeMessage) bool {
 		switch m.kind {
@@ -272,12 +270,7 @@ func (s *webSurface) Run(ctx context.Context, html []byte, receive func(string))
 			}
 			return true
 		case 0x10:
-			result := box(s.hwnd, "退出工作台并停止由它启动的服务？\n选择“否”最小化，独立急停仍可用。", 0x123)
-			if result == 6 {
-				win("PostQuitMessage", 0)
-			} else if result == 7 {
-				win("ShowWindow", s.hwnd, 6)
-			}
+			win("PostQuitMessage", 0)
 			return true
 		}
 		return false

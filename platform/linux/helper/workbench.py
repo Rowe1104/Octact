@@ -1,6 +1,5 @@
 """GTK4 / WebKitGTK 6, loaded only by the desktop package under Python -I."""
 import base64
-import ctypes as C
 import json
 import os
 import secrets
@@ -10,7 +9,7 @@ try:
     import gi
     gi.require_version("Gtk", "4.0")
     gi.require_version("Gdk", "4.0")
-    from gi.repository import Gdk, Gio, GLib, Gtk, GObject
+    from gi.repository import Gdk, GLib, Gtk
 except (ImportError, ValueError):
     sys.exit("ERR_UNAVAILABLE · GTK4 / PyGObject")
 
@@ -57,12 +56,12 @@ def listen(receive):
             pending.extend(chunk)
             while b"\n" in pending:
                 end = pending.index(10)
-                if end > 96 << 10:
+                if end > 8 << 20:
                     os._exit(1)
                 message = base64.b64decode(pending[:end], validate=True).decode()
                 del pending[:end + 1]
                 receive(message)
-            if len(pending) > 96 << 10:
+            if len(pending) > 8 << 20:
                 os._exit(1)
             return True
         except Exception:
@@ -72,55 +71,17 @@ def listen(receive):
                       GLib.IO_IN | GLib.IO_HUP | GLib.IO_ERR | GLib.IO_NVAL, read)
 
 
-def panel(kind, label):
+def panel(label):
     box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16)
     for edge in ("start", "end", "top", "bottom"):
         box.set_property("margin-" + edge, 20)
-    window.set_default_size(520, -1)
+    window.set_default_size(480, -1)
     window.set_child(box)
-    reveal = kind == "reveal"
-    title = "一次性邀请 · 仅通过可信渠道传递" if reveal else label
-    box.append(Gtk.Label(label=title, wrap=True, xalign=0))
-    entry = Gtk.Entry()
-    if kind in ("input", "secret", "reveal"):
-        entry.set_visibility(kind != "secret")
-        entry.set_editable(not reveal)
-        entry.set_max_length(2048)
-        if reveal:
-            entry.set_text(label)
-        box.append(entry)
-    buttons = Gtk.Box(spacing=12)
-    box.append(buttons)
-    cancel = Gtk.Button(label="关闭")
-    cancel.connect("clicked", lambda *_: loop.quit())
-    buttons.append(cancel)
-    if reveal:
-        copy = Gtk.Button(label="复制邀请")
-        feedback = Gtk.Label(label="")
-        def copy_invite(_):
-            try:
-                value = GObject.Value(GObject.TYPE_STRING, entry.get_text())
-                provider = Gdk.ContentProvider.new_for_value(value)
-                copied = window.get_clipboard().set_content(provider)
-            except Exception:
-                copied = False
-            feedback.set_label("已复制，请保持窗口打开直到粘贴" if copied else "复制失败，请重试")
-        copy.connect("clicked", copy_invite)
-        buttons.append(copy)
-        box.append(feedback)
-    if not reveal:
-        approve = Gtk.Button(label="确认")
-        approve.connect("clicked", lambda *_: (emit("ok:" + encode(entry.get_text())), loop.quit()))
-        buttons.append(approve)
+    box.append(Gtk.Label(label=label, wrap=True, xalign=0))
+    close = Gtk.Button(label="关闭")
+    close.connect("clicked", lambda *_: loop.quit())
+    box.append(close)
     window.present()
-    (entry if kind in ("input", "secret") else cancel).grab_focus()
-    if reveal:
-        def shown():
-            if not window.get_mapped() or not entry.get_mapped():
-                os._exit(1)
-            emit("shown")
-            return False
-        GLib.timeout_add(150, shown)
 
 
 def frameless(web):
@@ -158,7 +119,7 @@ def frameless(web):
         if zone in edges and button == 1:
             gesture.set_state(Gtk.EventSequenceState.CLAIMED)
             surface.begin_resize(edges[zone], device, button, x, y, stamp)
-        elif (y < 48 and x < 64) or (y < 12 and x < window.get_width() - 150):
+        elif (y < 48 and x < 64) or (y < 36 and x < window.get_width() - 150):
             gesture.set_state(Gtk.EventSequenceState.CLAIMED)
             if button == 3:
                 surface.show_window_menu(gesture.get_current_event())
@@ -198,7 +159,7 @@ def view():
         gi.require_version("WebKit", "6.0")
         from gi.repository import WebKit
     except (ImportError, ValueError):
-        panel("info", "ERR_UNAVAILABLE · WebKitGTK 6")
+        panel("ERR_UNAVAILABLE · WebKitGTK 6")
         loop.run()
         sys.exit(1)
     manager = WebKit.UserContentManager()
@@ -245,7 +206,7 @@ def view():
         if not text.startswith(token):
             return
         text = text[len(token):]
-        if len(text.encode()) <= 65537 and text[:1] in ("A", "S", "W"):
+        if len(text.encode()) <= 65537 and text[:1] in ("A", "W"):
             emit(encode(text))
 
     # Only this in-memory document receives the random capability. No
@@ -258,13 +219,6 @@ def view():
     window.set_default_size(1180, 780)
     window.set_title("Octact · 私网工作台")
     window.set_child(web)
-    def title_changed(view, _):
-        title = view.get_title()
-        if (view.get_uri() == URL and window.get_mapped() and
-                title in ("Octact · 工作台就绪", "Octact · 仅出站", "Octact · 已急停", "Octact · 服务不可用")):
-            window.set_title(title)
-
-    web.connect("notify::title", title_changed)
     web.load_bytes(GLib.Bytes.new(line().encode()), "text/html", "UTF-8", URL)
     window.present()
 
@@ -279,7 +233,9 @@ def view():
                     "window:maximize": window.maximize,
                     "window:restore": window.unfullscreen if window.is_fullscreen() else window.unmaximize,
                     "window:close": window.close}
-        if text in controls:
+        if text in ("window:light", "window:dark"):
+            Gtk.Settings.get_default().set_property("gtk-application-prefer-dark-theme", text == "window:dark")
+        elif text in controls:
             controls[text]()
         else:
             post(text)
@@ -293,117 +249,12 @@ def view():
     listen(reply)
 
 
-def bar():
-    # X11 only. Never treat a Wayland compositor or unknown login as headless.
-    if os.getenv("WAYLAND_DISPLAY") or os.getenv("XDG_SESSION_TYPE") != "x11":
-        sys.exit("ERR_UNAVAILABLE")
-    gi.require_version("GdkX11", "4.0")
-    from gi.repository import GdkX11
-    try:
-        bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
-    except GLib.Error:
-        sys.exit("ERR_SESSION_UNAVAILABLE")
-
-    def session_safe():
-        try:
-            props = bus.call_sync("org.freedesktop.login1",
-                                  "/org/freedesktop/login1/session/self",
-                                  "org.freedesktop.DBus.Properties", "GetAll",
-                                  GLib.Variant("(s)", ("org.freedesktop.login1.Session",)),
-                                  None, Gio.DBusCallFlags.NONE, 350, None).unpack()[0]
-            return props.get("Active") and props.get("LockedHint") is False and props.get("Type") == "x11"
-        except GLib.Error:
-            return False
-
-    x = C.CDLL("libX11.so.6")
-    x.XOpenDisplay.restype = C.c_void_p
-    display = C.c_void_p(x.XOpenDisplay(None))
-    if not display or not session_safe():
-        sys.exit("ERR_SESSION_UNAVAILABLE")
-    button = Gtk.Button(label="Octact · 点击急停")
-    button.connect("clicked", lambda *_: emit("stop"))
-    window.set_decorated(False)
-    window.set_child(button)
-    window.set_default_size(490, 52)
-    window.present()
-    surface = window.get_surface()
-    xid = C.c_ulong(GdkX11.X11Surface.get_xid(surface))
-    x.XDefaultRootWindow.restype = C.c_ulong
-    root = C.c_ulong(x.XDefaultRootWindow(display))
-    css = Gtk.CssProvider()
-    css.load_from_data(b".controlled { background: #F43F5E; color: black; font-weight: bold; }")
-    Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), css, 801)
-
-    def visible():
-        if not window.get_mapped() or not button.get_mapped() or surface.get_state() & Gdk.ToplevelState.MINIMIZED:
-            return False
-        # Raise the WM frame, then verify the button lies in the topmost
-        # root child. Compositors that deny the raise must not grant access.
-        px, py, child = C.c_int(), C.c_int(), C.c_ulong()
-        def translate(src, dst, a, b):
-            return x.XTranslateCoordinates(display, src, dst, a, b, C.byref(px), C.byref(py), C.byref(child))
-        if not translate(xid, root, 16, 16):
-            return False
-        sx, sy = px.value, py.value
-        if not translate(root, xid, sx, sy):
-            return False
-        top = xid
-        for _ in range(8):
-            parent, win, children, count = C.c_ulong(), C.c_ulong(), C.c_void_p(), C.c_uint()
-            if not x.XQueryTree(display, top, C.byref(win), C.byref(parent), C.byref(children), C.byref(count)):
-                return False
-            if children:
-                x.XFree(children)
-            if parent.value == root.value:
-                break
-            top = parent
-        else:
-            return False
-        x.XRaiseWindow(display, top)
-        x.XSync(display, False)
-        return translate(root, root, sx, sy) and child.value == top.value
-
-    first = True
-    animated = Gtk.Settings.get_default().get_property("gtk-enable-animations")
-    def beat():
-        nonlocal first
-        if not visible() or not session_safe():
-            os._exit(1)
-        if animated and button.has_css_class("controlled"):
-            button.set_opacity(0.88 if button.get_opacity() == 1 else 1)
-        emit("ready" if first else "live")
-        first = False
-        return True
-
-    def change(text):
-        if text == "idle":
-            button.set_opacity(1)
-            button.remove_css_class("controlled")
-            button.set_label("Octact · 点击急停")
-        else:
-            generation, sep, text = text.partition("\t")
-            if not sep or not generation.isdecimal():
-                os._exit(1)
-            button.add_css_class("controlled")
-            button.set_label("受控中 · " + text + " · 急停")
-            def acknowledge():
-                if not visible() or not session_safe():
-                    os._exit(1)
-                emit("visible:" + generation)
-                return False
-            GLib.timeout_add(100, acknowledge)
-        return False
-
-    listen(change)
-    GLib.timeout_add(400, beat)
-
-
-if mode == "bar":
-    bar()
-elif mode == "view":
+if mode == "view":
     view()
+elif mode == "info":
+    panel(line())
 else:
-    panel(mode, line())
+    sys.exit(1)
 loop.run()
 if mode == "view":
     emit("closed")

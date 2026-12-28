@@ -10,15 +10,17 @@ runs:
         go mod download
         go mod verify
         go mod tidy -diff
-        files=$(gofmt -l checks core docs/architecture platform packaging/release)
+        files=$(gofmt -l checks core platform packaging/release)
         if [ -n "$files" ]; then printf '%s\n' "$files"; exit 1; fi
     - name: Validate offline packaging templates
       shell: bash
       run: python3 packaging/validate.py
     - name: Test release planning, archives and publication gates offline
       shell: bash
-      run: python3 -B -m unittest discover -s packaging/release -v
-    - name: Test CI routing and retry policy offline
+      run: |
+        python3 -B -m unittest discover -s packaging -v
+        python3 -B -m unittest discover -s packaging/release -v
+    - name: Test CI routing offline
       shell: bash
       run: python3 -B -m unittest discover -s .github/ci -v
     - name: Static analysis
@@ -27,11 +29,6 @@ runs:
         go vet -mod=readonly ./...
         go install honnef.co/go/tools/cmd/staticcheck@v0.8.2
         "$(go env GOPATH)/bin/staticcheck" ./...
-    - name: Verify embedded desktop transport offline
-      shell: bash
-      run: |
-        go vet -tags octact_easytier -mod=readonly ./...
-        go test -tags octact_easytier -mod=readonly -count=1 ./core/internal/transport ./core/internal/runtime ./core/internal/ipc
     - name: Check production dependency graph for all targets
       shell: bash
       run: go test -mod=readonly -count=1 -v ./checks

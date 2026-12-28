@@ -179,8 +179,9 @@ def call(method, p):
     def foreground():
         require(win.get_state_set().contains(Atspi.StateType.ACTIVE), "ERR_ELEMENT_STALE")
         st = session()
-        if p["block_ms"]:
-            require(st["IdleHint"] and time.monotonic()*1000-st["IdleSinceHintMonotonic"]/1000 >= p["block_ms"], "ERR_BUSY")
+        block_ms = int(p.get("block_ms", 0) or 0)
+        if block_ms:
+            require(st["IdleHint"] and time.monotonic()*1000-st["IdleSinceHintMonotonic"]/1000 >= block_ms, "ERR_BUSY")
     action = p["action"]
     foreground()
     if action["Target"]:
@@ -208,7 +209,7 @@ def call(method, p):
         finally:
             portal.close()
     foreground()
-    result = lib.click(*args, x, y, 3 if right else 1, p["block_ms"])
+    result = lib.click(*args, x, y, 3 if right else 1, int(p.get("block_ms", 0) or 0))
     require(result != -1, "ERR_BUSY")
     return result == 1
 

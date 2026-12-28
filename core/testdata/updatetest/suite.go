@@ -208,7 +208,11 @@ func mock(t *testing.T, data []byte, ready func()) *http.Client {
 		assets = append(assets, map[string]any{"name": name, "state": "uploaded", "size": len(b), "digest": fmt.Sprintf("sha256:%x", sha256.Sum256(b)), "browser_download_url": base + name})
 	}
 	var sums strings.Builder
-	for _, system := range []string{"darwin", "linux", "windows"} {
+	for _, name := range []string{"Octact-desktop-" + newTag + "-linux-amd64.tar.gz", "Octact-desktop-" + newTag + "-linux-arm64.tar.gz", "Octact-desktop-" + newTag + "-windows-amd64.zip", "Octact-desktop-" + newTag + "-windows-arm64.zip", "Octact-source-" + newTag + ".zip"} {
+		fmt.Fprintf(&sums, "%x  %s\n", sha256.Sum256([]byte(name)), name)
+		add(name, []byte(name))
+	}
+	for _, system := range []string{"linux", "windows"} {
 		ext := ".tar.gz"
 		if system == "windows" {
 			ext = ".zip"

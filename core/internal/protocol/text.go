@@ -139,3 +139,74 @@ func (d *TextDecoder) Push(src []byte, final bool) ([]byte, error) {
 	}
 	return dst[:n], nil
 }
+
+// DecodeConsole converts raw process, terminal, or log bytes into strictly valid
+// UTF-8 without U+FFFD replacement characters. Valid UTF-8 is returned directly;
+// UTF-16 BOMs and Windows OEM/GB18030 streams are decoded cleanly; any remaining
+// arbitrary bytes are escaped as \xNN so callers never observe garbled output.
+func DecodeConsole(raw []byte) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	if bytes.HasPrefix(raw, []byte{0xef, 0xbb, 0xbf}) {
+		raw = raw[3:]
+	}
+	if utf8.Valid(raw) && !bytes.ContainsRune(raw, utf8.RuneError) {
+		return string(raw)
+	}
+	if bytes.HasPrefix(raw, []byte{0xff, 0xfe}) {
+		if d, err := NewTextDecoder("utf16le"); err == nil {
+			if out, err := d.Push(raw, true); err == nil {
+				return string(out)
+			}
+		}
+	}
+	if bytes.HasPrefix(raw, []byte{0xfe, 0xff}) {
+		if d, err := NewTextDecoder("utf16be"); err == nil {
+			if out, err := d.Push(raw, true); err == nil {
+				return string(out)
+			}
+		}
+	}
+	if d, err := NewTextDecoder("gb18030"); err == nil {
+		if out, err := d.Push(raw, true); err == nil {
+			return string(out)
+		}
+	}
+	// Mixed stream (e.g. partial UTF-8 + GB18030 lines): decode chunk by chunk
+	// and escape only unrecoverable bytes, never emitting U+FFFD.
+	var b bytes.Buffer
+	b.Grow(len(raw))
+	for i := 0; i < len(raw); {
+		if raw[i] < 0x80 {
+			b.WriteByte(raw[i])
+			i++
+			continue
+		}
+		if r, size := utf8.DecodeRune(raw[i:]); r != utf8.RuneError && size > 1 {
+			b.Write(raw[i : i+size])
+			i += size
+			continue
+		}
+		if i+2 <= len(raw) && validGB(raw[i:i+2], true) {
+			if out, _, err := transform.Bytes(simplifiedchinese.GB18030.NewDecoder(), raw[i:i+2]); err == nil && utf8.Valid(out) && !bytes.ContainsRune(out, utf8.RuneError) {
+				b.Write(out)
+				i += 2
+				continue
+			}
+		}
+		if i+4 <= len(raw) && validGB(raw[i:i+4], true) {
+			if out, _, err := transform.Bytes(simplifiedchinese.GB18030.NewDecoder(), raw[i:i+4]); err == nil && utf8.Valid(out) && !bytes.ContainsRune(out, utf8.RuneError) {
+				b.Write(out)
+				i += 4
+				continue
+			}
+		}
+		const hex = "0123456789abcdef"
+		b.WriteString(`\x`)
+		b.WriteByte(hex[raw[i]>>4])
+		b.WriteByte(hex[raw[i]&0x0f])
+		i++
+	}
+	return b.String()
+}

@@ -22,12 +22,16 @@ func fixture(tag string, data []byte) (release, map[string][]byte) {
 	r := release{Tag: tag, Body: "变更说明", Immutable: true, Draft: &no, Prerelease: &no}
 	blobs := map[string][]byte{}
 	var lines []string
-	for _, os := range []string{"linux", "windows", "darwin"} {
+	for _, os := range []string{"linux", "windows"} {
 		for _, arch := range []string{"amd64", "arm64"} {
 			name := archiveName(tag, os, arch)
 			blobs[name] = data
 			lines = append(lines, digest(data)+"  "+name+"\n")
 		}
+	}
+	for _, name := range []string{"Octact-source-" + tag + ".zip", desktopName(tag, "linux", "amd64"), desktopName(tag, "linux", "arm64"), desktopName(tag, "windows", "amd64"), desktopName(tag, "windows", "arm64")} {
+		blobs[name] = data
+		lines = append(lines, digest(data)+"  "+name+"\n")
 	}
 	slices.Sort(lines)
 	blobs[sums] = []byte(strings.Join(lines, ""))
@@ -50,7 +54,7 @@ func TestRelease(t *testing.T) {
 	yes := true
 	for i, change := range []func(*release){
 		func(r *release) { r.Immutable = false }, func(r *release) { r.Draft = &yes }, func(r *release) { r.Prerelease = &yes }, func(r *release) { r.Draft = nil },
-		func(r *release) { r.Assets[0].URL += "?x" }, func(r *release) { r.Assets[0].Digest = "" }, func(r *release) { r.Assets[1] = r.Assets[0] }, func(r *release) { r.Assets = r.Assets[:6] },
+		func(r *release) { r.Assets[0].URL += "?x" }, func(r *release) { r.Assets[0].Digest = "" }, func(r *release) { r.Assets[1] = r.Assets[0] }, func(r *release) { r.Assets = r.Assets[:len(r.Assets)-1] },
 		func(r *release) { r.Assets[0].Size = maxArchive + 1 }, func(r *release) { r.Assets[0].State = "open" }, func(r *release) { r.Tag = "v1.0.1" },
 	} {
 		r, _ := fixture("v1.0.0", []byte("ok"))

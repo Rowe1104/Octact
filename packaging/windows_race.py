@@ -7,20 +7,9 @@ import subprocess
 import sys
 
 CASES = {
-    "core/app": (
-        "TestDocumentRejectsUntrustedMessages", "TestWindowCommandsAreBounded",
-        "TestNativeReceiptRejectsStaleMissingAndDuplicate",
-    ),
-    "core/internal/runtime": (
-        "TestRestrictedDesktopCannotAttachOrManageInbound", "TestIncomingAliasIsLocalAndDistinct",
-    ),
-    "core/internal/ipc": (
-        "TestVisibleRequiredEachTime", "TestIndicatorLossAfterVisibleFencesControlledInterval",
-        "TestGateFailures",
-    ),
-    "platform/windows": (
-        "TestRestrictedWorkbenchRealIPC", "TestPipeEndpointsAndSaturatedStop", "TestFrameHitZones",
-    ),
+    "core/app": ("TestRun",),
+    "core/internal/node": ("TestMultiNodeEndToEndAndSecurity",),
+    "platform/windows": ("TestFrameHitZones",),
 }
 ERRORS = {
     "race": r"DATA RACE|race detected|ThreadSanitizer:|RACE detector",

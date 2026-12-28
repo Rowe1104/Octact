@@ -1,6 +1,6 @@
 """Read-only Actions candidate checks and explicitly authorized local gh operations."""
 import argparse
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from io import BytesIO
 from pathlib import Path
 import json
@@ -10,9 +10,9 @@ import stat
 import subprocess
 import zipfile
 
-import desktop_release
+import bundle
 from bundle import TARGETS, digest, filename, sums, unique
-from version import REPO, STABLE, checked_notes, git, plan, require
+from version import REPO, STABLE, checked_notes, git, require
 
 OWNER = REPO.split("/")[0]
 OWNER_ID = 57236132
@@ -25,8 +25,6 @@ CHECKS = {
     "native (windows-11-arm, windows, arm64)",
     "native (ubuntu-24.04, linux, amd64)",
     "native (ubuntu-24.04-arm, linux, arm64)",
-    "native (macos-15-intel, darwin, amd64)",
-    "native (macos-15, darwin, arm64)",
 }
 
 
@@ -68,8 +66,8 @@ def local_only(env):
                        "ssh://git@github.com/" + REPO), "unexpected origin")
 
 
-def trusted_run(run, sha, path, event):
-    require(run["head_sha"] == sha and run["head_branch"] == "main" and run["event"] == event
+def trusted_run(run, sha, path, event, branch="main"):
+    require(run["head_sha"] == sha and run["head_branch"] == branch and run["event"] == event
             and run["path"] == path and run["status"] == "completed" and run["conclusion"] == "success"
             and all(run[key]["full_name"] == REPO and run[key]["id"] == REPO_ID
                     for key in ("repository", "head_repository")), "unexpected or unsuccessful workflow run")
@@ -90,17 +88,54 @@ def main_ci(sha):
 
 
 def ci(env):
-    sha = env["GITHUB_SHA"]
+    sha, tag = env["GITHUB_SHA"], env["GITHUB_REF_NAME"]
     require(env["GITHUB_ACTIONS"] == "true" and env["GITHUB_REPOSITORY"] == REPO and
-            env["GITHUB_REF"] == "refs/heads/main" and env["GITHUB_REF_PROTECTED"] == "true" and
-            env["GITHUB_EVENT_NAME"] == "workflow_dispatch" and env["EXPECTED_SHA"] == sha and
+            env["GITHUB_REF"] == "refs/tags/" + tag and env["GITHUB_EVENT_NAME"] == "push" and
             env["GITHUB_ACTOR_ID"] == str(OWNER_ID) and env["GITHUB_TRIGGERING_ACTOR"] == OWNER and
-            env["GITHUB_WORKFLOW_REF"] == f"{REPO}/{WORKFLOW}@refs/heads/main", "untrusted dispatch")
-    tag = plan()[1]
+            env["GITHUB_WORKFLOW_REF"] == f"{REPO}/{WORKFLOW}@refs/tags/{tag}", "untrusted tag push")
     checked_notes(tag, sha)
     main_ci(sha)
-    with open(env["GITHUB_OUTPUT"], "a", encoding="utf-8", newline="\n") as output:
-        output.write(f"tag={tag}\n")
+    check_ref(tag, sha)
+
+
+def check_ref(tag, sha):
+    ref = api("/git/ref/tags/" + tag)["object"]
+    require(ref["type"] == "commit" and ref["sha"] == sha, "expected a lightweight tag on approved main")
+
+
+def collect(folder, env):
+    ci(env)
+    tag, sha = env["GITHUB_REF_NAME"], env["GITHUB_SHA"]
+    run, attempt = int(env["GITHUB_RUN_ID"]), int(env["GITHUB_RUN_ATTEMPT"])
+    listing = api(f"/actions/runs/{run}/artifacts?per_page=100")
+    require(len(listing["artifacts"]) == listing["total_count"], "truncated artifact list")
+    files = {}
+    for system, arch in TARGETS:
+        name = f"packages-{run}-{attempt}-{sha}-{system}-{arch}"
+        item, = [a for a in listing["artifacts"] if a["name"] == name]
+        source = item["workflow_run"]
+        require(not item["expired"] and source["id"] == run and source["head_sha"] == sha
+                and source["head_branch"] == tag and source["repository_id"] == source["head_repository_id"] == REPO_ID
+                and 0 < item["size_in_bytes"] <= 200 << 20, "native origin")
+        data = api(f"/actions/artifacts/{item['id']}/zip", binary=True)
+        require(len(data) == item["size_in_bytes"] and "sha256:" + digest(data) == item["digest"], "native digest")
+        with zipfile.ZipFile(BytesIO(data)) as z:
+            names = {filename(tag, system, arch), bundle.desktop_name(tag, system, arch)}
+            require(len(z.infolist()) == 2 and set(z.namelist()) == names and
+                    all(0 < e.file_size <= 96 << 20 for e in z.infolist()), "native archive contents")
+            files.update({n: z.read(n) for n in names})
+
+    def fetch(commit):
+        return subprocess.check_output(["gh", "api", "--hostname", "github.com",
+                                        "repos/EasyTier/EasyTier/zipball/" + commit], timeout=180)
+
+    files[f"Octact-source-{tag}.zip"] = bundle.source_bundle(sha, fetch)
+    files["SHA256SUMS"] = sums(files)
+    bundle.verify_release(files, tag, sha)
+    folder.mkdir()
+    for name, content in files.items():
+        (folder / name).write_bytes(content)
+    bundle.check_assets(folder, tag)
 
 
 @dataclass(frozen=True)
@@ -110,7 +145,6 @@ class Candidate:
     run: int
     attempt: int
     checksum: str
-    desktop: bool = False
 
     def __post_init__(self):
         require(STABLE.fullmatch(self.tag) and re.fullmatch("[0-9a-f]{40}", self.sha)
@@ -118,18 +152,13 @@ class Candidate:
                 "expected tag, full SHA, run ID, attempt and reviewed SHA256SUMS digest")
 
     @property
-    def label(self):
-        return ("desktop-" if self.desktop else "") + self.tag
-
-    @property
     def name(self):
-        kind = "desktop" if self.desktop else "portable"
-        return f"{kind}-{self.run}-{self.attempt}-{self.tag}-{self.sha}-{self.checksum}"
+        return f"release-{self.run}-{self.attempt}-{self.tag}-{self.sha}-{self.checksum}"
 
     def artifact(self):
         workflow = api("/actions/workflows/release.yml")
         run = api(f"/actions/runs/{self.run}")
-        trusted_run(run, self.sha, WORKFLOW, "workflow_dispatch")
+        trusted_run(run, self.sha, WORKFLOW, "push", self.tag)
         require(workflow["state"] == "active" and workflow["path"] == WORKFLOW
                 and workflow["id"] == run["workflow_id"] and run["id"] == self.run
                 and run["run_attempt"] == self.attempt and owner(run["actor"]) and owner(run["triggering_actor"]),
@@ -140,7 +169,7 @@ class Candidate:
         source = item["workflow_run"]
         require(item["name"] == self.name and item["expired"] is False and item["id"] > 0
                 and 0 < item["size_in_bytes"] <= MAX_BYTES and re.fullmatch("sha256:[0-9a-f]{64}", item["digest"])
-                and source["id"] == self.run and source["head_sha"] == self.sha and source["head_branch"] == "main"
+                and source["id"] == self.run and source["head_sha"] == self.sha and source["head_branch"] == self.tag
                 and source["repository_id"] == source["head_repository_id"] == REPO_ID,
                 "invalid candidate artifact")
         return item["id"], item["digest"], item["size_in_bytes"]
@@ -149,11 +178,11 @@ class Candidate:
         artifact_id, checksum, size = artifact
         data = api(f"/actions/artifacts/{artifact_id}/zip", binary=True)
         require(len(data) == size and checksum == "sha256:" + digest(data), "artifact ZIP changed")
-        names = desktop_release.names(self.tag) if self.desktop else {filename(self.tag, *target) for target in TARGETS}
+        names = bundle.asset_names(self.tag)
         files = {}
         with zipfile.ZipFile(BytesIO(data)) as src:
             members = src.infolist()
-            require(len(members) == 7 and sum(entry.file_size for entry in members) <= MAX_BYTES,
+            require(len(members) == len(names) + 1 and sum(entry.file_size for entry in members) <= MAX_BYTES,
                     "invalid candidate ZIP contents")
             for entry in members:
                 name = entry.filename
@@ -163,46 +192,31 @@ class Candidate:
                 files[name] = src.read(entry)
         require(digest(files["SHA256SUMS"]) == self.checksum and
                 sums({k: files[k] for k in names}) == files["SHA256SUMS"], "unreviewed or altered packages")
-        if self.desktop:
-            desktop_release.verify(files, self.tag, self.sha)
+        bundle.verify_release(files, self.tag, self.sha)
         return files
 
 
-def gate(candidates, previous):
+def gate(candidate):
     identity()
-    candidate, desktop = candidates
-    artifacts = [item.artifact() for item in candidates]
+    artifact = candidate.artifact()
     main_ci(candidate.sha)
+    check_ref(candidate.tag, candidate.sha)
     require(api("/immutable-releases")["enabled"] is True, "immutable releases required")
     refs = api("/git/matching-refs/tags/v")
     tags = [ref["ref"].removeprefix("refs/tags/") for ref in refs]
     stable = {tuple(map(int, m.groups())): t for t in tags if (m := STABLE.fullmatch(t))}
-    require((stable[max(stable)] if stable else None) == previous and candidate.tag not in tags,
-            "remote tags changed, fetch and review")
-    require(previous, "dual release requires an existing portable latest")
-    last = api("/releases/latest")
-    require(api("/releases/tags/" + previous)["id"] == last["id"] and last["tag_name"] == previous and last["immutable"] is True and not last["prerelease"]
-            and not last["draft"] and api("/git/ref/tags/" + previous)["object"]["sha"] ==
-            git("rev-parse", "refs/tags/" + previous), "previous latest mismatch")
-    matches = {}
+    require(stable and stable[max(stable)] == candidate.tag, "not latest stable tag")
+    rid = None
     page = 1
     while True:
         rows = api(f"/releases?per_page=100&page={page}")
         for row in rows:
-            tag = row["tag_name"]
-            if tag in (candidate.label, desktop.label):
-                require(tag not in matches, "ambiguous release")
-                matches[tag] = row
+            if row["tag_name"] == candidate.tag:
+                require(rid is None and row["draft"], "ambiguous or already published release")
+                rid = row["id"]
         if len(rows) < 100:
-            break
+            return artifact, rid
         page += 1
-    require(matches.get(candidate.label, {}).get("draft", True), "portable already published")
-    public = not matches.get(desktop.label, {}).get("draft", True)
-    refs = api("/git/matching-refs/tags/" + desktop.label)
-    require(not refs or (public and len(refs) == 1 and refs[0]["ref"] == "refs/tags/" + desktop.label
-                         and refs[0]["object"]["type"] == "commit" and refs[0]["object"]["sha"] == candidate.sha), "desktop tag conflict")
-    require(bool(refs) == public, "desktop publication incomplete")
-    return artifacts, [matches.get(c.label, {}).get("id") for c in candidates], public
 
 
 def validate(rid, metadata, assets):
@@ -220,66 +234,41 @@ def validate(rid, metadata, assets):
     return assets.keys() - seen
 
 
-def release(mode, candidate, desktop_sums, notes, previous, ids=None):
-    require(not candidate.desktop, "expected portable candidate")
-    candidates = [candidate, replace(candidate, desktop=True, checksum=desktop_sums)]
-    artifacts, found, public = gate(candidates, previous)
-    assets = [c.download(a) for c, a in zip(candidates, artifacts)]
-    binding = "\n".join(f"<!-- {c.name} artifact={a[0]} {a[1]} -->" for c, a in zip(candidates, artifacts))
-    metadata = []
-    for c in candidates:
-        body = notes
-        if c.desktop:
-            body = (Path(__file__).with_name("desktop.md").read_text(encoding="utf-8").replace("{tag}", c.tag)
-                    + f"\n[源码 {c.sha}](https://github.com/{REPO}/tree/{c.sha})")
-        metadata.append({"tag_name": c.label, "target_commitish": c.sha, "name": "Octact " + c.label,
-                         "body": body + "\n\n" + binding, "draft": True, "prerelease": False})
-        print("Verified", c.name)
-    require(mode in ("preview", "draft", "publish-desktop", "publish"), "unknown operation")
-    if mode.startswith("publish"):
-        require(found == ids and all(found) and public == (mode == "publish"), "wrong drafts or publication order")
-    if mode == "draft":
-        require(not public, "desktop already published")
+def release(mode, candidate, notes, draft_id=None):
+    require(mode in ("preview", "draft", "publish"), "unknown operation")
+    artifact, rid = gate(candidate)
+    assets = candidate.download(artifact)
+    binding = f"<!-- {candidate.name} artifact={artifact[0]} {artifact[1]} -->"
+    tag = candidate.tag
+    metadata = {"tag_name": tag, "target_commitish": candidate.sha, "name": "Octact " + tag,
+                "body": notes + "\n\n" + binding, "draft": True, "prerelease": False}
     attempted = set()
     while True:
-        # Repeat all origin and asset checks before each write, including after interruptions.
-        require(gate(candidates, previous) == (artifacts, found, public), "candidate or release changed")
-        pending = []
-        for i, rid in enumerate(found):
-            expected = metadata[i]
-            if i == 1 and public:
-                expected = {**expected, "draft": False, "immutable": True}
-            missing = validate(rid, expected, assets[i]) if rid else set(assets[i])
-            require(not (i == 1 and public and missing), "incomplete published desktop")
-            if missing:
-                pending.append((i, min(missing) if rid else None))
-            if mode == "preview":
-                print(candidates[i].label, rid, "missing", sorted(missing), metadata[i]["body"])
+        require(gate(candidate) == (artifact, rid), "candidate or release changed")
+        missing = validate(rid, metadata, assets) if rid else set(assets)
         if mode == "preview":
+            print(tag, rid, "missing", sorted(missing), metadata["body"])
             return
-        if not pending:
+        if not missing:
             break
-        require(mode == "draft", "incomplete drafts")
-        i, name = pending[0]
-        require((i, name) not in attempted, "write not confirmed, inspect remote state")
-        attempted.add((i, name))
+        require(mode == "draft", "incomplete draft")
+        name = min(missing) if rid else None
+        require(name not in attempted, "write not confirmed, inspect remote state")
+        attempted.add(name)
         if name is None:
-            found[i] = api("/releases", "POST", metadata[i])["id"]
+            rid = api("/releases", "POST", metadata)["id"]
         else:
-            api(f"/releases/{found[i]}/assets?name={name}", "POST", assets[i][name])
+            api(f"/releases/{rid}/assets?name={name}", "POST", assets[name])
     if mode == "draft":
-        print("Verified drafts (portable, desktop)", *found)
+        print("Verified draft", rid)
         return
-    i = 1 if mode == "publish-desktop" else 0
-    rid, tag = found[i], candidates[i].label
-    api(f"/releases/{rid}", "PATCH", {"draft": False, "make_latest": "false" if i else "true"})
-    ref = api("/git/ref/tags/" + tag)["object"]
-    require(ref["type"] == "commit" and ref["sha"] == candidate.sha, "published tag mismatch")
-    require(not validate(rid, {**metadata[i], "draft": False, "immutable": True}, assets[i]),
-            "incomplete publication")
+    require(rid and rid == draft_id, "wrong draft")
+    api(f"/releases/{rid}", "PATCH", {"draft": False, "make_latest": "true"})
+    check_ref(tag, candidate.sha)
+    require(not validate(rid, {**metadata, "draft": False, "immutable": True}, assets), "incomplete publication")
     latest = api("/releases/latest")
-    require(latest["immutable"] is True and latest["tag_name"] == (previous if i else tag)
-            and (i or latest["id"] == rid), "unexpected latest, stop distribution")
+    require(latest["immutable"] is True and latest["tag_name"] == tag and latest["id"] == rid,
+            "unexpected latest, stop distribution")
     print(f"Verified https://github.com/{REPO}/releases/tag/{tag}")
 
 
@@ -287,30 +276,29 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_subparsers(dest="mode", required=True)
     modes.add_parser("ci")
-    for mode in ("preview", "draft", "publish-desktop", "publish"):
+    modes.add_parser("collect").add_argument("output", type=Path)
+    for mode in ("preview", "draft", "publish"):
         sub = modes.add_parser(mode)
         sub.add_argument("--tag", required=True)
         sub.add_argument("--sha", required=True)
         sub.add_argument("--run", type=int, required=True)
         sub.add_argument("--attempt", type=int, required=True)
         sub.add_argument("--sums", required=True)
-        sub.add_argument("--desktop-sums", required=True)
         if mode != "preview":
             sub.add_argument("--confirm", action="store_true", required=True)
         if mode.startswith("publish"):
-            sub.add_argument("--desktop-id", type=int, required=True)
             sub.add_argument("--draft-id", type=int, required=True)
     args = parser.parse_args()
     if args.mode == "ci":
         ci(os.environ)
         return
+    if args.mode == "collect":
+        collect(args.output, os.environ)
+        return
     local_only(os.environ)
     candidate = Candidate(args.tag, args.sha, args.run, args.attempt, args.sums)
     notes = checked_notes(candidate.tag, candidate.sha)
-    require(f"https://github.com/{REPO}/releases/tag/desktop-{candidate.tag})" in notes.splitlines()[0],
-            "first line must link the matching desktop release")
-    ids = [args.draft_id, args.desktop_id] if args.mode.startswith("publish") else None
-    release(args.mode, candidate, args.desktop_sums, notes, plan()[0], ids)
+    release(args.mode, candidate, notes, getattr(args, "draft_id", None))
 
 
 if __name__ == "__main__":
