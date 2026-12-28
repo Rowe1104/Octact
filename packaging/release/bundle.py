@@ -1,4 +1,4 @@
-"""Build reproducible portable archives from a clean checkout, then read them back."""
+"""Build and verify private staging archives and the installer-only release."""
 import argparse
 import gzip
 import hashlib
@@ -12,6 +12,8 @@ import subprocess
 import tarfile
 import tempfile
 import zipfile
+
+import installers
 
 from version import REPO, checked_notes, clean, require
 
@@ -46,7 +48,7 @@ def desktop_member(system, name):
     return f"resources/{group}/{name}"
 
 
-def filename(tag, system, arch):
+def staging_cli(tag, system, arch):
     require((system, arch) in TARGETS, "unsupported target")
     ext = "zip" if system == "windows" else "tar.gz"
     return f"octact_{tag}_{system}_{arch}.{ext}"
@@ -61,9 +63,20 @@ SOURCES = {
 }
 
 
-def desktop_name(tag, system, arch):
+def staging_desktop(tag, system, arch):
     require((system, arch) in TARGETS, "unsupported release desktop")
-    return f"Octact-desktop-{tag}-{system}-{arch}" + (".zip" if system == "windows" else ".tar.gz")
+    label = "" if tag == "dev" else tag + "-"
+    return f"Octact-desktop-{label}{system}-{arch}" + (".zip" if system == "windows" else ".tar.gz")
+
+
+def filename(tag, system, arch):
+    require((system, arch) in TARGETS, "unsupported target")
+    return installers.name("cli", tag, system, arch)
+
+
+def desktop_name(tag, system, arch):
+    require((system, arch) in TARGETS, "unsupported target")
+    return installers.name("desktop", tag, system, arch)
 
 
 def asset_names(tag):
@@ -354,9 +367,12 @@ def verify_binary(files, root, tag, sha, system, arch):
 
 
 def verify_desktop(data, tag, sha, system, arch):
+    verify_desktop_files(unpack(data, system), tag, sha, system, arch)
+
+
+def verify_desktop_files(files, tag, sha, system, arch):
     desktop_name(tag, system, arch)
     win = system == "windows"
-    files = unpack(data, system)
     root = "Octact/"
     binary = root + (WINDOWS_CLI if win else "octact")
     native = "WebView2Loader.dll" if win else "workbench.py"
@@ -393,16 +409,25 @@ def verify_desktop(data, tag, sha, system, arch):
     require(files[root + "GPL-3.0.txt"] == Path("packaging/GPL-3.0.txt").read_bytes(), "GPL text")
 
 
+def verify_installer(data, kind, tag, sha, system, arch):
+    payload = installers.read(data, kind, tag, sha, system, arch)
+    if kind == "desktop":
+        verify_desktop_files({"Octact/" + k: v for k, v in payload.items()}, tag, sha, system, arch)
+    else:
+        binary = WINDOWS_CLI if system == "windows" else "octact"
+        required = {binary, "LICENSE", "THIRD_PARTY_NOTICES.txt", "SBOM.json"}
+        require(payload.keys() == required, "unexpected CLI payload")
+        verify_binary(payload, "", tag, sha, system, arch)
+        require(payload["THIRD_PARTY_NOTICES.txt"].endswith(skill_text()), "missing skills")
+
+
 def verify_release(files, tag, sha):
     names = asset_names(tag)
     require(files.keys() == names | {"SHA256SUMS"} and all(0 < len(v) <= 96 << 20 for v in files.values())
             and files["SHA256SUMS"] == sums({k: files[k] for k in names}), "release checksum set")
     for system, arch in TARGETS:
-        portable = unpack(files[filename(tag, system, arch)], system)
-        validate_payload(portable, WINDOWS_CLI if system == "windows" else "octact")
-        verify_binary(portable, "", tag, sha, system, arch)
-        require(portable["THIRD_PARTY_NOTICES.txt"].endswith(skill_text()), "missing skills")
-        verify_desktop(files[desktop_name(tag, system, arch)], tag, sha, system, arch)
+        for kind in ("cli", "desktop"):
+            verify_installer(files[installers.name(kind, tag, system, arch)], kind, tag, sha, system, arch)
     verify_source(files[f"Octact-source-{tag}.zip"], sha)
 
 
@@ -411,7 +436,7 @@ def build(folder, tag, sha, system, arch):
     if tag != "dev":
         checked_notes(tag, sha)
     verify_easytier()
-    output = folder / filename(tag, system, arch)
+    output = folder / staging_cli(tag, system, arch)
     require(go("env", "GOVERSION") == "go1.27.5", "wrong Go toolchain")
     go("mod", "verify")
     assets, notices = desktop(Path("desktop/dist"))

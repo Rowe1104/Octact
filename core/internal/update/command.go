@@ -81,20 +81,11 @@ func transactionDir(dir string) bool {
 }
 
 func Run(ctx context.Context, h Host, current string, args []string, out, diag io.Writer) int {
-	if len(args) == 0 {
-		return usage(diag)
-	}
-	image, e := os.Executable()
-	if e != nil {
-		return 50
-	}
-	client := github()
-	defer client.CloseIdleConnections()
-	return Installation{h, image, current}.Run(ctx, client, args, out, diag)
+	return installerCommand(ctx, h, current, "cli", args, out, diag)
 }
 
-// Installation binds the local process identity to its platform. Neither
-// the executable path nor the HTTP client is selected by command arguments.
+// Installation retains the legacy archive transaction for offline recovery tests.
+// Installed programs use installerCommand and never enter this path.
 type Installation struct {
 	Host
 	Image, Version string

@@ -1,5 +1,5 @@
-# Linux 打包
+# Linux 软件包
 
-官方分发为两类 tar.gz，均由同一 tag 构建。桌面包保留整个 Octact 目录，运行 `./octact desktop`。桌面宿主依赖系统 Python 3、PyGObject、GTK 4 和 WebKit 6.0。无头入口为 `./octact serve`。
+正式入口为 packaging/release/build_installers.py，输出 amd64 和 arm64 的 Debian 二进制软件包。octact-cli 安装静态 /usr/bin/octact。octact-desktop 安装 /usr/lib/octact-desktop 下的独立程序、资源和应用菜单项，使用系统 Python 3、PyGObject、GTK 4 和 WebKitGTK 6。两版可共存，不自动启用服务。
 
-Debian、RPM 文件仅是内部离线模板。预备经核验的便携程序、用户单元和完整桌面目录（Debian 的 payload/desktop 或 RPM 的 desktop.tar.gz 根层）。分别保留两个程序及其许可证，按目标发行版核实依赖、安装位置和权限后另行验收。用户单元默认不启用，启动会监听网络。升级前退出实例，保留用户数据。
+debian/、RPM spec 和用户服务模板是独立部署参考，不进入正式发布。安装与卸载见[安装指南](../../docs/install.md)。

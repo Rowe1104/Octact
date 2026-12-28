@@ -8,8 +8,8 @@
 
 以下步骤适用于 **v0.3.0 完整发行包**。请先确认发布页的版本。
 
-1. **打开即开服。** 在每台机器上解压桌面包。Windows 双击 `Octact.exe`，Linux 在 Octact 目录运行 `./octact desktop`。无头服务器解压便携包，Windows 运行 `.\octact-cli.exe serve`，Linux 运行 `./octact serve`。保持窗口或服务进程运行。
-2. **逐台添加主机。** 在目标机的「主机」页复制本机连接码，回到控制机点「添加主机」，粘贴并设别名。无头机可另开终端运行 `.\octact-cli.exe hosts code`（Windows）或 `./octact hosts code`（Linux）。连接优先尝试局域网，拨号失败后自动尝试内置 EasyTier。跨网条件见[组网指南](docs/easytier.md)。
+1. **打开即开服。** 安装桌面版后，从 Windows 开始菜单或 Linux 应用菜单打开 Octact。无头服务器安装 CLI 版，Windows 在安装目录运行 `.\octact-cli.exe serve`，Linux 运行 `octact serve`。保持窗口或服务进程运行。
+2. **逐台添加主机。** 在目标机的「主机」页复制本机连接码，回到控制机点「添加主机」，粘贴并设别名。无头机可另开终端运行 `.\octact-cli.exe hosts code`（Windows）或 `octact hosts code`（Linux）。连接优先尝试局域网，拨号失败后自动尝试内置 EasyTier。跨网条件见[组网指南](docs/easytier.md)。
 3. **接入 MCP & Skills。** 在控制机的「MCP & Skills」页选择 Orca、Claude Code、Codex 或 Cursor 并安装。重载客户端，试着问「列出在线主机，检查 build-linux 的磁盘余量」。将示例别名换成你刚添加的主机。
 
 **连接码等同访问凭据。** 持有者可用节点运行账户的权限执行命令和读写文件。只在可信设备间私下传递。泄露后在签发机重置访问密钥，并更换已泄露的组网密钥。关窗会停止本次桌面启动的节点。
@@ -20,19 +20,19 @@
 
 | 用途 | Windows | Linux |
 | --- | --- | --- |
-| 桌面一体包 | `Octact-desktop-<tag>-windows-<arch>.zip` | `Octact-desktop-<tag>-linux-<arch>.tar.gz` |
-| CLI 与无头服务 | `octact_<tag>_windows_<arch>.zip` | `octact_<tag>_linux_<arch>.tar.gz` |
+| 桌面一体包 | `Octact-desktop-<tag>-windows-<arch>-Setup.exe` | `Octact-desktop-<tag>-linux-<arch>.deb` |
+| CLI 与无头服务 | `Octact-cli-<tag>-windows-<arch>-Setup.exe` | `Octact-cli-<tag>-linux-<arch>.deb` |
 
-Windows 桌面版保留同目录的 `Octact.exe`、`octact-cli.exe` 和 `resources`，升级请解压到新目录。两类都含 CLI、MCP、EasyTier 和 5 个内置 Skills。用 `SHA256SUMS` 核对下载文件。完整对应源码与重建说明在 `Octact-source-<tag>.zip`。Linux 无头程序不依赖图形库。
+Windows 使用当前用户安装程序，桌面版和 CLI 版可独立卸载。Linux 安装包适用于 Debian/Ubuntu 系统。两类都含 CLI、MCP、EasyTier 和 5 个内置 Skills。用 `SHA256SUMS` 核对下载文件。完整对应源码与重建说明在 `Octact-source-<tag>.zip`。Linux 无头程序不依赖图形库。
 
 ## 用命令行接入
 
-在控制机的解压目录执行。Windows 将 `./octact` 换为 `.\octact-cli.exe`。
+在控制机的程序目录执行。Linux 桌面版用 `/usr/lib/octact-desktop/octact`，CLI 版用 `octact`。Windows 将 `octact` 换为 `.\octact-cli.exe`。
 
 ```sh
-./octact hosts list
-./octact setup --list
-./octact setup --agent codex
+octact hosts list
+octact setup --list
+octact setup --agent codex
 ```
 
 [22 个 MCP 工具、Resources 与 Prompts](docs/architecture/protocol-and-mcp.md) · [桌面指南](docs/desktop.md) · [升级与回滚](docs/development/updates.md) · [构建](docs/development/build.md) · [Apache-2.0](LICENSE)

@@ -9,6 +9,7 @@ from unittest.mock import patch
 import zipfile
 
 import bundle
+import installers
 import publish
 import version
 
@@ -188,13 +189,28 @@ class Packaging(Scratch):
 
 
 class Catalog(Scratch):
+    def test_installer_only(self):
+        for arch in ("amd64", "arm64"):
+            for kind in ("cli", "desktop"):
+                files = {"octact": b"elf", "LICENSE": b"license"}
+                blob = installers.deb(files, kind, "v1.2.3", arch)
+                self.assertEqual(installers.read_deb(blob, kind, "v1.2.3", arch), files)
+                with self.assertRaises(ValueError):
+                    installers.read_deb(blob, kind, "v1.2.4", arch)
+                with self.assertRaises(ValueError):
+                    installers.read_deb(blob + b"extra", kind, "v1.2.3", arch)
+                with self.assertRaises(ValueError):
+                    installers.read_setup(b"PK" + bytes(200), "invalid")
+            self.assertNotIn("Depends:", installers.control("cli", "dev", arch).decode())
+            self.assertIn("gir1.2-webkit-6.0", installers.control("desktop", "dev", arch).decode())
+
     def test_release_names_and_source(self):
         tag = "v0.3.0"
         expected = {f"Octact-source-{tag}.zip"}
-        for system, ext in (("windows", "zip"), ("linux", "tar.gz")):
+        for system, ext in (("windows", "-Setup.exe"), ("linux", ".deb")):
             for arch in ("amd64", "arm64"):
-                expected.add(f"Octact-desktop-{tag}-{system}-{arch}.{ext}")
-                expected.add(f"octact_{tag}_{system}_{arch}.{ext}")
+                expected.add(f"Octact-desktop-{tag}-{system}-{arch}{ext}")
+                expected.add(f"Octact-cli-{tag}-{system}-{arch}{ext}")
         self.assertEqual(bundle.asset_names(tag), expected)
         for fn in (bundle.filename, bundle.desktop_name):
             with self.assertRaises(ValueError):

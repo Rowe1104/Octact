@@ -27,7 +27,7 @@ func Usage() string {
   audit [--host <alias>] [--action <act>] [--limit <1..2000>] [--export jsonl|csv]
   reset-token
   v2 <action> [json|-]          Call the loopback API directly
-  update ...                    Manage software updates
+  update check | download <dir> Verify an installer without launching it
   version
 `
 }

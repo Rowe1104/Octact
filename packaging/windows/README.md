@@ -1,7 +1,5 @@
-# Windows 打包
+# Windows 安装程序
 
-官方 zip 支持 x64 和 ARM64。桌面构建从锁定摘要的 Microsoft.Web.WebView2 1.0.3537.50 SDK 提取对应架构的 Loader 和许可，运行时需要系统 WebView2 Runtime。启动 Octact.exe，命令行使用同目录 octact-cli.exe。
+正式入口是 Inno Setup 6.7.1 的 setup.iss，由 packaging/release/build_installers.py 生成两个独立当前用户安装程序。桌面版使用 Octact.exe 和 octact-cli.exe，开始菜单启动 Octact.exe。独立 CLI 版只安装 octact-cli.exe 与合规文件。分别注册卸载项，程序不自动启动。
 
-桌面包的 resources/runtime 存放 Loader 与工作台，resources/skills、resources/docs、resources/licenses 和 resources/metadata 分别存放技能、说明、许可和清单。独立便携包保留更新器固定布局。请解压到新目录并按[升级说明](../../docs/development/updates.md)更新客户端路径。
-
-WiX 与 webview2.json 仅为离线部署参考，不进入 Release。若另行分发运行库，先核验版本、签名、架构和摘要。升级前先退出实例，卸载保留用户配置、密钥、审计和共享运行库。
+桌面 resources/runtime 存放 WebView2 Loader 与工作台。resources/skills、docs、licenses、metadata 分别存放技能、说明、许可和清单。系统需 WebView2 Runtime。WiX 与 webview2.json 仅为离线参考。请阅读[升级说明](../../docs/development/updates.md)。

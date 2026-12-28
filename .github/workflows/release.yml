@@ -79,7 +79,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - id: package
-        name: Collect this attempt only and verify all ten assets
+        name: Verify eight installers, source and checksums from this attempt
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

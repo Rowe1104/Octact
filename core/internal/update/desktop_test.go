@@ -21,24 +21,24 @@ func TestDesktopChecksUnifiedRelease(t *testing.T) {
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(b))}, nil
 	})
 	for _, version := range []string{"dev", "v0.1.0", "v0.2.0"} {
-		msg, e := desktopCheck(t.Context(), c, version, "windows", "amd64")
+		msg, e := installerUpdate(t.Context(), c, version, "windows", "amd64", "desktop", "")
 		if e != nil || strings.Contains(msg, "apply") || strings.Contains(msg, "/tag/v0.2.0") != (version != "v0.2.0") {
 			t.Fatal(msg, e)
 		}
 	}
-	if _, e := desktopCheck(t.Context(), c, "dev", "other", "arm64"); e == nil {
+	if _, e := installerUpdate(t.Context(), c, "dev", "other", "arm64", "desktop", ""); e == nil {
 		t.Fatal("unsupported desktop")
 	}
 	for _, system := range []string{"windows", "linux"} {
 		for _, arch := range []string{"amd64", "arm64"} {
-			msg, e := desktopCheck(t.Context(), c, "dev", system, arch)
+			msg, e := installerUpdate(t.Context(), c, "dev", system, arch, "desktop", "")
 			if e != nil || !strings.Contains(msg, desktopName(stable.Tag, system, arch)) {
 				t.Fatal(msg, e)
 			}
 		}
 	}
 	stable.Assets = append(stable.Assets, asset{Name: "removed-platform"})
-	if _, e := desktopCheck(t.Context(), c, "dev", "linux", "arm64"); e == nil {
+	if _, e := installerUpdate(t.Context(), c, "dev", "linux", "arm64", "desktop", ""); e == nil {
 		t.Fatal("accepted unexpected asset")
 	}
 	for _, op := range []string{"apply", "dialog", "recover", "rollback", "check extra"} {

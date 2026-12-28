@@ -25,9 +25,9 @@ CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -mod=readonly -trimpath -o out/
 
 PowerShell 通过 `$env:CGO_ENABLED='0'` 等设置环境。测试本机入口前恢复本机 GOOS 与 GOARCH。Windows 使用 `.\octact-cli.exe version`，Linux 使用 `octact version`，应列出协议 2.0 和当前动作。
 
-## 可分发目录的开发构建
+## 本地安装包构建
 
-在目标系统上使用干净的输出目录，先在隔离 Python 环境安装 `Pillow==11.0.0`。以下示例在 Linux amd64 运行。便携包为兼容更新器包含经过双清单校验的静态文件，必须在 `pnpm native` 重建 dist 之前打包。
+在目标系统上使用干净的输出目录，先在隔离 Python 环境安装 `Pillow==11.0.0`。以下示例在 Linux amd64 运行。CLI 的内部中间包使用经过双清单校验的静态文件，必须在 `pnpm native` 重建 dist 之前生成。只分发 dist/installers 内的安装程序，禁止将中间归档上传到 Release。
 
 ```sh
 sha=$(git rev-parse HEAD)
@@ -41,8 +41,9 @@ cd ..
 python3 -B packaging/release/bundle.py dist dev "$sha" linux amd64
 (cd desktop && corepack pnpm native)
 python3 -B packaging/desktop.py linux amd64 dist --sha "$sha"
+python3 -B packaging/release/build_installers.py dist dist/installers dev "$sha" linux amd64
 ```
 
-Windows 目标替换为 `windows amd64` 或 `windows arm64`，桌面命令再加 `--sdk <nupkg路径>`。使用 [Microsoft.Web.WebView2 1.0.3537.50 SDK](https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/1.0.3537.50/microsoft.web.webview2.1.0.3537.50.nupkg)，脚本在提取 Loader 前检查固定摘要。ARM64 原生构建必须使用对应架构的 Go 工具链。
+Windows 使用 Inno Setup 6.7.1 的 ISCC.exe（可设置 ISCC 绝对路径）。目标替换为 `windows amd64` 或 `windows arm64`，桌面命令再加 `--sdk <nupkg路径>`。使用 [Microsoft.Web.WebView2 1.0.3537.50 SDK](https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/1.0.3537.50/microsoft.web.webview2.1.0.3537.50.nupkg)，脚本在提取 Loader 前检查固定摘要。ARM64 原生构建必须使用对应架构的 Go 工具链。
 
-CI 对四种原生平台运行 vet、测试、前端检查和两类归档，另有 Linux 与 Windows x64 race 检查。脚本核对版本、WASM、锁文件、许可证、SBOM 和归档内容。正式版额外核对标签、干净工作树、源码与资产目录。GUI 实拍和多机连通性需独立验收。
+CI 对四种原生平台运行 vet、测试、前端检查和两类安装包构建与回读，另有 Linux 与 Windows x64 race 检查。脚本核对版本、WASM、锁文件、许可证、SBOM 和归档内容。正式版额外核对标签、干净工作树、源码与资产目录。GUI 实拍和多机连通性需独立验收。

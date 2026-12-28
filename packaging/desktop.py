@@ -18,7 +18,7 @@ import zipfile
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "release"))
-from bundle import (WINDOWS_CLI, WINDOWS_GUI, desktop_member, desktop_name, inventory,
+from bundle import (WINDOWS_CLI, WINDOWS_GUI, desktop_member, staging_desktop, inventory,
                     skills, verify_desktop, verify_easytier)
 from version import checked_notes, clean, require
 
@@ -202,12 +202,12 @@ def package(args):
         raise ValueError("full revision required")
     if args.tag:
         checked_notes(args.tag, args.sha)
-        desktop_name(args.tag, args.system, args.arch)
+        staging_desktop(args.tag, args.system, args.arch)
         require(subprocess.check_output(["go", "env", "GOVERSION"], text=True).strip() == "go1.27.5", "Go version")
         subprocess.run(["go", "mod", "verify"], check=True)
     args.out.mkdir(exist_ok=True, parents=True)
     if args.tag:
-        name = desktop_name(args.tag, args.system, args.arch)
+        name = staging_desktop(args.tag, args.system, args.arch)
     else:
         ext = ".zip" if args.system == "windows" else ".tar.gz"
         name = f"Octact-desktop-{args.system}-{args.arch}{ext}"
