@@ -44,6 +44,7 @@ func TestBuildMeshTOMLAndRelayResolution(t *testing.T) {
 		`uri="tcp://192.0.2.5:12000"`,
 		`uri="udp://198.51.100.20:11011"`,
 		`enable_encryption=true`,
+		`latency_first=true`,
 	} {
 		if !strings.Contains(toml, want) {
 			t.Errorf("missing %s in TOML:\n%s", want, toml)

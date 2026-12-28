@@ -734,6 +734,16 @@ func (e *Engine) handleStreamFS(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
+	controller := http.NewResponseController(w)
+	ctx, watch := watchTransfer(r.Context(), transferIdle, func() {
+		// Closing a context alone cannot interrupt a server-side body Read.
+		if r.Method == "GET" {
+			_ = controller.SetWriteDeadline(time.Now())
+		} else {
+			_ = controller.SetReadDeadline(time.Now())
+		}
+	})
+	defer watch.stop()
 	if r.Method == "GET" {
 		info, err := os.Stat(filepath.Clean(p))
 		if err != nil {
@@ -753,14 +763,21 @@ func (e *Engine) handleStreamFS(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/x-tar")
 		w.Header().Set("X-Octact-Transfer-Kind", kind)
 		w.WriteHeader(http.StatusOK)
-		if _, err := writeTarSource(p, w); err != nil {
+		if _, err := writeTarSource(p, watchedWriter{w, watch}); err != nil {
 			code = err.Error()
+			if context.Cause(ctx) == protocol.ErrTimeout {
+				code = protocol.ErrTimeout.Error()
+			}
 		}
 		return
 	}
 	// PUT /v2/stream/fs?path=...&kind=file|dir
 	isDir := r.URL.Query().Get("kind") == "dir"
-	stats, err := receiveTar(r.Context(), p, isDir, r.Body)
+	stats, err := receiveTar(ctx, p, isDir, watchedBody{r.Body, watch})
+	if err != nil && context.Cause(ctx) == protocol.ErrTimeout {
+		err = protocol.ErrTimeout
+		w.Header().Set("Connection", "close")
+	}
 	if err != nil {
 		code = err.Error()
 		w.WriteHeader(http.StatusBadRequest)
@@ -847,7 +864,7 @@ func (e *Engine) pushRemoteFSStream(ctx context.Context, h config.Host, remotePa
 	return stats, nil
 }
 
-func (e *Engine) handleFSTransfer(ctx context.Context, data json.RawMessage) (any, string, error) {
+func (e *Engine) handleFSTransfer(ctx context.Context, data json.RawMessage) (resultValue any, targetID string, resultErr error) {
 	if !e.beginTransfer() {
 		return nil, "", protocol.ErrCancelled
 	}
@@ -884,6 +901,16 @@ func (e *Engine) handleFSTransfer(ctx context.Context, data json.RawMessage) (an
 	}
 
 	var stats transferStats
+	var watch *transferWatch
+	if !srcLocal || !dstLocal {
+		ctx, watch = watchTransfer(ctx, transferIdle, nil)
+		defer func() {
+			watch.stop()
+			if resultErr != nil && context.Cause(ctx) == protocol.ErrTimeout {
+				resultErr = protocol.ErrTimeout
+			}
+		}()
+	}
 	switch {
 	case srcLocal && dstLocal:
 		info, err := os.Stat(filepath.Clean(req.FromPath))
@@ -924,16 +951,25 @@ func (e *Engine) handleFSTransfer(ctx context.Context, data json.RawMessage) (an
 		pr, pw := io.Pipe()
 		writeDone := make(chan error, 1)
 		go func() {
-			_, werr := writeTarSource(req.FromPath, pw)
-			_ = pw.CloseWithError(werr)
-			writeDone <- werr
+			// Coalesce tar headers, padding and short files before crossing the
+			// synchronous pipe. A downstream close must not mask a failed dial.
+			out := bufio.NewWriterSize(pw, 64<<10)
+			_, sourceErr := writeTarSource(req.FromPath, out)
+			flushErr := out.Flush()
+			if flushErr != nil {
+				_ = pw.CloseWithError(flushErr)
+				writeDone <- nil // the transport owns this error
+				return
+			}
+			_ = pw.CloseWithError(sourceErr)
+			writeDone <- sourceErr
 		}()
-		stats, err = e.pushRemoteFSStream(ctx, dstHost, req.ToPath, info.IsDir(), pr)
+		stats, err = e.pushRemoteFSStream(ctx, dstHost, req.ToPath, info.IsDir(), watchedBody{pr, watch})
 		_ = pr.Close()
-		writeErr := <-writeDone
-		if writeErr != nil {
+		if writeErr := <-writeDone; writeErr != nil {
 			return nil, auditHost, writeErr
 		}
+
 		if err != nil {
 			return nil, auditHost, err
 		}
@@ -943,7 +979,7 @@ func (e *Engine) handleFSTransfer(ctx context.Context, data json.RawMessage) (an
 		if err != nil {
 			return nil, auditHost, err
 		}
-		stats, err = receiveTar(ctx, req.ToPath, isDir, rc)
+		stats, err = receiveTar(ctx, req.ToPath, isDir, watchedBody{rc, watch})
 		_ = rc.Close()
 		if err != nil {
 			return nil, auditHost, err
@@ -958,7 +994,7 @@ func (e *Engine) handleFSTransfer(ctx context.Context, data json.RawMessage) (an
 		if err != nil {
 			return nil, auditHost, err
 		}
-		stats, err = e.pushRemoteFSStream(ctx, dstHost, req.ToPath, isDir, rc)
+		stats, err = e.pushRemoteFSStream(ctx, dstHost, req.ToPath, isDir, watchedBody{rc, watch})
 		_ = rc.Close()
 		if err != nil {
 			return nil, auditHost, err

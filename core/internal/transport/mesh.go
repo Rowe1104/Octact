@@ -198,6 +198,7 @@ func buildMeshTOML(cfg MeshConfig, peers []resolvedPeer) string {
 	}
 	b.WriteString(`[flags]
 enable_encryption=true
+latency_first=true
 relay_network_whitelist=""
 relay_all_peer_rpc=false
 disable_relay_data=false
