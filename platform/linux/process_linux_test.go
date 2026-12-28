@@ -43,6 +43,7 @@ func TestUnixManagedProcessSignalsBeforeReapAndSkipsAfterExit(t *testing.T) {
 			reaped.Store(true)
 			return 7, nil
 		},
+		nil,
 	)
 
 	if !mp.Running() {
@@ -108,6 +109,7 @@ func TestUnixManagedProcessSignalsBeforeReapAndSkipsAfterExit(t *testing.T) {
 				iterReaped.Store(true)
 				return 0, nil
 			},
+			nil,
 		)
 		p.grace = 5 * time.Millisecond
 		var wg sync.WaitGroup
@@ -152,5 +154,50 @@ func TestUnixStartProcessLifecycle(t *testing.T) {
 	// Repeating Kill after exit must be a safe no-op.
 	if err := mp.Kill(true); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestUnixManagedProcessDrainsOutputBeforeDone(t *testing.T) {
+	ring := &ringBuffer{max: 4096}
+	ioGate := make(chan struct{})
+	ioStarted := make(chan struct{})
+	var killCalls atomic.Int32
+
+	mp := newUnixManagedProcess(
+		61001,
+		ring,
+		func() error { return nil },
+		func(syscall.Signal) error {
+			killCalls.Add(1)
+			return nil
+		},
+		func() (int, error) { return 0, nil },
+		func() {
+			close(ioStarted)
+			<-ioGate
+			_, _ = ring.Write([]byte("drained-before-done"))
+		},
+	)
+
+	<-ioStarted
+	// Even while pipe drain is still in progress after reap, Kill must NOT re-signal the reaped PID.
+	killDone := make(chan struct{})
+	go func() {
+		_ = mp.Kill(true)
+		close(killDone)
+	}()
+	select {
+	case <-mp.Done():
+		t.Fatal("Done closed before pipe output was drained")
+	case <-time.After(30 * time.Millisecond):
+	}
+	close(ioGate)
+	<-mp.Done()
+	<-killDone
+	if got := string(mp.Output()); got != "drained-before-done" {
+		t.Fatalf("expected drained output upon Done, got %q", got)
+	}
+	if killCalls.Load() != 1 {
+		t.Fatalf("expected exactly 1 killGroup call (before reap), got %d", killCalls.Load())
 	}
 }

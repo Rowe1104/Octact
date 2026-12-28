@@ -47,6 +47,13 @@ func TestHelperActSendsExplicitBlockMSZero(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	for _, fd := range fds {
+		if err := syscall.SetNonblock(fd, true); err != nil {
+			_ = syscall.Close(fds[0])
+			_ = syscall.Close(fds[1])
+			t.Fatal(err)
+		}
+	}
 	clientConn := os.NewFile(uintptr(fds[0]), "client")
 	serverConn := os.NewFile(uintptr(fds[1]), "server")
 	defer clientConn.Close()

@@ -62,6 +62,7 @@ type unixManagedProcess struct {
 	waitNoReap func() error
 	killGroup  func(sig syscall.Signal) error
 	waitReap   func() (int, error)
+	waitIO     func()
 	grace      time.Duration
 }
 
@@ -71,6 +72,7 @@ func newUnixManagedProcess(
 	waitNoReap func() error,
 	killGroup func(syscall.Signal) error,
 	waitReap func() (int, error),
+	waitIO func(),
 ) *unixManagedProcess {
 	if ring == nil {
 		ring = &ringBuffer{max: 64 << 10}
@@ -82,6 +84,7 @@ func newUnixManagedProcess(
 		waitNoReap: waitNoReap,
 		killGroup:  killGroup,
 		waitReap:   waitReap,
+		waitIO:     waitIO,
 		grace:      300 * time.Millisecond,
 	}
 	go mp.monitor()
@@ -94,21 +97,26 @@ func (p *unixManagedProcess) monitor() {
 		_ = p.waitNoReap()
 	}
 	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.reaped {
-		return
-	}
-	// Leader is still unreaped, so its PID/PGID cannot be reused while we clean up descendants.
-	if p.killGroup != nil {
-		_ = p.killGroup(unix.SIGKILL)
-	}
-	if p.waitReap != nil {
-		if code, err := p.waitReap(); err == nil {
-			p.exitCode = code
+	if !p.reaped {
+		// Leader is still unreaped, so its PID/PGID cannot be reused while we clean up descendants.
+		if p.killGroup != nil {
+			_ = p.killGroup(unix.SIGKILL)
 		}
+		if p.waitReap != nil {
+			if code, err := p.waitReap(); err == nil {
+				p.exitCode = code
+			}
+		}
+		p.reaped = true
 	}
-	p.reaped = true
+	p.mu.Unlock()
+	// Drain stdout/stderr pipe completely before marking exited and closing Done.
+	if p.waitIO != nil {
+		p.waitIO()
+	}
+	p.mu.Lock()
 	p.exited = true
+	p.mu.Unlock()
 }
 
 func (p *unixManagedProcess) PID() int { return p.pid }
@@ -200,7 +208,10 @@ func (platform) StartProcess(req ports.ProcessRequest) (ports.ManagedProcess, er
 		return nil, err
 	}
 	ring := &ringBuffer{max: 64 << 10}
+	var ioWg sync.WaitGroup
+	ioWg.Add(1)
 	go func() {
+		defer ioWg.Done()
 		defer r.Close()
 		_, _ = io.Copy(ring, r)
 	}()
@@ -216,6 +227,13 @@ func (platform) StartProcess(req ports.ProcessRequest) (ports.ManagedProcess, er
 				return -1, err
 			}
 			return state.ExitCode(), nil
+		},
+		func() {
+			drainTimer := time.AfterFunc(2*time.Second, func() {
+				_ = r.Close()
+			})
+			ioWg.Wait()
+			drainTimer.Stop()
 		},
 	)
 	return mp, nil

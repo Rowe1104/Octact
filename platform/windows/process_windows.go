@@ -7,6 +7,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"octact/core/ports"
@@ -130,7 +131,10 @@ func (platform) StartProcess(req ports.ProcessRequest) (ports.ManagedProcess, er
 		done:    make(chan struct{}),
 		ring:    &ringBuffer{max: 64 << 10},
 	}
+	var ioWg sync.WaitGroup
+	ioWg.Add(1)
 	go func() {
+		defer ioWg.Done()
 		defer r.Close()
 		_, _ = io.Copy(mp.ring, r)
 	}()
@@ -140,20 +144,30 @@ func (platform) StartProcess(req ports.ProcessRequest) (ports.ManagedProcess, er
 		_ = syscall.GetExitCodeProcess(mp.process, &code)
 		mp.mu.Lock()
 		mp.exitCode.Store(int32(code))
-		mp.exited.Store(true)
 		mp.closed = true
 		procHandle := mp.process
 		jobHandle := mp.job
 		mp.process = 0
 		mp.job = 0
 		mp.mu.Unlock()
-		close(mp.done)
+		if jobHandle != 0 {
+			terminateJobTree(uintptr(jobHandle))
+		}
+		// Drain stdout/stderr pipe completely before closing Done so callers
+		// reading Output immediately after <-Done never observe truncated output.
+		drainTimer := time.AfterFunc(2*time.Second, func() {
+			_ = r.Close()
+		})
+		ioWg.Wait()
+		drainTimer.Stop()
 		if procHandle != 0 {
 			syscall.CloseHandle(procHandle)
 		}
 		if jobHandle != 0 {
 			syscall.CloseHandle(jobHandle)
 		}
+		mp.exited.Store(true)
+		close(mp.done)
 	}()
 	return mp, nil
 }
