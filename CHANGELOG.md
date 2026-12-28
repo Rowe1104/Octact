@@ -1,5 +1,14 @@
 # Octact 变更记录
 
+## v0.3.0
+
+**Unreleased · 尚未发布**
+
+- 工作台精简为主机、MCP & Skills、审计日志三页。打开桌面即启动节点，关闭窗口时停止服务。无头环境使用 `octact serve`。
+- 协议升级到 v2。可用连接码添加多台主机，按别名执行命令、跨机传输文件和查看日志。连接码含访问密钥，请妥善保管。旧版邀请和授权流程不再适用。
+- 提供 22 个 MCP 工具、3 项资源（含主机模板）、3 项提示词和 5 个内置 Skills。`octact setup` 可检测客户端、安装和移除接入。
+- Windows 和 Linux 均提供 amd64、arm64 便携包与桌面一体包，共用一份版本和校验表。升级前备份实例与客户端配置，详见[升级与回滚](docs/development/updates.md)。
+
 ## v0.2.0
 
 **[下载双栏桌面版 v0.2.0](https://github.com/Rowe1104/Octact/releases/tag/desktop-v0.2.0)**
