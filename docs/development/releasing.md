@@ -8,18 +8,18 @@
 
 ## 生成候选
 
-四台原生 runner 各生产便携和桌面归档。汇总只接受同一仓库、提交、标签、run ID 和 attempt 的四份产物，并核对 GitHub artifact 摘要。失败后先排查原因，需要重新生成候选时完整重跑，避免混用不同轮次的文件。
+四台原生 runner 各生产 CLI 和桌面安装包。只上传 dist/installers 中的 Setup.exe 和 .deb，内部 ZIP 与 tar.gz 不作为产品分发。汇总只接受同一仓库、提交、标签、run ID 和 attempt 的四份产物，并核对 GitHub artifact 摘要。失败后先排查原因，需要重新生成候选时完整重跑，避免混用不同轮次的文件。
 
 候选共 **10 个文件**。`<tag>` 含 v，`<arch>` 分别取 amd64 和 arm64。
 
 | 文件 | 数量 |
 | --- | --- |
-| `octact_<tag>_windows_<arch>.zip`、`octact_<tag>_linux_<arch>.tar.gz` | 4 |
-| `Octact-desktop-<tag>-windows-<arch>.zip`、`Octact-desktop-<tag>-linux-<arch>.tar.gz` | 4 |
+| `Octact-cli-<tag>-windows-<arch>-Setup.exe`、`Octact-cli-<tag>-linux-<arch>.deb` | 4 |
+| `Octact-desktop-<tag>-windows-<arch>-Setup.exe`、`Octact-desktop-<tag>-linux-<arch>.deb` | 4 |
 | `Octact-source-<tag>.zip` | 1 |
 | `SHA256SUMS` | 1 |
 
-校验表逐行列出其他九份文件，按文件名排序，小写 SHA-256 与文件名之间为两个空格，LF 结尾。每个资产最多 96 MiB，校验表最多 4096 字节。桌面包包含 skills 目录的可读文档。便携包按更新器允许的固定路径，把同一组文档附在 THIRD_PARTY_NOTICES.txt 内，可用 `octact setup --skills-dir <目录>` 导出。源码包含本仓库提交、两份固定来源的 EasyTier 源码与[重建说明](../easytier.md)。
+校验表逐行列出其他九份文件，按文件名排序，小写 SHA-256 与文件名之间为两个空格，LF 结尾。每个资产最多 96 MiB，校验表最多 4096 字节。Windows 由 Inno Setup 生成当前用户安装程序，Linux 提供 Debian 软件包。桌面版安装五份可读的技能文档。两版都可通过 setup --skills-dir 导出内置技能。收集和本地发布前均校验安装包头、平台、版本、实际载荷、资源摘要、许可和 SBOM。源码包含本仓库提交、两份固定来源的 EasyTier 源码与[重建说明](../easytier.md)。
 
 ## 审核与发布
 

@@ -14,23 +14,25 @@ import (
 var digest string
 
 func main() {
+	// A stale CLI or MCP command must not open a modal dialog or start a node.
+	if len(os.Args) != 1 && (len(os.Args) != 3 || os.Args[1] != "--instance-dir" || !filepath.IsAbs(os.Args[2])) {
+		fmt.Fprintln(os.Stderr, "Use octact-cli.exe for command-line arguments.")
+		os.Exit(2)
+	}
 	if !start() {
 		title, _ := syscall.UTF16PtrFromString("Octact")
-		text, _ := syscall.UTF16PtrFromString("ERR_UNAVAILABLE · octact.exe 缺失、已更改或无法启动")
+		text, _ := syscall.UTF16PtrFromString("ERR_UNAVAILABLE · octact-cli.exe 缺失、已更改或无法启动")
 		syscall.NewLazyDLL("user32.dll").NewProc("MessageBoxW").Call(0, uintptr(unsafe.Pointer(text)), uintptr(unsafe.Pointer(title)), 16)
 		os.Exit(50)
 	}
 }
 
 func start() bool {
-	if len(os.Args) != 1 && (len(os.Args) != 3 || os.Args[1] != "--instance-dir" || !filepath.IsAbs(os.Args[2])) {
-		return false
-	}
 	exe, e := os.Executable()
 	if e != nil {
 		return false
 	}
-	path := filepath.Join(filepath.Dir(exe), "octact.exe")
+	path := filepath.Join(filepath.Dir(exe), "octact-cli.exe")
 	info, e := os.Lstat(path)
 	if e != nil || !info.Mode().IsRegular() || info.Size() > 64<<20 {
 		return false

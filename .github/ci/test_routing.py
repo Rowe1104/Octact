@@ -116,6 +116,13 @@ class Routing(unittest.TestCase):
         self.assertIn("needs: [plan, checks, native]", release)
         self.assertNotIn("contents: write", release)
         self.assertIn("github.run_attempt", release)
+        native = Path(".github/actions/native/action.yml").read_text()
+        self.assertIn("build_installers.py", native)
+        upload = native.split("uses: actions/upload-artifact@", 1)[1]
+        self.assertIn("dist/installers/*-Setup.exe", upload)
+        self.assertIn("dist/installers/*.deb", upload)
+        self.assertNotIn("dist/octact_", upload)
+        self.assertNotIn("dist/Octact-desktop-", upload)
         for name in ("go", "native"):
             action = Path(f".github/actions/{name}/action.yml").read_text()
             key, readonly = re.findall(r"^        key: (.+)$", action, re.M)

@@ -37,15 +37,19 @@ func launchWorkbench() int {
 		}
 	}
 	if e == nil {
-		exe, _ := os.Executable()
 		s.StartupStage("loader-verify")
-		_, e = app.VerifiedResource(filepath.Join(filepath.Dir(exe), "WebView2Loader.dll"), app.NativeHash)
+		exe, err := os.Executable()
+		if err != nil {
+			e = err
+		} else {
+			s.resources = filepath.Join(filepath.Dir(exe), "resources", "runtime")
+			_, e = app.VerifiedResource(filepath.Join(s.resources, "WebView2Loader.dll"), app.NativeHash)
+		}
 	}
 	if e == nil {
 		s.StartupStage("resources")
 		s.profile = filepath.Join(dir, "webview")
-		exe, _ := os.Executable()
-		e = app.Desktop(platform{}, s, dir, filepath.Dir(exe))
+		e = app.Desktop(platform{}, s, dir, s.resources)
 	}
 	if e != nil {
 		box(0, fmt.Sprintf("工作台启动失败 · %s\nOctactStage %s\n请检查 WebView2 与实例目录权限。", e, s.stage.Load()), 0x10)

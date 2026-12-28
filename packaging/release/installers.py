@@ -1,0 +1,186 @@
+"""Native installer formats. Read back payloads without executing downloaded code."""
+import gzip
+from io import BytesIO
+import json
+import os
+from pathlib import Path, PurePosixPath
+import re
+import shutil
+import subprocess
+import tarfile
+import tempfile
+
+from version import STABLE, require
+
+
+def name(kind, tag, system, arch):
+    require(kind in ("cli", "desktop") and (tag == "dev" or STABLE.fullmatch(tag))
+            and system in ("windows", "linux") and arch in ("amd64", "arm64"), "installer target")
+    suffix = "-Setup.exe" if system == "windows" else ".deb"
+    return f"Octact-{kind}-{tag}-{system}-{arch}{suffix}"
+
+
+def binding(kind, tag, sha, arch):
+    return f"Octact {kind} {tag} {arch} {sha}"
+
+
+def windows_path(kind, key):
+    if kind == "desktop" or key == "octact-cli.exe":
+        return key
+    return "resources/" + ("metadata/" if key == "SBOM.json" else "licenses/") + key
+
+
+def windows(path, payload, kind, tag, sha, arch):
+    # Inno's solid, uncompressed stream contains the inventory followed by
+    # the exact files in [Files] order. No extraction tool is needed on Linux.
+    compiler = os.environ.get("ISCC") or shutil.which("ISCC") or (
+        Path(os.environ["ProgramFiles(x86)"]) / "Inno Setup 6/ISCC.exe")
+    info = binding(kind, tag, sha, arch)
+    directory = {"desktop": "Octact", "cli": "Octact CLI"}[kind]
+    args = {"Edition": kind, "CPU": arch, "Title": directory, "Tag": tag, "Binding": info.rsplit(" ", 1)[0],
+            "Allowed": "x64os" if arch == "amd64" else "arm64",
+            "Icon": "Octact.exe" if kind == "desktop" else "octact-cli.exe",
+            "Numeric": "0.0.0.0" if tag == "dev" else tag[1:] + ".0",
+            "Output": str(path.parent.resolve()), "Base": path.stem}
+    manifest = json.dumps({"OctactInstaller": info, "files": [[k, len(v)] for k, v in payload.items()]},
+                          separators=(",", ":")).encode() + b"\n"
+    with tempfile.TemporaryDirectory() as temp:
+        work = Path(temp)
+        shutil.copyfile("packaging/windows/setup.iss", work / "setup.iss")
+        files = {"resources/metadata/INSTALL.json": manifest}
+        files.update({windows_path(kind, k): v for k, v in payload.items()})
+        require(len(files) == len(payload) + 1, "installer path collision")
+        entries = []
+        for key, data in files.items():
+            require(re.fullmatch(r"[a-zA-Z0-9_./-]+", key) and ".." not in key and not key.startswith("/"),
+                    "invalid installer path")
+            f = work / "payload" / key
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_bytes(data)
+            dest = "{app}" + ("\\" + str(Path(key).parent) if "/" in key else "")
+            entries.append(f'Source: "payload\\{Path(key)}"; DestDir: "{dest}"; Flags: ignoreversion')
+        (work / "payload.iss").write_text("\n".join(entries) + "\n", encoding="ascii")
+        subprocess.run([compiler, "/Q", *[f"/D{k}={v}" for k, v in args.items()], "setup.iss"],
+                       cwd=work, check=True)
+
+
+def read_setup(data, info):
+    offset = int.from_bytes(data[60:64], "little")
+    require(data[:2] == b"MZ" and data[offset:offset+4] == b"PE\0\0"
+            and info.rsplit(" ", 1)[0].encode("utf-16le") in data[:4 << 20], "wrong Setup executable")
+    start = data.find(b'{"OctactInstaller":')
+    end = data.find(b"\n", start, start + 16384)
+    require(0 < start < end and data[start-4:start] == b"zlb\x1a", "missing Inno payload")
+    index = json.loads(data[start:end])
+    require(index["OctactInstaller"] == info and 0 < len(index["files"]) < 65, "wrong installer")
+    result = {}
+    pos = end + 1
+    for key, size in index["files"]:
+        require(key not in result and type(size) is int and 0 < size <= len(data) - pos, "bad Setup entry")
+        result[key] = data[pos:pos+size]
+        pos += size
+    return result
+
+
+def control(kind, tag, arch):
+    version = "0.0.0~dev" if tag == "dev" else tag[1:]
+    deps = "Depends: python3, python3-gi, gir1.2-gtk-4.0, gir1.2-webkit-6.0\n" if kind == "desktop" else ""
+    return (f"Package: octact-{kind}\nVersion: {version}\nArchitecture: {arch}\n"
+            "Maintainer: Octact maintainers <maintainers@example.invalid>\nSection: net\nPriority: optional\n"
+            f"{deps}Description: Octact {kind} for private networks\n").encode()
+
+
+def linux_files(payload, kind):
+    if kind == "cli":
+        return {("usr/bin/octact" if k == "octact" else "usr/share/doc/octact-cli/" + k): v
+                for k, v in payload.items()}
+    files = {"usr/lib/octact-desktop/" + k: v for k, v in payload.items()}
+    files["usr/share/applications/Octact.desktop"] = (
+        b"[Desktop Entry]\nType=Application\nName=Octact\nExec=/usr/lib/octact-desktop/octact desktop\n"
+        b"Icon=/usr/lib/octact-desktop/octact.png\nTerminal=false\nCategories=Network;RemoteAccess;\n")
+    return files
+
+
+def tar(files):
+    buf = BytesIO()
+    with tarfile.open(fileobj=buf, mode="w", format=tarfile.USTAR_FORMAT) as out:
+        for parent in sorted({str(p) for key in files for p in PurePosixPath(key).parents if str(p) != "."}):
+            item = tarfile.TarInfo("./" + parent)
+            item.type, item.mode = tarfile.DIRTYPE, 0o755
+            out.addfile(item)
+        for key, data in sorted(files.items()):
+            item = tarfile.TarInfo("./" + key)
+            item.mode = 0o755 if key.endswith(("/octact", "/Octact.desktop")) else 0o644
+            item.size = len(data)
+            out.addfile(item, BytesIO(data))
+    return gzip.compress(buf.getvalue(), compresslevel=6, mtime=0)
+
+
+def deb(payload, kind, tag, arch):
+    # Debian binary package format 2.0, ordinary ar with two gzip tar members.
+    buf = BytesIO()
+    buf.write(b"!<arch>\n")
+    for member, data in (("debian-binary", b"2.0\n"), ("control.tar.gz", tar({"control": control(kind, tag, arch)})),
+                         ("data.tar.gz", tar(linux_files(payload, kind)))):
+        buf.write(f"{member:<16}{0:<12}{0:<6}{0:<6}{'100644':<8}{len(data):<10}\x60\n".encode())
+        buf.write(data)
+        if len(data) % 2:
+            buf.write(b"\n")
+    return buf.getvalue()
+
+
+def read_deb(data, kind, tag, arch):
+    raw = BytesIO(data)
+    require(raw.read(8) == b"!<arch>\n", "not a deb")
+
+    def member(key):
+        header = raw.read(60)
+        require(header[:16].rstrip() == key and header[58:] == b"\x60\n", "unexpected ar member")
+        size = int(header[48:58])
+        require(0 < size <= len(data), "invalid ar size")
+        body = raw.read(size)
+        require(len(body) == size and (size % 2 == 0 or raw.read(1) == b"\n"), "truncated ar member")
+        return body
+
+    def untar(key):
+        result = {}
+        directories = set()
+        with gzip.GzipFile(fileobj=BytesIO(member(key))) as gz:
+            buf = gz.read((160 << 20) + 1)
+        require(len(buf) <= 160 << 20, "oversized deb")
+        with tarfile.open(fileobj=BytesIO(buf), mode="r:") as src:
+            for entry in src:
+                path = entry.name.removeprefix("./")
+                if entry.type == tarfile.DIRTYPE:
+                    require(entry.mode == 0o755 and entry.name == "./" + path and not entry.uid and not entry.gid
+                            and not entry.size and path not in directories and len(directories) < 64, "deb directory")
+                    directories.add(path)
+                    continue
+                mode = 0o755 if path.endswith(("/octact", "/Octact.desktop")) else 0o644
+                require(entry.type == tarfile.REGTYPE and entry.name == "./" + path and path not in result
+                        and entry.mode == mode and not entry.uid and not entry.gid and 0 < entry.size <= len(buf)
+                        and not entry.pax_headers and len(result) < 65, "invalid deb entry")
+                result[path] = src.extractfile(entry).read()
+        require(directories == {str(p) for k in result for p in PurePosixPath(k).parents if str(p) != "."},
+                "deb parent mismatch")
+        return result
+
+    require(member(b"debian-binary") == b"2.0\n" and untar(b"control.tar.gz") ==
+            {"control": control(kind, tag, arch)}, "incorrect deb control")
+    files = untar(b"data.tar.gz")
+    require(not raw.read(1), "trailing deb member")
+    if kind == "desktop":
+        prefix = "usr/lib/octact-desktop/"
+        payload = {k[len(prefix):]: v for k, v in files.items() if k.startswith(prefix)}
+    else:
+        payload = {k.rsplit("/", 1)[-1]: v for k, v in files.items()}
+    require(linux_files(payload, kind) == files, "deb layout")
+    return payload
+
+
+def read(data, kind, tag, sha, system, arch):
+    name(kind, tag, system, arch)
+    require(0 < len(data) <= 96 << 20 and re.fullmatch("[0-9a-f]{40}", sha), "bad installer metadata")
+    if system == "windows":
+        return read_setup(data, binding(kind, tag, sha, arch))
+    return read_deb(data, kind, tag, arch)

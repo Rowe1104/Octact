@@ -24,6 +24,61 @@ func (f *testFS) Replace(temp, target string) error {
 	return os.Rename(temp, target)
 }
 
+func TestWindowsHomeCoexistence(t *testing.T) {
+	base := t.TempDir()
+	root, local := filepath.Join(base, "Octact"), filepath.Join(base, "Local")
+	separate := filepath.Join(local, "Octact-v2")
+	legacy := filepath.Join(root, "default")
+	check := func(want string) {
+		t.Helper()
+		if got, err := windowsHome(root, local); err != nil || got != want {
+			t.Fatalf("home = %q, %v; want %q", got, err, want)
+		}
+	}
+	write := func(dir, name string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("unchanged"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check(root)
+	if err := os.MkdirAll(legacy, 0700); err != nil {
+		t.Fatal(err)
+	}
+	check(root)
+	write(legacy, "installed")
+	check(root)
+	write(legacy, "policy.yaml")
+	check(separate)
+	if _, err := windowsHome(root, "relative"); err == nil {
+		t.Fatal("legacy installation without absolute local storage")
+	}
+	if _, err := os.Lstat(separate); !os.IsNotExist(err) {
+		t.Fatal("lookup changed the filesystem")
+	}
+	for _, name := range []string{"node.lock", "config.json", "hosts.json", "key.pem", "runtime.json", "unknown"} {
+		write(root, name)
+		check(root)
+		if err := os.Remove(filepath.Join(root, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s, err := Open(new(testFS), separate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	check(separate)
+	if err := os.Rename(legacy, filepath.Join(base, "retired")); err != nil {
+		t.Fatal(err)
+	}
+	check(separate)
+	write(root, "config.json")
+	check(root)
+}
+
 func TestStoreLifecycle(t *testing.T) {
 	d := t.TempDir()
 	t.Setenv("OCTACT_HOME", d)

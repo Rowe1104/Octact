@@ -38,10 +38,13 @@ class Desktop(unittest.TestCase):
         def build(args, root):
             home = root / "Octact"
             home.mkdir()
-            for name in ("workbench.html", "skills/demo/SKILL.md",
-                         "octact.exe" if args.system == "windows" else "octact"):
-                (home / name).parent.mkdir(exist_ok=True, parents=True)
-                (home / name).write_bytes(name.encode())
+            names = ["workbench.html", "skills/demo/SKILL.md", "WebView2Loader.dll",
+                     "LICENSE", "SBOM.json", "README.md", "Octact.exe", "octact-cli.exe"] \
+                if args.system == "windows" else ["workbench.html", "skills/demo/SKILL.md", "octact"]
+            for name in names:
+                path = home / bundle.desktop_member(args.system, name)
+                path.parent.mkdir(exist_ok=True, parents=True)
+                path.write_bytes(name.encode())
             return home
 
         with tempfile.TemporaryDirectory() as temp, patch.object(desktop, "build", build), \
@@ -52,7 +55,13 @@ class Desktop(unittest.TestCase):
                 verify.assert_called_with(unittest.mock.ANY, "dev", args.sha, system, arch)
                 file, = Path(temp).glob(f"Octact-desktop-{system}-{arch}.*")
                 entries = bundle.unpack(file.read_bytes(), system)
-                self.assertEqual(entries["Octact/skills/demo/SKILL.md"], b"skills/demo/SKILL.md")
+                if system == "windows":
+                    self.assertEqual(set(entries), {"Octact/Octact.exe", "Octact/octact-cli.exe",
+                        "Octact/resources/skills/demo/SKILL.md", "Octact/resources/docs/README.md",
+                        "Octact/resources/licenses/LICENSE", "Octact/resources/metadata/SBOM.json",
+                        "Octact/resources/runtime/workbench.html", "Octact/resources/runtime/WebView2Loader.dll"})
+                else:
+                    self.assertEqual(entries["Octact/skills/demo/SKILL.md"], b"skills/demo/SKILL.md")
                 with self.assertRaises(FileExistsError):
                     desktop.package(args)
 
@@ -62,7 +71,7 @@ class Desktop(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "bad.zip"
             with zipfile.ZipFile(path, "w") as z:
-                link = zipfile.ZipInfo("Octact/octact.exe")
+                link = zipfile.ZipInfo("Octact/octact-cli.exe")
                 link.external_attr = 0o120777 << 16
                 z.writestr(link, "external")
             with self.assertRaises(ValueError):

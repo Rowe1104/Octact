@@ -9,7 +9,7 @@
     <StandardDirectory Id="ProgramFiles64Folder">
       <Directory Id="INSTALLFOLDER" Name="Octact">
         <Component Id="Core" Guid="*" Bitness="always64">
-          <File Id="OctactExe" Source="$(var.CoreBinary)" Name="octact.exe" KeyPath="yes" />
+          <File Id="OctactExe" Source="$(var.CoreBinary)" Name="octact-cli.exe" KeyPath="yes" />
         </Component>
       </Directory>
     </StandardDirectory>

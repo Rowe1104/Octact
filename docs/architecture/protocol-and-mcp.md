@@ -4,7 +4,7 @@
 
 本机接口使用 `POST http://127.0.0.1:<port>/v2/<action>`。地址、PID 和本次启动的令牌保存在用户目录的 `runtime.json`。发送 `Content-Type: application/json` 与 `Authorization: Bearer <运行令牌>`，Host 必须匹配，Origin 缺省或同源。禁止把运行令牌加入 URL、客户端共享配置或日志。此端口与节点对外 TLS 端口分开。
 
-普通操作接受 JSON 对象，空参数用 `{}`。CLI 等价入口是 `octact v2 <action> [json|-]`，`-` 从标准输入读 JSON。例子使用 POSIX shell。
+普通操作接受 JSON 对象，空参数用 `{}`。CLI 等价入口是 `octact v2 <action> [json|-]`，`-` 从标准输入读 JSON。例子使用 POSIX shell。Windows 将 `octact` 命令换成 `.\octact-cli.exe`，stdio 的 command 填该程序的绝对路径。
 
 ```sh
 octact v2 hosts_list '{"ping":true}'

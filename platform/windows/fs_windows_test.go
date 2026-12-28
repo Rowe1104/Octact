@@ -1,12 +1,59 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
 
+	"octact/core/app"
 	"octact/core/ports"
 )
+
+func TestWindowsDesktopLegacyParent(t *testing.T) {
+	base := t.TempDir()
+	t.Setenv("APPDATA", base)
+	t.Setenv("LOCALAPPDATA", filepath.Join(base, "Local"))
+	t.Setenv("OCTACT_HOME", "")
+	args := os.Args
+	os.Args = args[:1]
+	defer func() { os.Args = args }()
+	root := filepath.Join(base, "Octact")
+	legacy := filepath.Join(root, "default")
+	fs := platform{}
+	if err := fs.Secure(legacy); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"installed", "policy.yaml"} {
+		if err := os.WriteFile(filepath.Join(legacy, name), []byte("legacy"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dir, err := app.DesktopDir()
+	if err != nil || dir != filepath.Join(base, "Local", "Octact-v2") {
+		t.Fatal(dir, err)
+	}
+	if err := fs.Secure(dir); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("OCTACT_HOME", root)
+	if got, err := app.DesktopDir(); err != nil || got != root {
+		t.Fatal("explicit home redirected", got, err)
+	}
+	if err := fs.Secure(root); err == nil {
+		t.Skip("test parent already has a private ACL")
+	} else if !errors.Is(err, os.ErrPermission) {
+		t.Fatal(err)
+	}
+	t.Setenv("OCTACT_HOME", "")
+	if err := os.WriteFile(filepath.Join(root, "config.json"), []byte("existing"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := app.DesktopDir()
+	if err != nil || got != root || !errors.Is(fs.Secure(got), os.ErrPermission) {
+		t.Fatal("insecure existing v2 root must be rejected in place", got, err)
+	}
+}
 
 func TestWindowsExclusiveLockAndPublish(t *testing.T) {
 	dir := t.TempDir()

@@ -12,4 +12,4 @@
 | 开发、验收、发版 | [协作入口](../AGENTS.md) · [开发规范](development/guidelines.md) · [构建](development/build.md) · [发布](development/releasing.md) |
 | 核对设计和里程碑 | [品牌](design/brand-and-ui.md) · [工作台](design/ui-style.md) · [路线图](product/roadmap.md) · [协调约定](bot/SOUL.md) |
 
-文档描述 v0.3.0 集成目标。核对具体构建时先运行 `octact version`，再看 `octact setup --list` 和 MCP 的 `tools/list`。单独的引擎开发分支可能尚未包含桌面或客户端集成。
+文档描述 v0.3.0 集成目标。Windows 命令行入口为 `octact-cli.exe`。核对具体构建时先运行 `octact version`，再看 `octact setup --list` 和 MCP 的 `tools/list`。单独的引擎开发分支可能尚未包含桌面或客户端集成。

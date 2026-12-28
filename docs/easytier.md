@@ -2,7 +2,7 @@
 
 ## 从连接码开始
 
-在每台目标机打开 Octact，复制本机连接码。控制机逐台添加，使用不同别名。无头目标可用 `octact hosts code`。连接码包含证书指纹、访问密钥、局域网地址、网络名、组网密钥和虚拟地址。它可以重复使用，须像密码一样保管。双方都要控制对方时，分别添加对方的码。
+本文命令中的 `octact` 在 Windows 上使用 `.\octact-cli.exe`。在每台目标机打开 Octact，复制本机连接码。控制机逐台添加，使用不同别名。无头目标可用 `octact hosts code`。连接码包含证书指纹、访问密钥、局域网地址、网络名、组网密钥和虚拟地址。它可以重复使用，须像密码一样保管。双方都要控制对方时，分别添加对方的码。
 
 连接新目标时先尝试局域网 TCP，默认拨号预算 **1.5 秒**。拨号失败且上下文仍有效、组网信息齐全时，再尝试 EasyTier。此时间不包含后续的组网、TLS 或业务执行。两条路径均需核对指纹与访问密钥。凭据错误应核对身份，不能靠切换网络解决。
 
@@ -30,6 +30,6 @@
 
 分别展开三个源码包，按 Octact 中 `docs/development/build.md` 安装工具并先生成开发包。使用 Rust 提交的 Cargo.lock、`script/build-wasi-core.sh` 和 `script/generate-proto.sh` 准备 Rust、WASI 和 protobuf 工具。上游生成器需要干净的 Git 树，可将附带的 Rust 源码与修改独立提交。在 Go 模块的 easytier-go 目录执行 `go run ./cmd/update-wasm -easytier <Rust源码绝对路径>`，核对生成组件和来源记录。
 
-个人重新链接时在独立的 Octact 源码副本执行 `go mod edit -replace github.com/easytier/easytier/easytier-go=<修改后的模块绝对路径>`，按实际新 WASM 更新 `core/internal/transport/mesh.go` 的 coreHash。设置 `CGO_ENABLED=0`，使用 `go build -trimpath -buildvcs=false -o <输出路径> ./platform/<windows或linux>`。桌面程序还需在 build 参数中加入 `-ldflags "-X octact/core/app.DesktopHash=<HTML摘要> -X octact/core/app.NativeHash=<宿主摘要>"`。摘要为开发包 workbench.html 和 WebView2Loader.dll 或 workbench.py 的小写 SHA-256。
+个人重新链接时在独立的 Octact 源码副本执行 `go mod edit -replace github.com/easytier/easytier/easytier-go=<修改后的模块绝对路径>`，按实际新 WASM 更新 `core/internal/transport/mesh.go` 的 coreHash。设置 `CGO_ENABLED=0`，使用 `go build -trimpath -buildvcs=false -o <输出路径> ./platform/<windows或linux>`。桌面程序还需在 build 参数中加入 `-ldflags "-X octact/core/app.DesktopHash=<HTML摘要> -X octact/core/app.NativeHash=<宿主摘要>"`。Windows 输出名为 `octact-cli.exe`，桌面运行资源位于 `resources/runtime`。摘要为开发包 workbench.html 和 WebView2Loader.dll 或 workbench.py 的小写 SHA-256。
 
-将新程序放回开发包副本。Windows 另用 `go build -trimpath -buildvcs=false -ldflags "-H windowsgui -X main.digest=<新程序摘要>" -o OctactDesktop.exe ./platform/windows/launcher` 重建启动器。保留许可、源码和修改记录，重新生成自己的清单和摘要。修改版不可沿用官方发布身份。
+将新程序放回开发包副本。Windows 另用 `go build -trimpath -buildvcs=false -ldflags "-H windowsgui -X main.digest=<新程序摘要>" -o Octact.exe ./platform/windows/launcher` 重建启动器。保留许可、源码和修改记录，重新生成自己的清单和摘要。修改版不可沿用官方发布身份。

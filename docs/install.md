@@ -2,30 +2,16 @@
 
 从 [Octact Releases](https://github.com/Rowe1104/Octact/releases) 选定一个稳定版本，按[文件名表](../README.md#选择下载包)下载本机包和同页 `SHA256SUMS`。Windows 在系统信息查看 x64 或 ARM64，Linux 用 `uname -m` 区分 x86_64 与 aarch64。
 
-## 校验与解压
+## 安装与卸载
 
-在空目录核对下载的文件。示例选用 v0.3.0，实际名称要与发布页一致。
+下载同一 Release 的桌面或 CLI 安装包与 SHA256SUMS，核对文件名与完整 SHA-256。Windows 使用 PowerShell 的 `Get-FileHash -Algorithm SHA256 -LiteralPath <安装包路径>`，Linux 使用 `sha256sum <安装包路径>`。摘要不符时停止安装。跨旧版目录升级前先读[升级指南](development/updates.md)。
 
-```powershell
-$file = 'Octact-desktop-v0.3.0-windows-amd64.zip'
-$hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash.ToLowerInvariant()
-if ((Get-Content SHA256SUMS) -cnotcontains "$hash  $file") { throw 'SHA256 mismatch' }
-Expand-Archive -LiteralPath $file -DestinationPath .\octact-0.3.0
-```
-
-```sh
-file=octact_v0.3.0_linux_amd64.tar.gz
-grep -F "  $file" SHA256SUMS | sha256sum -c - &&
-  mkdir octact-0.3.0 && tar -xzf "$file" -C octact-0.3.0
-```
-
-摘要不匹配或系统提示来源异常时先停下核对。保留完整目录结构。使用专用普通账户，避免将程序装进共享可写位置。
+- Windows 双击对应的 `-Setup.exe`，按当前用户安装。桌面版默认放在 `%LOCALAPPDATA%\Programs\Octact`，从开始菜单打开 Octact，或运行安装目录中的 `Octact.exe`。系统需有 WebView2 Runtime。CLI 独立版安装在 `%LOCALAPPDATA%\Programs\Octact CLI`。两版分别在系统“已安装的应用”中卸载，不写入 PATH，不安装服务。
+- Debian/Ubuntu 运行 `sudo apt install ./Octact-desktop-v0.3.0-linux-amd64.deb` 或 `sudo apt install ./Octact-cli-v0.3.0-linux-amd64.deb`，请换成实际文件名。桌面版依赖 Python 3、PyGObject、GTK 4 和 WebKitGTK 6，从应用菜单打开 Octact，或运行 `/usr/lib/octact-desktop/octact desktop`。CLI 独立版在 `/usr/bin/octact`，无图形依赖。用 `sudo apt remove octact-desktop` 或 `sudo apt remove octact-cli` 分别卸载。
 
 ## 启动
 
-- Windows 桌面需要 WebView2 Runtime。进入解压后的 Octact 目录，启动 `OctactDesktop.exe`。命令行使用 `.\octact.exe`。
-- Linux 桌面需要图形会话、`/usr/bin/python3`、PyGObject、GTK 4 和 WebKitGTK 6。Ubuntu 可安装 `python3-gi gir1.2-gtk-4.0 gir1.2-webkit-6.0`，在 Octact 目录运行 `./octact desktop`。
-- 无头机用 `./octact serve` 或 `.\octact.exe serve`。在同一账户另开终端，运行 `octact version` 和 `octact hosts code`。命令示例假设已设置 PATH，否则写完整路径。
+Windows 命令中的 `octact` 请改用安装目录中的 `.\octact-cli.exe`，Linux 桌面版使用 `/usr/lib/octact-desktop/octact`，Linux CLI 版使用 `octact`。无头运行用 `octact serve`，另开终端运行 `octact version` 和 `octact hosts code`。脚本和 MCP 使用实际绝对路径。
 
 首次启动会生成身份和密钥，默认在 `0.0.0.0:7680` 上监听并启用 EasyTier。只允许可信网络访问，避免将端口转发到公网。一个配置目录只运行一个节点。按[桌面指南](desktop.md)添加主机后，用 `octact status 别名` 核对身份和系统信息。
 
@@ -39,4 +25,4 @@ grep -F "  $file" SHA256SUMS | sha256sum -c - &&
 | 图形功能不可用 | 检查登录会话和[平台组件](architecture/gui-helper.md)，无头主机先用文件和命令工具 |
 | 客户端找不到工具 | 检查 `octact setup --list`、可执行路径及客户端重载结果 |
 
-卸载前按[CLI 示例](cli/SKILL.md)撤回不再需要的集成，退出窗口或停止服务后移除安装目录。用户配置和审计独立保留。
+卸载前按[CLI 示例](cli/SKILL.md)撤回不再需要的集成，退出窗口或停止服务后使用系统卸载程序。用户配置和审计独立保留。

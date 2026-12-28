@@ -86,6 +86,33 @@ runs:
         "$py" -m pip install --only-binary=:all: Pillow==11.0.0
         "$py" -B packaging/desktop.py "$GOOS" "$GOARCH" dist --sha "$GITHUB_SHA" "${args[@]}"
         "$py" -B packaging/test_desktop.py
+    - name: Prepare pinned per-user Inno Setup compiler on disposable Windows runner
+      if: inputs.os == 'windows'
+      shell: pwsh
+      run: |
+        $file = Join-Path $env:RUNNER_TEMP 'inno-6.7.1.exe'
+        $dir = Join-Path $env:RUNNER_TEMP 'inno'
+        Invoke-WebRequest 'https://github.com/jrsoftware/issrc/releases/download/is-6_7_1/innosetup-6.7.1.exe' -OutFile $file
+        if ((Get-FileHash $file).Hash -ne '4d11e8050b6185e0d49bd9e8cc661a7a59f44959a621d31d11033124c4e8a7b0') { throw 'Inno checksum' }
+        $proc = Start-Process -FilePath $file -ArgumentList @('/CURRENTUSER','/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-','/NOICONS',('/DIR="' + $dir + '"')) -WindowStyle Hidden -PassThru -Wait
+        if ($proc.ExitCode -ne 0) { throw 'Inno compiler unavailable' }
+        "ISCC=$dir\ISCC.exe" >> $env:GITHUB_ENV
+    - name: Build and read back installer payloads
+      shell: bash
+      run: |
+        py=python3
+        if [[ "$GOOS" == windows ]]; then py=python; fi
+        "$py" -B packaging/release/build_installers.py dist dist/installers "${OCTACT_RELEASE_TAG:-dev}" "$GITHUB_SHA" "$GOOS" "$GOARCH"
+        if [[ "$GOOS" == linux ]]; then
+          for pkg in dist/installers/*.deb; do
+            dpkg-deb --info "$pkg"
+            dpkg-deb --contents "$pkg"
+            test "$(dpkg-deb -f "$pkg" Architecture)" = "$GOARCH"
+            dpkg-deb -x "$pkg" "$RUNNER_TEMP/installed"
+          done
+          "$RUNNER_TEMP/installed/usr/bin/octact" version
+          "$RUNNER_TEMP/installed/usr/lib/octact-desktop/octact" version
+        fi
     - name: Windows x64 race tests
       if: inputs.os == 'windows' && inputs.arch == 'amd64'
       env:
@@ -97,8 +124,8 @@ runs:
       with:
         name: packages-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}-${{ inputs.os }}-${{ inputs.arch }}
         path: |
-          dist/octact_*
-          dist/Octact-desktop-*
+          dist/installers/*-Setup.exe
+          dist/installers/*.deb
         compression-level: 0
         if-no-files-found: error
         retention-days: 7

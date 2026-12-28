@@ -1,4 +1,4 @@
-// Package update installs portable releases only from a local command.
+// Package update checks installer releases and downloads only on a local command.
 // It is deliberately absent from all node and MCP dispatch tables.
 package update
 
@@ -13,7 +13,10 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"time"
 	"unicode"
@@ -73,12 +76,20 @@ type release struct {
 	Assets            []asset
 }
 
-func archiveName(tag, system, arch string) string {
-	ext := ".tar.gz"
+func installerName(kind, tag, system, arch string) string {
+	ext := ".deb"
 	if system == "windows" {
-		ext = ".zip"
+		ext = "-Setup.exe"
 	}
-	return fmt.Sprintf("octact_%s_%s_%s%s", tag, system, arch, ext)
+	return "Octact-" + kind + "-" + tag + "-" + system + "-" + arch + ext
+}
+
+func archiveName(tag, system, arch string) string {
+	return installerName("cli", tag, system, arch)
+}
+
+func desktopName(tag, system, arch string) string {
+	return installerName("desktop", tag, system, arch)
 }
 
 func (r release) catalog() (map[string]asset, error) {
@@ -214,11 +225,15 @@ func download(ctx context.Context, c *http.Client, a asset) ([]byte, error) {
 }
 
 func fetch(ctx context.Context, c *http.Client, r release, system, arch string) ([]byte, error) {
+	return fetchNamed(ctx, c, r, archiveName(r.Tag, system, arch))
+}
+
+func fetchNamed(ctx context.Context, c *http.Client, r release, name string) ([]byte, error) {
 	items, e := r.catalog()
 	if e != nil {
 		return nil, e
 	}
-	a, ok := items[archiveName(r.Tag, system, arch)]
+	a, ok := items[name]
 	if !ok {
 		return nil, errInvalid
 	}
@@ -254,16 +269,23 @@ func parse(b []byte) (map[string]string, error) {
 	return fields, nil
 }
 
-// Desktop never enters the portable installer, including the Windows dialog.
+// Neither edition ever unpacks or executes a downloaded installer.
 func Desktop(ctx context.Context, h Host, current string, args []string, out, diag io.Writer) int {
-	if len(args) != 1 || args[0] != "check" {
-		fmt.Fprintln(diag, "ERR_UPDATE_INVALID · 桌面版仅支持 octact update check，请另行下载并解压至新目录")
+	return installerCommand(ctx, h, current, "desktop", args, out, diag)
+}
+
+func installerCommand(ctx context.Context, h Host, current, kind string, args []string, out, diag io.Writer) int {
+	dir := ""
+	if len(args) == 2 && args[0] == "download" && args[1] != "" {
+		dir = args[1]
+	} else if len(args) != 1 || args[0] != "check" {
+		fmt.Fprintln(diag, "ERR_UPDATE_INVALID · 请用 "+program(runtime.GOOS)+" update check 或 update download <目录>，由系统安装程序完成升级")
 		return 50
 	}
 	c := github()
 	defer c.CloseIdleConnections()
 	system, arch := h.Target()
-	msg, err := desktopCheck(ctx, c, current, system, arch)
+	msg, err := installerUpdate(ctx, c, current, system, arch, kind, dir)
 	if err != nil {
 		fmt.Fprintln(diag, err)
 		return 50
@@ -272,27 +294,18 @@ func Desktop(ctx context.Context, h Host, current string, args []string, out, di
 	return 0
 }
 
-func desktopName(tag, system, arch string) string {
-	ext := ".tar.gz"
-	if system == "windows" {
-		ext = ".zip"
-	}
-	return "Octact-desktop-" + tag + "-" + system + "-" + arch + ext
-}
-
-func desktopCheck(ctx context.Context, c *http.Client, current, system, arch string) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
-	defer cancel()
+func installerUpdate(ctx context.Context, c *http.Client, current, system, arch, kind, dir string) (string, error) {
 	stable, err := check(ctx, c)
 	if err != nil {
 		return "", err
 	}
-	name := desktopName(stable.Tag, system, arch)
+	name := installerName(kind, stable.Tag, system, arch)
 	items, err := stable.catalog()
 	if err != nil {
 		return "", err
 	}
-	if _, ok := items[name]; !ok {
+	item, ok := items[name]
+	if !ok {
 		return "", errAbsent
 	}
 	if current != "dev" {
@@ -300,9 +313,26 @@ func desktopCheck(ctx context.Context, c *http.Client, current, system, arch str
 		if e != nil || cmp > 0 {
 			return "", errInvalid
 		}
-		if cmp == 0 {
-			return "桌面版已是最新版本 " + current, nil
+		if cmp == 0 && dir == "" {
+			return "已是最新版本 " + current, nil
 		}
 	}
-	return "桌面版 " + stable.Tag + " · 请校验 SHA256SUMS，完整解压到新目录\n" + name + "\nhttps://github.com/Rowe1104/Octact/releases/tag/" + stable.Tag, nil
+	if dir != "" {
+		data, err := fetchNamed(ctx, c, stable, name)
+		if err != nil {
+			return "", err
+		}
+		path := filepath.Join(dir, name)
+		file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+		if err != nil {
+			return "", err
+		}
+		_, err = file.Write(data)
+		if err = errors.Join(err, file.Close()); err != nil {
+			return "", err
+		}
+		return "已校验安装包，请手动安装 " + path + "\n" + item.Digest, nil
+	}
+	return "安装包 " + stable.Tag + " · 请核对 SHA256SUMS 并运行安装程序\n" + name + "\n" + item.Digest +
+		"\nhttps://github.com/Rowe1104/Octact/releases/tag/" + stable.Tag, nil
 }

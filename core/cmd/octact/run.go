@@ -17,7 +17,11 @@ type Build struct {
 
 func Run(b Build, args []string, stdout, stderr io.Writer) int {
 	if len(args) != 1 || (args[0] != "version" && args[0] != "--version") {
-		if _, err := fmt.Fprintln(stderr, "usage: octact version"); err != nil {
+		name := "octact"
+		if b.OS == "windows" {
+			name = "octact-cli.exe"
+		}
+		if _, err := fmt.Fprintln(stderr, "usage: "+name+" version"); err != nil {
 			return 50
 		}
 		return 2

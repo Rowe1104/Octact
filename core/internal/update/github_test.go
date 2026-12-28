@@ -9,6 +9,8 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -67,6 +69,42 @@ func TestRelease(t *testing.T) {
 		t.Fatal("terminal escape")
 	}
 }
+func TestInstallerDownload(t *testing.T) {
+	r, blobs := fixture("v1.0.0", []byte("installer"))
+	client := github()
+	client.Transport = transport(func(req *http.Request) (*http.Response, error) {
+		b := blobs[strings.TrimPrefix(req.URL.String(), downloads+r.Tag+"/")]
+		if req.URL.String() == latest {
+			b, _ = json.Marshal(r)
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(b))}, nil
+	})
+	for _, test := range []struct{ kind, system, arch, name string }{
+		{"cli", "windows", "amd64", "Octact-cli-v1.0.0-windows-amd64-Setup.exe"},
+		{"desktop", "linux", "arm64", "Octact-desktop-v1.0.0-linux-arm64.deb"},
+	} {
+		dir := t.TempDir()
+		get := func() error {
+			_, err := installerUpdate(t.Context(), client, "dev", test.system, test.arch, test.kind, dir)
+			return err
+		}
+		if err := get(); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(dir, test.name)
+		if data, err := os.ReadFile(path); err != nil || !bytes.Equal(data, blobs[test.name]) {
+			t.Fatal("installer mismatch", err)
+		}
+		if !os.IsExist(get()) {
+			t.Fatal("must not overwrite")
+		}
+	}
+	r.Assets[0].Name = "octact_v1.0.0_linux_amd64.tar.gz"
+	if _, err := r.catalog(); err == nil {
+		t.Fatal("portable release accepted")
+	}
+}
+
 func TestGitHub(t *testing.T) {
 	r, blobs := fixture("v1.0.0", []byte("archive"))
 	calls := 0

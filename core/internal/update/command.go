@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 )
@@ -80,20 +81,11 @@ func transactionDir(dir string) bool {
 }
 
 func Run(ctx context.Context, h Host, current string, args []string, out, diag io.Writer) int {
-	if len(args) == 0 {
-		return usage(diag)
-	}
-	image, e := os.Executable()
-	if e != nil {
-		return 50
-	}
-	client := github()
-	defer client.CloseIdleConnections()
-	return Installation{h, image, current}.Run(ctx, client, args, out, diag)
+	return installerCommand(ctx, h, current, "cli", args, out, diag)
 }
 
-// Installation binds the local process identity to its platform. Neither
-// the executable path nor the HTTP client is selected by command arguments.
+// Installation retains the legacy archive transaction for offline recovery tests.
+// Installed programs use installerCommand and never enter this path.
 type Installation struct {
 	Host
 	Image, Version string
@@ -150,7 +142,7 @@ func (l Installation) Run(ctx context.Context, client *http.Client, args []strin
 }
 
 func usage(w io.Writer) int {
-	fmt.Fprintln(w, "usage: octact update check | apply | rollback <backup-id> | recover | dialog (Windows)")
+	fmt.Fprintln(w, "usage: "+program(runtime.GOOS)+" update check | apply | rollback <backup-id> | recover | dialog (Windows)")
 	return 2
 }
 
@@ -183,7 +175,7 @@ func (c command) execute(ctx context.Context, op, id string) error {
 			return nil
 		}
 		if op == "check" {
-			c.show(summary + "\n可运行 octact update apply 安装")
+			c.show(summary + "\n可运行 " + program(c.system) + " update apply 安装")
 			return nil
 		}
 		if !c.confirm(summary+"\n\n"+warning+"\n确认下载并安装 "+r.Tag+"？", r.Tag) {
@@ -260,7 +252,7 @@ func (c command) execute(ctx context.Context, op, id string) error {
 	}
 	message := "已安装 " + tag + " · 请复查后手动启动"
 	if op == "apply" {
-		message += "\n回滚命令  octact update rollback " + backup
+		message += "\n回滚命令  " + program(c.system) + " update rollback " + backup
 	}
 	c.show(message)
 	return nil

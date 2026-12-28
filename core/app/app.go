@@ -68,11 +68,11 @@ func GuardHelper(h update.Native) (io.Closer, error) { return update.Guard(h) }
 
 func Execute(ctx context.Context, h ports.Host, args []string, in io.ReadCloser, out, diag io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprint(diag, cli.Usage)
+		fmt.Fprint(diag, cli.Usage())
 		return 2
 	}
 	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h" || args[0] == "help") {
-		fmt.Fprint(out, cli.Usage)
+		fmt.Fprint(out, cli.Usage())
 		return 0
 	}
 	if err := runV2(ctx, h, args, in, out); err != nil {
