@@ -338,7 +338,9 @@ def unpack(data, system):
                        if win else entry.type == tarfile.REGTYPE and not entry.linkname and not entry.pax_headers)
             require(regular and name not in files and len(files) < 65 and 0 < size <= left, "invalid member")
             if not win:
-                require(entry.mode == (0o755 if name in ("octact", "Octact/octact", "Octact/Octact.desktop")
+                require(not entry.uid and not entry.gid, "invalid file owner")
+                require(entry.mode == (0o755 if name in ("octact", "Octact/octact", "Octact/Octact.desktop",
+                                                        "Octact/helper/gui-helper")
                                        else 0o644), "invalid file mode")
             files[name] = src.read(entry) if win else src.extractfile(entry).read()
             left -= size
@@ -371,6 +373,25 @@ def verify_desktop(data, tag, sha, system, arch):
     verify_desktop_files(unpack(data, system), tag, sha, system, arch)
 
 
+def verify_x11(data, arch):
+    # ELF64 little-endian shared object. Reject a host-target mix-up before
+    # pinning the shared library into an otherwise correctly cross-built node.
+    machine = {"amd64": 62, "arm64": 183}[arch]
+    require(len(data) >= 64 and data[:7] == b"\x7fELF\x02\x01\x01" and
+            data[16:20] == b"\x03\0" + machine.to_bytes(2, "little"), "wrong X11 helper architecture")
+
+
+def verify_linux_helper(files, binary, arch):
+    require(files.get(binary), "missing Linux desktop binary")
+    for name in installers.GUI_FILES:
+        data = files.get("Octact/helper/" + name)
+        require(data and digest(data).encode() in files[binary], "Linux helper binding: " + name)
+        if name == "x11.so":
+            verify_x11(data, arch)
+        else:
+            require(data == (Path("platform/linux/helper") / name).read_bytes(), "Linux helper source: " + name)
+
+
 def verify_desktop_files(files, tag, sha, system, arch):
     desktop_name(tag, system, arch)
     win = system == "windows"
@@ -394,6 +415,8 @@ def verify_desktop_files(files, tag, sha, system, arch):
     else:
         expected.add(root + "Octact.desktop")
         expected.update(root + key for key in LINUX_ICONS)
+        expected.update(root + "helper/" + name for name in installers.GUI_FILES)
+        verify_linux_helper(files, binary, arch)
         if tag != "dev":
             require(f"X-Octact-Version={tag}\n".encode() in files[root + "Octact.desktop"], "Linux version")
     require(files.keys() == expected and all(files.values()), "desktop file set")

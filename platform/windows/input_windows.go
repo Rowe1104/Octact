@@ -2,9 +2,10 @@ package main
 
 import (
 	"context"
+	"math"
 	"os"
 	"runtime"
-	"syscall"
+	"strings"
 	"unicode/utf16"
 	"unsafe"
 
@@ -22,6 +23,22 @@ func keyInput(key, scan, flags uint32) winInput {
 	return winInput{Kind: 1, X: key | scan<<16, Y: flags}
 }
 func virtualKey(key string) uint32 {
+	switch strings.ToLower(key) {
+	case "return":
+		return 13
+	case "escape", "esc":
+		return 27
+	case "space":
+		return 32
+	case "left":
+		return 37
+	case "right":
+		return 39
+	case "up":
+		return 38
+	case "down":
+		return 40
+	}
 	if len(key) == 1 {
 		k := key[0]
 		if 'a' <= k && k <= 'z' {
@@ -31,7 +48,12 @@ func virtualKey(key string) uint32 {
 			return uint32(k)
 		}
 	}
-	return map[string]uint32{"Ctrl": 17, "Shift": 16, "Alt": 18, "Meta": 91, "Enter": 13, "Escape": 27, "ArrowLeft": 37, "ArrowRight": 39, "ArrowUp": 38, "ArrowDown": 40, "Home": 36, "End": 35, "Backspace": 8, "Delete": 46, "Tab": 9, " ": 32, "PageDown": 34, "PageUp": 33}[key]
+	for name, v := range map[string]uint32{"Ctrl": 17, "Shift": 16, "Alt": 18, "Meta": 91, "Enter": 13, "Escape": 27, "ArrowLeft": 37, "ArrowRight": 39, "ArrowUp": 38, "ArrowDown": 40, "Home": 36, "End": 35, "Backspace": 8, "Delete": 46, "Tab": 9, " ": 32, "PageDown": 34, "PageUp": 33} {
+		if strings.EqualFold(name, key) {
+			return v
+		}
+	}
+	return 0
 }
 func keyboard(a ports.Action) ([]winInput, ports.GUIError) {
 	var events []winInput
@@ -67,219 +89,296 @@ func screenPoint(c winRect, p ports.Point) (int32, int32) {
 	// normalized coordinates by the physical extent applies DPI exactly once.
 	return min(c.r-1, c.l+int32(p.X*float64(c.r-c.l))), min(c.b-1, c.t+int32(p.Y*float64(c.b-c.t)))
 }
-func mouseEvents(h uintptr, a ports.Action) ([]winInput, ports.GUIError) {
-	rect, ok := clientRect(h)
-	if !ok {
-		return nil, noWindow
-	}
-	metric := func(index uintptr) int32 { return int32(win("GetSystemMetrics", index)) }
-	left, top, width, height := metric(76), metric(77), metric(78), metric(79)
-	var events []winInput
-	move := func(p ports.Point) bool {
-		x, y := screenPoint(rect, p)
-		if width <= 0 || height <= 0 || x < left || y < top || x >= left+width || y >= top+height {
-			return false
-		}
-		hit := win("WindowFromPoint", uintptr(uint32(x))|uintptr(uint32(y))<<32)
-		if win("GetAncestor", hit, 2) != h || windowPID(hit) != windowPID(h) {
-			return false
-		}
-		scale := func(v, n int32) uint32 { return uint32((int64(v)*65536 + 32768) / int64(n)) }
-		events = append(events, winInput{X: scale(x-left, width), Y: scale(y-top, height), Flags: 0xc001})
-		return true
-	}
-	button := func(f uint32) { events = append(events, winInput{Flags: f}) }
-	if a.Action == "drag" {
-		if !move(a.From) {
-			return nil, staleGUI
-		}
-		button(2)
-		if !move(a.To) {
-			return nil, staleGUI
-		}
-		button(4)
-	} else {
-		if !move(a.Point) {
-			return nil, staleGUI
-		}
-		switch a.Action {
-		case "click":
-			button(2)
-			button(4)
-		case "double_click":
-			button(2)
-			button(4)
-			button(2)
-			button(4)
-		case "right_click":
-			button(8)
-			button(16)
-		case "scroll":
-			events = append(events, winInput{Flags: 0x800, Data: uint32(a.Delta)})
-		default:
-			return nil, "ERR_INVALID_PARAMS"
+
+// Return only releases for the prefix accepted by SendInput. Never release
+// an unrelated key when UIPI, a desktop switch or cancellation interrupts.
+func releases(sent []winInput) []winInput {
+	var pending []winInput
+	for _, ev := range sent {
+		if ev.Kind == 1 {
+			if ev.Y&2 == 0 {
+				ev.Y |= 2
+				pending = append(pending, ev)
+			} else if len(pending) > 0 {
+				pending = pending[:len(pending)-1]
+			}
+		} else {
+			switch ev.Flags {
+			case 2, 8, 32:
+				ev.Flags *= 2
+				pending = append(pending, ev)
+			case 4, 16, 64:
+				if len(pending) > 0 {
+					pending = pending[:len(pending)-1]
+				}
+			}
 		}
 	}
-	return events, ""
+	for i, j := 0, len(pending)-1; i < j; i, j = i+1, j-1 {
+		pending[i], pending[j] = pending[j], pending[i]
+	}
+	return pending
 }
-func inputGate(w ports.Window, a ports.Action) ports.GUIError {
-	h, e := targetWindow(w)
-	if e != "" {
+
+func sendInput(events []winInput) int {
+	if len(events) == 0 {
+		return 0
+	}
+	return int(win("SendInput", uintptr(len(events)), uintptr(unsafe.Pointer(&events[0])), unsafe.Sizeof(winInput{})))
+}
+
+func interpolate(path []ports.Point, c winRect) []ports.Point {
+	if len(path) < 2 {
+		return nil
+	}
+	points := []ports.Point{path[0]}
+	for i, p := range path[1:] {
+		start := path[i]
+		dx, dy := p.X-start.X, p.Y-start.Y
+		steps := max(1, int(math.Ceil(math.Hypot(dx*float64(c.r-c.l), dy*float64(c.b-c.t))/8)))
+		if len(points)+steps > 512 {
+			return nil
+		}
+		for j := 1; j <= steps; j++ {
+			t := float64(j) / float64(steps)
+			points = append(points, ports.Point{X: start.X + dx*t, Y: start.Y + dy*t})
+		}
+	}
+	return points
+}
+
+func inputHeld() bool {
+	for _, key := range []uintptr{1, 2, 4, 16, 17, 18, 91, 92} {
+		if win("GetAsyncKeyState", key)&0x8000 != 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func physicalInput(ctx context.Context, h uintptr, a ports.Action, gate func(bool) ports.GUIError) ports.GUIError {
+	if e := gate(false); e != "" {
 		return e
 	}
-	if win("GetForegroundWindow") != h || w.Minimized {
-		return staleGUI
+	if inputHeld() {
+		return "ERR_BUSY"
 	}
+	a.Report.Method = "send_input"
+	switch a.Action {
+	case "press_key", "hotkey":
+		batch, e := keyboard(a)
+		if e != "" {
+			return e
+		}
+		if e = gate(false); e != "" {
+			return e
+		}
+		return sendBatch(sendInput, batch)
+	}
+	c, ok := clientRect(h)
+	if !ok {
+		return noWindow
+	}
+	return runPointer(ctx, windowsPointer(h, gate), c, a)
+}
+
+// A partial batch may have delivered a button or modifier down.
+// Only release the accepted prefix; do not send the remaining action.
+func sendBatch(send func([]winInput) int, batch []winInput) ports.GUIError {
+	n := send(batch)
+	if n == len(batch) {
+		return ""
+	}
+	if n == 0 {
+		return failedInput
+	}
+	if up := releases(batch[:n]); len(up) > 0 {
+		send(up)
+	}
+	return "ERR_OUTCOME_UNKNOWN"
+}
+
+func pointBatch(a ports.Action) []winInput {
+	mods := mouseModifiers(a.Modifiers)
+	batch := mods
+	button := func(flags ...uint32) {
+		for _, f := range flags {
+			batch = append(batch, winInput{Flags: f})
+		}
+	}
+	switch a.Action {
+	case "click":
+		button(2, 4)
+	case "double_click":
+		button(2, 4, 2, 4)
+	case "right_click":
+		button(8, 16)
+	case "middle_click":
+		button(32, 64)
+	case "scroll":
+		batch = append(batch, winInput{Flags: 0x800, Data: uint32(a.Delta)})
+	default:
+		return nil
+	}
+	return append(batch, releases(mods)...)
+}
+
+func mouseModifiers(names []string) []winInput {
+	var mods []winInput
+	for _, m := range names {
+		mods = append(mods, keyInput(virtualKey(m), 0, 0))
+	}
+	return mods
+}
+
+const (
+	foregroundDenied  ports.GUIError = "ERR_FOREGROUND_DENIED"
+	foregroundChanged ports.GUIError = "ERR_FOREGROUND_CHANGED"
+)
+
+// GetLastInputInfo is session-local. Use modulo DWORD arithmetic at tick wrap.
+func foregroundIdle(now, last uint32) bool { return int32(now-last) >= 5000 }
+
+func inputIntegrity(pid int) ports.GUIError {
 	own, e := integrity(uint32(os.Getpid()))
 	if e != "" {
 		return e
 	}
-	target, e := integrity(uint32(w.PID))
+	target, e := integrity(uint32(pid))
 	if e != "" {
 		return e
 	}
 	if target > own {
 		return "ERR_UIPI_BLOCKED"
 	}
-	if a.Target != nil {
-		child := handleID(a.Target.ID)
-		if win("IsChild", h, child) == 0 || windowPID(child) != uint32(w.PID) || win("IsWindowEnabled", child) == 0 || win("IsWindowVisible", child) == 0 {
-			return staleGUI
-		}
-		if a.Action == "type_text" {
-			var state struct {
-				Size, Flags                               uint32
-				Active, Focus, Capture, Menu, Move, Caret uintptr
-				Rect                                      winRect
-			}
-			state.Size = uint32(unsafe.Sizeof(state))
-			if win("GetGUIThreadInfo", 0, uintptr(unsafe.Pointer(&state))) == 0 || state.Focus != child || state.Active != h {
-				return staleGUI
-			}
-		}
+	return ""
+}
+
+type foregroundInput struct {
+	now, last uint32
+	recent    bool
+}
+
+func readForegroundInput() (foregroundInput, ports.GUIError) {
+	var last struct{ Size, Tick uint32 }
+	last.Size = uint32(unsafe.Sizeof(last))
+	if win("GetLastInputInfo", uintptr(unsafe.Pointer(&last))) == 0 {
+		return foregroundInput{}, deniedGUI
+	}
+	now, _, _ := kernel.NewProc("GetTickCount").Call()
+	return foregroundInput{now: uint32(now), last: last.Tick, recent: !foregroundIdle(uint32(now), last.Tick)}, ""
+}
+
+// Keep a recent input timestamp distinct from held input and other
+// conflicts. Only a completed setter can offer a later, read-only check.
+func foregroundStatus(before uintptr) (foregroundInput, ports.GUIError) {
+	if _, code := activeSession(); code != "" {
+		return foregroundInput{}, code
+	}
+	input, code := readForegroundInput()
+	if code != "" {
+		return input, code
+	}
+	if inputHeld() || win("GetAsyncKeyState", 5)&0x8000 != 0 || win("GetAsyncKeyState", 6)&0x8000 != 0 {
+		return input, "ERR_BUSY"
+	}
+	if before == 0 || win("GetForegroundWindow") != before {
+		return input, foregroundChanged
+	}
+	return input, ""
+}
+
+func foregroundReady(before uintptr) ports.GUIError {
+	input, e := foregroundStatus(before)
+	if e != "" {
+		return e
+	}
+	if input.recent {
+		return "ERR_BUSY"
 	}
 	return ""
 }
-func nativeAction(ctx context.Context, w ports.Window, a ports.Action, gate func() error) error {
-	h, e := targetWindow(w)
-	if e != "" {
-		return e
-	}
-	if a.Target != nil {
-		found := false
-		nodes, e := controls(ctx, w)
-		if e != "" {
-			return e
-		}
-		for _, n := range nodes {
-			if n == *a.Target && n.Enabled {
-				found = true
-				break
-			}
-		}
-		if !found {
-			return staleGUI
-		}
-		if a.Action != "type_text" {
-			return semantic(h, a, gate)
-		}
-	}
-	var events []winInput
-	switch a.Action {
-	case "press_key", "hotkey", "type_text":
-		events, e = keyboard(a)
-	default:
-		events, e = mouseEvents(h, a)
-	}
-	if e != "" {
-		return e
-	}
-	if err := gate(); err != nil {
-		return err
-	}
-	count := win("SendInput", uintptr(len(events)), uintptr(unsafe.Pointer(&events[0])), unsafe.Sizeof(winInput{}))
-	if int(count) != len(events) {
-		return failedInput
-	}
-	return nil
-}
-func semantic(h uintptr, a ports.Action, gate func() error) error {
-	child := handleID(a.Target.ID)
-	var msg, param, result uintptr
-	var value *uint16
-	switch a.Action {
-	case "click":
-		switch a.Target.Role {
-		case "button", "radio", "checkbox":
-			msg = 0xf5
-		default:
-			return ports.GUIError("ERR_UNAVAILABLE")
-		}
-	case "set_value":
-		if a.Target.Role != "input" {
-			return ports.GUIError("ERR_UNAVAILABLE")
-		}
-		var err error
-		value, err = syscall.UTF16PtrFromString(a.Text)
-		if err != nil {
-			return ports.GUIError("ERR_ENCODING")
-		}
-		msg = 12
-	case "focus":
-		if err := gate(); err != nil {
-			return err
-		}
-		thread := win("GetWindowThreadProcessId", h, 0)
-		current, _, _ := kernel.NewProc("GetCurrentThreadId").Call()
-		if thread != current {
-			if win("AttachThreadInput", current, thread, 1) == 0 {
-				return failedInput
-			}
-			defer win("AttachThreadInput", current, thread, 0)
-		}
-		if err := gate(); err != nil {
-			return err
-		}
-		win("SetFocus", child)
-		if win("GetFocus") != child {
-			return failedInput
-		}
-		return nil
-	case "right_click":
-		msg = 0x7b
-		param = child
-	case "double_click":
-		// Standard button controls expose a double click notification only
-		// when BS_NOTIFY is set. Never synthesize a coordinate fallback.
-		if a.Target.Role != "button" || win("GetWindowLongW", child, ^uintptr(15))&0x4000 == 0 {
-			return ports.GUIError("ERR_UNAVAILABLE")
-		}
-		msg = 0x203
-	default:
-		return ports.GUIError("ERR_UNAVAILABLE")
-	}
-	if err := gate(); err != nil {
-		return err
-	}
-	if win("SendMessageTimeoutW", child, msg, param, uintptr(unsafe.Pointer(value)), 0x22, 250, uintptr(unsafe.Pointer(&result))) == 0 || msg == 12 && result == 0 {
-		return failedInput
-	}
-	return nil
-}
+
 func (g *nativeGUI) Act(ctx context.Context, w ports.Window, a ports.Action) error {
+	if !g.acting.CompareAndSwap(false, true) {
+		return ports.GUIError("ERR_BUSY")
+	}
+	defer g.acting.Store(false)
+	g.pending.Store(nil)
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
-	gate := func() error {
+	h := handleID(w.ID)
+	if a.Report == nil {
+		a.Report = &ports.ActionReport{Verification: "unverified"}
+	}
+	if a.Action == "activate" {
+		if code := g.activate(ctx, w, a.Report, a.ObservationScope); code != "" {
+			return code
+		}
+		return nil
+	}
+	foreground := a.Ref == "" || a.Action == "focus" || a.Action == "type_text"
+	check := func(dragging bool) ports.GUIError {
 		if e := g.check(ctx, w.Session); e != "" {
 			return e
 		}
-		if e := inputGate(w, a); e != "" {
+		if _, e := checkTargetWindow(w, dragging); e != "" {
+			return e
+		}
+		if w.Minimized || win("IsWindowEnabled", h) == 0 {
+			return staleGUI
+		}
+		if e := inputIntegrity(w.PID); e != "" {
+			return e
+		}
+		if ctx.Err() != nil {
+			return "ERR_CANCELLED"
+		}
+		if foreground && win("GetForegroundWindow") != h {
+			return "ERR_WINDOW_NOT_FOCUSED"
+		}
+		return ""
+	}
+	gate := func() ports.GUIError { return check(false) }
+	if e := gate(); e != "" {
+		return e
+	}
+	before := win("GetForegroundWindow")
+	defer func() {
+		after := win("GetForegroundWindow")
+		if before == h || after == h {
+			a.Report.Delivery = "foreground"
+		} else if before == after {
+			a.Report.Delivery = "background"
+		}
+	}()
+	// Even without a supplied ref, require an editable focused receiver.
+	if a.Action == "type_text" && a.Target == nil {
+		elems, e := g.Controls(ctx, w)
+		if e != "" {
+			return e
+		}
+		for i := range elems {
+			if elems[i].Focused {
+				if a.Target != nil {
+					return staleGUI
+				}
+				a.Target = &elems[i]
+				a.Ref = elems[i].ID
+			}
+		}
+		if a.Target == nil {
+			return staleGUI
+		}
+	}
+	if a.Target != nil {
+		if _, e := automationTree(ctx, w, &a, gate); e != "" {
 			return e
 		}
 		return nil
 	}
-	if err := gate(); err != nil {
-		return err
+	if e := physicalInput(ctx, h, a, check); e != "" {
+		return e
 	}
-	return nativeAction(ctx, w, a, gate)
+	return nil
 }

@@ -257,6 +257,7 @@ class Catalog(Scratch):
             for kind in ("cli", "desktop"):
                 files = {"octact": b"elf", "LICENSE": b"license"}
                 if kind == "desktop":
+                    files.update({"helper/" + name: name.encode() for name in installers.GUI_FILES})
                     # Fixture headers for the dependency-free release verifier.
                     for size in (16, 24, 32, 48, 64, 128, 256, 512):
                         files[f"hicolor/{size}x{size}/apps/octact.png"] = (
@@ -266,6 +267,9 @@ class Catalog(Scratch):
                         files[name + ".png"] = (icons.BRAND / (name + ".png")).read_bytes()
                     layout = installers.linux_files(files, kind)
                     for key, value in files.items():
+                        if key.startswith("helper/"):
+                            self.assertEqual(layout["usr/libexec/octact/" + key.removeprefix("helper/")], value)
+                            continue
                         prefix = "usr/share/icons/" if key.startswith("hicolor/") else "usr/lib/octact-desktop/"
                         self.assertEqual(layout[prefix + key], value)
                     self.assertIn(b"Icon=octact\nStartupWMClass=Octact\n",

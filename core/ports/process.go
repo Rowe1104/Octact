@@ -1,11 +1,13 @@
 package ports
 
-// ProcessRequest describes a background process started via process_start.
+// ProcessRequest describes a managed process started via process_start.
 type ProcessRequest struct {
-	Command string            `json:"command,omitempty"`
-	Argv    []string          `json:"argv,omitempty"`
-	Cwd     string            `json:"cwd,omitempty"`
-	Env     map[string]string `json:"env,omitempty"`
+	Foreground bool              `json:"foreground,omitempty"`
+	Visible    bool              `json:"visible,omitempty"`
+	Command    string            `json:"command,omitempty"`
+	Argv       []string          `json:"argv,omitempty"`
+	Cwd        string            `json:"cwd,omitempty"`
+	Env        map[string]string `json:"env,omitempty"`
 }
 
 // OSProcess describes an operating system process returned by process_list.

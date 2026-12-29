@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"fmt"
 	"image"
 	"os"
@@ -50,13 +51,15 @@ func perMonitor() bool {
 
 type nativeGUI struct {
 	instance     string
+	acting       atomic.Bool
+	pending      atomic.Pointer[foregroundCheck]
 	epoch        atomic.Uint64
 	active       atomic.Bool
 	disconnected atomic.Bool
 }
 
 func newNativeGUI(ctx context.Context, instance string) *nativeGUI {
-	g := &nativeGUI{instance: instance}
+	g := &nativeGUI{instance: instance + "-" + rand.Text()}
 	ready := make(chan struct{})
 	go g.watch(ctx, ready)
 	<-ready
@@ -77,6 +80,7 @@ func (g *nativeGUI) watch(ctx context.Context, ready chan struct{}) {
 	restore := subclass(h, func(msg nativeMessage) bool {
 		if msg.kind == 0x2b1 || msg.kind == 0x7e {
 			g.epoch.Add(1)
+			g.pending.Store(nil)
 			if msg.kind == 0x2b1 && (msg.wp == 2 || msg.wp == 4 || msg.wp == 6) {
 				g.disconnected.Store(true)
 			}
@@ -97,6 +101,7 @@ func (g *nativeGUI) watch(ctx context.Context, ready chan struct{}) {
 	g.epoch.Store(1)
 	g.active.Store(true)
 	defer g.active.Store(false)
+	defer g.pending.Store(nil)
 	close(ready)
 	tick := time.NewTicker(10 * time.Millisecond)
 	defer tick.Stop()
@@ -109,6 +114,11 @@ func (g *nativeGUI) watch(ctx context.Context, ready chan struct{}) {
 			for win("PeekMessageW", uintptr(unsafe.Pointer(&msg)), 0, 0, 0, 1) != 0 {
 
 				win("DispatchMessageW", uintptr(unsafe.Pointer(&msg)))
+			}
+			// Invalidate an outstanding check on observed loss of continuity
+			// between requests. This path never sends a window message.
+			if check := g.pending.Load(); check != nil && (!time.Now().Before(check.expires) || !check.stillCurrent()) {
+				g.pending.CompareAndSwap(check, nil)
 			}
 		}
 	}
@@ -295,23 +305,14 @@ func windowPID(h uintptr) uint32 {
 	win("GetWindowThreadProcessId", h, uintptr(unsafe.Pointer(&pid)))
 	return pid
 }
-func nameOf(h uintptr, child bool) (string, ports.GUIError) {
-	// WM_GETTEXT is marshalled by USER for cross-process standard controls.
+func nameOf(h uintptr) (string, ports.GUIError) {
 	var b [4097]uint16
-	var n uintptr
-	if child {
-		if win("SendMessageTimeoutW", h, 13, uintptr(len(b)), uintptr(unsafe.Pointer(&b)), 0x22, 150, uintptr(unsafe.Pointer(&n))) == 0 {
-			return "", deniedGUI
+	n, _, err := user.NewProc("GetWindowTextW").Call(h, uintptr(unsafe.Pointer(&b)), uintptr(len(b)))
+	if n == 0 && err != syscall.Errno(0) {
+		if win("IsWindow", h) == 0 {
+			return "", noWindow
 		}
-	} else {
-		var err error
-		n, _, err = user.NewProc("GetWindowTextW").Call(h, uintptr(unsafe.Pointer(&b)), uintptr(len(b)))
-		if n == 0 && err != syscall.Errno(0) {
-			if win("IsWindow", h) == 0 {
-				return "", noWindow
-			}
-			return "", deniedGUI
-		}
+		return "", deniedGUI
 	}
 	if n >= uintptr(len(b)-1) {
 		return "", "ERR_LIMIT"
@@ -335,14 +336,19 @@ func windowOf(h uintptr, session string) (ports.Window, ports.GUIError) {
 	if !ok || pid == 0 || dpi == 0 || win("IsWindowVisible", h) == 0 {
 		return w, noWindow
 	}
-	name, e := nameOf(h, false)
+	name, e := nameOf(h)
 	if e != "" {
 		return w, e
 	}
 	level, err := integrity(pid)
 	// An unreadable token must never imply that input is safe.
 	scale := float64(dpi) / 96
-	return ports.Window{Session: session, ID: strconv.FormatUint(uint64(h), 10), PID: int(pid), Title: name, Elevated: err != "" || level >= 0x3000, Minimized: win("IsIconic", h) != 0, Physical: r.rect(1), Logical: r.rect(scale), Scale: scale}, ""
+	client, valid := clientRect(h)
+	var physical ports.Rect
+	if valid {
+		physical = client.rect(1)
+	}
+	return ports.Window{Foreground: win("GetForegroundWindow") == h, Client: physical, Session: session, ID: strconv.FormatUint(uint64(h), 10), PID: int(pid), Title: name, Elevated: err != "" || level >= 0x3000, Minimized: win("IsIconic", h) != 0, Physical: r.rect(1), Logical: r.rect(scale), Scale: scale}, ""
 }
 func (g *nativeGUI) Windows(ctx context.Context, generation string) ([]ports.Window, ports.GUIError) {
 	if e := g.check(ctx, generation); e != "" {
@@ -374,13 +380,29 @@ func (g *nativeGUI) Windows(ctx context.Context, generation string) ([]ports.Win
 }
 func handleID(id string) uintptr { h, _ := strconv.ParseUint(id, 10, 64); return uintptr(h) }
 func targetWindow(w ports.Window) (uintptr, ports.GUIError) {
+	return checkTargetWindow(w, false)
+}
+
+func checkTargetWindow(w ports.Window, dragging bool) (uintptr, ports.GUIError) {
 	h := handleID(w.ID)
 	current, e := windowOf(h, w.Session)
-	if e != "" || current.PID != w.PID || current.Physical != w.Physical || current.Scale != w.Scale {
+	if e != "" || !matchesTarget(w, current, dragging) {
 		return 0, noWindow
 	}
 	return h, ""
 }
+func sameInputTarget(w, current ports.Window) bool {
+	return matchesTarget(w, current, false)
+}
+
+// A stroke may add a dirty marker to the title. Only after the button
+// press has been confirmed may that presentation change be ignored.
+func matchesTarget(w, current ports.Window, dragging bool) bool {
+	return current.Session == w.Session && current.ID == w.ID && current.PID == w.PID && current.Physical == w.Physical &&
+		current.Scale == w.Scale && current.Client == w.Client && current.Minimized == w.Minimized &&
+		(dragging || current.Title == w.Title)
+}
+
 func clientRect(h uintptr) (winRect, bool) {
 	var r winRect
 	var pt [2]int32
@@ -395,70 +417,15 @@ func normalized(r, c winRect) ports.Bounds {
 	}
 	return ports.Bounds{Start: point(r.l, r.t), End: point(r.r, r.b)}
 }
-func controls(ctx context.Context, w ports.Window) ([]ports.Element, ports.GUIError) {
-	h, e := targetWindow(w)
-	if e != "" {
-		return nil, e
-	}
-	c, ok := clientRect(h)
-	if !ok {
-		return nil, noWindow
-	}
-	key, list := registerList()
-	defer callbacks.Delete(key)
-	win("EnumChildWindows", h, windowCallback, key)
-	if len(list.handles) > 8192 {
-		return nil, "ERR_LIMIT"
-	}
-	out := []ports.Element{}
-	for _, child := range list.handles {
-		if ctx.Err() != nil {
-			return nil, "ERR_CANCELLED"
-		}
-		if win("IsWindowVisible", child) == 0 || windowPID(child) != uint32(w.PID) {
-			continue
-		}
-		r, ok := windowRect(child)
-		if !ok {
-			continue
-		}
-		b := normalized(r, c)
-		if b.Start.X >= b.End.X || b.Start.Y >= b.End.Y {
-			continue
-		}
-		var class [256]uint16
-		if win("GetClassNameW", child, uintptr(unsafe.Pointer(&class)), 256) == 0 {
-			return nil, staleGUI
-		}
-		role := map[string]string{"button": "button", "edit": "input", "static": "text", "combobox": "select", "listbox": "list", "systabcontrol32": "tab"}[strings.ToLower(syscall.UTF16ToString(class[:]))]
-		if role == "" {
-			role = "unknown"
-		}
-		style := win("GetWindowLongW", child, ^uintptr(15))
-		if role == "input" && style&32 != 0 {
-			continue
-		}
-		if role == "button" {
-			switch style & 15 {
-			case 2, 3, 5, 6:
-				role = "checkbox"
-			case 4, 9:
-				role = "radio"
-			}
-		}
-		name, e := nameOf(child, true)
-		if e != "" {
-			return nil, e
-		}
-		out = append(out, ports.Element{ID: fmt.Sprint(child), Parent: fmt.Sprint(win("GetParent", child)), Role: role, Name: name, Enabled: win("IsWindowEnabled", child) != 0, Bounds: b})
-	}
-	return out, ""
-}
 func (g *nativeGUI) Controls(ctx context.Context, w ports.Window) ([]ports.Element, ports.GUIError) {
 	if e := g.check(ctx, w.Session); e != "" {
 		return nil, e
 	}
-	return controls(ctx, w)
+	elements, code := automationTree(ctx, w, nil, nil)
+	if code != "" {
+		return nil, code
+	}
+	return elements, g.check(ctx, w.Session)
 }
 func (g *nativeGUI) Capture(ctx context.Context, w ports.Window) (image.Image, ports.GUIError) {
 	if e := g.check(ctx, w.Session); e != "" {
@@ -468,6 +435,9 @@ func (g *nativeGUI) Capture(ctx context.Context, w ports.Window) (image.Image, p
 	if e != "" {
 		return nil, e
 	}
+	if _, code := targetWindow(w); code != "" {
+		return nil, code
+	}
 	return im, g.check(ctx, w.Session)
 }
 func printWindow(w ports.Window) (image.Image, ports.GUIError) {
@@ -475,13 +445,35 @@ func printWindow(w ports.Window) (image.Image, ports.GUIError) {
 	if e != "" {
 		return nil, e
 	}
-	width, height := w.Physical.Width, w.Physical.Height
 	if w.Minimized {
 		return nil, invalidFrame
 	}
-	if width*height > 24<<20 {
+	if win("IsHungAppWindow", h) != 0 {
+		return nil, invalidFrame
+	}
+	return capturePixels(h, w.Physical)
+}
+
+func (g *nativeGUI) CaptureDisplay(ctx context.Context, s ports.SessionInfo, d ports.Display) (image.Image, ports.GUIError) {
+	if e := g.check(ctx, s.Generation); e != "" {
+		return nil, e
+	}
+	im, e := capturePixels(0, d.Physical)
+	if e != "" {
+		return nil, e
+	}
+	return im, g.check(ctx, s.Generation)
+}
+
+func capturePixels(h uintptr, r ports.Rect) (image.Image, ports.GUIError) {
+	width, height := r.Width, r.Height
+	if width <= 0 || height <= 0 || width > (24<<20)/height {
 		return nil, "ERR_LIMIT"
 	}
+	// GdiFlush drains the calling thread's batch. Keep the DC on that
+	// thread until all deferred GDI cleanup, including ReleaseDC, finishes.
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
 	dc := win("GetWindowDC", h)
 	if dc == 0 {
 		return nil, deniedGUI
@@ -506,10 +498,20 @@ func printWindow(w ports.Window) (image.Image, ports.GUIError) {
 	defer gdiCall("SelectObject", mem, old)
 	raw := unsafe.Slice(pixels, width*height*4)
 	clear(raw)
-	if win("PrintWindow", h, mem, 2) == 0 {
+	var captured bool
+	if h == 0 {
+		// SRCCOPY | CAPTUREBLT from the virtual screen, including negative origins.
+		captured = gdiCall("BitBlt", mem, 0, 0, uintptr(width), uintptr(height), dc, uintptr(r.X), uintptr(r.Y), 0x40cc0020) != 0
+	} else {
+		captured = win("PrintWindow", h, mem, 2) != 0
+	}
+	return capturedFrame(raw, width, height, captured && gdiCall("GdiFlush") != 0)
+}
+
+func capturedFrame(raw []byte, width, height int, captured bool) (image.Image, ports.GUIError) {
+	if !captured {
 		return nil, invalidFrame
 	}
-	gdiCall("GdiFlush")
 	im := image.NewRGBA(image.Rect(0, 0, width, height))
 	for i := 0; i < len(raw); i += 4 {
 		im.Pix[i], im.Pix[i+1], im.Pix[i+2], im.Pix[i+3] = raw[i+2], raw[i+1], raw[i], 255

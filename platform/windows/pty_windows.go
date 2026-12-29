@@ -92,7 +92,7 @@ func (platform) OpenPTY(req ports.PTYRequest) (ports.PTYSession, error) {
 		syscall.CloseHandle(syscall.Handle(job))
 		return nil, os.ErrInvalid
 	}
-	pi, err := spawnWithJob(exePath, cmdLine, dir, env, nil, job, t.console)
+	pi, err := spawnWithJob(exePath, cmdLine, dir, env, nil, job, t.console, syscall.SW_HIDE)
 	if err != nil {
 		in.Close()
 		out.Close()

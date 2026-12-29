@@ -183,6 +183,22 @@ try {
   await click("MCP & Skills");
   await page.getByText("Orca", { exact: false }).first().waitFor();
   await page.setViewportSize({ width: 1280, height: 1120 });
+  const verifyClients = async () => {
+    for (const [name, status, action] of [
+      ["Orca", /MCP 已安装.*Skills 已安装/s, "更新"],
+      ["Codex", /MCP 已安装.*Skills 可选/s, "选装 Skills"],
+      ["Antigravity", /MCP 未安装.*Skills 已安装/s, "补全安装"],
+      ["Cursor", /MCP 未安装.*Skills 未安装/s, "一键安装"],
+    ]) {
+      const row = page.locator(".client").filter({ hasText: name });
+      assert.match(await row.innerText(), status);
+      await row.getByRole("button", { name: action, exact: true }).waitFor();
+      if (name === "Codex") {
+        assert.doesNotMatch(await row.innerText(), /补全安装|异常|失败/);
+      }
+    }
+  };
+  await verifyClients();
   await shot("06-mcp");
   await page.locator(".client-name").first().click();
   await shot("17-paths");
@@ -206,7 +222,7 @@ try {
   }
   await click("AI 安装提示词");
   await page.setViewportSize({ width: 1280, height: 900 });
-  await click("MCP Tools · 22");
+  await click("MCP Tools · 23");
   await click("hosts_list");
   await page.locator(".browser").evaluate((e) => e.scrollIntoView());
   await shot("20-tool");
@@ -271,12 +287,18 @@ try {
   }
   await click("MCP & Skills");
   await page.setViewportSize({ width: 1280, height: 1120 });
+  await verifyClients();
   await shot("11-mcp-light");
   await click("复制 AI 安装提示词");
   assert.equal(
     (await page.evaluate(() => window.copied)).split("\n").length,
     5,
   );
+  assert.match(await page.evaluate(() => window.copied), /MCP 可单独使用/);
+  const codex = page.locator(".client").filter({ hasText: "Codex" });
+  await codex.getByText("选装 Skills").click();
+  await codex.getByText("Skills 已安装").waitFor();
+  await codex.getByText("更新").waitFor();
   const cursor = page.locator(".client").filter({ hasText: "Cursor" });
   await cursor.getByText("一键安装").click();
   await cursor.getByText("移除").click();

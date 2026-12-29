@@ -127,18 +127,45 @@ func (mp *managedProc) killIfRunning(force bool) error {
 	return err
 }
 
-func (e *Engine) handleProcessStart(data json.RawMessage) (any, error) {
+func (e *Engine) handleProcessStart(ctx context.Context, data json.RawMessage) (any, error) {
 	var req struct {
-		Host    string            `json:"host"`
-		Command string            `json:"command"`
-		Argv    []string          `json:"argv"`
-		Cwd     string            `json:"cwd"`
-		Env     map[string]string `json:"env"`
+		Host string `json:"host"`
+		ports.ProcessRequest
 	}
 	if err := decodeStrict(data, &req); err != nil {
 		return nil, err
 	}
-	if req.Command == "" && len(req.Argv) == 0 || req.Command != "" && len(req.Argv) > 0 {
+	// encoding/json otherwise accepts null as false and case-insensitive field names.
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return nil, protocol.ErrParams
+	}
+	for key, value := range fields {
+		if strings.EqualFold(key, "foreground") && (key != "foreground" || string(value) == "null") ||
+			strings.EqualFold(key, "visible") && (key != "visible" || string(value) == "null") ||
+			req.Visible && strings.EqualFold(key, "command") {
+			return nil, protocol.ErrParams
+		}
+	}
+	if fields["foreground"] != nil {
+		if _, err := protocol.ParseObject(data); err != nil {
+			return nil, protocol.ErrParams
+		}
+	}
+	if req.Foreground {
+		// Only the exact, explicit opt-in may cross the foreground boundary.
+		if !req.Visible || req.Host != "local" || fields["host"] == nil {
+			return nil, protocol.ErrParams
+		}
+		for key := range fields {
+			switch key {
+			case "host", "argv", "cwd", "env", "visible", "foreground":
+			default:
+				return nil, protocol.ErrParams
+			}
+		}
+	}
+	if (req.Command == "") == (len(req.Argv) == 0) || (req.Visible && (fields["argv"] == nil || len(req.Argv) == 0 || req.Argv[0] == "")) {
 		return nil, protocol.ErrParams
 	}
 	e.mu.Lock()
@@ -147,12 +174,19 @@ func (e *Engine) handleProcessStart(data json.RawMessage) (any, error) {
 		return nil, protocol.ErrUnavailable
 	}
 	e.mu.Unlock()
-	proc, err := e.native.StartProcess(ports.ProcessRequest{
-		Command: req.Command,
-		Argv:    req.Argv,
-		Cwd:     req.Cwd,
-		Env:     req.Env,
-	})
+	if req.Visible {
+		d, err := e.desktop()
+		if err != nil {
+			return nil, err
+		}
+		if _, code := d.Session(ctx); code != "" {
+			return nil, code
+		}
+		if ctx.Err() != nil {
+			return nil, protocol.ErrCancelled
+		}
+	}
+	proc, err := e.native.StartProcess(req.ProcessRequest)
 	if err != nil {
 		if strings.HasPrefix(err.Error(), "ERR_") {
 			return nil, err
@@ -173,11 +207,18 @@ func (e *Engine) handleProcessStart(data json.RawMessage) (any, error) {
 	}
 	e.procs[id] = mp
 	e.mu.Unlock()
-	return result{
+	out := result{
 		"process_id": id,
 		"pid":        proc.PID(),
 		"started_at": mp.startedAt.Format(time.RFC3339),
-	}, nil
+	}
+	if req.Visible {
+		out["visible_requested"] = true
+	}
+	if req.Foreground {
+		out["foreground_requested"] = true
+	}
+	return out, nil
 }
 
 func (e *Engine) handleProcessList(data json.RawMessage) (any, error) {

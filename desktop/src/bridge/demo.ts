@@ -62,7 +62,12 @@ function createDemo(): Call {
       "host_status",
     ],
     ["octact-file-transfer", "跨主机文件传输", "fs_list", "fs_transfer"],
-    ["octact-gui-control", "桌面窗口与控件检查", "gui_windows", "gui_snapshot"],
+    [
+      "octact-computer-use",
+      "跨主机桌面操作与验证",
+      "gui_windows",
+      "gui_snapshot",
+    ],
     ["octact-setup", "客户端安装与验证", "hosts_list", "host_status"],
     ["octact-remote-ops", "进程与日志排查", "process_list", "log_tail"],
   ].map(([name, description, list, detail]) => ({
@@ -90,22 +95,26 @@ function createDemo(): Call {
   }));
   const integration = {
     binary_path: "/opt/octact/octact",
-    mcp_command: ["octact", "mcp"],
+    mcp_command: ["/opt/octact/octact", "mcp"],
     mcp_http_url: "http://127.0.0.1:17680/v2/mcp",
     ai_install_prompt: [
-      "请为当前客户端接入 Octact。",
-      "先检查 octact version。",
-      "使用 octact mcp 配置 stdio 服务。",
-      "安装随附的 Octact Skills。",
-      "调用 hosts_list 并报告结果。",
+      "按用户指定的客户端和范围接入 Octact。标准 stdio MCP 可单独使用，Skills 是控制端可选指南。",
+      "使用可执行文件 /opt/octact/octact，运行 setup --list 核对客户端和配置路径。",
+      '只接入 MCP 时，按客户端格式合入 JSON 或 TOML，command 用上述路径，args 为 ["mcp"]，保留已有配置。',
+      "仅在用户要求同时安装 Skills 时运行 setup --agent <ID>，一键安装默认合装 MCP 与 Skills。",
+      "重载客户端后调用 hosts_list 核对别名，用中文汇总结果。",
     ].join("\n"),
     mcp_json_snippet: JSON.stringify(
-      { mcpServers: { octact: { command: "octact", args: ["mcp"] } } },
+      {
+        mcpServers: {
+          octact: { command: "/opt/octact/octact", args: ["mcp"] },
+        },
+      },
       null,
       2,
     ),
     mcp_toml_snippet:
-      '[mcp_servers.octact]\ncommand = "octact"\nargs = ["mcp"]',
+      '[mcp_servers.octact]\ncommand = "/opt/octact/octact"\nargs = ["mcp"]',
     skills,
     clients,
     tools: groups.flatMap((g, i) =>
@@ -129,6 +138,11 @@ function createDemo(): Call {
       })),
     ),
     resources: [
+      {
+        name: "computer_use",
+        uri: "octact://computer-use",
+        description: "桌面操作与核验示例",
+      },
       { name: "hosts", uri: "octact://hosts", description: "主机目录" },
       {
         name: "host_info",
@@ -149,6 +163,11 @@ function createDemo(): Call {
         arguments: [{ name: "host" }, { name: "service_or_log" }],
       },
       { name: "cross_host_deploy", description: "跨主机部署" },
+      {
+        name: "computer_use",
+        description: "定位窗口并验证操作结果",
+        arguments: [{ name: "host" }, { name: "window" }, { name: "goal" }],
+      },
     ],
   };
   const settings: Settings = {

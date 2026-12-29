@@ -252,3 +252,98 @@ func TestInstanceDirPreservedInMCPConfigs(t *testing.T) {
 		}
 	}
 }
+
+func TestComputerUseMigration(t *testing.T) {
+	const original = "---\nname: octact-gui-control\ndescription: 使用 Octact 枚举跨机窗口、定位控件、执行操作并核验截图。\n---\n\n" +
+		"# 桌面语义操作\n\n" +
+		"1. 通过 `host_status {\"host\":\"win\"}` 检查 has_display。无头 Linux 返回 ERR_HEADLESS_DISPLAY 时停止桌面操作，改用 `process_list {\"host\":\"linux\"}` 或命令诊断。锁屏或权限不足时报告原始错误。\n" +
+		"2. 用 `gui_windows {\"host\":\"win\"}` 确认标题与进程，取实际窗口 ID 替换示例。用 `gui_snapshot {\"host\":\"win\",\"window\":\"42\"}` 按角色、名称和 enabled 选择唯一控件。\n" +
+		"3. 优先用当前 ref 调用 `gui_act {\"host\":\"win\",\"window\":\"42\",\"action\":\"click\",\"ref\":\"save\"}`。遇到 ERR_ELEMENT_STALE 时重新获取控件树。仅在无法语义定位且确认坐标后才用 x 和 y。\n" +
+		"4. 用 `gui_capture {\"host\":\"win\",\"window\":\"42\"}` 核验预期变化，必要时再查控件树。结果不明时先核实状态，避免重复点击。\n"
+	if !managedLegacy([]byte(original)) {
+		t.Fatal("legacy fixture drift")
+	}
+	for _, tc := range []string{"upgrade", "modified", "collision", "remove"} {
+		t.Run(tc, func(t *testing.T) {
+			m := sandbox(t)
+			c := m.List()[2]
+			old := filepath.Join(c.SkillsDir, legacySkill, "SKILL.md")
+			dst := filepath.Join(c.SkillsDir, "octact-computer-use", "SKILL.md")
+			put(t, old, original)
+			extra := filepath.Join(filepath.Dir(old), "notes")
+			put(t, extra, "keep")
+			if tc == "modified" {
+				put(t, old, original+"个人修改")
+			}
+			if tc == "collision" {
+				put(t, dst, "mine")
+			}
+			for range 2 {
+				r, err := m.Change(Request{Agent: "codex", InstallSkills: true}, tc == "remove")
+				if err != nil || (r.Results[0].Error != "") != (tc == "collision") {
+					t.Fatal(r, err)
+				}
+			}
+			if tc == "collision" {
+				if get(t, dst) != "mine" || get(t, old) != original {
+					t.Fatal("collision overwritten")
+				}
+				return
+			}
+			if m.List()[2].SkillsInstalled != (tc != "remove") {
+				t.Fatal("detection")
+			}
+			if tc == "modified" {
+				if get(t, old) != original+"个人修改" {
+					t.Fatal("lost edits")
+				}
+			} else if exists(old) {
+				t.Fatal("old copy retained")
+			}
+			if get(t, extra) != "keep" {
+				t.Fatal("lost adjacent file")
+			}
+			if _, err := m.Change(Request{Agent: "codex"}, true); err != nil || exists(dst) {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestPromptAndOptionalSkills(t *testing.T) {
+	m := sandbox(t)
+	m.InstanceDir = filepath.Join(m.Home, "图形 示例")
+	prompt := m.Prompt()
+	args, _ := json.Marshal(m.args())
+	for _, part := range []string{"标准 stdio MCP 可单独使用", "控制端可选指南", "JSON 或 TOML", "仅在用户要求同时安装 Skills", m.Binary, string(args)} {
+		if !strings.Contains(prompt, part) {
+			t.Fatalf("prompt is missing %q", part)
+		}
+	}
+	if strings.Count(prompt, "\n") != 4 || strings.Contains(prompt, "ping=true") {
+		t.Fatal(prompt)
+	}
+	for _, i := range []int{2, 3} {
+		c := m.List()[i]
+		var original string
+		if c.ID == "codex" {
+			original = "[mcp_servers.keep]\ncommand='other'\n" + m.toml() + "startup_timeout_sec=31\n# custom\n"
+		} else {
+			entry := m.entry()
+			entry["env"] = map[string]string{"custom": "保留"}
+			data, _ := json.Marshal(map[string]any{"mcpServers": map[string]any{"octact": entry, "keep": map[string]string{"command": "other"}}})
+			original = string(data)
+		}
+		put(t, c.ConfigPath, original)
+		if c = m.List()[i]; !c.MCPInstalled || c.SkillsInstalled {
+			t.Fatal(c)
+		}
+		r, err := m.Change(Request{c.ID, true, true}, false)
+		if err != nil || len(r.Results) != 1 || r.Results[0].Error != "" || r.Results[0].Backup != "" || r.Results[0].SkillsWritten != len(skills.All()) || get(t, c.ConfigPath) != original {
+			t.Fatal(r, err)
+		}
+		if c = m.List()[i]; !c.MCPInstalled || !c.SkillsInstalled {
+			t.Fatal(c)
+		}
+	}
+}

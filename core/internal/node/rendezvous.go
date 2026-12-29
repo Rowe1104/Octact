@@ -108,6 +108,8 @@ func (e *Engine) retryInbound(id string) {
 	}
 }
 
+const meshPrimeBudget = 12 * time.Second
+
 func (e *Engine) primeHost(h config.Host) {
 	if e.networkPort() == nil {
 		return
@@ -130,7 +132,7 @@ func (e *Engine) primeHost(h config.Host) {
 		return
 	}
 	go func() {
-		ctx, stop := context.WithTimeout(pc.dialCtx, 12*time.Second)
+		ctx, stop := context.WithTimeout(pc.dialCtx, meshPrimeBudget)
 		defer stop()
 		e.mesh.Prime(ctx, current)
 	}()

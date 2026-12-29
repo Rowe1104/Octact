@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -16,7 +17,7 @@ import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "release"))
 from bundle import (WINDOWS_CLI, WINDOWS_GUI, desktop_member, staging_desktop, inventory,
-                    skills, verify_desktop, verify_easytier)
+                    skills, verify_desktop, verify_easytier, verify_x11)
 from icons import linux_icons, windows_resource, windows_source
 from version import checked_notes, clean, require
 
@@ -25,6 +26,25 @@ SDK = "5ea526bbd728adda0da4d31219267e96460494a427e4894c4e09d9f320f4b9aa"
 
 def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def build_linux_helper(home, arch):
+    # Dynamic dependencies belong exclusively to the helper's X11 adapter.
+    # CC may include a target and sysroot for cross-builds.
+    helper = home / "helper"
+    helper.mkdir()
+    source = Path("platform/linux/helper")
+    for name in ("gui-helper", "portal.py"):
+        shutil.copyfile(source / name, helper / name)
+    cc = shlex.split(os.environ.get("CC", "cc"))
+    require(cc, "missing Linux X11 compiler")
+    subprocess.run([*cc, "-std=c17", "-O2", "-Wall", "-Wextra", "-Werror", "-fPIC", "-shared",
+                    "-Wl,-z,defs", "-Wl,-z,relro,-z,now", "-o", helper / "x11.so", source / "x11.c",
+                    "-lX11", "-lXext", "-lXtst", "-lXss"], check=True)
+    verify_x11((helper / "x11.so").read_bytes(), arch)
+    return "".join(" -X main." + var + "=" + digest(helper / file)
+                   for var, file in (("helperSHA256", "gui-helper"), ("portalSHA256", "portal.py"),
+                                     ("x11SHA256", "x11.so")))
 
 
 def build(args, root):
@@ -84,7 +104,7 @@ def build(args, root):
             compile_go("./platform/windows/launcher", home / WINDOWS_GUI,
                        "-s -w -H windowsgui -X main.digest=" + digest(binary), module)
     else:
-        compile_go("./platform/" + system, binary, flags)
+        compile_go("./platform/" + system, binary, flags + build_linux_helper(home, arch))
     payload = inventory(binary, args.tag or "dev", args.sha, system, arch,
                         Path("desktop/dist/THIRD-PARTY.txt").read_bytes())
     sbom = json.loads(payload.pop("SBOM.json"))
@@ -133,7 +153,7 @@ def package(args):
             with archive.open("xb") as stream, gzip.GzipFile(fileobj=stream, mode="wb", mtime=0, filename="") as gz, tarfile.open(fileobj=gz, mode="w", format=tarfile.USTAR_FORMAT) as z:
                 for key in sorted(files):
                     info = z.gettarinfo(str(files[key]), key)
-                    info.mode = 0o755 if files[key].name in ("octact", "Octact.desktop") else 0o644
+                    info.mode = 0o755 if files[key].name in ("octact", "Octact.desktop", "gui-helper") else 0o644
                     info.uid = info.gid = info.mtime = 0
                     info.uname = info.gname = ""
                     with files[key].open("rb") as f:

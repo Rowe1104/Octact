@@ -180,7 +180,7 @@ func newKillOnCloseJob() (uintptr, error) {
 	return job, nil
 }
 
-func spawnWithJob(exePath, cmdLine, dir string, env []uint16, files []*os.File, job uintptr, console uintptr) (syscall.ProcessInformation, error) {
+func spawnWithJob(exePath, cmdLine, dir string, env []uint16, files []*os.File, job uintptr, console uintptr, show uint16) (syscall.ProcessInformation, error) {
 	var pi syscall.ProcessInformation
 	appPtr, err := syscall.UTF16PtrFromString(exePath)
 	if err != nil {
@@ -258,6 +258,9 @@ func spawnWithJob(exePath, cmdLine, dir string, env []uint16, files []*os.File, 
 	si.Cb = uint32(unsafe.Sizeof(si))
 	if hasHandles {
 		si.Flags = syscall.STARTF_USESTDHANDLES | syscall.STARTF_USESHOWWINDOW
+		// Only an explicit GUI launch may override the default SW_HIDE.
+		// Keep CREATE_NO_WINDOW for console applications.
+		si.ShowWindow = show
 		si.StdInput, si.StdOutput, si.StdErr = inherited[0], inherited[1], inherited[2]
 	} else {
 		si.Flags = syscall.STARTF_USESTDHANDLES
@@ -324,7 +327,7 @@ func (platform) Exec(ctx context.Context, req ports.ExecRequest) (ports.ExecResu
 		return out, err
 	}
 
-	pi, err := spawnWithJob(exePath, cmdLine, dir, env, []*os.File{devNull, outW, errW}, job, 0)
+	pi, err := spawnWithJob(exePath, cmdLine, dir, env, []*os.File{devNull, outW, errW}, job, 0, syscall.SW_HIDE)
 	outW.Close()
 	errW.Close()
 	if err != nil {

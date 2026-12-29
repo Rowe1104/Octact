@@ -10,6 +10,7 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -67,6 +68,7 @@ type Engine struct {
 	tunnels   map[string]*activeTunnel
 	gui       ports.Desktop
 	guiOnce   sync.Once
+	snapshots snapshotCache
 	seq       atomic.Uint64
 
 	generation atomic.Uint64
@@ -568,7 +570,7 @@ func isRemoteCallable(action string) bool {
 		"log_tail",
 		"process_list", "process_start", "process_kill",
 		"pty_open", "pty_io", "pty_close",
-		"gui_windows", "gui_snapshot", "gui_capture", "gui_act":
+		"gui_windows", "gui_snapshot", "gui_capture", "gui_act", "gui_wait":
 		return true
 	}
 	return false
@@ -596,13 +598,19 @@ func (e *Engine) handlePeerRPC(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	execStart := time.Now()
-	v, err := e.executeLocal(r.Context(), action, data)
+	ctx, cancel := localapi.WithActivationBudget(r.Context(), r.Header, action, data)
+	defer cancel()
+	// A bearer alone cannot establish the caller's observation scope.
+	if (action == "gui_snapshot" || action == "gui_act" || action == "gui_wait") && verifiedCaller(r) {
+		ctx = withSnapshotScope(ctx, source)
+	}
+	v, err := e.executeLocal(ctx, action, data)
 	w.Header().Set(executionHeader, strconv.FormatInt(time.Since(execStart).Microseconds(), 10))
 	if err != nil {
 		code := err.Error()
 		e.log.Record(audit.DirectionInbound, source, "local", action, time.Since(start), code)
 		w.WriteHeader(http.StatusBadRequest)
-		_ = json.NewEncoder(w).Encode(map[string]string{"error_code": code})
+		_ = json.NewEncoder(w).Encode(localapi.ErrorResponse(err))
 		return
 	}
 	raw, err := json.Marshal(v)
@@ -688,10 +696,13 @@ var errAuth = errors.New("ERR_AUTH")
 var errOffline = errors.New("ERR_NODE_UNREACHABLE")
 
 func (e *Engine) remoteStatus(parent context.Context, h config.Host) (Status, string, error) {
-	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
-	defer cancel()
+	return e.probeStatus(parent, h, false)
+}
+
+func (e *Engine) probeStatus(parent context.Context, h config.Host, namedMCP bool) (Status, string, error) {
+	deadline := time.Now().Add(transport.StatusProbeTimeout)
 	pc := e.getPeerClient(h)
-	req, err := http.NewRequestWithContext(ctx, "GET", "https://"+h.LANAddr+"/v2/status", nil)
+	req, err := http.NewRequestWithContext(parent, "GET", "https://"+h.LANAddr+"/v2/status", nil)
 	if err != nil {
 		return Status{}, "", errOffline
 	}
@@ -699,8 +710,10 @@ func (e *Engine) remoteStatus(parent context.Context, h config.Host) (Status, st
 	setPeerHeaders(req, e.store.Settings())
 	paths := pc.order(statusProbe, time.Now())
 	for i, p := range paths {
-		trial := ctx
-		stop := func() {}
+		if parent.Err() != nil || !time.Now().Before(deadline) {
+			break
+		}
+		until := deadline
 		if i < len(paths)-1 {
 			// Leave the other candidate part of the original five-second budget.
 			budget := 2 * time.Second
@@ -713,7 +726,36 @@ func (e *Engine) remoteStatus(parent context.Context, h config.Host) (Status, st
 			if p == direct {
 				budget = 4 * time.Second
 			}
-			trial, stop = context.WithTimeout(ctx, budget)
+			if limit := time.Now().Add(budget); limit.Before(until) {
+				until = limit
+			}
+		}
+		// Only the initial foreign mesh attempt can borrow the prime budget.
+		// Share one cutoff across opening, virtual dial, TLS and the full body.
+		// Keep the normal slot for any other candidate.
+		pathStart := time.Now()
+		prepared := false
+		if namedMCP && p == mesh && e.dialer.PrepareMesh != nil && pc.coldMesh() {
+			join, cancel := context.WithDeadline(parent, until.Add(meshPrimeBudget))
+			retire := context.AfterFunc(pc.dialCtx, cancel)
+			prepared, err = e.dialer.PrepareMesh(join, h)
+			retire()
+			cancel()
+			if parent.Err() != nil || pc.dialCtx.Err() != nil {
+				break
+			}
+			if err != nil {
+				deadline = deadline.Add(min(time.Since(pathStart), meshPrimeBudget))
+				pc.failed(p, statusProbe, true)
+				continue
+			}
+			if prepared {
+				until = until.Add(meshPrimeBudget)
+			}
+		}
+		trial, stop := context.WithDeadline(parent, until)
+		if prepared {
+			trial = transport.WithPreparedStatus(trial)
 		}
 		start := time.Now()
 		var local, remote netip.Addr
@@ -722,19 +764,32 @@ func (e *Engine) remoteStatus(parent context.Context, h config.Host) (Status, st
 			remote = addrIP(info.Conn.RemoteAddr())
 		}})
 		res, used, err := pc.send(req.WithContext(trial), p)
+		trace := namedMCP && os.Getenv("OCTACT_TRACE_STATUS") == "1"
+		if trace {
+			// Do not log request metadata, addresses, credentials or error text.
+			fmt.Fprintf(os.Stderr, "octact status path=%s acquired=%t attempt_ms=%d\n",
+				p.String(), used, time.Since(start).Milliseconds())
+		}
 		if errors.Is(err, errAuth) {
 			stop()
 			return Status{}, "", errAuth
 		}
 		if err == nil {
+			bodyStart := time.Now()
 			data, readErr := io.ReadAll(io.LimitReader(res.Body, 16384))
 			res.Body.Close()
 			var status Status
-			if readErr == nil && len(data) < 16384 && res.StatusCode == http.StatusOK && json.Unmarshal(data, &status) == nil {
+			valid := readErr == nil && len(data) < 16384 && res.StatusCode == http.StatusOK && json.Unmarshal(data, &status) == nil
+			if trace {
+				fmt.Fprintf(os.Stderr, "octact status body_ms=%d decoded=%t expired=%t\n",
+					time.Since(bodyStart).Milliseconds(), valid, trial.Err() != nil)
+			}
+			if valid && status.NodeID != h.NodeID {
 				stop()
-				if status.NodeID != h.NodeID {
-					return Status{}, "", errAuth
-				}
+				return Status{}, "", errAuth
+			}
+			if valid && trial.Err() == nil {
+				stop()
 				pc.success(p, statusProbe, time.Since(start), 0)
 				if res.Header.Get(featureHeader) == "direct-1 blocks-1" {
 					pc.blocks.Store(true)
@@ -749,10 +804,10 @@ func (e *Engine) remoteStatus(parent context.Context, h config.Host) (Status, st
 		if parent.Err() != nil {
 			break
 		}
-		pc.failed(p, statusProbe, !used)
-		if ctx.Err() != nil {
-			break
+		if prepared {
+			deadline = deadline.Add(min(time.Since(pathStart), meshPrimeBudget))
 		}
+		pc.failed(p, statusProbe, !used)
 	}
 	return Status{}, "", errOffline
 }
@@ -766,6 +821,7 @@ func (e *Engine) callRemoteRPC(ctx context.Context, h config.Host, action string
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+h.Token)
 	setPeerHeaders(req, e.store.Settings())
+	localapi.SetActivationBudget(req, action, body)
 	start := time.Now()
 	res, path, err := pc.roundTrip(req, control)
 	if errors.Is(err, errAuth) {
@@ -790,11 +846,9 @@ func (e *Engine) callRemoteRPC(ctx context.Context, h config.Host, action string
 		return nil, protocol.ErrOutcomeUnknown
 	}
 	if res.StatusCode != http.StatusOK {
-		var errBody struct {
-			Code string `json:"error_code"`
-		}
+		var errBody localapi.ActionError
 		if json.Unmarshal(data, &errBody) == nil && strings.HasPrefix(errBody.Code, "ERR_") {
-			return nil, errors.New(errBody.Code)
+			return nil, errBody.Err()
 		}
 		return nil, errOffline
 	}
@@ -923,12 +977,21 @@ func extractHostField(raw json.RawMessage) string {
 	return probe.Host
 }
 
-func stripHostField(raw json.RawMessage) json.RawMessage {
+func peerArgs(action string, raw json.RawMessage) json.RawMessage {
 	var m map[string]json.RawMessage
 	if json.Unmarshal(raw, &m) != nil {
 		return raw
 	}
-	delete(m, "host")
+	// A foreground launch requires an explicit destination on both sides.
+	// Bind it to the receiving node without leaking the controller's alias.
+	if action == "process_start" && m["foreground"] != nil && m["host"] != nil {
+		if _, err := protocol.ParseObject(raw); err != nil {
+			return nil
+		}
+		m["host"] = json.RawMessage(`"local"`)
+	} else {
+		delete(m, "host")
+	}
 	b, err := json.Marshal(m)
 	if err != nil {
 		return raw
@@ -962,10 +1025,20 @@ func (e *Engine) dispatch(ctx context.Context, source, action string, data json.
 		if !isLocal {
 			direction, hostID = audit.DirectionOutbound, h.NodeID
 			if action == "host_status" {
-				st, _, serr := e.remoteStatus(ctx, h)
+				st, _, serr := e.probeStatus(ctx, h, source == "mcp")
 				return st, serr
 			}
-			return e.callRemoteRPC(ctx, h, action, stripHostField(data))
+			body := peerArgs(action, data)
+			if body == nil {
+				return nil, protocol.ErrParams
+			}
+			return e.callRemoteRPC(ctx, h, action, body)
+		}
+		if action == "gui_snapshot" || action == "gui_act" || action == "gui_wait" {
+			switch source {
+			case "mcp", "cli", "ui":
+				ctx = withSnapshotScope(ctx, "local:"+source)
+			}
 		}
 		return e.executeLocal(ctx, action, data)
 	}
@@ -1265,7 +1338,7 @@ func (e *Engine) executeLocal(ctx context.Context, action string, data json.RawM
 	case "process_list":
 		return e.handleProcessList(data)
 	case "process_start":
-		return e.handleProcessStart(data)
+		return e.handleProcessStart(ctx, data)
 	case "process_kill":
 		return e.handleProcessKill(data)
 	case "pty_open":
@@ -1280,6 +1353,8 @@ func (e *Engine) executeLocal(ctx context.Context, action string, data json.RawM
 		return e.handleGUISnapshot(ctx, data)
 	case "gui_capture":
 		return e.handleGUICapture(ctx, data)
+	case "gui_wait":
+		return e.handleGUIWait(ctx, data)
 	case "gui_act":
 		return e.handleGUIAct(ctx, data)
 	default:

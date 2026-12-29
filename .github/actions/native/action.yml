@@ -71,6 +71,12 @@ runs:
       working-directory: desktop
       shell: bash
       run: corepack pnpm native
+    - name: Prepare Linux desktop X11 build headers
+      if: inputs.os == 'linux'
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install --no-install-recommends -y libx11-dev libxext-dev libxtst-dev libxss-dev
     - name: Package and verify native desktop
       shell: bash
       run: |
@@ -111,6 +117,10 @@ runs:
           done
           "$RUNNER_TEMP/installed/usr/bin/octact" version
           "$RUNNER_TEMP/installed/usr/lib/octact-desktop/octact" version
+          helper="$RUNNER_TEMP/installed/usr/libexec/octact"
+          test -x "$helper/gui-helper"
+          test -f "$helper/portal.py"
+          python3 -I -c 'import ctypes, sys; lib = ctypes.CDLL(sys.argv[1]); assert lib.capture and lib.click' "$helper/x11.so"
         fi
     - name: Windows x64 race tests
       if: inputs.os == 'windows' && inputs.arch == 'amd64'

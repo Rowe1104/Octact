@@ -27,6 +27,12 @@ CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -mod=readonly -trimpath -o out/
 
 PowerShell 通过 `$env:CGO_ENABLED='0'` 等设置环境。测试本机入口前恢复本机 GOOS 与 GOARCH。Windows 使用 `.\octact-cli.exe version`，Linux 使用 `octact version`，应列出协议 2.0 和当前动作。
 
+## Linux 桌面构建依赖
+
+桌面打包需要目标架构的 C 编译器及 libx11-dev、libxext-dev、libxtst-dev、libxss-dev。发布任务在 Linux 原生构建机准备这些开发包。交叉构建时可用 CC 指定含目标和 sysroot 参数的编译器命令。构建脚本不下载这些依赖。只有桌面 Helper 的 x11.so 使用动态链接，Go 节点仍以 CGO_ENABLED=0 构建。
+
+packaging/desktop.py 对 gui-helper、portal.py、x11.so 分别计算 SHA-256 并写入 main.helperSHA256、main.portalSHA256 和 main.x11SHA256。应同时核对桌面归档、解包后的 /usr/libexec/octact 和安装包内节点的绑定。只替换其中一个文件会使启动校验失败。不要用 CLI 独立包代替目标桌面程序。
+
 ## 本地安装包构建
 
 在目标系统上使用干净的输出目录，先在隔离 Python 环境安装 `Pillow==11.0.0`。以下示例在 Linux amd64 运行。CLI 的内部中间包使用经过双清单校验的静态文件，必须在 `pnpm native` 重建 dist 之前生成。只分发 dist/installers 内的安装程序，禁止将中间归档上传到 Release。

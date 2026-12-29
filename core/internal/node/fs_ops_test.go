@@ -961,7 +961,7 @@ func TestEngineClosingRejectsAndCleansUpConcurrentResourceRegistration(t *testin
 
 	procErrCh := make(chan error, 1)
 	go func() {
-		_, err := e.handleProcessStart(json.RawMessage(`{"command":"sleep 10"}`))
+		_, err := e.handleProcessStart(t.Context(), json.RawMessage(`{"command":"sleep 10"}`))
 		procErrCh <- err
 	}()
 	ptyErrCh := make(chan error, 1)
@@ -1001,7 +1001,7 @@ func TestEngineClosingRejectsAndCleansUpConcurrentResourceRegistration(t *testin
 	}
 
 	// Subsequent calls after closing must immediately reject with ERR_UNAVAILABLE.
-	if _, err := e.handleProcessStart(json.RawMessage(`{"command":"echo hi"}`)); err != protocol.ErrUnavailable {
+	if _, err := e.handleProcessStart(t.Context(), json.RawMessage(`{"command":"echo hi"}`)); err != protocol.ErrUnavailable {
 		t.Fatalf("post-close process_start got %v", err)
 	}
 	if _, err := e.handlePTYOpen(json.RawMessage(`{}`)); err != protocol.ErrUnavailable {

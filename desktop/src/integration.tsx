@@ -98,6 +98,11 @@ export function IntegrationPage() {
         <h2>客户端接入</h2>
         <small>批量接入仅包含已检测且配置可用的客户端</small>
       </div>
+      <small>
+        一键安装默认包含 MCP 和 Skills。仅使用标准 stdio MCP
+        时，在「快速接入」复制适合客户端的 JSON 或 TOML 配置。Skills
+        是控制端的可选指南。
+      </small>
       {error}
       {message && (
         <Banner alert={message.includes("失败")} close={() => notify("")}>
@@ -113,6 +118,7 @@ export function IntegrationPage() {
             {info.clients.map((c) => {
               const active = c.mcp_installed || c.skills_installed,
                 full = c.mcp_installed && c.skills_installed,
+                mcpOnly = c.mcp_installed && !c.skills_installed,
                 shared = info.clients.some(
                   (o) => o.id !== c.id && o.skills_dir === c.skills_dir,
                 );
@@ -148,16 +154,26 @@ export function IntegrationPage() {
                   </small>
                   {installed("MCP", c.mcp_installed)}
                   <span>
-                    {installed("Skills", c.skills_installed)}
+                    {mcpOnly ? (
+                      <span className="muted">Skills 可选</span>
+                    ) : (
+                      installed("Skills", c.skills_installed)
+                    )}
                     {shared && <small className="shared">共享技能目录</small>}
                   </span>
                   <div className="row">
                     <button
-                      className={full ? "outline" : "primary"}
+                      className={c.mcp_installed ? "outline" : "primary"}
                       disabled={busy || !c.detected || !!c.error}
                       onClick={() => change([c], true)}
                     >
-                      {full ? "更新" : active ? "补全安装" : "一键安装"}
+                      {full
+                        ? "更新"
+                        : mcpOnly
+                          ? "选装 Skills"
+                          : active
+                            ? "补全安装"
+                            : "一键安装"}
                     </button>
                     {active && (
                       <button

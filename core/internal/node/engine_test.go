@@ -104,8 +104,12 @@ func (fixture) OpenPTY(ports.PTYRequest) (ports.PTYSession, error) {
 
 func launch(t *testing.T) (*Engine, localapi.Runtime, context.CancelFunc) {
 	t.Helper()
+	return launchWithHost(t, fixture{})
+}
+
+func launchWithHost(t *testing.T, fs Native) (*Engine, localapi.Runtime, context.CancelFunc) {
+	t.Helper()
 	d := t.TempDir()
-	fs := fixture{}
 	store, err := config.Open(fs, d)
 	if err != nil {
 		t.Fatal(err)
