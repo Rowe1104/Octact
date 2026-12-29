@@ -1,6 +1,8 @@
 # Octact 品牌规范 v2.0
 
-**Borderless reach. Explicit trust.** 无界触达，跨域即行。
+**Every machine, within your AI agent's reach.**
+
+你的每一台电脑，皆在 AI Agent 触及之内。
 
 ## 无界触达 · Borderless Reach
 

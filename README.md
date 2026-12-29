@@ -1,40 +1,174 @@
-# Octact
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/brand/octact-wordmark-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="assets/brand/octact-wordmark-light.svg">
+    <img src="assets/brand/octact-wordmark-light.svg" width="324" alt="Octact">
+  </picture>
+</h1>
 
-[English](README.en.md) · [下载](https://github.com/Rowe1104/Octact/releases) · [安装与排障](docs/install.md) · [全部文档](docs/README.md)
+<p align="center"><strong>Every machine, within your AI agent's reach.</strong></p>
 
-从一台电脑管理多台 Windows 和 Linux 主机。桌面、命令行和 AI 客户端共用主机列表，可执行命令、传文件、查看日志和操作可用的图形桌面。
+English · [简体中文](README.zh-CN.md)　|　[Downloads](https://github.com/Rowe1104/Octact/releases/latest) · [Docs](docs/README.md) · [MCP Tools](#mcp-tools) · [Roadmap](#roadmap) · [Discussions](https://github.com/Rowe1104/Octact/discussions)
 
-## 3 分钟开箱
+[![Latest release](https://img.shields.io/github/v/release/Rowe1104/Octact?label=release)](https://github.com/Rowe1104/Octact/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/Rowe1104/Octact/total)](https://github.com/Rowe1104/Octact/releases)
+[![CI](https://github.com/Rowe1104/Octact/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Rowe1104/Octact/actions/workflows/ci.yml)
+[![License Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)<br>
+[![Platforms Windows | Linux](https://img.shields.io/badge/platforms-Windows%20%7C%20Linux-4263eb)](docs/install.md)
+[![Go version](https://img.shields.io/github/go-mod/go-version/Rowe1104/Octact)](go.mod)
+[![MCP Compatible](https://img.shields.io/badge/MCP-compatible-087f5b)](docs/architecture/protocol-and-mcp.md)
+[![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/Rowe1104/Octact)
 
-以下步骤适用于 **v0.3.0 完整发行包**。请先确认发布页的版本。
+Ask your agent to run a build on Linux, check the logs and inspect the result in a Windows app. **Octact** gives your agent, desktop and terminal the same list of trusted machines. Each node can connect in either direction, with no Octact cloud account.
 
-1. **打开即开服。** 安装桌面版后，从 Windows 开始菜单或 Linux 应用菜单打开 Octact。无头服务器安装 CLI 版，Windows 在安装目录运行 `.\octact-cli.exe serve`，Linux 运行 `octact serve`。保持窗口或服务进程运行。
-2. **逐台添加主机。** 在目标机的「主机」页复制本机连接码，回到控制机点「添加主机」，粘贴并设别名。无头机可另开终端运行 `.\octact-cli.exe hosts code`（Windows）或 `octact hosts code`（Linux）。首次连接优先尝试局域网，后续根据控制和文件传输表现自动选择已配对的 TCP 或内嵌 EasyTier 路径。跨网条件见[组网指南](docs/easytier.md)。
-3. **接入 AI 客户端。** 标准 stdio MCP 可单独使用，Skills 是控制端的可选操作指南。只接入 MCP 时，在控制机「MCP & Skills → 快速接入」复制适合客户端的 JSON 或 TOML 片段，合入现有配置。一键安装默认同时安装 MCP 和 Skills。重载客户端后，试着让它检查你刚添加的主机的磁盘余量。
+## Desktop preview
 
-**连接码等同访问凭据。** 持有者可用节点运行账户的权限执行命令和读写文件。只在可信设备间私下传递。泄露后在签发机重置访问密钥，并更换已泄露的组网密钥。有系统托盘时，默认关窗后节点仍在运行。要停止节点，请在托盘菜单中选择「退出 Octact」。
+| Dark | Light |
+| :---: | :---: |
+| ![Octact desktop in dark mode](assets/screenshots/desktop-dark.png) | ![Octact desktop in light mode](assets/screenshots/desktop-light.png) |
 
-桌面版可在「设置 → 版本与在线更新」手动检查、下载并校验安装包。Windows 支持确认安装并重启，Linux 提供安装目录和 apt 命令。详见[升级与回退](docs/development/updates.md)。
+## Why Octact?
 
-## 选择下载包
-
-在[同一正式版本](https://github.com/Rowe1104/Octact/releases/latest)中按系统和架构选一个包。`<tag>` 含前缀 v，`<arch>` 选 amd64（x64）或 arm64。
-
-| 用途 | Windows | Linux |
+| Approach | Typical workflow | How you interact |
 | --- | --- | --- |
-| 桌面一体包 | `Octact-desktop-<tag>-windows-<arch>-Setup.exe` | `Octact-desktop-<tag>-linux-<arch>.deb` |
-| CLI 与无头服务 | `Octact-cli-<tag>-windows-<arch>-Setup.exe` | `Octact-cli-<tag>-linux-<arch>.deb` |
+| SSH / SFTP | Run a command or copy a file | Shell and file clients |
+| RustDesk / ToDesk | Help someone at a remote desktop | Interactive screen, keyboard and mouse |
+| Tailscale + SSH | Reach a shell across networks | Mesh network and SSH client |
+| Local-only MCP | Give an assistant tools on one machine | Local tool calls |
+| **Octact** | **Work across Windows and Linux by host alias** | **Desktop, headless CLI, 22 MCP tools and 5 built-in Skills** |
 
-Windows 使用当前用户安装程序，桌面版和 CLI 版可独立卸载。Linux 安装包适用于 Debian/Ubuntu 系统。两类都含 CLI、MCP、EasyTier 和 5 个内置 Skills。用 `SHA256SUMS` 核对下载文件。完整对应源码与重建说明在 `Octact-source-<tag>.zip`。Linux 无头程序不依赖图形库。
+**MCP** lets an assistant query hosts, transfer files and operate available windows. The **CLI** lets you check the same machines yourself or script repeatable tasks. **Skills** guide the assistant through workflows such as checking a destination before a transfer and verifying it afterwards.
 
-## 用命令行接入
+```mermaid
+flowchart LR
+  A["AI clients"] <--> B["Local Octact<br/>MCP · CLI"]
+  B <--> C["TLS 1.3<br/>LAN · EasyTier mesh"]
+  C <--> D["Windows peers"]
+  C <--> E["Linux peers"]
+```
 
-在控制机的程序目录执行。Linux 桌面版用 `/usr/lib/octact-desktop/octact`，CLI 版用 `octact`。Windows 将 `octact` 换为 `.\octact-cli.exe`。
+Octact tries the LAN first and adapts to measured performance over the available paths, including [embedded EasyTier](docs/easytier.md). The static Linux CLI runs without graphical libraries. Window control requires an interactive session and sufficient permissions. Linux also needs a [verified GUI helper](docs/architecture/gui-helper.md).
+
+## Quick start in three minutes
+
+### Choose a package
+
+Choose **one** package per machine from [Releases](https://github.com/Rowe1104/Octact/releases/latest). Desktop includes the CLI. Keep the `v` in `<tag>` and use `amd64` (x64) or `arm64` for `<arch>`. Check the file against the same release's `SHA256SUMS`.
+
+| Edition | Windows | Linux |
+| --- | --- | --- |
+| Desktop | `Octact-desktop-<tag>-windows-<arch>-Setup.exe` | `Octact-desktop-<tag>-linux-<arch>.deb` |
+| CLI / Server | `Octact-cli-<tag>-windows-<arch>-Setup.exe` | `Octact-cli-<tag>-linux-<arch>.deb`<br>`Octact-cli-<tag>-linux-<arch>.tar.gz` (static) |
+
+The [Linux CLI installer](https://github.com/Rowe1104/Octact/blob/main/scripts/install.sh) selects a `.deb` on Debian or Ubuntu with dpkg and a static archive elsewhere. Review the script first. The archive requires a release that includes it. For v0.3.0 use the [packaged installers](docs/install.md).
 
 ```sh
-octact hosts list
+curl -fsSL https://raw.githubusercontent.com/Rowe1104/Octact/main/scripts/install.sh | sh
+```
+
+### 1. Start a node on each machine
+
+Open Octact from the application menu or run `octact serve` on a headless machine. Keep the node running. Restrict the default listener (`0.0.0.0:7680`) to trusted networks.
+
+Commands below use the Linux CLI. For Linux Desktop use `/usr/lib/octact-desktop/octact`. On Windows run `.\octact-cli.exe` from the installation directory, including for `.\octact-cli.exe serve`.
+
+### 2. Add your hosts
+
+On the target, copy the connection code from **Hosts** or run `octact hosts code` in another terminal. Share it privately with the controller. In **Add Host**, check the identity and save an alias such as `build-linux`. Repeat for each target. Reverse access requires separate pairing.
+
+On a CLI controller, run `octact hosts add - --alias build-linux`, paste the code on standard input, then press Ctrl+D on Linux or Ctrl+Z and Enter on Windows. Verify with `octact status build-linux`. A shared mesh name and secret let nodes join the same network. You still need to authorize each host.
+
+### 3. Connect an AI client
+
+**Guided setup.** Open **MCP & Skills** or run `octact setup --agent <client>`. The built-in targets are Orca (`orca`), Claude Code (`claude-code`), Codex (`codex`), Cursor (`cursor`) and Antigravity (`antigravity`).
+
+```sh
 octact setup --list
 octact setup --agent codex
 ```
 
-[23 个 MCP 工具、Resources 与 Prompts](docs/architecture/protocol-and-mcp.md) · [桌面指南](docs/desktop.md) · [升级与回滚](docs/development/updates.md) · [构建](docs/development/build.md) · [Apache-2.0](LICENSE)
+**Manual stdio.** For [Claude Desktop](https://modelcontextprotocol.io/docs/develop/connect-local-servers), Windsurf or [Cline](https://docs.cline.bot/mcp/mcp-overview) versions that use `mcpServers`, merge this entry with your existing servers. Replace `command` with the absolute CLI path. On Windows use a JSON path such as `"D:\\Apps\\Octact\\octact-cli.exe"`.
+
+```json
+{
+  "mcpServers": {
+    "octact": {
+      "command": "/usr/bin/octact",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+In [VS Code's editor-managed `mcp.json`](https://code.visualstudio.com/docs/agents/reference/mcp-configuration), use `servers` in place of `mcpServers` and add `"type": "stdio"` inside `octact`. For authenticated loopback HTTP, see [POST /v2/mcp](docs/architecture/protocol-and-mcp.md). Keep runtime tokens out of shared configuration.
+
+Reload the client and try this read-only request with your own alias.
+
+> List the online hosts. Check the OS and free disk space on build-linux without changing anything.
+
+## MCP Tools
+
+<details>
+<summary>22 tools, 2 resources, 1 resource template, 3 prompts and 5 Skills</summary>
+
+| Task | Tool names |
+| --- | --- |
+| Hosts | `hosts_list`, `host_status` |
+| Commands and logs | `exec`, `log_tail` |
+| Files | `fs_list`, `fs_read`, `fs_write`, `fs_transfer` |
+| Processes | `process_list`, `process_start`, `process_kill` |
+| Terminals | `pty_open`, `pty_io`, `pty_close` |
+| TCP forwarding | `tunnel_open`, `tunnel_list`, `tunnel_close` |
+| Desktop | `gui_windows`, `gui_snapshot`, `gui_capture`, `gui_act` |
+| Audit | `audit_query` |
+
+**Resources** include `octact://hosts`, `octact://audit/recent` and the template `octact://host/{alias}/info`.
+
+**Prompts** return instructions for `multi_host_health_check`, `remote_debug_service` and `cross_host_deploy`. Fetching a prompt does not run it.
+
+| Built-in Skill | Use it to |
+| --- | --- |
+| [octact-setup](skills/octact-setup/SKILL.md) | Configure and verify a client |
+| [octact-multi-host-dev](skills/octact-multi-host-dev/SKILL.md) | Distribute builds and tests |
+| [octact-remote-ops](skills/octact-remote-ops/SKILL.md) | Diagnose services and inspect logs |
+| [octact-file-transfer](skills/octact-file-transfer/SKILL.md) | Check paths and verify transfers |
+| [octact-gui-control](skills/octact-gui-control/SKILL.md) | Identify windows and verify actions |
+
+[Protocol and parameters](docs/architecture/protocol-and-mcp.md) · [CLI examples and removal](docs/cli/SKILL.md)
+
+</details>
+
+## Trust and access
+
+> [!CAUTION]
+> Use Octact only on devices you own or have explicit permission to operate. Unauthorized access or control is prohibited.
+
+- **Treat the connection code like a password.** Peers use TLS 1.3, pin the certificate's SHA-256 fingerprint and authenticate with a random 256-bit access key. Never paste the code into an AI chat or issue. Deleting a host only removes the local record. To revoke a code, run `octact reset-token` on the issuer, redistribute new codes privately and rotate any exposed mesh secret on all members.
+- **Choose the node account carefully.** Its OS permissions apply to commands and files. Octact provides no per-action approval or directory restrictions. Human-readable audit entries record source, direction, target, operation, duration and result. Redact hostnames and paths before sharing.
+- **Know when the node is running.** On current `main`, closing the window normally keeps the node running if a system tray is available. Choose **Exit Octact** to shut down gracefully. Without a tray, closing exits. See the [desktop guide](docs/desktop.md).
+
+## Roadmap
+
+- **Shipped in [v0.3.0](CHANGELOG.md)** · Protocol v2, multi-host MCP and Skills, desktop and CLI installers for all four targets, and resumable incremental transfers between compatible peers.
+- **Planned** · Improve cross-network diagnostics and test connectivity and client configuration across more real environments. [Roadmap and acceptance criteria](docs/product/roadmap.md)
+
+## Contributing
+
+[Share a workflow](https://github.com/Rowe1104/Octact/discussions), [report a bug or request a feature](https://github.com/Rowe1104/Octact/issues/new/choose), or [contribute a translation, Skill example or fix](CONTRIBUTING.md). [Report security issues privately](SECURITY.md).
+
+<details>
+<summary>Star History</summary>
+
+<a href="https://www.star-history.com/#Rowe1104/Octact&amp;Date">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=Rowe1104/Octact&amp;type=Date&amp;theme=dark">
+    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=Rowe1104/Octact&amp;type=Date">
+    <img alt="Octact star history" src="https://api.star-history.com/svg?repos=Rowe1104/Octact&amp;type=Date">
+  </picture>
+</a>
+
+</details>
+
+## Acknowledgements
+
+Thanks to [EasyTier](https://github.com/EasyTier/EasyTier) for embedded networking and [quic-go](https://github.com/quic-go/quic-go) for QUIC. Octact is licensed under [Apache-2.0](LICENSE). Third-party components retain their own [licenses and rebuild instructions](docs/easytier.md).

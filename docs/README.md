@@ -1,6 +1,6 @@
 # Octact v0.3.0 文档
 
-[中文快速开始](../README.md) · [English quick start](../README.en.md) · [正式发布](https://github.com/Rowe1104/Octact/releases)
+[中文快速开始](../README.zh-CN.md) · [English quick start](../README.md) · [正式发布](https://github.com/Rowe1104/Octact/releases)
 
 | 我要做什么 | 从这里开始 |
 | --- | --- |
