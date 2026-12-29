@@ -231,6 +231,15 @@ class WindowsFinish(unittest.TestCase):
     def test_desktop_only(self):
         script = Path(__file__).resolve().parents[1] / "windows/setup.iss"
         text = script.read_text(encoding="utf-8")
+        for marker in ('Name: "en"', 'Name: "zhcn"', 'zhcn.LanguageID=$0804', '[CustomMessages]',
+                       'en.Launch=Launch Octact', 'zhcn.Launch=启动 Octact',
+                       'en.Shortcut=Create a desktop shortcut', 'zhcn.Shortcut=创建桌面快捷方式'):
+            self.assertIn(marker, text)
+        for key in ("Launch", "Shortcut", "ShortcutFailed", "LaunchDenied", "LaunchFailed",
+                    "EmptyFolder", "PreviousLocation", "ExistingShortcut"):
+            self.assertIn(f"CustomMessage('{key}')", text)
+            for language in ("en", "zhcn"):
+                self.assertEqual(text.count(f"{language}.{key}="), 1)
         # Mirror the edition-only ISPP conditionals, without invoking ISCC on Linux.
         desktop, cli = [], []
         branch = None
@@ -247,7 +256,7 @@ class WindowsFinish(unittest.TestCase):
             else:
                 branch.append(line)
         for marker in ("CloseApplications=yes", "CloseApplicationsFilter=*.exe,*.dll",
-                       "wpFinished", "FinishOption('打开 Octact')", "FinishOption('添加桌面快捷方式')",
+                       "wpFinished", "FinishOption(CustomMessage('Launch'))", "FinishOption(CustomMessage('Shortcut'))",
                        "Result.Checked := True", "CurStep <> ssDone", "if WizardSilent then",
                        "{param:OCTACT_RELAUNCH|0}", "if not IsAdmin then", "ExecAsOriginalUser(",
                        "Elevated <> 0", "CreateProcessWithTokenW", "CreateShellLink(",
