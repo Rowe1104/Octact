@@ -28,7 +28,11 @@
 
 1. 由仓库所有者按[官方安装指南](https://docs.coderabbit.ai/platforms/github-com)用 GitHub 登录 CodeRabbit，选择个人账号 `Rowe1104`。安装或配置 GitHub App 时选 **Only select repositories**，只选 **Rowe1104/Octact**。核对代码、工作流和 PR 等读写权限后再授权，保存后回看 GitHub 的已安装应用范围。仅提交 YAML 不会授予访问权。
 2. 在获准的、目标为 `main` 的非草稿 PR 上核对首次自动审查，记录 PR、提交 SHA、CodeRabbit 检查详情和简体中文审查结果。用 PR 顶层评论 `@coderabbitai configuration` 对照[根配置](.coderabbit.yaml)，检查来源、`zh-CN`、`quiet`、路径指引和规范映射。再提交一处匹配路径的实际改动，确认新 SHA 有增量审查记录。跳过、限流或仅有绿色状态均不能证明审查已完成。
-3. 若未触发，核对应用范围、草稿状态、暂停或忽略设置、方案额度和[配置来源](https://docs.coderabbit.ai/configuration/resolution)。默认情况下，可信同仓 PR 可读取分支配置，fork PR 用基线配置，组织覆盖也可能影响结果。按[命令指南](https://docs.coderabbit.ai/guides/commands)用 `@coderabbitai resume` 恢复暂停，必要时用 `@coderabbitai review` 请求增量复审或 `@coderabbitai full review` 复核完整差异。手动触发须与自动验收分开记录。
+3. 若未触发，核对应用范围、草稿状态、暂停或忽略设置、方案额度和[配置来源](https://docs.coderabbit.ai/configuration/resolution)。默认情况下，可信同仓 PR 可读取分支配置，fork PR 用基线配置，组织覆盖也可能影响结果。
+
+[PR #20 的机器人回复](https://github.com/Rowe1104/Octact/pull/20#issuecomment-8177326604)指出，本仓库当时不足 10 星，因而跳过了[自动首审](https://github.com/Rowe1104/Octact/runs/162313724370)和[后续推送的审查](https://github.com/Rowe1104/Octact/runs/162314246532)。这是本次服务返回的限制，其他仓库、方案或时间以实际提示为准。YAML 开关无法覆盖服务资格，`SKIPPED` 表示未审查，不能记为通过。
+
+确认授权和可用额度后，可勾选机器人回复中的 **Trigger review** 或在 PR 顶层评论 `@coderabbitai review`，二选一。按[命令指南](https://docs.coderabbit.ai/guides/commands)，已有审查时该命令只看增量，完整复审用 `@coderabbitai full review`，恢复暂停用 `@coderabbitai resume`。手动结果与自动审查按 SHA 分开记录，仍须通过现有 CI 和人工复核。
 
 ## 配置边界
 
