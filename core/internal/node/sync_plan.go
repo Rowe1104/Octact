@@ -397,6 +397,7 @@ func (s *syncReceiver) load(hash string) ([]byte, error) {
 }
 
 type pieceReader struct {
+	memo    map[string][]byte
 	dst     *syncReceiver
 	hashes  []byte
 	current *bytes.Reader
@@ -407,9 +408,17 @@ func (r *pieceReader) Read(b []byte) (int, error) {
 		if len(r.hashes) == 0 {
 			return 0, io.EOF
 		}
-		raw, err := r.dst.load(hex.EncodeToString(r.hashes[:32]))
-		if err != nil {
-			return 0, protocol.ErrIO
+		hash := hex.EncodeToString(r.hashes[:32])
+		raw := r.memo[hash]
+		if raw == nil {
+			data, err := r.dst.load(hash)
+			if err != nil {
+				return 0, protocol.ErrIO
+			}
+			raw = data
+			if len(r.memo) < 32 {
+				r.memo[hash] = data
+			}
 		}
 		r.hashes = r.hashes[32:]
 		r.current = bytes.NewReader(raw)
@@ -453,6 +462,9 @@ func (s *syncReceiver) publish(ctx context.Context) (err error) {
 			return protocol.ErrIO
 		}
 	}
+	// Bound hot repeated content to 2 MiB per publication. The assembled
+	// file is still hashed and synced before the atomic rename.
+	memo := make(map[string][]byte)
 	for i, v := range s.plan.Entries {
 		if ctx.Err() != nil {
 			return protocol.ErrCancelled
@@ -482,7 +494,7 @@ func (s *syncReceiver) publish(ctx context.Context) (err error) {
 			}
 			continue
 		}
-		reader := &pieceReader{dst: s, hashes: v.Hashes}
+		reader := &pieceReader{dst: s, hashes: v.Hashes, memo: memo}
 		if err = batch.stage(ctx, name, &tar.Header{Size: v.Size, Mode: v.Mode}, reader); err != nil {
 			return err
 		}

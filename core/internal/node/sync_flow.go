@@ -118,7 +118,13 @@ func (g *flowBudget) release(p permit, n int, ok bool) {
 		g.good++
 		if g.good >= 2*g.window {
 			g.good = 0
-			g.rate = min(maxRate, g.rate+max(8192, g.rate/8))
+			step := max(8192, g.rate/8)
+			// Probe more quickly only on the first clean ramp. A congestion
+			// event switches this identity to gradual additive recovery.
+			if g.quietUntil.IsZero() && g.rate < 1<<20 && queue < max(120*time.Millisecond, 2*g.floor) {
+				step = g.rate / 2
+			}
+			g.rate = min(maxRate, g.rate+step)
 			if g.window < 4 && (n <= 8192 || g.rate >= g.window*(384<<10)) && queue < max(120*time.Millisecond, 2*g.floor) {
 				g.window++
 			}

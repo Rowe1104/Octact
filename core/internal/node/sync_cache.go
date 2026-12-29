@@ -214,10 +214,10 @@ func (c *pieceCache) put(x piece, raw []byte) error {
 	if err != nil {
 		return protocol.ErrIO
 	}
+	// A checkpoint is a recoverable hint, not publication. Close before
+	// atomic rename and re-hash after every restart. Forcing a disk barrier
+	// for each 64 KiB serializes the data path; publish syncs the full file.
 	_, err = f.Write(raw)
-	if err == nil {
-		err = f.Sync()
-	}
 	if f.Close() != nil || err != nil || c.root.Rename(temp, x.hash) != nil {
 		c.root.Remove(temp)
 		return protocol.ErrIO
