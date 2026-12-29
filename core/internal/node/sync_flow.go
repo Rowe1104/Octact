@@ -246,13 +246,20 @@ func (b *flowBudget) release(p permit, path peerPath, n int, ok bool) {
 			}
 			growthDelay -= max(0, g.single-floor)
 		}
+		clean := growthDelay < max(120*time.Millisecond, 2*floor)
+		// When pacing dominates a clean block, the measured rate is a
+		// lower bound. Probe once per full window until the observed
+		// delivery is no longer limited by our own pacing. After backoff
+		// keep the slower recovery until a clean interval has elapsed.
+		ramp := clean && queue < max(120*time.Millisecond, 2*floor) && g.quietUntil.IsZero() &&
+			g.capacity > 0 && g.rate < 3*g.capacity
 		g.good++
-		if g.good >= 2*p.width {
+		if g.good >= 2*p.width || ramp && g.good >= p.width {
 			g.good = 0
 			step := max(8192, g.rate/8)
-			clean := growthDelay < max(120*time.Millisecond, 2*floor)
-			// Resume the clean ramp only after sustained recovery.
-			if (g.quietUntil.IsZero() || now.Sub(g.quietUntil) >= 2*time.Second) && g.rate < 1<<20 && clean {
+			if ramp {
+				step = g.rate
+			} else if clean && (g.quietUntil.IsZero() || now.Sub(g.quietUntil) >= 2*time.Second) && g.rate < 1<<20 {
 				step = g.rate / 2
 			}
 			g.rate = min(maxRate, g.rate+step)

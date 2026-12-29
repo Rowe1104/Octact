@@ -196,3 +196,28 @@ func TestFlowPacingBoundedBursts(t *testing.T) {
 		}
 	})
 }
+
+func TestFlowCleanStartRequiresLowDelay(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		for _, tc := range []struct {
+			delay time.Duration
+			want  int
+		}{
+			{70 * time.Millisecond, 384 << 10},
+			{170 * time.Millisecond, 192 << 10},
+			{350 * time.Millisecond, 128 << 10},
+		} {
+			var g flowBudget
+			g.control(lan, 60*time.Millisecond, false)
+			p, err := g.acquire(t.Context(), "file", upload, lan)
+			if err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(tc.delay + time.Second*(pieceSize-8192)/time.Duration(p.rate))
+			g.release(p, lan, pieceSize, true)
+			if got := g.paths[lan].directions[upload].rate; got != tc.want {
+				t.Fatalf("delay %v: rate %d, want %d", tc.delay, got, tc.want)
+			}
+		}
+	})
+}
