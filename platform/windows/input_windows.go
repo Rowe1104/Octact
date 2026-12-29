@@ -276,17 +276,71 @@ func physicalInput(ctx context.Context, h uintptr, a ports.Action, gate func() p
 	return ""
 }
 
+const (
+	foregroundDenied  ports.GUIError = "ERR_FOREGROUND_DENIED"
+	foregroundChanged ports.GUIError = "ERR_FOREGROUND_CHANGED"
+)
+
+// GetLastInputInfo is session-local. Use modulo DWORD arithmetic at tick wrap.
+func foregroundIdle(now, last uint32) bool { return int32(now-last) >= 5000 }
+
+func foregroundReady(before uintptr) ports.GUIError {
+	if _, code := activeSession(); code != "" {
+		return code
+	}
+	var last struct{ Size, Tick uint32 }
+	last.Size = uint32(unsafe.Sizeof(last))
+	if win("GetLastInputInfo", uintptr(unsafe.Pointer(&last))) == 0 {
+		return deniedGUI
+	}
+	now, _, _ := kernel.NewProc("GetTickCount").Call()
+	if !foregroundIdle(uint32(now), last.Tick) {
+		return "ERR_BUSY"
+	}
+	for _, key := range []uintptr{1, 2, 4, 16, 17, 18, 91, 92} {
+		if win("GetAsyncKeyState", key)&0x8000 != 0 {
+			return "ERR_BUSY"
+		}
+	}
+	if before == 0 || win("GetForegroundWindow") != before {
+		return foregroundChanged
+	}
+	return ""
+}
+
+// Windows can queue activation across input queues. Observe only while the
+// original window remains foreground. Never wait through a third window.
+func observeForeground(ctx context.Context, before, target uintptr, current func() uintptr) ports.GUIError {
+	deadline := time.Now().Add(200 * time.Millisecond)
+	for {
+		if ctx.Err() != nil {
+			return "ERR_CANCELLED"
+		}
+		if !time.Now().Before(deadline) {
+			return "ERR_WINDOW_NOT_FOCUSED"
+		}
+		switch current() {
+		case target:
+			return ""
+		case before:
+		default:
+			return foregroundChanged
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 // requestForeground never retries, injects input or bypasses foreground policy.
 // A positive return from SetForegroundWindow alone cannot authorize input.
-func requestForeground(h, before uintptr, report *ports.ActionReport, request func(uintptr) bool, verify func() ports.GUIError) ports.GUIError {
+func requestForeground(h, before uintptr, report *ports.ActionReport, request func(uintptr) ports.GUIError, verify func() ports.GUIError) ports.GUIError {
 	if before == 0 {
-		return "ERR_WINDOW_NOT_FOCUSED"
+		return foregroundChanged
 	}
 	report.Method = "win32.GetForegroundWindow"
 	if before != h {
 		report.Method = "win32.SetForegroundWindow"
-		if !request(h) {
-			return "ERR_WINDOW_NOT_FOCUSED"
+		if code := request(h); code != "" {
+			return code
 		}
 	}
 	if e := verify(); e != "" {
@@ -344,8 +398,21 @@ func (g *nativeGUI) Act(ctx context.Context, w ports.Window, a ports.Action) err
 	before := win("GetForegroundWindow")
 	if a.Action == "activate" {
 		foreground = true // Recheck the session, owner, permission and actual foreground.
-		if e := requestForeground(h, before, a.Report, func(target uintptr) bool {
-			return win("GetForegroundWindow") == before && win("SetForegroundWindow", target) != 0
+		if e := requestForeground(h, before, a.Report, func(target uintptr) ports.GUIError {
+			if code := foregroundReady(before); code != "" {
+				return code
+			}
+			if ctx.Err() != nil {
+				return "ERR_CANCELLED"
+			}
+			if win("SetForegroundWindow", target) == 0 {
+				return foregroundDenied
+			}
+			if code := observeForeground(ctx, before, target, func() uintptr { return win("GetForegroundWindow") }); code != "" {
+				return code
+			}
+			// Don't credit a user's intervening manual switch to this request.
+			return foregroundReady(target)
 		}, gate); e != "" {
 			return e
 		}

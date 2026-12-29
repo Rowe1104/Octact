@@ -953,12 +953,21 @@ func extractHostField(raw json.RawMessage) string {
 	return probe.Host
 }
 
-func stripHostField(raw json.RawMessage) json.RawMessage {
+func peerArgs(action string, raw json.RawMessage) json.RawMessage {
 	var m map[string]json.RawMessage
 	if json.Unmarshal(raw, &m) != nil {
 		return raw
 	}
-	delete(m, "host")
+	// A foreground launch requires an explicit destination on both sides.
+	// Bind it to the receiving node without leaking the controller's alias.
+	if action == "process_start" && m["foreground"] != nil && m["host"] != nil {
+		if _, err := protocol.ParseObject(raw); err != nil {
+			return nil
+		}
+		m["host"] = json.RawMessage(`"local"`)
+	} else {
+		delete(m, "host")
+	}
 	b, err := json.Marshal(m)
 	if err != nil {
 		return raw
@@ -995,7 +1004,11 @@ func (e *Engine) dispatch(ctx context.Context, source, action string, data json.
 				st, _, serr := e.probeStatus(ctx, h, source == "mcp")
 				return st, serr
 			}
-			return e.callRemoteRPC(ctx, h, action, stripHostField(data))
+			body := peerArgs(action, data)
+			if body == nil {
+				return nil, protocol.ErrParams
+			}
+			return e.callRemoteRPC(ctx, h, action, body)
 		}
 		if action == "gui_snapshot" {
 			switch source {

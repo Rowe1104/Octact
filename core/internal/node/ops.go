@@ -141,9 +141,28 @@ func (e *Engine) handleProcessStart(ctx context.Context, data json.RawMessage) (
 		return nil, protocol.ErrParams
 	}
 	for key, value := range fields {
-		if strings.EqualFold(key, "visible") && (key != "visible" || string(value) == "null") ||
+		if strings.EqualFold(key, "foreground") && (key != "foreground" || string(value) == "null") ||
+			strings.EqualFold(key, "visible") && (key != "visible" || string(value) == "null") ||
 			req.Visible && strings.EqualFold(key, "command") {
 			return nil, protocol.ErrParams
+		}
+	}
+	if fields["foreground"] != nil {
+		if _, err := protocol.ParseObject(data); err != nil {
+			return nil, protocol.ErrParams
+		}
+	}
+	if req.Foreground {
+		// Only the exact, explicit opt-in may cross the foreground boundary.
+		if !req.Visible || req.Host != "local" || fields["host"] == nil {
+			return nil, protocol.ErrParams
+		}
+		for key := range fields {
+			switch key {
+			case "host", "argv", "cwd", "env", "visible", "foreground":
+			default:
+				return nil, protocol.ErrParams
+			}
 		}
 	}
 	if (req.Command == "") == (len(req.Argv) == 0) || (req.Visible && (fields["argv"] == nil || len(req.Argv) == 0 || req.Argv[0] == "")) {
@@ -195,6 +214,9 @@ func (e *Engine) handleProcessStart(ctx context.Context, data json.RawMessage) (
 	}
 	if req.Visible {
 		out["visible_requested"] = true
+	}
+	if req.Foreground {
+		out["foreground_requested"] = true
 	}
 	return out, nil
 }

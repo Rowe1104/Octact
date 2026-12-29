@@ -203,7 +203,10 @@ func TestUnixManagedProcessDrainsOutputBeforeDone(t *testing.T) {
 }
 
 func TestVisibleStartUnsupported(t *testing.T) {
-	if _, err := (platform{}).StartProcess(ports.ProcessRequest{Visible: true, Argv: []string{"missing"}}); err != ports.GUIError("ERR_UNAVAILABLE") {
-		t.Fatal(err)
+	for _, foreground := range []bool{false, true} {
+		req := ports.ProcessRequest{Visible: true, Foreground: foreground, Argv: []string{"missing"}}
+		if _, err := (platform{}).StartProcess(req); err != ports.GUIError("ERR_UNAVAILABLE") {
+			t.Fatal(err)
+		}
 	}
 }

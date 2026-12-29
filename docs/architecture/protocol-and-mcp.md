@@ -37,9 +37,11 @@ octact v2 log_tail '{"host":"build-linux","path":"/srv/app/run.log","lines":20}'
 ## 按需打开 Windows 应用
 
 1. 用同一 host 的 host_status 和 gui_windows 核对桌面、记录原窗口。仅在用户要求打开时调用 `process_start {"host":"win","argv":["mspaint.exe"],"visible":true}`。visible 是可选布尔值，默认 false。true 只允许直接 argv，Windows 请求 SW_SHOWNOACTIVATE，控制台仍隐藏。托管作业的生命周期不变，根进程退出会终止作业内子进程。exec 和 pty_open 不支持此参数。
-2. process_id、pid、started_at 与 visible_requested=true 表示已请求可见启动。应用可能忽略显示要求、转交启动或复用窗口。对照前后列表，用实际 pid 调用 `gui_wait {"host":"win","pid":810,"window_title":"画图"}`，确认唯一新增窗口的 ID、PID 和标题，再用 `gui_wait {"host":"win","window":"42","pid":810,"text":"画布"}` 核对目标控件。无法确定归属时停止输入。
-3. 仅在用户明确授权前台交互且无人操作时，可对已确认的新窗口或明确指定的已有窗口调用 `gui_act {"host":"win","window":"42","pid":810,"action":"activate"}`。要求精确窗口 ID 和 PID，不接受标题、ref 或坐标。Windows 在交互桌面核对权限和窗口，至多调用一次 SetForegroundWindow。verified=true 仅确认回读时该窗口在前台。输入前重新检查 foreground 和具体控件焦点。最小化、系统拒绝、焦点丢失（ERR_WINDOW_NOT_FOCUSED）或结果不明均停止，不强制前置、不重启或重发。
-4. 升级两端。旧节点拒绝未知参数（ERR_INVALID_PARAMS），不要删参数重发。无显示、会话不可用、锁屏、权限不足和不支持分别可见 ERR_HEADLESS_DISPLAY、ERR_SESSION_UNAVAILABLE、ERR_DESKTOP_LOCKED、ERR_OS_PERMISSION_REQUIRED 和 ERR_UNAVAILABLE。应用启动与激活是两次独立操作，等待或激活失败不会撤销启动。
+2. 仅在用户明确要求打开后前台交互，且确认现场空闲时，改用 `process_start {"host":"win","argv":["mspaint.exe"],"visible":true,"foreground":true}`。两种启动方式只选一种。foreground 默认为 false，开启时必须显式传 host、visible=true 和直接 argv。目标端以 SW_SHOWNORMAL 请求应用正常显示并激活，不另行切换前台。控制端已解析的目标在节点间请求中记为 local，避免转发别名。目标端在启动和恢复挂起进程前检查交互桌面、前台和用户输入。最近 5 秒内有输入或检测到按住鼠标按钮或修饰键时返回 ERR_BUSY。此保护无法预知用户下一步，不能代替现场授权。
+3. process_id、pid、started_at 与 visible_requested=true 表示已请求可见启动。foreground_requested=true 也仅确认已请求前台。应用可能忽略显示要求、转交启动或复用窗口。对照前后列表，用实际 pid 调用 `gui_wait {"host":"win","pid":810,"window_title":"画图"}`，确认唯一新增窗口的 ID、PID 和标题，再用 `gui_wait {"host":"win","window":"42","pid":810,"text":"画布"}` 核对目标控件。无法确定归属时停止输入。
+4. 仅在用户明确授权前台交互且无人操作时，可对只请求显示的已确认窗口或明确指定的已有窗口调用 `gui_act {"host":"win","window":"42","pid":810,"action":"activate"}`。要求精确窗口 ID 和 PID，不接受标题、ref 或坐标。Windows 在交互桌面核对权限和窗口，至多调用一次 SetForegroundWindow。verified=true 仅确认回读时该窗口在前台。输入前重新检查 foreground 和具体控件焦点。系统返回零报告 ERR_FOREGROUND_DENIED，不推测系统策略。仅当系统接受切换且原窗口仍在前台时，最多用 200 毫秒只读复核。前台未知或切到其他窗口报 ERR_FOREGROUND_CHANGED，超时未确认或丢失前台报 ERR_WINDOW_NOT_FOCUSED。线程内焦点无法证明前台。
+5. 前台启动后不要追加 activate。未取得唯一前台窗口、用户正在操作、窗口最小化、焦点丢失或请求被拒时停止。请现场用户手动选择已核实的窗口并确认可以继续，重新核对主机、窗口 ID、PID、foreground 和控件焦点后才可输入。不把人工切换归为自动激活，不重启或重发。
+6. 升级两端。旧节点拒绝未知参数（ERR_INVALID_PARAMS），不要删参数重发。无显示、会话不可用、锁屏、权限不足和不支持分别可见 ERR_HEADLESS_DISPLAY、ERR_SESSION_UNAVAILABLE、ERR_DESKTOP_LOCKED、ERR_OS_PERMISSION_REQUIRED 和 ERR_UNAVAILABLE。应用启动与激活是两次独立操作，等待或激活失败不会撤销启动。
 
 ## GUI 参数和结果
 

@@ -159,6 +159,43 @@ func TestVisibleProcessStart(t *testing.T) {
 	}
 }
 
+func TestForegroundLaunchContract(t *testing.T) {
+	h := &launchHost{testGUIHost: testGUIHost{d: new(testDesktop)}}
+	e := New(h, t.TempDir(), "test")
+	e.ctx = t.Context()
+	for _, bad := range []string{
+		`{"argv":["app"],"visible":true,"foreground":true}`,
+		`{"host":"local","argv":["app"],"foreground":true}`,
+		`{"host":"local","command":"app","visible":true,"foreground":true}`,
+		`{"host":"local","argv":["app"],"visible":true,"Foreground":true}`,
+		`{"host":"local","argv":["app"],"visible":true,"foreground":null}`,
+		`{"host":"local","argv":["app"],"visible":true,"foreground":false,"foreground":true}`,
+	} {
+		if _, err := e.handleProcessStart(e.ctx, []byte(bad)); err == nil || err.Error() != "ERR_INVALID_PARAMS" {
+			t.Fatal(bad, err)
+		}
+	}
+	if len(h.started) != 0 {
+		t.Fatal("unexpected launch")
+	}
+	const remote = `{"host":"target","argv":["app"],"visible":true,"foreground":true}`
+	wire := peerArgs("process_start", []byte(remote))
+	if extractHostField(wire) != "local" || peerArgs("process_start", []byte(`{"host":"a","host":"b","foreground":true}`)) != nil {
+		t.Fatal(string(wire))
+	}
+	got, err := e.handleProcessStart(e.ctx, wire)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := got.(result)
+	if err := e.procs[res["process_id"].(string)].killIfRunning(true); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.started) != 1 || !h.started[0].Foreground || res["foreground_requested"] != true || res["visible_requested"] != true || res["foreground"] != nil || res["verified"] != nil {
+		t.Fatal(res)
+	}
+}
+
 func TestGUIViewRouting(t *testing.T) {
 	d := new(testDesktop)
 	e := New(testGUIHost{d: d}, t.TempDir(), "test")

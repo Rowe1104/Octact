@@ -123,7 +123,8 @@ func managedPrevious(name string, data []byte) bool {
 	switch fmt.Sprintf("%x", sha256.Sum256(data)) {
 	case "46d2d8bbf6c0d9ad8ad151cb0b6521da0f68336e2319388788229a695b6aed47", // 8bb90309
 		"b2a4f214fb676950494ac65168bd70d5916150771252f233315ed0fe29937d6f", // 0705f75a
-		"db4c1555b1502ad3385af68a1ea73c86f6eb84d5dec70a7e89be03f4c7503198": // 5719c08e
+		"db4c1555b1502ad3385af68a1ea73c86f6eb84d5dec70a7e89be03f4c7503198", // 5719c08e
+		"6a35ce7ffe0a60dc8d489597d464633abe937b78801f4d885e44b4f9c2f74096": // 5834da52
 		return true
 	}
 	return false

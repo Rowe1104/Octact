@@ -49,12 +49,17 @@ func inventory() []toolSpec {
 		if timeout {
 			props["timeout_sec"] = integer(1, 3600)
 		} else {
-			props["visible"] = object{"type": "boolean", "default": false, "description": "Windows only. With argv, request a visible GUI without requesting foreground."}
+			props["visible"] = object{"type": "boolean", "default": false, "description": "Windows only. With argv, request a visible GUI. Does not request activation by default."}
+			props["foreground"] = object{"type": "boolean", "default": false, "description": "Only if explicitly authorized to open and interact. Requires explicit host, visible=true and direct argv. Windows may deny foreground."}
 		}
 		s := obj(props)
 		if !timeout {
 			s["if"] = object{"required": []string{"command"}}
 			s["then"] = object{"properties": object{"visible": object{"const": false}}}
+			s["allOf"] = []object{{
+				"if":   object{"required": []string{"foreground"}, "properties": object{"foreground": object{"const": true}}},
+				"then": object{"required": []string{"host", "argv", "visible"}, "properties": object{"visible": object{"const": true}}},
+			}}
 		}
 		s["oneOf"] = []object{{"required": []string{"command"}}, {"required": []string{"argv"}}}
 		return s
@@ -80,7 +85,7 @@ func inventory() []toolSpec {
 		{"fs_transfer", "files", "Transfer files or merge trees. host means to_host. Check transfer_protocol, transferred_bytes, reused_bytes, resumed_bytes and payload_bytes when sync-1 is negotiated. 中断后先核实目的端，再以相同参数恢复未完成的传输。", obj(object{"from_host": host, "from_path": str, "to_host": host, "to_path": str}, "from_path", "to_path")},
 		{"log_tail", "logs", "Tail the last matching lines (default 100) using text or regex. 筛选日志尾部。", obj(object{"path": str, "lines": integer(1, 5000), "pattern": str, "regex": boolean}, "path")},
 		{"process_list", "process", "Inspect managed output and optionally system processes. 查询托管与系统进程。", obj(object{"filter": str, "include_system": boolean})},
-		{"process_start", "process", "Start a managed command or argv in background by default. Only when asked to open a Windows app, compare gui_windows before/after visible=true with direct argv. visible_requested and pid confirm launch only. Use gui_wait with pid and window_title. Stop if ownership or focus is uncertain. 按需请求显示窗口，勿盲目重启。", command(false)},
+		{"process_start", "process", "Start a managed command or argv in background by default. Only when asked to open a Windows app, compare gui_windows before/after visible=true with direct argv. Only for authorized foreground interaction add foreground=true, explicit host and visible=true on an idle desktop. foreground_requested, visible_requested and pid confirm the request only. Use gui_wait with pid and window_title. Verify a unique new window, foreground and focus before input. If busy, denied or uncertain stop, never relaunch or force focus. Ask the user to select the window manually. 按需请求显示窗口，勿盲目重启。", command(false)},
 		{"process_kill", "process", "Stop a verified process by managed ID or decimal PID string. 按托管 ID 或 PID 终止进程。", obj(object{"pid_or_id": str, "force": boolean}, "pid_or_id")},
 		{"pty_open", "terminal", "Open an interactive shell or program and return pty_id. 创建交互终端。", obj(object{"command": str, "argv": argv, "cwd": str, "rows": size, "cols": size})},
 		{"pty_io", "terminal", "Send input, optionally resize with rows and cols, then drain output. 读写终端并可调整尺寸。", obj(object{"pty_id": str, "input": text, "wait_ms": integer(0, 30000), "rows": size, "cols": size}, "pty_id")},
@@ -176,6 +181,14 @@ func normalize(t *toolSpec, a object) bool {
 	}
 	switch t.name {
 	case "exec", "process_start", "pty_open":
+		if a["foreground"] == true {
+			host, _ := a["host"].(string)
+			if strings.TrimSpace(host) == "" || a["visible"] != true || a["argv"] == nil {
+				return false
+			}
+		} else {
+			delete(a, "foreground")
+		}
 		if a["visible"] == false {
 			delete(a, "visible") // Preserve the legacy wire format for background starts.
 		}

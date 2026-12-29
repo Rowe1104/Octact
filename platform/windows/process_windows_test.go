@@ -130,6 +130,22 @@ func TestWindowsPTYCloseDoesNotTerminateReapedJob(t *testing.T) {
 	}
 }
 
+func TestForegroundShowMode(t *testing.T) {
+	req := ports.ProcessRequest{Foreground: true, Visible: true, Argv: []string{"app.exe"}}
+	if mode, err := processShowMode(req); err != nil || mode != syscall.SW_SHOWNORMAL {
+		t.Fatal(mode, err)
+	}
+	req.Visible = false
+	if _, err := processShowMode(req); err == nil {
+		t.Fatal("accepted an invisible foreground launch")
+	}
+	req.Visible = true
+	req.Command = "app"
+	if _, err := processShowMode(req); err == nil {
+		t.Fatal("accepted a shell foreground launch")
+	}
+}
+
 // Inspect the real child STARTUPINFO without opening anything on a CI desktop.
 func TestProcessShowWindow(t *testing.T) {
 	const key = "OCTACT_TEST_SHOW_WINDOW"

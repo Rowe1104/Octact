@@ -16,9 +16,9 @@ description: 通过 Octact MCP 在指定 Windows 或 Linux 主机定位应用、
 
 ## 仅在用户要求时打开 Windows 应用
 
-1. 先枚举并记录窗口。两端升级后用直接参数数组，例如 `process_start {"host":"win","argv":["mspaint.exe"],"visible":true}`。默认后台启动。visible_requested 和 pid 只确认启动请求，应用可能转交其他进程或复用窗口。不要用 shell、PTY 或脚本代替，也不要因等待或激活失败重开。
+1. 先枚举并记录窗口。两端升级后用直接参数数组，例如 `process_start {"host":"win","argv":["mspaint.exe"],"visible":true}`。默认后台启动。若用户明确要求打开并前台操作且现场空闲，改用 `process_start {"host":"win","argv":["mspaint.exe"],"visible":true,"foreground":true}`，两种调用只选一种。必须显式指定 host。foreground_requested、visible_requested 和 pid 只确认启动请求，应用可能转交其他进程或复用窗口。不要用 shell、PTY 或脚本代替，也不要因等待或激活失败重开。
 2. 用返回的 pid 执行 `gui_wait {"host":"win","window_title":"画图","pid":810}`，对照启动前后的窗口，确认唯一新增窗口、标题、ID 和 PID，再用 `gui_wait {"host":"win","window":"42","pid":810,"text":"画布"}` 核对画布控件。无法确认归属时停止输入。
-3. 可见窗口可能仍在后台。仅在用户明确允许前台交互、无人操作且已核实目标时，用 `gui_act {"host":"win","window":"42","pid":810,"action":"activate"}` 请求系统激活一次。也适用于明确授权的已有窗口。要求 verified 为真，再枚举确认 foreground 并检查焦点。系统拒绝、状态不明或焦点丢失时停止，不强抢或盲重试。
+3. 可见窗口可能仍在后台。已请求前台启动时禁止追加激活。对于只请求显示的窗口，仅在用户明确允许前台交互、无人操作且已核实目标时，用 `gui_act {"host":"win","window":"42","pid":810,"action":"activate"}` 请求系统激活一次。也适用于明确授权的已有窗口。要求 verified 为真，再枚举确认 foreground 并检查焦点。线程内焦点不能代替前台。ERR_BUSY（包括最近 5 秒有输入）、ERR_FOREGROUND_DENIED（系统拒绝）、ERR_FOREGROUND_CHANGED（前台变化或未知）、状态不明或焦点丢失时停止，不强抢或重试。请用户手动选择目标并确认继续，重新检查主机、窗口 ID、PID、foreground 和焦点后才可输入。
 
 ## 从语义动作开始
 

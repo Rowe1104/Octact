@@ -80,7 +80,31 @@ func (p *winManagedProcess) Kill(_ bool) error {
 	return nil
 }
 
+func processShowMode(req ports.ProcessRequest) (uint16, error) {
+	if req.Foreground {
+		if !req.Visible || req.Command != "" || len(req.Argv) == 0 || req.Argv[0] == "" {
+			return 0, ports.GUIError("ERR_INVALID_PARAMS")
+		}
+		return syscall.SW_SHOWNORMAL, nil
+	}
+	if req.Visible {
+		return syscall.SW_SHOWNOACTIVATE, nil
+	}
+	return syscall.SW_HIDE, nil
+}
+
 func (platform) StartProcess(req ports.ProcessRequest) (ports.ManagedProcess, error) {
+	show, err := processShowMode(req)
+	if err != nil {
+		return nil, err
+	}
+	var before uintptr
+	if req.Foreground {
+		before = win("GetForegroundWindow")
+		if code := foregroundReady(before); code != "" {
+			return nil, code
+		}
+	}
 	dir, err := resolveCwd(req.Cwd)
 	if err != nil {
 		return nil, err
@@ -107,7 +131,7 @@ func (platform) StartProcess(req ports.ProcessRequest) (ports.ManagedProcess, er
 		return nil, err
 	}
 
-	pi, err := spawnWithJob(exePath, cmdLine, dir, env, []*os.File{devNull, w, w}, job, 0, req.Visible)
+	pi, err := spawnWithJob(exePath, cmdLine, dir, env, []*os.File{devNull, w, w}, job, 0, show)
 	w.Close()
 	if err != nil {
 		r.Close()
@@ -119,12 +143,23 @@ func (platform) StartProcess(req ports.ProcessRequest) (ports.ManagedProcess, er
 	}
 	defer syscall.CloseHandle(pi.Thread)
 
-	if n, _, e := resumeThread.Call(uintptr(pi.Thread)); uint32(n) == 0xffffffff {
+	// The new process is still suspended. Never resume into a changed desktop.
+	if req.Foreground {
+		if code := foregroundReady(before); code != "" {
+			err = code
+		}
+	}
+	if err == nil {
+		if n, _, e := resumeThread.Call(uintptr(pi.Thread)); uint32(n) == 0xffffffff {
+			err = e
+		}
+	}
+	if err != nil {
 		terminateJobTree(job)
 		r.Close()
 		syscall.CloseHandle(pi.Process)
 		syscall.CloseHandle(syscall.Handle(job))
-		return nil, e
+		return nil, err
 	}
 
 	mp := &winManagedProcess{

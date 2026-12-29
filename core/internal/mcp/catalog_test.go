@@ -126,7 +126,23 @@ func TestRPC(t *testing.T) {
 		send("tools/call", object{"name": "gui_act", "arguments": bad}, true)
 	}
 	send("tools/call", object{"name": "gui_act", "arguments": object{"action": "activate", "window": "42", "pid": 810}}, false)
+	for _, bad := range []object{
+		{"argv": []string{"app"}, "visible": true, "foreground": true},
+		{"host": " ", "argv": []string{"app"}, "visible": true, "foreground": true},
+		{"host": "local", "argv": []string{"app"}, "visible": false, "foreground": true},
+		{"host": "local", "command": "app", "visible": true, "foreground": true},
+	} {
+		send("tools/call", object{"name": "process_start", "arguments": bad}, true)
+	}
+	send("tools/call", object{"name": "process_start", "arguments": object{"argv": []string{"app"}, "foreground": false}}, false)
+	if _, has := input["foreground"]; has {
+		t.Fatal(input)
+	}
 	for _, name := range []string{"process_start", "exec", "pty_open"} {
+		send("tools/call", object{"name": name, "arguments": object{"host": "local", "argv": []string{"app"}, "foreground": true, "visible": true}}, name != "process_start")
+		if name == "process_start" && input["foreground"] != true {
+			t.Fatal(input)
+		}
 		send("tools/call", object{"name": name, "arguments": object{"command": "app", "visible": true}}, true)
 		send("tools/call", object{"name": name, "arguments": object{"argv": []string{"app"}, "visible": true}}, name != "process_start")
 		if name == "process_start" && input["visible"] != true {
