@@ -1,6 +1,6 @@
 # Octact 桌面指南
 
-Windows 从开始菜单打开 Octact 或双击安装目录的 `Octact.exe`。Linux 从应用菜单启动或运行 `/usr/lib/octact-desktop/octact desktop`，需要当前用户图形会话、Python 3、PyGObject、GTK 4 和 WebKitGTK 6。命令行与桌面共用用户目录。再次启动同一桌面实例会唤醒已有窗口。若实例由无头服务占用，请先停止该服务。每个实例在 window.json 中记住窗口大小和最大化状态，长时间运行的无头主机请安装 CLI 版，在 Windows 上运行 `.\octact-cli.exe serve`，在 Linux 上运行 `octact serve`。
+Windows 从开始菜单打开 Octact 或双击安装目录的 `Octact.exe`。Linux 从应用菜单启动或运行 `/usr/lib/octact-desktop/octact desktop`，需要当前用户图形会话、Python 3、PyGObject、GTK 4 和 WebKitGTK 6。桌面 deb 提供工作台、[图形操作组件](architecture/gui-helper.md)及相应的系统依赖声明。命令行与桌面共用用户目录。再次启动同一桌面实例会唤醒已有窗口。若实例由无头服务占用，请先停止该服务。每个实例在 window.json 中记住窗口大小和最大化状态，长时间运行的无头主机请安装 CLI 版，在 Windows 上运行 `.\octact-cli.exe serve`，在 Linux 上运行 `octact serve`。
 
 Windows 的命令行、服务和 MCP 使用 `octact-cli.exe`。下文命令中的 `octact` 在 Windows 上替换为 `.\octact-cli.exe`。Linux 桌面版使用 `/usr/lib/octact-desktop/octact`。Windows 安装目录保留两个 EXE 和 `resources`。其中 `runtime` 存放界面和 WebView2 加载器，`skills` 存放技能，`docs` 存放说明，`licenses` 存放许可与第三方通知，`metadata` 存放提交号及软件物料清单。
 
@@ -19,11 +19,13 @@ Windows 的命令行、服务和 MCP 使用 `octact-cli.exe`。下文命令中�
 
 ## MCP & Skills
 
-点击 Orca、Claude Code、Codex、Cursor 或 Antigravity 的名称可查看配置和技能目录。部分安装显示「补全安装」。全部一键接入仅处理已检测且配置可用的客户端，逐项报告结果和备份位置。请重载客户端。Orca 和 Antigravity 共用技能目录，单独移除时若另一客户端仍接入 Octact MCP，会保留共享技能。
+标准 stdio MCP 可单独使用，Skills 是控制端的可选指南。只接入 MCP 时，在「快速接入」复制适合客户端的 MCP JSON 或 MCP TOML 片段并合入现有配置。一键安装默认同时接入 MCP 和 Skills。
+
+点击 Orca、Claude Code、Codex、Cursor 或 Antigravity 的名称可查看配置和技能目录。已接入 MCP 时可用「选装 Skills」添加指南。只有 Skills 时显示「补全安装」。全部一键接入仅处理已检测且配置可用的客户端，逐项报告结果和备份位置。请重载客户端。Orca 和 Antigravity 共用技能目录，单独移除时若另一客户端仍接入 Octact MCP，会保留共享技能。
 
 手动接入优先使用 stdio。快速接入提供可预览和复制的安装提示词、JSON 及 TOML。Windows 实际命令以片段中的绝对路径为准。试调 hosts_list 可切换概览和原始 JSON。查看工具、资源、提示和五个内置 Skills。验证时先请求「列出在线主机，只读检查目标系统信息」。出现配置冲突时核对备份及客户端自己的设置，勿覆盖其他服务。
 
-命令行等价操作为 `octact setup --list`、`octact setup --agent codex`。更换程序目录后重新核对客户端记录的可执行路径。
+命令行检测和合装示例为 `octact setup --list`、`octact setup --agent codex`。更换程序目录后重新核对客户端记录的可执行路径。
 
 ## 审计日志
 

@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 	"unicode/utf8"
+
+	"octact/core/internal/protocol"
 )
 
 type CallFunc func(context.Context, string, string, json.RawMessage) (json.RawMessage, error)
@@ -17,7 +19,7 @@ type toolSpec struct {
 }
 
 // Build both the protocol inventory and the enforcement rules from one allowlist.
-var tools = inventory()
+var tools = describeGUI(inventory())
 
 func inventory() []toolSpec {
 	text := object{"type": "string"}
@@ -27,7 +29,7 @@ func inventory() []toolSpec {
 	integer := func(lo, hi int64) object { return object{"type": "integer", "minimum": lo, "maximum": hi} }
 	choice := func(v ...string) object { return object{"type": "string", "enum": v} }
 	boolean := object{"type": "boolean"}
-	num := object{"type": "number"}
+	num := object{"type": "number", "minimum": 0, "maximum": 1, "description": "Normalized physical client coordinate (0..1)."}
 	argv := object{"type": "array", "items": text, "minItems": 1}
 	env := object{"type": "array", "minItems": 1, "items": str, "description": "Environment overrides, one KEY=value string per item."}
 	size := integer(1, 500)
@@ -46,9 +48,31 @@ func inventory() []toolSpec {
 		props := object{"command": str, "argv": argv, "cwd": str, "env": env}
 		if timeout {
 			props["timeout_sec"] = integer(1, 3600)
+		} else {
+			props["visible"] = object{"type": "boolean", "default": false, "description": "Windows only. With argv, request a visible GUI. Does not request activation by default."}
+			props["foreground"] = object{"type": "boolean", "default": false, "description": "Only if explicitly authorized to open and interact. Requires explicit host, visible=true and direct argv. Windows may deny foreground."}
 		}
 		s := obj(props)
+		if !timeout {
+			s["if"] = object{"required": []string{"command"}}
+			s["then"] = object{"properties": object{"visible": object{"const": false}}}
+			s["allOf"] = []object{{
+				"if":   object{"required": []string{"foreground"}, "properties": object{"foreground": object{"const": true}}},
+				"then": object{"required": []string{"host", "argv", "visible"}, "properties": object{"visible": object{"const": true}}},
+			}}
+		}
 		s["oneOf"] = []object{{"required": []string{"command"}}, {"required": []string{"argv"}}}
+		return s
+	}
+	guiAction := func(props object) object {
+		s := obj(props, "window", "action")
+		// Activation targets an exact HWND and PID and carries no input.
+		s["if"] = object{"properties": object{"action": object{"const": "activate"}}}
+		s["then"] = object{
+			"required":             []string{"pid"},
+			"properties":           object{"host": host, "action": choice("activate"), "window": object{"type": "string", "pattern": "^[1-9][0-9]{0,19}$"}, "pid": props["pid"]},
+			"additionalProperties": false,
+		}
 		return s
 	}
 	return []toolSpec{
@@ -61,7 +85,7 @@ func inventory() []toolSpec {
 		{"fs_transfer", "files", "Transfer files or merge trees. host means to_host. Check transfer_protocol, transferred_bytes, reused_bytes, resumed_bytes and payload_bytes when sync-1 is negotiated. 中断后先核实目的端，再以相同参数恢复未完成的传输。", obj(object{"from_host": host, "from_path": str, "to_host": host, "to_path": str}, "from_path", "to_path")},
 		{"log_tail", "logs", "Tail the last matching lines (default 100) using text or regex. 筛选日志尾部。", obj(object{"path": str, "lines": integer(1, 5000), "pattern": str, "regex": boolean}, "path")},
 		{"process_list", "process", "Inspect managed output and optionally system processes. 查询托管与系统进程。", obj(object{"filter": str, "include_system": boolean})},
-		{"process_start", "process", "Start a managed background command or argv. 启动后台进程并返回 process_id。", command(false)},
+		{"process_start", "process", "Start a managed command or argv in background by default. Only when asked to open a Windows app, compare gui_windows before/after visible=true with direct argv. Only for authorized foreground interaction add foreground=true, explicit host and visible=true on an idle desktop. foreground_requested, visible_requested and pid confirm the request only. Use gui_wait with pid and window_title. Confirm the unique new window and pid. With explicit permission, if still background or minimized call gui_act activate once on that ID and pid, even after foreground_requested=true. Refresh foreground, focus and geometry. If busy, denied or uncertain stop, never relaunch or repeat activation. 按需请求显示窗口，勿盲目重启。", command(false)},
 		{"process_kill", "process", "Stop a verified process by managed ID or decimal PID string. 按托管 ID 或 PID 终止进程。", obj(object{"pid_or_id": str, "force": boolean}, "pid_or_id")},
 		{"pty_open", "terminal", "Open an interactive shell or program and return pty_id. 创建交互终端。", obj(object{"command": str, "argv": argv, "cwd": str, "rows": size, "cols": size})},
 		{"pty_io", "terminal", "Send input, optionally resize with rows and cols, then drain output. 读写终端并可调整尺寸。", obj(object{"pty_id": str, "input": text, "wait_ms": integer(0, 30000), "rows": size, "cols": size}, "pty_id")},
@@ -70,9 +94,19 @@ func inventory() []toolSpec {
 		{"tunnel_list", "tunnels", "List active forwards owned by this node. 查看本机转发列表。", obj(object{"host": local})},
 		{"tunnel_close", "tunnels", "Close a local forward by tunnel ID. 按 ID 关闭本机转发。", obj(object{"host": local, "tunnel_id": str}, "tunnel_id")},
 		{"gui_windows", "desktop", "List windows and display geometry. 列出窗口 ID、标题和边界。", obj(object{})},
-		{"gui_snapshot", "desktop", "Inspect semantic controls and current refs. 获取窗口控件树和引用。", obj(object{"window": window})},
-		{"gui_capture", "desktop", "Capture a window as PNG for verification. 截图核验窗口状态。", obj(object{"window": window})},
-		{"gui_act", "desktop", "Operate a control by ref or point. Put modifiers before the last key. 操作控件、输入文本或发送按键。", obj(object{"window": window, "action": choice("click", "type_text", "press_key", "hotkey", "scroll", "focus", "set_value"), "ref": str, "x": num, "y": num, "text": text, "keys": object{"type": "array", "items": str, "minItems": 1}, "delta": integer(-2147483648, 2147483647)}, "action")},
+		{"gui_snapshot", "desktop", "Inspect controls and refresh references. 获取控件树和引用。", obj(object{"window": window, "query": str, "max_elements": integer(1, 10000), "since": str})},
+		{"gui_capture", "desktop", "Capture a window (default foreground) OR visible display ID as PNG/JPEG plus physical geometry. 截取窗口或显示器。", obj(object{"window": window, "display": str, "max_edge": integer(1, 16384), "format": choice("png", "jpeg"), "quality": integer(1, 100)})},
+		{"gui_act", "desktop", "Use a fresh ref OR normalized client x,y. Drag path [x0,y0,x1,y1,...]. Hotkey keys [Ctrl,E]. Check verification after delivery. 操作控件、输入文本或发送按键。", guiAction(object{
+			"window": window, "pid": integer(1, 4294967295),
+			"modifiers": object{"type": "array", "items": str, "minItems": 1, "maxItems": 4},
+			"path":      object{"type": "array", "items": num, "minItems": 4, "maxItems": 256},
+			"action":    choice("activate", "click", "right_click", "double_click", "middle_click", "drag", "invoke", "select", "toggle", "expand", "collapse", "scroll_into_view", "type_text", "press_key", "hotkey", "scroll", "focus", "set_value"),
+			"ref":       str, "x": num, "y": num, "text": text, "keys": object{"type": "array", "items": str, "minItems": 1}, "delta": integer(-2147483648, 2147483647),
+		})},
+		{"gui_wait", "desktop", "Wait on the target host for text or enabled name/value in a window, or window_title. Does not act. 等待控件或弹窗。", obj(object{
+			"window": window, "pid": integer(1, 4294967295), "text": str, "enabled": str, "window_title": str, "timeout_ms": integer(1, 30000),
+			"foreground_check": object{"type": "string", "minLength": 32, "maxLength": 32, "pattern": "^[0-9a-fA-F]{32}$", "description": "Windows only. One-use reference from an eligible window_pattern error. Requires the same exact window ID and pid. Do not mix with text, enabled or window_title."},
+		})},
 		{"audit_query", "audit", "Filter the local audit by host, action or RFC3339 time. The default filter is local. 查询本机脱敏审计。", obj(object{"host": host, "direction": choice("local", "inbound", "outbound"), "action": str, "since": str, "until": str, "query": str, "limit": integer(1, 2000)})},
 	}
 }
@@ -148,6 +182,17 @@ func normalize(t *toolSpec, a object) bool {
 	}
 	switch t.name {
 	case "exec", "process_start", "pty_open":
+		if a["foreground"] == true {
+			host, _ := a["host"].(string)
+			if strings.TrimSpace(host) == "" || a["visible"] != true || a["argv"] == nil {
+				return false
+			}
+		} else {
+			delete(a, "foreground")
+		}
+		if a["visible"] == false {
+			delete(a, "visible") // Preserve the legacy wire format for background starts.
+		}
 		if entries, ok := a["env"].([]any); ok {
 			env := map[string]string{}
 			for _, v := range entries {
@@ -159,7 +204,7 @@ func normalize(t *toolSpec, a object) bool {
 			}
 			a["env"] = env
 		}
-		if a["command"] != nil && a["argv"] != nil {
+		if a["command"] != nil && (a["argv"] != nil || a["visible"] == true) {
 			return false
 		}
 		if argv, ok := a["argv"].([]any); ok && argv[0] == "" {
@@ -192,20 +237,16 @@ func normalize(t *toolSpec, a object) bool {
 			delete(a, "rows")
 			delete(a, "cols")
 		}
+	case "gui_capture":
+		return (a["display"] == nil || a["window"] == nil) && (a["quality"] == nil || a["format"] == "jpeg")
+	case "gui_wait":
+		data, err := json.Marshal(a)
+		_, ok := protocol.ParseGUIWait(data)
+		return err == nil && ok
 	case "gui_act":
-		if (a["x"] == nil) != (a["y"] == nil) {
-			return false
-		}
-		switch a["action"] {
-		case "click":
-			return a["ref"] != nil || a["x"] != nil
-		case "hotkey", "press_key":
-			return a["keys"] != nil
-		case "scroll":
-			return a["delta"] != nil
-		case "type_text", "set_value":
-			return a["text"] != nil
-		}
+		data, err := json.Marshal(a)
+		_, ok := protocol.ParseGUIAction(data)
+		return err == nil && ok
 	}
 	return true
 }
@@ -218,14 +259,34 @@ func (s *server) callTool(ctx context.Context, name string, args object) object 
 	data, _ := json.Marshal(args)
 	reply, err := s.call(ctx, "mcp", name, data)
 	if err != nil {
-		return object{"isError": true, "content": []object{{"type": "text", "text": err.Error()}}}
+		content := []object{{"type": "text", "text": err.Error()}}
+		if name == "gui_act" {
+			guidance := actionGuidance(err)
+			if guidance == "" && args["action"] == "activate" && err.Error() == "ERR_OUTCOME_UNKNOWN" {
+				guidance = "激活结果不明，窗口或焦点可能已改变。停止输入，重新观察，勿重放。"
+			}
+			if guidance != "" {
+				content = append(content, object{"type": "text", "text": guidance})
+			}
+		}
+		return object{"isError": true, "content": content}
 	}
 	if name == "gui_capture" {
 		var img struct {
+			Mime string `json:"mime"`
 			Data string `json:"data_base64"`
 		}
 		if json.Unmarshal(reply, &img) == nil && img.Data != "" {
-			return object{"content": []object{{"type": "image", "mimeType": "image/png", "data": img.Data}}}
+			if img.Mime == "" {
+				img.Mime = "image/png"
+			}
+			var meta map[string]json.RawMessage
+			if err := json.Unmarshal(reply, &meta); err != nil {
+				return object{"isError": true, "content": []object{{"type": "text", "text": "ERR_PARSE"}}}
+			}
+			delete(meta, "data_base64")
+			info, _ := json.Marshal(meta)
+			return object{"content": []object{{"type": "image", "mimeType": img.Mime, "data": img.Data}, {"type": "text", "text": string(info)}}}
 		}
 	}
 	return object{"isError": false, "content": []object{{"type": "text", "text": string(reply)}}}

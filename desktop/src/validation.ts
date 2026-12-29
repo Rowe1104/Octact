@@ -1,3 +1,5 @@
+import { formatMessage, type Locale } from "./i18n.ts";
+
 export function label(s: string) {
   return (
     !!s &&
@@ -26,7 +28,7 @@ export function address(s: string, listen = false) {
   }
   return !listen || ipv4(m[1]);
 }
-export function relays(text: string) {
+export function relays(text: string, locale: Locale = "zh-CN") {
   const lines = text.split("\n").map((x) => x.trim());
   const bad = lines.findIndex(
     (x) =>
@@ -40,9 +42,11 @@ export function relays(text: string) {
     peers,
     error:
       bad >= 0
-        ? "第 " + (bad + 1) + " 行中继地址无效，请使用 协议://主机:端口"
+        ? formatMessage(locale, "validation.relayLineInvalid", {
+            line: bad + 1,
+          })
         : peers.length > 32
-          ? "最多填写 32 个中继地址"
+          ? formatMessage(locale, "validation.relayTooMany")
           : "",
   };
 }

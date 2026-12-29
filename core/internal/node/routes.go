@@ -235,6 +235,13 @@ func (pc *peerClient) placeholder() bool {
 	return net.ParseIP(host).IsLoopback()
 }
 
+func (pc *peerClient) coldMesh() bool {
+	pc.mu.Lock()
+	defer pc.mu.Unlock()
+	q := pc.paths[mesh].connect
+	return !q.completed && q.failures == 0 && !pc.paths[lan].connect.completed && pc.session == nil
+}
+
 func (pc *peerClient) failed(path peerPath, flow traffic, link bool) {
 	now := time.Now()
 	pc.mu.Lock()

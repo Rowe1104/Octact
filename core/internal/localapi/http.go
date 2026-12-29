@@ -13,11 +13,13 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -26,10 +28,68 @@ import (
 	"octact/core/ports"
 )
 
+// ActionError is shared by loopback and authenticated peer responses.
+type ActionError struct {
+	Code            string `json:"error_code"`
+	ActivationStage string `json:"activation_stage,omitempty"`
+	ForegroundCheck string `json:"foreground_check,omitempty"`
+	PointerReason   string `json:"pointer_reason,omitempty"`
+}
+
+func ErrorResponse(err error) ActionError {
+	body := ActionError{Code: err.Error()}
+	if detail, ok := err.(interface{ PointerReason() string }); ok {
+		body.PointerReason = detail.PointerReason()
+	}
+	if detail, ok := err.(interface{ ActivationStage() string }); ok {
+		body.ActivationStage = detail.ActivationStage()
+	}
+	if detail, ok := err.(interface{ ForegroundCheck() string }); ok {
+		body.ForegroundCheck = detail.ForegroundCheck()
+	}
+	return body
+}
+func (body ActionError) Err() error {
+	return ports.WithActivationCheck(ports.WithPointerReason(errors.New(body.Code), body.PointerReason), body.ActivationStage, body.ForegroundCheck)
+}
+
 type Runtime struct {
 	Addr  string `json:"addr"`
 	Token string `json:"token"`
 	PID   int    `json:"pid"`
+}
+
+// A request context propagates disconnects over HTTP but not its deadline.
+// Pass a relative budget only for activation, so the receiver can decline
+// a synchronous UIA call before dispatch. Older implementations ignore it.
+const activationBudgetHeader = "X-Octact-Activation-Budget"
+
+func isActivation(action string, data []byte) bool {
+	var a struct {
+		Action string `json:"action"`
+	}
+	return action == "gui_act" && json.Unmarshal(data, &a) == nil && a.Action == "activate"
+}
+
+// SetActivationBudget forwards the caller's remaining time on one HTTP hop.
+func SetActivationBudget(req *http.Request, action string, data []byte) {
+	if d, ok := req.Context().Deadline(); ok && isActivation(action, data) {
+		req.Header.Set(activationBudgetHeader, time.Until(d).String())
+	}
+}
+
+// WithActivationBudget never extends an existing local deadline.
+func WithActivationBudget(ctx context.Context, header http.Header, action string, data []byte) (context.Context, context.CancelFunc) {
+	values := header.Values(activationBudgetHeader)
+	if len(values) == 0 || !isActivation(action, data) {
+		return ctx, func() {}
+	}
+	// A malformed or duplicated budget must not grant additional time.
+	var budget time.Duration
+	if len(values) == 1 {
+		budget, _ = time.ParseDuration(values[0])
+	}
+	return context.WithTimeout(ctx, budget)
 }
 
 type Dispatch func(context.Context, string, string, json.RawMessage) (any, error)
@@ -146,10 +206,12 @@ func Start(ctx context.Context, fs config.Files, dir, version string, call Dispa
 				defer transfers.Delete(id)
 			}
 		}
+		ctx, done := WithActivationBudget(ctx, r.Header, action, data)
+		defer done()
 		v, err := call(ctx, source, action, data)
 		if err != nil {
 			w.WriteHeader(http.StatusBadRequest)
-			_ = json.NewEncoder(w).Encode(map[string]string{"error_code": err.Error()})
+			_ = json.NewEncoder(w).Encode(ErrorResponse(err))
 			return
 		}
 		_ = json.NewEncoder(w).Encode(v)
@@ -255,6 +317,20 @@ func (r Runtime) Call(ctx context.Context, source, action string, args json.RawM
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+r.Token)
 	req.Header.Set("X-Octact-Source", source)
+	var acquired atomic.Bool
+	if isActivation(action, args) {
+		if ctx.Err() == context.DeadlineExceeded {
+			return nil, ports.GUIError("ERR_TIMEOUT")
+		}
+		if ctx.Err() != nil {
+			return nil, ports.GUIError("ERR_CANCELLED")
+		}
+		SetActivationBudget(req, action, args)
+		req.GetBody = nil
+		req = req.WithContext(httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+			GotConn: func(httptrace.GotConnInfo) { acquired.Store(true) },
+		}))
+	}
 	if action == "fs_transfer" && source == "mcp" {
 		if ctx.Err() != nil {
 			return nil, mcp.ExplicitCancel
@@ -289,19 +365,26 @@ func (r Runtime) Call(ctx context.Context, source, action string, args json.RawM
 	}
 	res, e := loopback.RoundTrip(req)
 	if e != nil {
+		if acquired.Load() {
+			return nil, ports.GUIError("ERR_OUTCOME_UNKNOWN")
+		}
 		return nil, errors.New("ERR_NODE_UNREACHABLE")
 	}
 	defer res.Body.Close()
 	data, e := io.ReadAll(io.LimitReader(res.Body, 32<<20))
 	if e != nil || !json.Valid(data) {
+		if acquired.Load() {
+			return nil, ports.GUIError("ERR_OUTCOME_UNKNOWN")
+		}
 		return nil, errors.New("ERR_LOCAL_API")
 	}
 	if res.StatusCode != http.StatusOK {
-		var body struct {
-			Code string `json:"error_code"`
-		}
+		var body ActionError
 		if json.Unmarshal(data, &body) == nil && strings.HasPrefix(body.Code, "ERR_") {
-			return nil, errors.New(body.Code)
+			return nil, body.Err()
+		}
+		if acquired.Load() {
+			return nil, ports.GUIError("ERR_OUTCOME_UNKNOWN")
 		}
 		return nil, errors.New("ERR_LOCAL_API")
 	}

@@ -201,3 +201,12 @@ func TestUnixManagedProcessDrainsOutputBeforeDone(t *testing.T) {
 		t.Fatalf("expected exactly 1 killGroup call (before reap), got %d", killCalls.Load())
 	}
 }
+
+func TestVisibleStartUnsupported(t *testing.T) {
+	for _, foreground := range []bool{false, true} {
+		req := ports.ProcessRequest{Visible: true, Foreground: foreground, Argv: []string{"missing"}}
+		if _, err := (platform{}).StartProcess(req); err != ports.GUIError("ERR_UNAVAILABLE") {
+			t.Fatal(err)
+		}
+	}
+}

@@ -1,4 +1,5 @@
 import * as v from "valibot";
+import { toolCategoryLabel, type Locale } from "../i18n.ts";
 const str = v.string(),
   bool = v.boolean(),
   num = v.number();
@@ -262,40 +263,33 @@ export function parse<K extends Op>(op: K, input: unknown): Result<K> {
 }
 
 export const groups = [
-  ["主机", "hosts_list", "host_status"],
-  ["命令", "exec"],
-  ["文件", "fs_list", "fs_read", "fs_write", "fs_transfer"],
-  ["日志", "log_tail"],
-  ["进程", "process_list", "process_start", "process_kill"],
-  ["终端", "pty_open", "pty_io", "pty_close"],
-  ["转发", "tunnel_open", "tunnel_list", "tunnel_close"],
-  ["桌面", "gui_windows", "gui_snapshot", "gui_capture", "gui_act"],
-  ["审计", "audit_query"],
-];
-const categories = new Map(
+  ["hosts", "hosts_list", "host_status"],
+  ["command", "exec"],
+  ["files", "fs_list", "fs_read", "fs_write", "fs_transfer"],
+  ["logs", "log_tail"],
+  ["process", "process_list", "process_start", "process_kill"],
+  ["terminal", "pty_open", "pty_io", "pty_close"],
+  ["tunnels", "tunnel_open", "tunnel_list", "tunnel_close"],
   [
-    "hosts",
-    "command",
-    "files",
-    "logs",
-    "process",
-    "terminal",
-    "tunnels",
     "desktop",
-    "audit",
-  ].map((id, i) => [id, groups[i][0]]),
-);
-export function toolGroups(data: Integration) {
+    "gui_windows",
+    "gui_snapshot",
+    "gui_capture",
+    "gui_act",
+    "gui_wait",
+  ],
+  ["audit", "audit_query"],
+];
+export function toolGroups(data: Integration, locale: Locale = "zh-CN") {
   // Legacy name-only inventories mixed tools with privileged management methods.
   const grouped = new Map<string, string[]>();
   for (const item of data.tools.length ? data.tools : data.mcp_tools) {
     const name = typeof item === "string" ? item : item.name;
     const legacy = groups.find((g) => g.slice(1).includes(name))?.[0];
     if (!data.tools.length && !legacy) continue;
-    const label =
-      (typeof item !== "string" && item.category
-        ? categories.get(item.category)
-        : legacy) ?? "其他";
+    const category =
+      typeof item !== "string" && item.category ? item.category : legacy;
+    const label = toolCategoryLabel(category ?? "other", locale);
     if (!grouped.has(label)) grouped.set(label, []);
     grouped.get(label)!.push(name);
   }

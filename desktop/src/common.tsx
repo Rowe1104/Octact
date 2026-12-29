@@ -8,8 +8,11 @@ import {
 import { createPortal } from "react-dom";
 import { demo } from "./bridge/demo.ts";
 import { connect } from "./bridge/native.ts";
+import { describeError, type Locale } from "./i18n.ts";
+import { useI18n } from "./use-i18n.ts";
 export const native = import.meta.env.MODE === "native";
 export const api = native ? connect(window) : demo;
+export { useI18n };
 const paths = {
   hosts: "M3 4h18v12H3zM12 16v4m-5 0h10",
   mcp: "M8 3v5m8-5v5M5 8h14v3a7 7 0 0 1-14 0zM12 18v4",
@@ -113,6 +116,7 @@ export function Modal({
   busy?: boolean;
   wide?: boolean;
 }) {
+  const { t } = useI18n();
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     const el = ref.current!;
@@ -142,23 +146,19 @@ export function Modal({
     >
       <div className="between">
         <h2>{title}</h2>
-        <Btn title="关闭" disabled={busy} icon="close" onClick={close} />
+        <Btn
+          title={t("common.close")}
+          disabled={busy}
+          icon="close"
+          onClick={close}
+        />
       </div>
       {children}
     </dialog>
   );
 }
-export function describe(err: unknown) {
-  const code = err instanceof Error ? err.message : "ERR_LOCAL_API";
-  const labels: Record<string, string> = {
-    ERR_AUTH: "访问密钥无效",
-    ERR_INVALID_PARAMS: "请检查输入",
-    ERR_INVALID_CONFIG: "配置无效或名称重复",
-    ERR_NODE_UNREACHABLE: "无法连接主机",
-    ERR_TIMEOUT: "请求超时，请刷新确认结果",
-    ERR_UNAVAILABLE: "服务不可用",
-  };
-  return labels[code] ? labels[code] + " · " + code : code;
+export function describe(err: unknown, locale?: Locale) {
+  return describeError(err, locale);
 }
 export function Copy({
   label,
@@ -169,17 +169,18 @@ export function Copy({
   value?: string | (() => Promise<string>);
   primary?: boolean;
 }) {
-  const [state, set] = useState(""),
+  const { t } = useI18n();
+  const [state, set] = useState<"" | "copying" | "copied">(""),
     [manual, show] = useState("");
   async function copy() {
-    set("复制中");
+    set("copying");
     try {
       const text = typeof value === "function" ? await value() : value!;
       try {
         if (native && document.documentElement.dataset.shell === "linux")
           await api("clipboard_write", { text });
         else await navigator.clipboard.writeText(text);
-        set("已复制");
+        set("copied");
         setTimeout(() => set(""), 1800);
       } catch {
         show(text);
@@ -187,22 +188,28 @@ export function Copy({
       }
     } catch (e) {
       set("");
-      toast(describe(e));
+      toast({ raw: e });
     }
   }
+  const statusLabel =
+    state === "copying"
+      ? t("common.copying")
+      : state === "copied"
+        ? t("common.copied")
+        : "";
   return (
     <>
       <Btn
-        aria-label={state || label}
+        aria-label={statusLabel || label}
         disabled={!value || !!state}
         onClick={copy}
         className={primary ? "primary" : "outline"}
-        icon={state === "已复制" ? "check" : "copy"}
+        icon={state === "copied" ? "check" : "copy"}
       >
-        <span role="status">{state || label}</span>
+        <span role="status">{statusLabel || label}</span>
       </Btn>
       {manual && (
-        <Modal title="剪贴板不可用，请手动复制" close={() => show("")}>
+        <Modal title={t("common.clipboardManualTitle")} close={() => show("")}>
           <textarea
             aria-label={label}
             readOnly
@@ -216,16 +223,17 @@ export function Copy({
   );
 }
 export function useAction() {
+  const { locale } = useI18n();
   const [busy, set] = useState(false),
-    [error, fail] = useState("");
+    [error, fail] = useState<{ raw: unknown }>();
   async function run(action: () => Promise<void>) {
     if (busy) return;
     set(true);
-    fail("");
+    fail(undefined);
     try {
       await action();
     } catch (e) {
-      fail(describe(e));
+      fail({ raw: e });
     } finally {
       set(false);
     }
@@ -233,10 +241,10 @@ export function useAction() {
   return {
     busy,
     run,
-    clear: () => fail(""),
+    clear: () => fail(undefined),
     error: error && (
-      <Banner alert close={() => fail("")}>
-        {error}
+      <Banner alert close={() => fail(undefined)}>
+        {describe(error.raw, locale)}
       </Banner>
     ),
   };
@@ -256,24 +264,29 @@ export function Banner({
   children: ReactNode;
   close: () => void;
 }) {
+  const { t } = useI18n();
   return (
     <div className="banner between" role={alert ? "alert" : "status"}>
       <div>{children}</div>
-      <Btn icon="close" title="关闭提示" onClick={close} />
+      <Btn icon="close" title={t("common.dismiss")} onClick={close} />
     </div>
   );
 }
-export function toast(message: string) {
-  window.dispatchEvent(new CustomEvent("notice", { detail: message }));
+type ToastPayload = string | { raw: unknown };
+export function toast(message: ToastPayload) {
+  window.dispatchEvent(
+    new CustomEvent<ToastPayload>("notice", { detail: message }),
+  );
 }
 export function Toast() {
-  const [text, set] = useState("");
+  const { locale } = useI18n();
+  const [payload, set] = useState<ToastPayload>();
   useEffect(() => {
     let timer: number;
     const listener = (e: Event) => {
-      set((e as CustomEvent<string>).detail);
+      set((e as CustomEvent<ToastPayload>).detail);
       clearTimeout(timer);
-      timer = window.setTimeout(() => set(""), 4000);
+      timer = window.setTimeout(() => set(undefined), 4000);
     };
     window.addEventListener("notice", listener);
     return () => {
@@ -281,10 +294,16 @@ export function Toast() {
       clearTimeout(timer);
     };
   }, []);
-  return text
+  const text =
+    payload === undefined
+      ? ""
+      : typeof payload === "string"
+        ? payload
+        : describe(payload.raw, locale);
+  return payload !== undefined
     ? createPortal(
         <div className="toast">
-          <Banner alert close={() => set("")}>
+          <Banner alert close={() => set(undefined)}>
             {text}
           </Banner>
         </div>,

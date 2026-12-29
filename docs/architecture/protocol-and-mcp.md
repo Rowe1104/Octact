@@ -14,9 +14,9 @@ octact v2 log_tail '{"host":"build-linux","path":"/srv/app/run.log","lines":20}'
 
 桌面实例二次启动通过私有端点 `POST /v2/window_show` 唤醒已有窗口。此端点在本机认证之外要求唯一的 `X-Octact-Source: ui` 和空对象参数，无头服务返回 `ERR_HEADLESS_DISPLAY`。CLI、MCP 和远端操作目录均不暴露此端点。设置的 `close_behavior` 可取 `tray`（默认）或 `exit`，运行态 `tray_supported` 只读。
 
-## 31 个基础操作
+## 32 个基础操作
 
-表内名称直接拼到 `/v2/`。**工具列同时是全部 22 个扁平 MCP 工具**。管理列只供本机 CLI 或桌面调用。`host` 可选本机 `local`、已保存的别名或节点 ID。写操作前明确指定目标。
+表内名称直接拼到 `/v2/`。**工具列同时是全部 23 个扁平 MCP 工具**。管理列只供本机 CLI 或桌面调用。`host` 可选本机 `local`、已保存的别名或节点 ID。写操作前明确指定目标。
 
 | 用途 | 工具 | 本机管理 | 关键参数与结果 |
 | --- | --- | --- | --- |
@@ -29,12 +29,50 @@ octact v2 log_tail '{"host":"build-linux","path":"/srv/app/run.log","lines":20}'
 | 进程 | `process_list`、`process_start`、`process_kill` | — | 查询 `filter`、`include_system`，启动用命令或参数数组，结束前核对 `pid_or_id` |
 | 交互终端 | `pty_open`、`pty_io`、`pty_close` | — | 记录 `pty_id`，用 `input`、行列尺寸、`wait_ms` 交互并显式关闭 |
 | TCP 转发 | `tunnel_open`、`tunnel_list`、`tunnel_close` | — | 目标 `remote_addr`，本机回环 `local_port`，结束传 `tunnel_id` |
-| 图形会话 | `gui_windows`、`gui_snapshot`、`gui_capture`、`gui_act` | — | 先枚举 `window`，读取控件或图像，再按 `action` 操作并复查 |
+| 图形会话 | `gui_windows`、`gui_snapshot`、`gui_capture`、`gui_act`、`gui_wait` | — | 先枚举 `window`，读取控件或图像，再按 `action` 操作并复查 |
 | 审计 | `audit_query` | `audit_export` | 按主机、方向、动作和时间过滤，导出 `format` 取 `jsonl` 或 `csv` |
 
-集成版另外提供 `/v2/setup_apply`（`agent`、`install_mcp`、`install_skills`）与 `/v2/setup_remove`（`agent`），以及 MCP 传输入口 `/v2/mcp`。合计 34 个通用路径。实际构建可用 `octact version` 查看登记项，MCP 参数以 `tools/list` 的 inputSchema 为准。
+集成版另外提供 `/v2/setup_apply`（`agent`、`install_mcp`、`install_skills`）与 `/v2/setup_remove`（`agent`），以及 MCP 传输入口 `/v2/mcp`。合计 35 个通用路径。实际构建可用 `octact version` 查看登记项，MCP 参数以 `tools/list` 的 inputSchema 为准。
 
 桌面另有两个本机鉴权入口，均要求显式的 UI 来源，不向 CLI、MCP 或远端提供。用户点击显示或复制时，`/v2/mesh_credentials` 以空对象取回网络名和同网密钥。常规 settings 仅提供密钥是否存在、默认中继、活动连接数和重启标记等非秘密信息。`/v2/hosts_update` 要求已有 node_id，并仅接受 alias 或同指纹的新 code 二者之一。两项操作都只审计动作与结果，不记录参数或响应。成功的 UI 本地 settings、integration_status、audit_query 读取不产生审计事件。桌面查询和导出均可传布尔值 only_failures、hide_probes，默认关闭。
+
+## 按需打开 Windows 应用
+
+1. 用同一 host 的 host_status 和 gui_windows 核对桌面、记录原窗口。仅在用户要求打开时调用 `process_start {"host":"win","argv":["mspaint.exe"],"visible":true}`。visible 是可选布尔值，默认 false。true 只允许直接 argv，Windows 请求 SW_SHOWNOACTIVATE，控制台仍隐藏。托管作业的生命周期不变，根进程退出会终止作业内子进程。exec 和 pty_open 不支持此参数。
+2. 仅在用户明确要求打开后前台交互，且确认现场空闲时，改用 `process_start {"host":"win","argv":["mspaint.exe"],"visible":true,"foreground":true}`。两种启动方式只选一种。foreground 默认为 false，开启时必须显式传 host、visible=true 和直接 argv。目标端以 SW_SHOWNORMAL 请求应用正常显示并激活，不另行切换前台。控制端已解析的目标在节点间请求中记为 local，避免转发别名。目标端在启动和恢复挂起进程前检查交互桌面、前台和用户输入。最近 5 秒内有输入或检测到按住鼠标按钮或修饰键时返回 ERR_BUSY。此保护无法预知用户下一步，不能代替现场授权。
+3. process_id、pid、started_at 与 visible_requested=true 表示已请求可见启动。foreground_requested=true 也仅确认已请求前台。应用可能忽略显示要求、转交启动或复用窗口。对照前后列表，用实际 pid 调用 `gui_wait {"host":"win","pid":810,"window_title":"画图"}`，确认唯一新增窗口的 ID、PID 和标题，无法确定归属时停止输入。
+4. 用户明确授权前台交互且现场空闲时，若唯一核实的窗口仍在后台或最小化，即使 foreground_requested=true，也可执行一次 `gui_act {"host":"win","window":"42","pid":810,"action":"activate"}`。已有窗口也须明确授权。激活只接受精确 ID 和 PID，不接收标题、ref 或输入。Windows 仅还原最小化窗口。首次及末次 SetForegroundWindow 即使返回零也要回查实际前台与焦点。零返回不提供权限结论。普通和贴靠窗口不改尺寸。
+5. verified=true、focus_within=true 和返回的 window 只确认回读时前台及焦点归属。重新枚举并检查几何、DPI、遮挡，使用 `gui_wait {"host":"win","window":"42","pid":810,"text":"画布"}` 和新快照确认控件与焦点，重算坐标。ERR_BUSY、ERR_FOREGROUND_DENIED、ERR_FOREGROUND_CHANGED、ERR_WINDOW_NOT_FOCUSED、ERR_WINDOW_DISABLED（可能有模态框）、超时或任何不确定情况立即停止。ERR_WINDOW_NOT_FOCUSED 在 request 或 final_request 阶段表示未观察到前台切换，在 verify 阶段表示已观察到目标前台但焦点或客户区未通过复核。错误首项仍为原码，可选 activation_stage 在 MCP 第二条文本中指明 target、restore、request、window_pattern、final_request 或 verify。重申发出后遇到取消、过期、提供者失败、焦点不稳或现场变化，返回 ERR_OUTCOME_UNKNOWN，已发出的请求可能已改变前台或焦点。断开或取消后可能收不到响应，先只读核对当前状态。失败不重开、不重复激活、不输入，不向弹窗转投原动作。
+6. 升级两端。旧节点拒绝未知参数（ERR_INVALID_PARAMS），不要删参数重发。无显示、会话不可用、锁屏、权限不足和不支持分别可见 ERR_HEADLESS_DISPLAY、ERR_SESSION_UNAVAILABLE、ERR_DESKTOP_LOCKED、ERR_OS_PERMISSION_REQUIRED 和 ERR_UNAVAILABLE。应用启动与激活是两次独立操作，等待或激活失败不会撤销启动。
+
+### Windows 激活的时间和副作用
+
+- 普通路径共用 1.5 秒预算，每段观察约 250 ms，每隔约 50 ms 复核。仅对最初已最大化且未最小化的窗口，在首次请求未切换、原前台身份、布局和空闲条件保持稳定时才进入 UIA 重申阶段。
+- 重申阶段使用一次性 UIA 客户端，开启并回读 AutoSetFocus，核对 WindowPattern 和现场后只重申当前最大化状态一次。读树和其他语义动作使用关闭自动聚焦的独立客户端。同步调用期间继续只读检查。出现用户活动、第三方前台、弹窗、权限或会话变化时不再投递。只有提供者成功返回、仍未切换且检查持续通过，才允许末次标准请求。
+- 进入重申阶段后，从恢复开始共用 3.5 秒预算，服从调用者更短截止。重申前剩余不足 2.6 秒时不调用 setter，返回 ERR_TIMEOUT。新版节点可通过可选的 X-Octact-Activation-Budget 请求头转交已知剩余时长，旧端忽略。传输有延迟，同步 COM 调用也可能在截止后才返回。取消不能撤销已发出的请求。
+
+### 激活后的只读条件
+
+仅 Windows 的 `gui_act activate` 在同步 UIA 重申已发出且正常返回、仅观测到一次新的最近输入时戳、目标已稳定进入全局前台且焦点归属正确、空闲未满 5 秒、其他保护均通过时，可在 `ERR_OUTCOME_UNKNOWN` 的 `window_pattern` 阶段附带一次性 `foreground_check`。原错误码、阶段和审计不变。它不标识输入来源。无引用时不得推测条件成立。取消、过期、失联、身份不明、检测到新的操作或其他保护失败时，不走此路径。
+
+沿用同一来源和主机，调用一次 `gui_wait`，提供精确十进制 `window`、`pid` 和返回的 32 位十六进制 `foreground_check`。仅可另带 timeout_ms，不能混用文本或标题条件。引用由目标节点临时保存，15 秒后失效，新的图形动作也会作废旧引用。身份验证和只读复核不授予权限。Linux 返回 ERR_UNAVAILABLE，旧版可能拒绝参数，不自动降级重试。
+
+复核不会申请前台、重发激活或输入。已在前台的同一窗口若尚未达到 5 秒空闲，则在本次调用内约每 50 ms 复核。若首次读取已经空闲，仍需取得连续稳定样本。窗口或焦点偏离、输入时戳再变、弹窗、菜单、捕获、会话、权限、几何、DPI 等异常均停止。成功返回最新 window、focus_within=true、idle_ms、foreground_ready=true 及 activation_outcome=unknown。就绪仅描述这次观察，不能替代原激活回执或下一次业务操作的授权和安全检查。
+
+## GUI 参数和结果
+
+仅配置 MCP 即可从 tools/list 发现图形操作。目标节点在本机执行，远端无需安装 Skill。详见[平台约束](gui-helper.md)和[调用示例](../../skills/octact-computer-use/SKILL.md)。没有新增节点管理权限。升级两端后再使用新参数。
+
+- gui_windows 报告 backend、display_capture、displays 和 windows。window 使用 ID 或唯一标题子串，读取时缺省取前台窗口。gui_snapshot 返回 window 和 elements，引用绑定目标，内容可能随 UI 更新失效。query 按名称、角色、值或 automation_id 忽略大小写查子串并保留祖先，max_elements 限制为 1 到 10000。total 为过滤后的截断前计数，truncated 表示是否截断。
+- 在相同来源、窗口、进程、会话和筛选条件下传上次 snapshot_id 到 since 可请求增量。节点内存只保留最近 16 份、最长 120 秒的引用和摘要。未经身份验证的来源不给游标。delta 为真时先移除 removed 和 elements 中涉及的旧引用，再按 positions 的零基下标依次插入完整 elements。delta 为假时整体替换，fallback 为真表示请求的基线不可用。
+- gui_wait 在目标端只读等待。传 window 和 text 或 enabled（二选一，按名称或值忽略大小写匹配子串），或只用 window_title 等唯一弹窗。可限定 pid。timeout_ms 为 1 到 30000，默认 5000。成功返回 window，控件匹配另含 elements。未满足返回 ERR_TIMEOUT。系统调用自身可能延迟返回。
+- gui_capture 接受 window 或 display，不能混用。MCP 返回图片和文本元数据，v2 以 data_base64 承载图片。保留 width、height、mime 和目标物理边界。format 默认 png，也支持 jpeg，只有后者可传 quality（1 到 100，默认 85）。max_edge 为 1 到 16384，只缩小不放大。scale_x 和 scale_y 表示对应轴图像像素与原始物理像素的比值，scale 是长边比值。窗口截图包括非客户区，操作坐标相对于 client_physical。
+- gui_act 必须明确 window，建议同时传 pid。语义 click、invoke、toggle、select、expand、collapse、scroll_into_view、focus、set_value 使用 ref。set_value 和 type_text 使用 text，后者依赖已聚焦的可编辑字段，可用 ref 约束。文本最多 16384 个 UTF-8 字节。press_key 和 hotkey 使用 keys，修饰键在前，支持单字符串组合如 ["ctrl+e"]。
+- 点位 click、double_click、right_click、middle_click 和 scroll 传 x、y，范围 0 到 1。scroll 加非零 delta。drag 传 path，按 x、y 交错给出 2 到 128 个点。点位和拖拽支持 modifiers 数组。Windows 对长路径插值，超过 512 个采样点拒绝。参数冲突返回 ERR_INVALID_PARAMS。
+- Windows 坐标点击、双击、右键、中键、滚轮和拖拽先核验裁剪区、命中窗口与路径，再单独投递移动。确认实际物理落点并重新检查目标、前台和按键后才发送按钮、滚轮或修饰键。按下前因裁剪或未到位停止时分别返回 ERR_POINTER_CLIPPED 或 ERR_POINTER_MISMATCH。按下后异常会尝试释放本次按键并报告 ERR_OUTCOME_UNKNOWN。pointer_path_observed 为真只表示各采样点与按键状态通过回读，不证明画布改变，仍须另行回读像素或应用状态。禁止重放不明结果。
+- gui_act 失败时 MCP 第一条文本仍为原错误码。若节点有可用的指针观测，第二条文本附固定分类和建议。stationary_timeout 表示 80 毫秒观测内采样停在起点，off_target 为偏位，late_sample 为确认读数已过期，position_changed 为复查时位置改变，unrepresentable 为绝对坐标无法精确表示该像素，button_changed 和 button_timeout 为按键状态不符或超时。移动可能在返回之后才生效。ERR_OUTCOME_UNKNOWN 不能排除动作已部分执行。先停止输入并核对目标，不自动重放。旧节点没有分类时按原错误处理。
+- 在实际处理输入的隔离目标节点启动前设置 OCTACT_TRACE_POINTER=1，可在标准错误中读取本次拖拽的阶段、虚拟桌面几何是否变化、裁剪分类、已确认点数、按键投递、释放与错误类别。observation 区分停留原地超时、偏离目标、按钮状态异常、取消和读取失败。gap 仅为与目标最大轴向误差档，button 表示按钮状态与预期是否一致，wait_ms 是本次观测时长。不记录窗口标识、路径内容、实际光标坐标或其他应用内容。默认关闭。
+- gui_act 的 ok 只代表投递。method 记录执行方式，delivery 表示前台、后台或未知。verification 取 verified、unchanged、mismatch、unverified，布尔 verified 只在确认指定属性时为真。没有通用的业务成功断言。审计只记录操作与错误，不记录文本、控件或截图。
 
 ## 节点间传输协商
 
@@ -65,6 +103,8 @@ octact v2 log_tail '{"host":"build-linux","path":"/srv/app/run.log","lines":20}'
 {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"hosts_list","arguments":{"ping":true}}}
 ```
 
+只配置 Octact MCP 即可使用桌面工具。initialize 和 tools/list 提供操作指导，不要求本地安装 Skills。静态资源 `octact://computer-use` 提供 GUI 参数说明和只读示例。`prompts/get` 选择 `computer_use` 时提供字符串 `host`、`window` 和 `goal`。读取指南或生成提示词均不访问桌面。当前目录共 3 个静态资源、1 个资源模板和 4 个提示词。本机 integration_status 将模板计入 4 条资源记录。
+
 用 `resources/list`、`resources/templates/list` 发现资源，`resources/read` 读取 `octact://hosts`、`octact://host/{alias}/info`（别名按 URL 路径段编码）和 `octact://audit/recent`（最近 50 条）。
 
 用 `prompts/list` 和 `prompts/get` 获取操作提示。`multi_host_health_check` 用于巡检，`remote_debug_service` 需要 `host`、`service_or_log`，`cross_host_deploy` 需要 `from_host`、`to_host`、`artifact_path`、`target_path`。获取提示不会直接执行命令。
@@ -77,9 +117,9 @@ octact v2 log_tail '{"host":"build-linux","path":"/srv/app/run.log","lines":20}'
 | `octact-multi-host-dev` | 在多台开发机之间分配任务和核对环境 |
 | `octact-remote-ops` | 执行命令，检查日志、进程、终端及转发 |
 | `octact-file-transfer` | 核实源和目的路径、传输与复核 |
-| `octact-gui-control` | 识别桌面窗口，操作后重新观察 |
+| `octact-computer-use` | 按主机定位窗口、操作控件与画布、等待并复核结果 |
 
-`octact setup --list` 查看检测结果与目标路径，`octact setup --agent codex` 安装，`octact setup --skills-dir <目录>` 单独导出。客户端 ID、撤回和手动配置见 [CLI 指南](../cli/SKILL.md)。
+`octact setup --list` 查看检测结果与目标路径，`octact setup --agent codex` 安装，`octact setup --skills-dir <目录>` 单独导出。升级按精确摘要识别已分发的版本。同名旧版未经改动时先备份再替换。技能更名时先写新文件，再清理未改动的旧文件和空目录。自改文件保留，目标冲突需手工核对。客户端 ID、撤回和手动配置见 [CLI 指南](../cli/SKILL.md)。
 
 ## 错误处理
 

@@ -43,7 +43,7 @@ func RuntimeMethods() []string {
 		"process_list", "process_start", "process_kill",
 		"pty_open", "pty_io", "pty_close",
 		"tunnel_open", "tunnel_list", "tunnel_close",
-		"gui_windows", "gui_snapshot", "gui_capture", "gui_act",
+		"gui_windows", "gui_snapshot", "gui_capture", "gui_act", "gui_wait",
 		"audit_query", "audit_export",
 	}
 }

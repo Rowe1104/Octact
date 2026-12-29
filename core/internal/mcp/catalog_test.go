@@ -12,9 +12,9 @@ import (
 )
 
 func TestCatalogAndExamples(t *testing.T) {
-	names := strings.Fields("hosts_list host_status exec fs_list fs_read fs_write fs_transfer log_tail process_list process_start process_kill pty_open pty_io pty_close tunnel_open tunnel_list tunnel_close gui_windows gui_snapshot gui_capture gui_act audit_query")
+	names := strings.Fields("hosts_list host_status exec fs_list fs_read fs_write fs_transfer log_tail process_list process_start process_kill pty_open pty_io pty_close tunnel_open tunnel_list tunnel_close gui_windows gui_snapshot gui_capture gui_act gui_wait audit_query")
 	listed := lists["tools/list"]["tools"].([]object)
-	if len(listed) != 22 {
+	if len(listed) != 23 {
 		t.Fatal(len(listed))
 	}
 	for i, entry := range listed {
@@ -80,7 +80,7 @@ func TestRPC(t *testing.T) {
 	}
 	for method, key := range map[string]string{"resources/list": "resources", "resources/templates/list": "resourceTemplates", "prompts/list": "prompts", "tools/list": "tools"} {
 		entries := send(method, object{}, false)[key].([]any)
-		if len(entries) != map[string]int{"resources": 2, "resourceTemplates": 1, "prompts": 3, "tools": 22}[key] {
+		if len(entries) != map[string]int{"resources": 3, "resourceTemplates": 1, "prompts": 4, "tools": 23}[key] {
 			t.Error(method, entries)
 		}
 	}
@@ -115,6 +115,53 @@ func TestRPC(t *testing.T) {
 	}
 	for name, args := range map[string]object{"exec": {"command": "x", "argv": []string{"x"}}, "fs_read": {"path": "x", "limit": 4194305}, "hosts_list": {"host": "remote"}, "pty_io": {"pty_id": "x", "rows": 1}, "fs_write": {"path": "file", "content": "x", "mode": "oops"}, "gui_act": {"action": "click"}, "host_status": {"foo": true}} {
 		send("tools/call", object{"name": name, "arguments": args}, true)
+	}
+	for _, bad := range []object{
+		{"action": "activate", "window": "42"},
+		{"action": "activate", "window": "042", "pid": 810},
+		{"action": "activate", "window": "Paint", "pid": 810},
+		{"action": "activate", "window": "42", "pid": 810, "ref": "a"},
+		{"action": "activate", "window": "42", "pid": 810, "x": 0, "y": 1},
+	} {
+		send("tools/call", object{"name": "gui_act", "arguments": bad}, true)
+	}
+	send("tools/call", object{"name": "gui_act", "arguments": object{"action": "activate", "window": "42", "pid": 810}}, false)
+	const check = "0123456789abcdef0123456789abcdef"
+	send("tools/call", object{"name": "gui_wait", "arguments": object{"window": "42", "pid": 810, "foreground_check": check}}, false)
+	for _, bad := range []object{
+		{"window": "Paint", "pid": 810, "foreground_check": check},
+		{"window": "42", "foreground_check": check},
+		{"window": "42", "pid": 810, "text": "x", "foreground_check": check},
+		{"window": "42", "pid": 810, "foreground_check": "untrusted"},
+	} {
+		send("tools/call", object{"name": "gui_wait", "arguments": bad}, true)
+	}
+	for _, bad := range []object{
+		{"argv": []string{"app"}, "visible": true, "foreground": true},
+		{"host": " ", "argv": []string{"app"}, "visible": true, "foreground": true},
+		{"host": "local", "argv": []string{"app"}, "visible": false, "foreground": true},
+		{"host": "local", "command": "app", "visible": true, "foreground": true},
+	} {
+		send("tools/call", object{"name": "process_start", "arguments": bad}, true)
+	}
+	send("tools/call", object{"name": "process_start", "arguments": object{"argv": []string{"app"}, "foreground": false}}, false)
+	if _, has := input["foreground"]; has {
+		t.Fatal(input)
+	}
+	for _, name := range []string{"process_start", "exec", "pty_open"} {
+		send("tools/call", object{"name": name, "arguments": object{"host": "local", "argv": []string{"app"}, "foreground": true, "visible": true}}, name != "process_start")
+		if name == "process_start" && input["foreground"] != true {
+			t.Fatal(input)
+		}
+		send("tools/call", object{"name": name, "arguments": object{"command": "app", "visible": true}}, true)
+		send("tools/call", object{"name": name, "arguments": object{"argv": []string{"app"}, "visible": true}}, name != "process_start")
+		if name == "process_start" && input["visible"] != true {
+			t.Fatal(input)
+		}
+	}
+	send("tools/call", object{"name": "process_start", "arguments": object{"argv": []string{"app"}, "visible": false}}, false)
+	if _, has := input["visible"]; has {
+		t.Fatal(input)
 	}
 	send("tools/call", object{"name": "pty_io", "arguments": object{"pty_id": "x", "rows": 12, "cols": 42}}, false)
 	if !reflect.DeepEqual(input["resize"], object{"rows": 12.0, "cols": 42.0}) {

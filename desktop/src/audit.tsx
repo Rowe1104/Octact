@@ -1,4 +1,4 @@
-import { Fragment, useState, useEffect, useMemo } from "react";
+import { Fragment, useState, useEffect, useMemo, useRef } from "react";
 import {
   api,
   Banner,
@@ -7,12 +7,24 @@ import {
   Btn,
   describe,
   Icon,
+  native,
   useAction,
+  useI18n,
 } from "./common.tsx";
 import type { Audit, Host } from "./bridge/schema.ts";
+import type { MessageKey } from "./i18n.ts";
 
-const labels = { local: "本机", inbound: "入站", outbound: "出站" };
-const periods = ["1 小时", "24 小时", "7 天", "全部"];
+const directionKeys: Record<Audit["direction"], MessageKey> = {
+  local: "audit.dirLocal",
+  inbound: "audit.dirInbound",
+  outbound: "audit.dirOutbound",
+};
+const periodKeys: readonly MessageKey[] = [
+  "audit.period1h",
+  "audit.period24h",
+  "audit.period7d",
+  "audit.periodAll",
+];
 function filter(
   period: number,
   host: string,
@@ -39,6 +51,7 @@ export function AuditPage({
   hosts: Host[];
   initialDirection?: string;
 }) {
+  const { locale, t } = useI18n();
   const [only, failures] = useState(false),
     [hide, probes] = useState(false),
     [rows, set] = useState<Audit[]>([]),
@@ -50,7 +63,7 @@ export function AuditPage({
     [revision, refresh] = useState(0);
   const [loading, load] = useState(true),
     [message, notify] = useState(""),
-    [error, fail] = useState("");
+    [error, fail] = useState<{ raw: unknown }>();
   const { busy, run, error: exportError } = useAction();
   // Reuse the same time bounds for export, excluding the query's own audit event.
   const applied = useMemo(
@@ -61,26 +74,31 @@ export function AuditPage({
     }),
     [period, host, direction, query, revision, only, hide],
   );
+  const appliedRef = useRef(applied);
+  const querySeq = useRef(0);
+  const lastLocale = useRef(locale);
   useEffect(() => {
+    appliedRef.current = applied;
+    const seq = ++querySeq.current;
     let ignore = false;
     load(true);
     open("");
-    fail("");
+    fail(undefined);
     notify("");
     const timer = setTimeout(
       () => {
         api("audit_query", applied)
           .then((data) => {
-            if (!ignore) set(data);
+            if (!ignore && seq === querySeq.current) set(data);
           })
           .catch((e) => {
-            if (!ignore) {
+            if (!ignore && seq === querySeq.current) {
               set([]);
-              fail(describe(e));
+              fail({ raw: e });
             }
           })
           .finally(() => {
-            if (!ignore) load(false);
+            if (!ignore && seq === querySeq.current) load(false);
           });
       },
       applied.query ? 300 : 0,
@@ -90,18 +108,40 @@ export function AuditPage({
       clearTimeout(timer);
     };
   }, [applied]);
+  useEffect(() => {
+    if (native || lastLocale.current === locale) return;
+    lastLocale.current = locale;
+    const current = appliedRef.current;
+    const seq = querySeq.current;
+    let ignore = false;
+    void api("audit_query", current)
+      .then((data) => {
+        if (
+          !ignore &&
+          seq === querySeq.current &&
+          appliedRef.current === current
+        )
+          set(data);
+      })
+      .catch(() => {});
+    return () => {
+      ignore = true;
+    };
+  }, [locale]);
   function name(id: string) {
-    if (id === "local") return "本机";
+    if (id === "local") return t("common.local");
     return (
-      hosts.find((h) => h.node_id === id)?.alias || "已移除 · " + id.slice(0, 8)
+      hosts.find((h) => h.node_id === id)?.alias ||
+      t("audit.removedHost", { id: id.slice(0, 8) })
     );
   }
   function route(row: Audit) {
+    const localName = t("common.local");
     if (row.direction === "inbound")
-      return name(row.source.replace(/^remote:/, "")) + " → 本机";
+      return name(row.source.replace(/^remote:/, "")) + " → " + localName;
     if (row.direction === "outbound")
       return row.source.toUpperCase() + " → " + name(row.host);
-    return row.source.toUpperCase() + " → 本机";
+    return row.source.toUpperCase() + " → " + localName;
   }
   async function download(format: string) {
     const report = await api("audit_export", {
@@ -124,13 +164,13 @@ export function AuditPage({
     <>
       <div className="between">
         <div className="segment">
-          {periods.map((value, i) => (
+          {periodKeys.map((key, i) => (
             <button
-              key={value}
+              key={key}
               aria-pressed={i === period}
               onClick={() => choose(i)}
             >
-              {value}
+              {t(key)}
             </button>
           ))}
         </div>
@@ -141,7 +181,7 @@ export function AuditPage({
               checked={only}
               onChange={(e) => failures(e.target.checked)}
             />{" "}
-            仅看失败
+            {t("audit.onlyFailures")}
           </label>
           <label>
             <input
@@ -149,36 +189,47 @@ export function AuditPage({
               checked={hide}
               onChange={(e) => probes(e.target.checked)}
             />{" "}
-            隐藏探测
+            {t("audit.hideProbes")}
           </label>
-          <small>{loading ? "查询中" : "匹配 " + rows.length + " 条"}</small>
+          <small>
+            {loading
+              ? t("audit.querying")
+              : t(
+                  rows.length === 1
+                    ? "audit.matchCountOne"
+                    : "audit.matchCountMany",
+                  { count: rows.length },
+                )}
+          </small>
         </div>
       </div>
       <div className="row filters">
         <select
-          aria-label="主机"
+          aria-label={t("audit.hostFilter")}
           value={host}
           onChange={(e) => target(e.target.value)}
         >
-          <option value="">全部主机</option>
+          <option value="">{t("audit.allHosts")}</option>
           {hosts.map((h) => (
             <option
               key={h.node_id}
               value={h.connection === "local" ? "local" : h.node_id}
             >
-              {h.connection === "local" ? "本机" : h.alias}
+              {h.connection === "local" ? t("common.local") : h.alias}
             </option>
           ))}
         </select>
         <select
-          aria-label="方向"
+          aria-label={t("audit.directionFilter")}
           value={direction}
           onChange={(e) => select(e.target.value)}
         >
-          <option value="">全部方向</option>
-          {Object.entries(labels).map(([value, text]) => (
+          <option value="">{t("audit.allDirections")}</option>
+          {(
+            Object.entries(directionKeys) as [Audit["direction"], MessageKey][]
+          ).map(([value, key]) => (
             <option key={value} value={value}>
-              {text}
+              {t(key)}
             </option>
           ))}
         </select>
@@ -186,14 +237,14 @@ export function AuditPage({
           type="search"
           value={query}
           onChange={(e) => search(e.target.value)}
-          aria-label="关键词"
-          placeholder="搜索动作、摘要或错误码"
+          aria-label={t("audit.keywordFilter")}
+          placeholder={t("audit.keywordPlaceholder")}
         />
         <Toolbar>
           {" "}
           <Btn
             icon="refresh"
-            title="刷新日志"
+            title={t("audit.refresh")}
             onClick={() => refresh(revision + 1)}
           />
           <div className="row">
@@ -205,7 +256,7 @@ export function AuditPage({
                 disabled={busy || loading || !!error}
                 onClick={() => run(() => download(f))}
               >
-                导出 {f.toUpperCase()}
+                {t("audit.export", { format: f.toUpperCase() })}
               </Btn>
             ))}
           </div>
@@ -213,12 +264,13 @@ export function AuditPage({
       </div>
       {message && (
         <Banner close={() => notify("")}>
-          已保存至 {message} <Copy label="复制文件路径" value={message} />
+          {t("audit.savedTo", { path: message })}{" "}
+          <Copy label={t("audit.copyPath")} value={message} />
         </Banner>
       )}
       {error && (
-        <Banner alert close={() => fail("")}>
-          {error}
+        <Banner alert close={() => fail(undefined)}>
+          {describe(error.raw, locale)}
         </Banner>
       )}
       {exportError}
@@ -226,16 +278,18 @@ export function AuditPage({
         <table>
           <thead>
             <tr>
-              {[
-                "本地时间",
-                "方向",
-                "来源 → 目标",
-                "动作",
-                "摘要",
-                "耗时",
-                "状态",
-              ].map((x) => (
-                <th key={x}>{x}</th>
+              {(
+                [
+                  "audit.colTime",
+                  "audit.colDirection",
+                  "audit.colRoute",
+                  "audit.colAction",
+                  "audit.colSummary",
+                  "audit.colDuration",
+                  "audit.colStatus",
+                ] as const
+              ).map((key) => (
+                <th key={key}>{t(key)}</th>
               ))}
             </tr>
           </thead>
@@ -262,7 +316,7 @@ export function AuditPage({
                     </td>
                     <td>
                       <span className={"tag " + r.direction}>
-                        {labels[r.direction]}
+                        {t(directionKeys[r.direction])}
                       </span>
                     </td>
                     <td title={r.direction === "inbound" ? r.source : r.host}>
@@ -276,8 +330,9 @@ export function AuditPage({
                     <td>
                       <span className={r.status === "ok" ? "yes" : "bad"}>
                         {r.status === "ok"
-                          ? "成功"
-                          : "失败" + (r.error_code ? " · " + r.error_code : "")}
+                          ? t("audit.statusOk")
+                          : t("audit.statusFailed") +
+                            (r.error_code ? " · " + r.error_code : "")}
                       </span>
                     </td>
                   </tr>
@@ -294,38 +349,48 @@ export function AuditPage({
           </tbody>
         </table>
         {!rows.length && (
-          <div className="empty">{loading ? "正在查询…" : "暂无记录"}</div>
+          <div className="empty">
+            {loading ? t("audit.loadingEmpty") : t("audit.noRecords")}
+          </div>
         )}
       </div>
-      {rows.length >= 2000 && <p>仅显示和导出最近 2,000 条记录</p>}
+      {rows.length >= 2000 && <p>{t("audit.limitNotice")}</p>}
     </>
   );
 }
 
 function Detail({ row: r, route }: { row: Audit; route: string }) {
+  const { locale, t } = useI18n();
   const [raw, toggle] = useState(false);
   const json = JSON.stringify(r, null, 2);
   const target =
     r.direction === "inbound" ? r.source.replace(/^remote:/, "") : r.host;
   const values = [
-    ["本地时间", new Date(r.ts).toLocaleString()],
-    ["耗时", r.duration_ms + " ms"],
-    ["来源与目标", route],
-    ["节点指纹", target === "local" ? "本机" : target.slice(0, 12)],
-    ["操作", r.action + " · " + r.summary],
+    [t("audit.detailTime"), new Date(r.ts).toLocaleString(locale)],
+    [t("audit.detailDuration"), r.duration_ms + " ms"],
+    [t("audit.detailRoute"), route],
     [
-      "结果",
-      r.status === "ok" ? "成功" : "失败 · " + describe(Error(r.error_code)),
+      t("audit.detailFingerprint"),
+      target === "local" ? t("common.local") : target.slice(0, 12),
+    ],
+    [t("audit.detailAction"), r.action + " · " + r.summary],
+    [
+      t("audit.detailResult"),
+      r.status === "ok"
+        ? t("audit.statusOk")
+        : t("audit.statusFailed") +
+          " · " +
+          describe(Error(r.error_code), locale),
     ],
   ];
   return (
     <div className="result audit-detail">
       <div className="between">
         <button className="outline" type="button" onClick={() => toggle(!raw)}>
-          {raw ? "查看摘要" : "查看原始 JSON"}
+          {raw ? t("audit.viewSummary") : t("audit.viewRawJson")}
         </button>
         <Copy
-          label="复制"
+          label={t("common.copy")}
           value={raw ? json : values.map((x) => x.join("  ")).join("\n")}
         />
       </div>

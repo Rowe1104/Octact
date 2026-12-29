@@ -1,4 +1,5 @@
 import { publishUpdate } from "./native.ts";
+import { getLocale, toolCategoryLabel, type Locale } from "../i18n.ts";
 import {
   groups,
   parse,
@@ -10,7 +11,7 @@ import {
   type Settings,
   type UpdateStatus,
 } from "./schema.ts";
-function createDemo(): Call {
+export function createDemo(): Call {
   const idle: UpdateStatus = {
     revision: 0,
     current: "v0.3.0",
@@ -54,103 +55,184 @@ function createDemo(): Call {
       skills_installed: i < 2 || i === 4,
     }),
   );
-  const skills = [
-    [
-      "octact-multi-host-dev",
-      "主机发现与连通性检查",
-      "hosts_list",
-      "host_status",
-    ],
-    ["octact-file-transfer", "跨主机文件传输", "fs_list", "fs_transfer"],
-    ["octact-gui-control", "桌面窗口与控件检查", "gui_windows", "gui_snapshot"],
-    ["octact-setup", "客户端安装与验证", "hosts_list", "host_status"],
-    ["octact-remote-ops", "进程与日志排查", "process_list", "log_tail"],
-  ].map(([name, description, list, detail]) => ({
-    name,
-    title: description,
-    description,
-    content: [
-      "---",
-      "name: " + name,
-      "description: " + description,
-      "---",
-      "",
-      "# " + description,
-      "",
-      "## 操作步骤",
-      "",
-      "1. 用 hosts_list 获取主机列表，核对目标别名。",
-      "2. 调用 " + list + "，检查返回的对象与当前状态。",
-      "3. 对已选目标执行 " + detail + "，保留原始返回值。",
-      "",
-      "## 结果",
-      "",
-      "列出主机、操作与结果。遇到错误时保留 error_code，检查连接后再继续。",
-    ].join("\n"),
-  }));
-  const integration = {
-    binary_path: "/opt/octact/octact",
-    mcp_command: ["octact", "mcp"],
-    mcp_http_url: "http://127.0.0.1:17680/v2/mcp",
-    ai_install_prompt: [
-      "请为当前客户端接入 Octact。",
-      "先检查 octact version。",
-      "使用 octact mcp 配置 stdio 服务。",
-      "安装随附的 Octact Skills。",
-      "调用 hosts_list 并报告结果。",
-    ].join("\n"),
-    mcp_json_snippet: JSON.stringify(
-      { mcpServers: { octact: { command: "octact", args: ["mcp"] } } },
-      null,
-      2,
-    ),
-    mcp_toml_snippet:
-      '[mcp_servers.octact]\ncommand = "octact"\nargs = ["mcp"]',
-    skills,
-    clients,
-    tools: groups.flatMap((g, i) =>
-      g.slice(1).map((name) => ({
-        name,
-        category: [
-          "hosts",
-          "command",
-          "files",
-          "logs",
-          "process",
-          "terminal",
-          "tunnels",
-          "desktop",
-          "audit",
-        ][i],
-        description:
-          name === "hosts_list"
-            ? "列举主机并可探测在线状态。"
-            : g[0] + "工具 · " + name,
-      })),
-    ),
-    resources: [
-      { name: "hosts", uri: "octact://hosts", description: "主机目录" },
-      {
-        name: "host_info",
-        uri: "octact://host/{alias}/info",
-        description: "主机信息",
-      },
-      {
-        name: "recent_audit",
-        uri: "octact://audit/recent",
-        description: "近期审计",
-      },
-    ],
-    prompts: [
-      { name: "multi_host_health_check", description: "检查主机状态" },
-      {
-        name: "remote_debug_service",
-        description: "排查进程异常",
-        arguments: [{ name: "host" }, { name: "service_or_log" }],
-      },
-      { name: "cross_host_deploy", description: "跨主机部署" },
-    ],
-  };
+  function buildSkills(locale: Locale) {
+    const en = locale === "en-US";
+    return [
+      [
+        "octact-multi-host-dev",
+        en ? "Host discovery and connectivity checks" : "主机发现与连通性检查",
+        "hosts_list",
+        "host_status",
+      ],
+      [
+        "octact-file-transfer",
+        en ? "Cross-host file transfer" : "跨主机文件传输",
+        "fs_list",
+        "fs_transfer",
+      ],
+      [
+        "octact-computer-use",
+        en
+          ? "Cross-host desktop control and verification"
+          : "跨主机桌面操作与验证",
+        "gui_windows",
+        "gui_snapshot",
+      ],
+      [
+        "octact-setup",
+        en ? "Client setup and verification" : "客户端安装与验证",
+        "hosts_list",
+        "host_status",
+      ],
+      [
+        "octact-remote-ops",
+        en ? "Process and log diagnostics" : "进程与日志排查",
+        "process_list",
+        "log_tail",
+      ],
+    ].map(([name, description, list, detail]) => ({
+      name,
+      title: description,
+      description,
+      content: (en
+        ? [
+            "---",
+            "name: " + name,
+            "description: " + description,
+            "---",
+            "",
+            "# " + description,
+            "",
+            "## Steps",
+            "",
+            "1. Call hosts_list to fetch hosts and verify target aliases.",
+            "2. Call " + list + " to inspect objects and current state.",
+            "3. Run " +
+              detail +
+              " on the selected target and preserve raw output.",
+            "",
+            "## Output",
+            "",
+            "Report host, action, and result. Preserve error_code on failures and verify connectivity before retrying.",
+          ]
+        : [
+            "---",
+            "name: " + name,
+            "description: " + description,
+            "---",
+            "",
+            "# " + description,
+            "",
+            "## 操作步骤",
+            "",
+            "1. 用 hosts_list 获取主机列表，核对目标别名。",
+            "2. 调用 " + list + "，检查返回的对象与当前状态。",
+            "3. 对已选目标执行 " + detail + "，保留原始返回值。",
+            "",
+            "## 结果",
+            "",
+            "列出主机、操作与结果。遇到错误时保留 error_code，检查连接后再继续。",
+          ]
+      ).join("\n"),
+    }));
+  }
+  function buildIntegration(locale: Locale) {
+    const en = locale === "en-US";
+    return {
+      binary_path: "/opt/octact/octact",
+      mcp_command: ["/opt/octact/octact", "mcp"],
+      mcp_http_url: "http://127.0.0.1:17680/v2/mcp",
+      ai_install_prompt: (en
+        ? [
+            "Connect Octact for the requested client and scope. Standard stdio MCP works standalone; Skills are optional controller guides.",
+            "Using /opt/octact/octact, run setup --list to check clients and config paths.",
+            'For MCP only, merge the JSON or TOML snippet with that binary path and args ["mcp"], preserving existing config.',
+            "Only run setup --agent <ID> when Skills are also requested; one-click install includes both MCP and Skills.",
+            "Reload the client, call hosts_list to verify aliases, and summarize the result.",
+          ]
+        : [
+            "按用户指定的客户端和范围接入 Octact。标准 stdio MCP 可单独使用，Skills 是控制端可选指南。",
+            "使用可执行文件 /opt/octact/octact，运行 setup --list 核对客户端和配置路径。",
+            '只接入 MCP 时，按客户端格式合入 JSON 或 TOML，command 用上述路径，args 为 ["mcp"]，保留已有配置。',
+            "仅在用户要求同时安装 Skills 时运行 setup --agent <ID>，一键安装默认合装 MCP 与 Skills。",
+            "重载客户端后调用 hosts_list 核对别名，用中文汇总结果。",
+          ]
+      ).join("\n"),
+      mcp_json_snippet: JSON.stringify(
+        {
+          mcpServers: {
+            octact: { command: "/opt/octact/octact", args: ["mcp"] },
+          },
+        },
+        null,
+        2,
+      ),
+      mcp_toml_snippet:
+        '[mcp_servers.octact]\ncommand = "/opt/octact/octact"\nargs = ["mcp"]',
+      skills: buildSkills(locale),
+      clients,
+      tools: groups.flatMap((g) =>
+        g.slice(1).map((name) => ({
+          name,
+          category: g[0],
+          description:
+            name === "hosts_list"
+              ? en
+                ? "List configured hosts and optionally probe online status."
+                : "列举主机并可探测在线状态。"
+              : en
+                ? toolCategoryLabel(g[0], locale) + " tool · " + name
+                : toolCategoryLabel(g[0], locale) + "工具 · " + name,
+        })),
+      ),
+      resources: [
+        {
+          name: "computer_use",
+          uri: "octact://computer-use",
+          description: en
+            ? "Desktop control and verification examples"
+            : "桌面操作与核验示例",
+        },
+        {
+          name: "hosts",
+          uri: "octact://hosts",
+          description: en ? "Host directory" : "主机目录",
+        },
+        {
+          name: "host_info",
+          uri: "octact://host/{alias}/info",
+          description: en ? "Host status and info" : "主机信息",
+        },
+        {
+          name: "recent_audit",
+          uri: "octact://audit/recent",
+          description: en ? "Recent audit entries" : "近期审计",
+        },
+      ],
+      prompts: [
+        {
+          name: "multi_host_health_check",
+          description: en ? "Check host health" : "检查主机状态",
+        },
+        {
+          name: "remote_debug_service",
+          description: en ? "Inspect process anomalies" : "排查进程异常",
+          arguments: [{ name: "host" }, { name: "service_or_log" }],
+        },
+        {
+          name: "cross_host_deploy",
+          description: en ? "Cross-host deployment" : "跨主机部署",
+        },
+        {
+          name: "computer_use",
+          description: en
+            ? "Locate a window and verify actions"
+            : "定位窗口并验证操作结果",
+          arguments: [{ name: "host" }, { name: "window" }, { name: "goal" }],
+        },
+      ],
+    };
+  }
   const settings: Settings = {
     name: "Studio-PC",
     listen_addr: "192.168.1.36:7680",
@@ -235,61 +317,72 @@ function createDemo(): Call {
             },
     };
   });
-  const actions = [
-    "列出主机",
-    "执行命令",
-    "列出目录",
-    "查看主机状态",
-    "跨机文件传输",
-    "查看日志尾部",
-    "列出进程",
-    "获取窗口控件树",
-    "截取窗口画面",
-    "建立端口转发",
-    "打开交互终端",
-    "写入文件",
+  const actions: [string, string][] = [
+    ["列出主机", "List hosts"],
+    ["执行命令", "Run command"],
+    ["列出目录", "List directory"],
+    ["查看主机状态", "Check host status"],
+    ["跨机文件传输", "Cross-host file transfer"],
+    ["查看日志尾部", "Tail log file"],
+    ["列出进程", "List processes"],
+    ["获取窗口控件树", "Inspect UI tree"],
+    ["截取窗口画面", "Capture window"],
+    ["建立端口转发", "Open port tunnel"],
+    ["打开交互终端", "Open interactive PTY"],
+    ["写入文件", "Write file"],
   ];
-  const events: Audit[] = actions.map((summary, i) => {
+  const baseTime = Date.now();
+  const auditRecords = actions.map(([zh, en], i) => {
     const direction = (["local", "outbound", "inbound", "outbound"] as const)[
       i % 4
     ];
     const peer = hosts[(i % 6) + 1].node_id;
     return {
-      summary,
-      id: String(i),
-      ts: new Date(Date.now() - i * i * 57000 - 18000).toISOString(),
-      direction,
-      source:
-        direction === "inbound"
-          ? "remote:" + peer
-          : i === 3
-            ? "cli"
-            : i === 7
-              ? "ui"
-              : i % 2
-                ? "mcp"
-                : "ui",
-      host:
-        direction === "outbound" ? (i === 9 ? "8ab12e5ef6" : peer) : "local",
-      action: [
-        "hosts_list",
-        "exec",
-        "fs_list",
-        "host_status",
-        "fs_transfer",
-        "log_tail",
-        "process_list",
-        "gui_snapshot",
-        "gui_capture",
-        "tunnel_open",
-        "pty_open",
-        "fs_write",
-      ][i],
-      duration_ms: [2, 128, 8, 5, 423, 12, 47, 79, 16, 31, 8, 2][i],
-      status: i === 5 ? "error" : "ok",
-      error_code: i === 5 ? "ERR_NODE_UNREACHABLE" : "",
+      zh,
+      en,
+      event: {
+        id: String(i),
+        ts: new Date(baseTime - i * i * 57000 - 18000).toISOString(),
+        direction,
+        source:
+          direction === "inbound"
+            ? "remote:" + peer
+            : i === 3
+              ? "cli"
+              : i === 7
+                ? "ui"
+                : i % 2
+                  ? "mcp"
+                  : "ui",
+        host:
+          direction === "outbound" ? (i === 9 ? "8ab12e5ef6" : peer) : "local",
+        action: [
+          "hosts_list",
+          "exec",
+          "fs_list",
+          "host_status",
+          "fs_transfer",
+          "log_tail",
+          "process_list",
+          "gui_snapshot",
+          "gui_capture",
+          "tunnel_open",
+          "pty_open",
+          "fs_write",
+        ][i],
+        duration_ms: [2, 128, 8, 5, 423, 12, 47, 79, 16, 31, 8, 2][i],
+        status: i === 5 ? "error" : "ok",
+        error_code: i === 5 ? "ERR_NODE_UNREACHABLE" : "",
+      },
     };
   });
+  function buildEvents(locale: Locale): Audit[] {
+    const en = locale === "en-US";
+    return auditRecords.map(({ zh, en: enSummary, event }) => ({
+      ...event,
+      summary: en ? enSummary : zh,
+    }));
+  }
   let generation = 1;
   function respond(op: Op, a: Args) {
     const peer = hosts.find(
@@ -358,7 +451,7 @@ function createDemo(): Call {
         generation++;
         return { ok: true };
       case "integration_status":
-        return integration;
+        return buildIntegration(getLocale());
       case "setup_apply":
       case "setup_remove": {
         const selected = clients.filter(
@@ -377,7 +470,7 @@ function createDemo(): Call {
               agent: client.id,
               installed: install,
               backup_path: "",
-              skills_written: install && a.install_skills ? skills.length : 0,
+              skills_written: install && a.install_skills ? 5 : 0,
               error: "",
             };
           }),
@@ -385,6 +478,7 @@ function createDemo(): Call {
       }
       case "audit_query":
       case "audit_export": {
+        const events = buildEvents(getLocale());
         const rows = events.filter(
           (e) =>
             (!a.only_failures || e.status !== "ok") &&
@@ -420,7 +514,10 @@ function createDemo(): Call {
               asset_name: "Octact-desktop-v0.4.0-windows-amd64-Setup.exe",
               total_bytes: 20 * 1048576,
               sha256: "34bc907e".repeat(8),
-              release_notes: "改进桌面工作台与连接状态显示。",
+              release_notes:
+                getLocale() === "en-US"
+                  ? "Improved workbench layout and inbound connection status."
+                  : "改进桌面工作台与连接状态显示。",
             });
         }, 550);
         return start;
@@ -433,7 +530,11 @@ function createDemo(): Call {
       case "update_install":
       case "update_open_dir":
       case "open_release":
-        throw Error("演示模式不会启动外部程序");
+        throw Error(
+          getLocale() === "en-US"
+            ? "Demo mode does not launch external apps"
+            : "演示模式不会启动外部程序",
+        );
       case "shutdown":
         throw Error("ERR_UNAVAILABLE");
     }

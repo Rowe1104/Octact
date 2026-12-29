@@ -6,13 +6,13 @@ import json
 import os
 import socket
 import struct
+import stat
 import sys
 import time
 import gi
 
 gi.require_version("Atspi", "2.0")
 from gi.repository import Gio, GLib, Atspi
-sys.path.insert(0, "/usr/libexec/octact")
 from PIL import Image
 from io import BytesIO
 
@@ -50,7 +50,21 @@ def send(channel, value, kind=1):
     sock.sendall(struct.pack(">IBI", len(payload), kind, channel)+payload)
 
 
+def require_installed_parent(init, parent):
+    uid = os.geteuid()
+    require(parent == init["parent"] and uid != 0)
+    require(os.stat("/proc/%d" % parent).st_uid == uid)
+    exe = os.readlink("/proc/%d/exe" % parent)
+    require(exe == "/usr/lib/octact-desktop/octact")
+    for path in (exe, "/usr/lib/octact-desktop", "/usr/lib", "/usr", "/"):
+        info = os.lstat(path)
+        require(info.st_uid == 0 and not info.st_mode & 0o022)
+        require(stat.S_ISREG(info.st_mode) if path == exe else stat.S_ISDIR(info.st_mode))
+
+
 def session():
+    # A missing administrator opt-in must not turn into a broken handshake.
+    require(backend != "x11" or config.get("x11") is True, "ERR_OS_PERMISSION_REQUIRED")
     path = system.call_sync("org.freedesktop.login1", "/org/freedesktop/login1",
         "org.freedesktop.login1.Manager", "GetSession", GLib.Variant("(s)", (os.environ["XDG_SESSION_ID"],)),
         None, Gio.DBusCallFlags.NONE, 1000, None).unpack()[0]
@@ -90,6 +104,7 @@ def windows():
             require(w.path and pid > 0)
             key = str(pid) + "-" + w.path
             yield w, dict(Session=epoch, ID=key, PID=pid, Title=w.get_name() or "",
+                          Foreground=states.contains(Atspi.StateType.ACTIVE), Client=rect(r),
                           Elevated=False, Minimized=False, Logical=rect(r), Physical=rect(r), Scale=1)
 
 
@@ -112,35 +127,48 @@ def tree(parent, extent, prefix="", depth=0):
         kind = {Atspi.Role.PUSH_BUTTON:"button", Atspi.Role.ENTRY:"input",
                 Atspi.Role.TEXT:"text", Atspi.Role.LABEL:"text",
                 Atspi.Role.CHECK_BOX:"checkbox"}.get(role, "unknown")
-        yield node, dict(ID=node.path, Parent=prefix, Role=kind, Name=node.get_name() or "",
-                         Enabled=states.contains(Atspi.StateType.ENABLED),
-                         Bounds=dict(start=start, end=end))
-        yield from tree(node, extent, node.path, depth+1)
+        # Bind a path to this helper instance, process and presentation.
+        identity = (epoch, node.get_process_id(), node.path, prefix, kind, node.get_name(), start, end)
+        ref = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()[:32]
+        item = dict(ID=ref, Parent=prefix, Role=kind, Name=node.get_name() or "",
+                    Enabled=states.contains(Atspi.StateType.ENABLED),
+                    Bounds=dict(start=start, end=end))
+        if states.contains(Atspi.StateType.FOCUSED):
+            item["Focused"] = True
+        if kind == "input" and states.contains(Atspi.StateType.EDITABLE):
+            require(node.get_character_count() <= 16384, "ERR_LIMIT")
+            item["Value"] = node.get_text(0, -1)
+        yield node, item
+        yield from tree(node, extent, ref, depth+1)
 
 
 def portal_for(win, remote):
+    mapping = win.get_attributes().get("octact-portal-mapping-id")
+    require(mapping, "ERR_OS_PERMISSION_REQUIRED")
     from portal import Portal
     portal = Portal(remote=remote, remember=config.get("remember") is True)
     portal.start()
     # Portable portals do not promise a window identifier. Only a trusted
     # compositor integration exposing the same mapping may authorize use.
-    mapping = win.get_attributes().get("octact-portal-mapping-id")
-    if not mapping or portal.meta.get("mapping_id") != mapping:
+    if portal.meta.get("mapping_id") != mapping:
         portal.close()
         raise PermissionError
     return portal
 
 
 def call(method, p):
-    state = session()
+    session()
     if method == "session":
-        from gi.repository import Gdk
+        from gi.repository import Gdk, Gtk
+        require(Gtk.init_check(), "ERR_HEADLESS_DISPLAY")
         display = Gdk.Display.get_default()
         require(display, "ERR_HEADLESS_DISPLAY")
-        require(backend in type(display).__name__.lower(), "ERR_SESSION_UNAVAILABLE")
+        require(backend in display.__gtype__.name.lower(), "ERR_SESSION_UNAVAILABLE")
         monitors = []
-        for i in range(display.get_n_monitors()):
-            m = display.get_monitor(i)
+        model = display.get_monitors()
+        require(model.get_n_items() > 0, "ERR_HEADLESS_DISPLAY")
+        for i in range(model.get_n_items()):
+            m = model.get_item(i)
             scale = m.get_scale_factor()
             require(scale == 1)
             r = rect(m.get_geometry())
@@ -155,7 +183,7 @@ def call(method, p):
     win, info = match[0]
     bounds = win.get_extents(Atspi.CoordType.SCREEN)
     if method == "gui.snapshot":
-        return [v for _, v in tree(win, bounds)]
+        return [v for _, v in tree(win, bounds, info["ID"])]
     require(method in ("gui.act", "gui.capture"))
     if backend == "x11":
         xid = int(win.get_attributes().get("window-id", "0"), 0)
@@ -183,14 +211,16 @@ def call(method, p):
         if block_ms:
             require(st["IdleHint"] and time.monotonic()*1000-st["IdleSinceHintMonotonic"]/1000 >= block_ms, "ERR_BUSY")
     action = p["action"]
+    require(not action.get("Modifiers"))
     foreground()
     if action["Target"]:
-        node = next((n for n, v in tree(win, bounds) if v == action["Target"] and v["Enabled"]), None)
+        node = next((n for n, v in tree(win, bounds, info["ID"]) if v == action["Target"] and v["Enabled"]), None)
         require(node, "ERR_ELEMENT_STALE")
         foreground()
         if action["Action"] == "focus":
             return node.grab_focus()
         if action["Action"] == "set_value":
+            require(node.get_state_set().contains(Atspi.StateType.EDITABLE))
             return node.set_text_contents(action["Text"])
         require(action["Action"] == "click")
         for i in range(node.get_n_actions()):
@@ -217,20 +247,19 @@ def call(method, p):
 with os.fdopen(4, "r", encoding="utf8") as f:
     init = json.load(f)
 parent = os.getppid()
-require(parent == init["parent"] and os.geteuid() != 0)
-require(os.stat("/proc/%d" % parent).st_uid == os.geteuid())
-require(os.readlink("/proc/%d/exe" % parent) == "/usr/bin/octact")
+require_installed_parent(init, parent)
 backend = init["backend"]
 require(backend in ("wayland", "x11"))
 config = {}
 if os.path.exists("/etc/octact/gui.json"):
     with open("/etc/octact/gui.json", encoding="utf8") as f:
-        stat = os.fstat(f.fileno())
-        require(stat.st_uid == 0 and not stat.st_mode & 0o022)
+        metadata = os.fstat(f.fileno())
+        require(metadata.st_uid == 0 and not metadata.st_mode & 0o022)
         config = json.load(f)
-require(backend != "x11" or config.get("x11") is True)
+sys.path.insert(0, "/usr/libexec/octact")
 os.environ["GDK_BACKEND"] = backend
-gi.require_version("Gdk", "3.0")
+gi.require_version("Gdk", "4.0")
+gi.require_version("Gtk", "4.0")
 sock = socket.socket(fileno=3)
 hello = dict(op="hello", v=1, instance=init["instance"], generation=init["generation"],
              role="gui", nonce=init["nonce"])
@@ -263,5 +292,5 @@ while os.getppid() == parent:
         send(channel, dict(error="ERR_OS_PERMISSION_REQUIRED"))
     except Refusal as e:
         send(channel, dict(error=str(e)))
-    except (KeyError, GLib.Error, OSError, ValueError, ImportError, AttributeError):
+    except (KeyError, GLib.Error, OSError, ValueError, ImportError, AttributeError, TypeError):
         send(channel, dict(error="ERR_UNAVAILABLE"))

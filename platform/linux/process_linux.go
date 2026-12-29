@@ -179,6 +179,9 @@ func (p *unixManagedProcess) Kill(force bool) error {
 }
 
 func (platform) StartProcess(req ports.ProcessRequest) (ports.ManagedProcess, error) {
+	if req.Visible || req.Foreground {
+		return nil, ports.GUIError("ERR_UNAVAILABLE")
+	}
 	dir, err := resolveUnixCwd(req.Cwd)
 	if err != nil {
 		return nil, err
