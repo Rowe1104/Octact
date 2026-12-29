@@ -72,8 +72,11 @@ if [ "$dry" = true ]; then exit 0; fi
 for tool in curl sha256sum awk mktemp; do command -v "$tool" >/dev/null || fail "$tool required"; done
 if [ "$method" = tar ]; then
     command -v tar >/dev/null || fail 'tar required'
-elif [ "$uid" != 0 ]; then
-    command -v sudo >/dev/null || fail 'sudo required'
+else
+    command -v dpkg >/dev/null || fail 'dpkg required'
+    if [ "$uid" != 0 ]; then
+        command -v sudo >/dev/null || fail 'sudo required'
+    fi
 fi
 get() { curl -q -fsSL --proto '=https' --proto-redir '=https' "$@"; }
 releases=https://github.com/Rowe1104/Octact/releases

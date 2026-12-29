@@ -19,6 +19,7 @@ class Install(unittest.TestCase):
         shutil.copyfile(script, self.root / "install.sh")
         self.stub("uname", 'if [ "$1" = -s ]; then echo Linux; else echo "$CPU"; fi')
         self.stub("id", "echo 1000")
+        self.stub("dpkg", 'test "$1" = -i && cp "$2" deb-installed')
         self.stub("sudo", 'test "$1" = dpkg && test "$2" = -i && cp "$3" deb-installed')
         self.stub("curl", """
 echo "$@" >> requests
@@ -65,10 +66,12 @@ esac""")
     def test_missing_dependencies_stop_before_latest_lookup(self):
         # Hide system tools, including any real sudo, even on a developer machine.
         (self.root / "sudo").unlink()
-        for tool in ("sha256sum", "awk", "mktemp", "dpkg"):
+        for tool in ("sha256sum", "awk", "mktemp"):
             self.stub(tool, "exit 90")
-        for method, missing in (("tar", "tar"), ("deb", "sudo")):
-            with self.subTest(method=method):
+        for method, missing in (("tar", "tar"), ("deb", "sudo"), ("deb", "dpkg")):
+            with self.subTest(method=method, missing=missing):
+                if missing == "dpkg":
+                    (self.root / "dpkg").unlink()
                 result = subprocess.run(["sh", "-c", 'PATH="$PWD"; . ./install.sh', "test", "--method", method],
                                         cwd=self.root, env=dict(os.environ, CPU="x86_64"),
                                         capture_output=True, text=True, timeout=20)
@@ -79,7 +82,6 @@ esac""")
     def test_deb_as_root_needs_no_sudo(self):
         self.stub("id", "echo 0")
         self.stub("sudo", "exit 90")
-        self.stub("dpkg", 'test "$1" = -i && cp "$2" deb-installed')
         self.install("--method", "deb", cpu="arm64")
         self.assertEqual((self.root / "deb-installed").read_bytes(), b"deb")
 
