@@ -38,9 +38,10 @@ octact v2 log_tail '{"host":"build-linux","path":"/srv/app/run.log","lines":20}'
 
 仅配置 MCP 即可从 tools/list 发现图形操作。目标节点在本机执行，远端无需安装 Skill。详见[平台约束](gui-helper.md)和[调用示例](../../skills/octact-computer-use/SKILL.md)。没有新增节点管理权限。升级两端后再使用新参数。
 
-- gui_windows 报告 backend、display_capture、displays 和 windows。window 使用 ID 或唯一标题子串，读取时缺省取前台窗口。gui_snapshot 返回 window 和 elements，引用绑定目标，内容可能随 UI 更新失效。
+- gui_windows 报告 backend、display_capture、displays 和 windows。window 使用 ID 或唯一标题子串，读取时缺省取前台窗口。gui_snapshot 返回 window 和 elements，引用绑定目标，内容可能随 UI 更新失效。query 按名称、角色、值或 automation_id 忽略大小写查子串并保留祖先，max_elements 限制为 1 到 10000。total 为过滤后的截断前计数，truncated 表示是否截断。
+- 在相同来源、窗口、进程、会话和筛选条件下传上次 snapshot_id 到 since 可请求增量。节点内存只保留最近 16 份、最长 120 秒的引用和摘要。未经身份验证的来源不给游标。delta 为真时先移除 removed 和 elements 中涉及的旧引用，再按 positions 的零基下标依次插入完整 elements。delta 为假时整体替换，fallback 为真表示请求的基线不可用。
 - gui_wait 在目标端只读等待。传 window 和 text 或 enabled（二选一，按名称或值忽略大小写匹配子串），或只用 window_title 等唯一弹窗。可限定 pid。timeout_ms 为 1 到 30000，默认 5000。成功返回 window，控件匹配另含 elements。未满足返回 ERR_TIMEOUT。系统调用自身可能延迟返回。
-- gui_capture 接受 window 或 display，不能混用。MCP 返回图片和文本元数据，v2 以 data_base64 承载图片。保留 width、height、mime 和目标物理边界。窗口截图包括非客户区，操作坐标相对于 client_physical。
+- gui_capture 接受 window 或 display，不能混用。MCP 返回图片和文本元数据，v2 以 data_base64 承载图片。保留 width、height、mime 和目标物理边界。format 默认 png，也支持 jpeg，只有后者可传 quality（1 到 100，默认 85）。max_edge 为 1 到 16384，只缩小不放大。scale_x 和 scale_y 表示对应轴图像像素与原始物理像素的比值，scale 是长边比值。窗口截图包括非客户区，操作坐标相对于 client_physical。
 - gui_act 必须明确 window，建议同时传 pid。语义 click、invoke、toggle、select、expand、collapse、scroll_into_view、focus、set_value 使用 ref。set_value 和 type_text 使用 text，后者依赖已聚焦的可编辑字段，可用 ref 约束。文本最多 16384 个 UTF-8 字节。press_key 和 hotkey 使用 keys，修饰键在前，支持单字符串组合如 ["ctrl+e"]。
 - 点位 click、double_click、right_click、middle_click 和 scroll 传 x、y，范围 0 到 1。scroll 加非零 delta。drag 传 path，按 x、y 交错给出 2 到 128 个点。点位和拖拽支持 modifiers 数组。Windows 对长路径插值，超过 512 个采样点拒绝。参数冲突返回 ERR_INVALID_PARAMS。
 - gui_act 的 ok 只代表投递。method 记录执行方式，delivery 表示前台、后台或未知。verification 取 verified、unchanged、mismatch、unverified，布尔 verified 只在确认指定属性时为真。没有通用的业务成功断言。审计只记录操作与错误，不记录文本、控件或截图。

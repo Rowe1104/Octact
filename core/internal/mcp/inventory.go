@@ -72,8 +72,8 @@ func inventory() []toolSpec {
 		{"tunnel_list", "tunnels", "List active forwards owned by this node. 查看本机转发列表。", obj(object{"host": local})},
 		{"tunnel_close", "tunnels", "Close a local forward by tunnel ID. 按 ID 关闭本机转发。", obj(object{"host": local, "tunnel_id": str}, "tunnel_id")},
 		{"gui_windows", "desktop", "List windows and display geometry. 列出窗口 ID、标题和边界。", obj(object{})},
-		{"gui_snapshot", "desktop", "Inspect controls and refresh references. 获取控件树和引用。", obj(object{"window": window})},
-		{"gui_capture", "desktop", "Capture a window (default foreground) OR visible display ID as PNG plus physical geometry. 截取窗口或显示器。", obj(object{"window": window, "display": str})},
+		{"gui_snapshot", "desktop", "Inspect controls and refresh references. 获取控件树和引用。", obj(object{"window": window, "query": str, "max_elements": integer(1, 10000), "since": str})},
+		{"gui_capture", "desktop", "Capture a window (default foreground) OR visible display ID as PNG/JPEG plus physical geometry. 截取窗口或显示器。", obj(object{"window": window, "display": str, "max_edge": integer(1, 16384), "format": choice("png", "jpeg"), "quality": integer(1, 100)})},
 		{"gui_act", "desktop", "Use a fresh ref OR normalized client x,y. Drag path [x0,y0,x1,y1,...]. Hotkey keys [Ctrl,E]. Check verification after delivery. 操作控件、输入文本或发送按键。", obj(object{
 			"window": window, "pid": integer(1, 4294967295),
 			"modifiers": object{"type": "array", "items": str, "minItems": 1, "maxItems": 4},
@@ -204,7 +204,7 @@ func normalize(t *toolSpec, a object) bool {
 			delete(a, "cols")
 		}
 	case "gui_capture":
-		return a["display"] == nil || a["window"] == nil
+		return (a["display"] == nil || a["window"] == nil) && (a["quality"] == nil || a["format"] == "jpeg")
 	case "gui_wait":
 		data, err := json.Marshal(a)
 		_, ok := protocol.ParseGUIWait(data)

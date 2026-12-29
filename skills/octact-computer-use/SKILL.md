@@ -9,9 +9,10 @@ description: 通过 Octact MCP 在指定 Windows 或 Linux 主机定位应用、
 
 ## 找到目标
 
-1. `hosts_list {"ping":true}` 后核对别名和节点 ID。`host_status {"host":"win"}` 检查系统和 has_display。每次调用显式指定同一 host。local 指 MCP 所在机器。切换机器时丢弃旧窗口、引用、坐标。
+1. `hosts_list {"host":"local"}` 后核对别名和节点 ID。`host_status {"host":"win"}` 检查系统和 has_display。每次调用显式指定同一 host。local 指 MCP 所在机器。切换机器时丢弃旧窗口、引用、坐标。
 2. `gui_windows {"host":"win"}` 核对 backend、displays、标题、pid、id、foreground、minimized 和 elevated。has_display 不能证明有操作权限。应用未打开时先确认启动意图和程序路径，不猜进程。标题重名时用 ID。弹窗出现后重新枚举，也可 `gui_wait {"host":"win","pid":810,"window_title":"另存为","timeout_ms":3000}`，改用匹配窗口的 ID。内嵌对话框查原窗口的树。
 3. `gui_snapshot {"host":"win","window":"42"}`，沿 parent 找唯一匹配的 role、name、automation_id 和 enabled。只用最新 ref，不能按排列猜测。滚动、切换焦点、重绘或动作后重新读取。
+4. 大树可用 `gui_snapshot {"host":"win","window":"42","query":"颜色","max_elements":80}`，结果带祖先，truncated 时不能推断未显示的控件不存在。仅在保存了同条件上次视图时用 `gui_snapshot {"host":"win","window":"42","query":"颜色","max_elements":80,"since":"previous-id"}`。since 取上次 snapshot_id。delta 为真时删除 removed 和 elements 中的旧引用，再按 positions 的零基位置插入 elements。否则整体替换。
 
 ## 从语义动作开始
 
@@ -21,7 +22,7 @@ description: 通过 Octact MCP 在指定 Windows 或 Linux 主机定位应用、
 
 ## 像素与前台操作
 
-`gui_capture {"host":"win","window":"42"}` 返回图像和几何信息。只需窗口时不要截全屏。display_capture 为真且授权查看该屏幕时用 `gui_capture {"host":"win","display":"d0"}`。这会拍到遮挡物。Program Manager 只代表一个窗口。
+`gui_capture {"host":"win","window":"42"}` 返回图像和几何信息。缩略预览可用 `gui_capture {"host":"win","window":"42","max_edge":960,"format":"jpeg","quality":80}`，精确比色用原尺寸 PNG。只需窗口时不要截全屏。display_capture 为真且授权查看该屏幕时用 `gui_capture {"host":"win","display":"d0"}`。这会拍到遮挡物。Program Manager 只代表一个窗口。
 
 坐标是客户区归一化位置，范围 0 到 1。取截图对应的 window.physical 或 display.physical 为 R，目标窗口最新 client_physical 为 C。图片像素 (u,v) 对应 x = (R.x + (u + 0.5) × R.width / 图片宽度 − C.x) / C.width，y 同理。保留负屏幕原点，不再乘 DPI。窗口移动、缩放、客户区越界或有遮挡时停止，重新定位。
 

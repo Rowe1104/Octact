@@ -64,6 +64,7 @@ type Engine struct {
 	tunnels   map[string]*activeTunnel
 	gui       ports.Desktop
 	guiOnce   sync.Once
+	snapshots snapshotCache
 	seq       atomic.Uint64
 
 	generation atomic.Uint64
@@ -594,7 +595,12 @@ func (e *Engine) handlePeerRPC(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	execStart := time.Now()
-	v, err := e.executeLocal(r.Context(), action, data)
+	ctx := r.Context()
+	// The bearer alone cannot establish the caller's snapshot identity.
+	if action == "gui_snapshot" && verifiedCaller(r) {
+		ctx = withSnapshotScope(ctx, source)
+	}
+	v, err := e.executeLocal(ctx, action, data)
 	w.Header().Set(executionHeader, strconv.FormatInt(time.Since(execStart).Microseconds(), 10))
 	if err != nil {
 		code := err.Error()
@@ -961,6 +967,12 @@ func (e *Engine) dispatch(ctx context.Context, source, action string, data json.
 				return st, serr
 			}
 			return e.callRemoteRPC(ctx, h, action, stripHostField(data))
+		}
+		if action == "gui_snapshot" {
+			switch source {
+			case "mcp", "cli", "ui":
+				ctx = withSnapshotScope(ctx, "local:"+source)
+			}
 		}
 		return e.executeLocal(ctx, action, data)
 	}

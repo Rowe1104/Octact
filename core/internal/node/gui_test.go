@@ -57,6 +57,10 @@ func TestGUIObservationAndDispatch(t *testing.T) {
 		{"gui_wait", `{"window_title":"sample","pid":5}`, ""},
 		{"gui_wait", `{"window_title":"missing","timeout_ms":5}`, "ERR_TIMEOUT"},
 		{"gui_wait", `{"window":"2","enabled":"blue","timeout_ms":5}`, "ERR_TIMEOUT"},
+		{"gui_snapshot", `{"window":"1","max_elements":0}`, "ERR_INVALID_PARAMS"},
+		{"gui_capture", `{"display":"d0","quality":50}`, "ERR_INVALID_PARAMS"},
+		{"gui_capture", `{"display":"d0","max_edge":0}`, "ERR_INVALID_PARAMS"},
+		{"gui_capture", `{"display":"d0","quality":0,"format":"jpeg"}`, "ERR_INVALID_PARAMS"},
 		{"gui_capture", `{"display":"d1"}`, "ERR_DISPLAY_NOT_FOUND"},
 		{"gui_capture", `{"window":"1","display":"d0"}`, "ERR_INVALID_PARAMS"},
 		{"gui_capture", `{"display":"d0"}`, ""},
@@ -83,5 +87,39 @@ func TestGUIObservationAndDispatch(t *testing.T) {
 	cancel()
 	if _, err := engine.handleGUIWait(cancelCtx, []byte(`{"window_title":"sample"}`)); err == nil || err.Error() != "ERR_CANCELLED" {
 		t.Error(err)
+	}
+}
+
+func TestGUIViewRouting(t *testing.T) {
+	d := new(testDesktop)
+	e := New(testGUIHost{d: d}, t.TempDir(), "test")
+	ctx := t.Context()
+	e.ctx = ctx
+	view := func(ctx context.Context, since string) result {
+		args := result{"window": "2", "query": "red", "max_elements": 2}
+		if since != "" {
+			args["since"] = since
+		}
+		raw, _ := json.Marshal(args)
+		v, err := e.handleGUISnapshot(ctx, raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v.(result)
+	}
+	if got := view(ctx, ""); got["snapshot_id"] != nil {
+		t.Fatal("unscoped cursor", got)
+	}
+	local := withSnapshotScope(ctx, "local:mcp")
+	id := view(local, "")["snapshot_id"].(string)
+	if got := view(withSnapshotScope(ctx, "remote:fixture"), id); got["delta"] != false || got["fallback"] != true {
+		t.Fatal("scope leak", got)
+	}
+	if got := view(local, id); got["delta"] != true || got["total"] != 1 {
+		t.Fatal(got)
+	}
+	v, err := e.handleGUICapture(ctx, []byte(`{"display":"d0","max_edge":2,"quality":50,"format":"jpeg"}`))
+	if err != nil || v.(result)["mime"] != "image/jpeg" || v.(result)["width"] != 2 {
+		t.Fatal(v, err)
 	}
 }

@@ -1,12 +1,10 @@
 package node
 
 import (
-	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"image"
-	"image/png"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -118,15 +116,31 @@ func (e *Engine) handleGUIWindows(ctx context.Context, data json.RawMessage) (an
 	return result{"displays": sess.Displays, "windows": out, "display_capture": hasDisplayCapture, "backend": e.native.Desktop()}, nil
 }
 
+// Keep missing option defaults distinct from explicit empty/zero values.
+// Direct v2 and authenticated peer RPCs bypass MCP schema validation.
+func readObservation(data json.RawMessage, req any, keys ...string) error {
+	obj, err := protocol.ParseObject(data)
+	if err != nil || decodeStrict(data, req) != nil {
+		return protocol.ErrParams
+	}
+	for k, v := range obj {
+		if !slices.Contains(keys, k) || v == nil || v == "" || v == json.Number("0") || v == json.Number("-0") {
+			return protocol.ErrParams
+		}
+	}
+	return nil
+}
+
 func (e *Engine) handleGUISnapshot(ctx context.Context, data json.RawMessage) (any, error) {
 	var req struct {
 		Host   string `json:"host"`
 		Window string `json:"window"`
+		SnapshotOptions
 	}
-	if err := decodeStrict(data, &req); err != nil {
-		return nil, err
+	if readObservation(data, &req, "host", "window", "query", "max_elements", "since") != nil || req.MaxElements < 0 || req.MaxElements > snapshotLimit {
+		return nil, protocol.ErrParams
 	}
-
+	req.SnapshotOptions.scope = snapshotScope(ctx)
 	d, err := e.desktop()
 	if err != nil {
 		return nil, err
@@ -139,11 +153,7 @@ func (e *Engine) handleGUISnapshot(ctx context.Context, data json.RawMessage) (a
 	if gerr != "" {
 		return nil, gerr
 	}
-	out := make([]result, 0, len(elems))
-	for _, el := range elems {
-		out = append(out, elementPayload(el))
-	}
-	return result{"window": windowPayload(w), "elements": out}, nil
+	return e.snapshotResult(w, elems, req.SnapshotOptions)
 }
 
 func elementPayload(el ports.Element) result {
@@ -271,8 +281,12 @@ func (e *Engine) handleGUICapture(ctx context.Context, data json.RawMessage) (an
 		Host    string `json:"host"`
 		Window  string `json:"window"`
 		Display string `json:"display"`
+		CaptureOptions
 	}
-	if err := decodeStrict(data, &req); err != nil || req.Window != "" && req.Display != "" {
+	if readObservation(data, &req, "host", "window", "display", "max_edge", "format", "quality") != nil ||
+		req.Window != "" && req.Display != "" || req.MaxEdge < 0 || req.MaxEdge > 16384 ||
+		req.Format != "" && req.Format != "png" && req.Format != "jpeg" ||
+		req.Quality < 0 || req.Quality > 100 || req.Quality != 0 && req.Format != "jpeg" {
 		return nil, protocol.ErrParams
 	}
 	d, err := e.desktop()
@@ -315,16 +329,7 @@ func (e *Engine) handleGUICapture(ctx context.Context, data json.RawMessage) (an
 	if im == nil || im.Bounds().Empty() {
 		return nil, ports.GUIError("ERR_CAPTURE_INVALID")
 	}
-	var buf bytes.Buffer
-	if err := png.Encode(&buf, im); err != nil {
-		return nil, protocol.ErrIO
-	}
-	if buf.Len() > 22<<20 {
-		return nil, protocol.ErrLimit
-	}
-	out["width"], out["height"] = im.Bounds().Dx(), im.Bounds().Dy()
-	out["data_base64"] = base64.StdEncoding.EncodeToString(buf.Bytes())
-	return out, nil
+	return captureResult(im, out, req.CaptureOptions)
 }
 
 func (e *Engine) handleGUIAct(ctx context.Context, data json.RawMessage) (any, error) {
