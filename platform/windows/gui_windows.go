@@ -374,11 +374,16 @@ func handleID(id string) uintptr { h, _ := strconv.ParseUint(id, 10, 64); return
 func targetWindow(w ports.Window) (uintptr, ports.GUIError) {
 	h := handleID(w.ID)
 	current, e := windowOf(h, w.Session)
-	if e != "" || current.PID != w.PID || current.Physical != w.Physical || current.Scale != w.Scale || current.Client != w.Client || current.Title != w.Title {
+	if e != "" || !sameInputTarget(w, current) {
 		return 0, noWindow
 	}
 	return h, ""
 }
+func sameInputTarget(w, current ports.Window) bool {
+	return current.ID == w.ID && current.PID == w.PID && current.Physical == w.Physical &&
+		current.Scale == w.Scale && current.Client == w.Client && current.Title == w.Title
+}
+
 func clientRect(h uintptr) (winRect, bool) {
 	var r winRect
 	var pt [2]int32

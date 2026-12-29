@@ -53,6 +53,8 @@ octact v2 log_tail '{"host":"build-linux","path":"/srv/app/run.log","lines":20}'
 - gui_capture 接受 window 或 display，不能混用。MCP 返回图片和文本元数据，v2 以 data_base64 承载图片。保留 width、height、mime 和目标物理边界。format 默认 png，也支持 jpeg，只有后者可传 quality（1 到 100，默认 85）。max_edge 为 1 到 16384，只缩小不放大。scale_x 和 scale_y 表示对应轴图像像素与原始物理像素的比值，scale 是长边比值。窗口截图包括非客户区，操作坐标相对于 client_physical。
 - gui_act 必须明确 window，建议同时传 pid。语义 click、invoke、toggle、select、expand、collapse、scroll_into_view、focus、set_value 使用 ref。set_value 和 type_text 使用 text，后者依赖已聚焦的可编辑字段，可用 ref 约束。文本最多 16384 个 UTF-8 字节。press_key 和 hotkey 使用 keys，修饰键在前，支持单字符串组合如 ["ctrl+e"]。
 - 点位 click、double_click、right_click、middle_click 和 scroll 传 x、y，范围 0 到 1。scroll 加非零 delta。drag 传 path，按 x、y 交错给出 2 到 128 个点。点位和拖拽支持 modifiers 数组。Windows 对长路径插值，超过 512 个采样点拒绝。参数冲突返回 ERR_INVALID_PARAMS。
+- Windows 拖拽先核验裁剪区与路径，单独投递移动并回读实际像素落点和命中窗口，再按下。按下前因裁剪或未到位停止时分别返回 ERR_POINTER_CLIPPED 或 ERR_POINTER_MISMATCH。按下后异常会尝试释放本次按键并报告 ERR_OUTCOME_UNKNOWN。pointer_path_observed 为真只表示各采样点与按键状态通过回读，不证明画布改变，仍须另行回读像素或应用状态。禁止重放不明结果。
+- 在实际处理输入的隔离目标节点启动前设置 OCTACT_TRACE_POINTER=1，可在标准错误中读取本次拖拽的阶段、虚拟桌面几何、已确认点数、按键投递、释放与错误类别。不记录窗口标识、路径内容、实际光标坐标或其他应用内容。默认关闭。
 - gui_act 的 ok 只代表投递。method 记录执行方式，delivery 表示前台、后台或未知。verification 取 verified、unchanged、mismatch、unverified，布尔 verified 只在确认指定属性时为真。没有通用的业务成功断言。审计只记录操作与错误，不记录文本、控件或截图。
 
 ## 节点间传输协商

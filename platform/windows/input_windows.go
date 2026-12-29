@@ -92,17 +92,11 @@ func screenPoint(c winRect, p ports.Point) (int32, int32) {
 }
 func pointerMove(h uintptr, c winRect, p ports.Point) (winInput, ports.GUIError) {
 	x, y := screenPoint(c, p)
-	metric := func(i uintptr) int32 { return int32(win("GetSystemMetrics", i)) }
-	left, top, width, height := metric(76), metric(77), metric(78), metric(79)
-	if width <= 0 || height <= 0 || x < left || y < top || x >= left+width || y >= top+height {
+	at := cursorPoint{x, y}
+	if !pointerHit(h, at) {
 		return winInput{}, staleGUI
 	}
-	hit := win("WindowFromPoint", uintptr(uint32(x))|uintptr(uint32(y))<<32)
-	if win("GetAncestor", hit, 2) != h || windowPID(hit) != windowPID(h) || win("IsWindowEnabled", hit) == 0 {
-		return winInput{}, staleGUI
-	}
-	scale := func(v, n int32) uint32 { return uint32((int64(v)*65536 + 32768) / int64(n)) }
-	return winInput{X: scale(x-left, width), Y: scale(y-top, height), Flags: 0xc001 | 0x2000}, ""
+	return absoluteMove(virtualDesktop(), at)
 }
 
 // Return only releases for the prefix accepted by SendInput. Never release
@@ -171,6 +165,14 @@ func physicalInput(ctx context.Context, h uintptr, a ports.Action, gate func() p
 			return "ERR_BUSY"
 		}
 	}
+	a.Report.Method = "send_input"
+	if a.Action == "drag" {
+		c, ok := clientRect(h)
+		if !ok {
+			return noWindow
+		}
+		return runDrag(ctx, windowsDrag(h, gate), c, a)
+	}
 	var held []winInput
 	defer func() {
 		// Even after cancellation or a failed gate the pressed keys belong
@@ -188,7 +190,6 @@ func physicalInput(ctx context.Context, h uintptr, a ports.Action, gate func() p
 		}
 		return ""
 	}
-	a.Report.Method = "send_input"
 	switch a.Action {
 	case "press_key", "hotkey", "type_text":
 		batch, e := keyboard(a)
@@ -204,76 +205,44 @@ func physicalInput(ctx context.Context, h uintptr, a ports.Action, gate func() p
 	if !ok {
 		return noWindow
 	}
-	points := []ports.Point{a.Point}
-	if a.Action == "drag" {
-		points = interpolate(a.Path, c)
-		if len(points) == 0 {
-			return "ERR_LIMIT"
+	if e := gate(); e != "" {
+		return e
+	}
+	move, e := pointerMove(h, c, a.Point)
+	if e != "" {
+		return e
+	}
+	batch := []winInput{move}
+	mods := mouseModifiers(a.Modifiers)
+	batch = append(batch, mods...)
+	button := func(flags ...uint32) {
+		for _, f := range flags {
+			batch = append(batch, winInput{Flags: f})
 		}
 	}
-	// Preflight the whole path, then hit-test again at each delivery.
-	for _, p := range points {
-		if _, e := pointerMove(h, c, p); e != "" {
-			return e
-		}
+	switch a.Action {
+	case "click":
+		button(2, 4)
+	case "double_click":
+		button(2, 4, 2, 4)
+	case "right_click":
+		button(8, 16)
+	case "middle_click":
+		button(32, 64)
+	case "scroll":
+		batch = append(batch, winInput{Flags: 0x800, Data: uint32(a.Delta)})
+	default:
+		return unavailableGUI
 	}
+	return send(append(batch, releases(mods)...))
+}
+
+func mouseModifiers(names []string) []winInput {
 	var mods []winInput
-	for _, m := range a.Modifiers {
+	for _, m := range names {
 		mods = append(mods, keyInput(virtualKey(m), 0, 0))
 	}
-	for i, p := range points {
-		if i > 0 {
-			select {
-			case <-ctx.Done():
-				return "ERR_CANCELLED"
-			case <-time.After(6 * time.Millisecond):
-			}
-		}
-		if e := gate(); e != "" {
-			return e
-		}
-		move, e := pointerMove(h, c, p)
-		if e != "" {
-			return e
-		}
-		batch := []winInput{move}
-		if i == 0 {
-			batch = append(batch, mods...)
-		}
-		button := func(flags ...uint32) {
-			for _, f := range flags {
-				batch = append(batch, winInput{Flags: f})
-			}
-		}
-		switch a.Action {
-		case "drag":
-			if i == 0 {
-				button(2)
-			}
-		case "click":
-			button(2, 4)
-		case "double_click":
-			button(2, 4, 2, 4)
-		case "right_click":
-			button(8, 16)
-		case "middle_click":
-			button(32, 64)
-		case "scroll":
-			batch = append(batch, winInput{Flags: 0x800, Data: uint32(a.Delta)})
-		default:
-			return unavailableGUI
-		}
-		if i == len(points)-1 {
-			if a.Action == "drag" {
-				button(4)
-			}
-			batch = append(batch, releases(mods)...)
-		}
-		if e := send(batch); e != "" {
-			return e
-		}
-	}
-	return ""
+	return mods
 }
 
 const (

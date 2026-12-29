@@ -229,3 +229,23 @@ func TestGUIViewRouting(t *testing.T) {
 		t.Fatal(v, err)
 	}
 }
+
+type observedDragDesktop struct{ testDesktop }
+
+func (d *observedDragDesktop) Act(_ context.Context, _ ports.Window, a ports.Action) error {
+	a.Report.PointerPathObserved = true
+	return nil
+}
+
+func TestDragObservationIsNotEffectVerification(t *testing.T) {
+	e := New(testGUIHost{d: new(observedDragDesktop)}, t.TempDir(), "test")
+	e.ctx = t.Context()
+	v, err := e.handleGUIAct(e.ctx, []byte(`{"window":"2","pid":6,"action":"drag","path":[0.3,0.4,0.6,0.7]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := v.(result)
+	if r["pointer_path_observed"] != true || r["verified"] != false || r["verification"] != "unverified" {
+		t.Fatal(r)
+	}
+}

@@ -90,4 +90,5 @@ type Action struct {
 // Verification describes an observed postcondition, independently of dispatch.
 type ActionReport struct {
 	Delivery, Verification, Method string
+	PointerPathObserved            bool
 }
