@@ -2,12 +2,55 @@
 
 ## v0.3.0
 
-**Unreleased · 尚未发布**
+### 安装与兼容性
 
-- 工作台精简为主机、MCP & Skills、审计日志三页。打开桌面即启动节点，关闭窗口时停止服务。无头环境使用 `octact serve`。
-- 协议升级到 v2。可用连接码添加多台主机，按别名执行命令、跨机传输文件和查看日志。连接码含访问密钥，请妥善保管。旧版邀请和授权流程不再适用。
-- 提供 22 个 MCP 工具、3 项资源（含主机模板）、3 项提示词和 5 个内置 Skills。`octact setup` 可检测客户端、安装和移除接入。
-- Windows 和 Linux 均提供 amd64、arm64 便携包与桌面一体包，共用一份版本和校验表。升级前备份实例与客户端配置，详见[升级与回滚](docs/development/updates.md)。
+Windows 和 Linux 的桌面版与独立 CLI 版现从同一发布页下载。两个系统均提供 amd64（x64）和 arm64 安装包。桌面版已含 CLI，通常只需安装一款。Windows 使用当前用户安装程序，桌面版需要 WebView2。Debian/Ubuntu 使用 `.deb`，桌面版需要 GTK 4 和 WebKitGTK 6。本版不提供 macOS 或免安装包。请先用 `SHA256SUMS` 核对下载文件。
+
+**从 v0.2.0 升级须在两端重新建立连接。** 协议已升级到 v2，旧邀请和授权不能沿用。先停用旧节点，备份原程序、实例、密钥、审计和客户端配置，再安装到空的新目录。旧更新器不能原地升级。Windows 的 `Octact.exe` 打开桌面，请将脚本和 MCP 客户端指向新目录中的 `octact-cli.exe`，保留 `mcp` 参数。回退时恢复配套的旧程序、状态与客户端路径。详见[升级与回滚](https://github.com/Rowe1104/Octact/blob/v0.3.0/docs/development/updates.md)。
+
+### 多主机操作
+
+- 工作台集中管理主机、MCP 与 Skills、审计日志。打开桌面即启动节点，关窗停止本次启动的节点。无头环境使用 `octact serve`，Windows 使用 `.\octact-cli.exe serve`。
+- 通过连接码添加主机后，可按别名执行命令、查看日志、传输文件和操作图形会话。提供 22 个 MCP 工具、2 项资源、1 个资源模板、3 项提示词和 5 个内置 Skills。
+- 节点可协商 QUIC 直连，按传输方向和网络状况选择路径。两端支持增量协议时，单跳文件传输可在校验数据块后断点续传、复用已有数据并自适应调整速度。目录合并保留无关文件。
+
+**请仅向可信设备分享连接码。** 桌面首次启动默认监听 `0.0.0.0:7680` 并启用 EasyTier。持码者可按节点运行账户的权限操作主机，本版不提供逐操作审批或急停条。请限制网络访问，避免将端口暴露到公网。删除主机仅移除本机记录，撤销旧码须在签发端重置访问密钥。
+
+### 提交记录
+
+- 功能 · feat(transfer): add verified resume, incremental sync and adaptive pacing (#18) ([d3b6bf31](https://github.com/Rowe1104/Octact/commit/d3b6bf31069be31392134647bc8d250a6c1b6f12))
+- 修复与维护 · fix(localapi): close unused connections before draining handlers ([ad8e022c](https://github.com/Rowe1104/Octact/commit/ad8e022c428fa0d7a0739f6d9d98e7587596781d))
+- 功能 · feat(desktop): 全面优化客户端四批 UI 交互与跨平台原生外壳 (#16) ([e2a662de](https://github.com/Rowe1104/Octact/commit/e2a662de894e519c62e3280c3dbc8e725b87da26))
+- 修复与维护 · fix(transport): keep cold mesh routes live and negotiate QUIC on first contact ([2d14b227](https://github.com/Rowe1104/Octact/commit/2d14b227c0d97d460a6ddda8d244432fd5c743f5))
+- 功能 · feat(transport): discover shared private links and verify reverse QUIC streams ([1cf25bd0](https://github.com/Rowe1104/Octact/commit/1cf25bd0272cf8542bd1bb8ab6c87c079cbdcbfa))
+- 功能 · feat(transport): negotiate authenticated QUIC and resumable file blocks ([011c1303](https://github.com/Rowe1104/Octact/commit/011c1303c2ef56a5eee562792ad83fe89fa81b47))
+- 修复与维护 · fix(node): reserve route exploration for bounded read-only status probes ([0baa9515](https://github.com/Rowe1104/Octact/commit/0baa951541c4b18f4ea48a9434ea28626b4dbc8f))
+- 功能 · feat(node): adapt authenticated peer routes by traffic direction without replay ([a39f26c8](https://github.com/Rowe1104/Octact/commit/a39f26c8f693c98d44a31f780c3256d87502e068))
+- 功能 · feat(transport): refresh idle meshes and resolve relay names on reconnect ([e5395055](https://github.com/Rowe1104/Octact/commit/e53950556d1bd5cabdd83f287b97e4a851d90b6a))
+- 修复与维护 · fix(transfer): keep GET idle protection through request half-close ([b5f66a43](https://github.com/Rowe1104/Octact/commit/b5f66a4350c1ac814b5ee3ee92f0723ad8809fee))
+- 修复与维护 · fix(mesh): preserve shared client streams when another dial fails ([36de69ca](https://github.com/Rowe1104/Octact/commit/36de69ca3cf613d4cc0d8e2c553e4eb89818734c))
+- 修复与维护 · fix(transport): cancel abandoned peer dials and end the idle watch at EOF ([2dad89e3](https://github.com/Rowe1104/Octact/commit/2dad89e3e983096e616def8c8135ea8f9007ae62))
+- 修复与维护 · fix(mesh): reuse the starting primary and restore default route selection ([ebdbb2d7](https://github.com/Rowe1104/Octact/commit/ebdbb2d756796aa167b2ec938adf78ae7776898d))
+- 修复与维护 · fix(transfer): restore backups over read-only publications on rollback ([3cee5d6e](https://github.com/Rowe1104/Octact/commit/3cee5d6ef66eaa52ea2adfae3da5e168fa380877))
+- 修复与维护 · fix(transport): prefer low-latency mesh routes and bound stalled file streams ([b5f9cad2](https://github.com/Rowe1104/Octact/commit/b5f9cad24fc5cf984705c3c37993ca4a12fb1b87))
+- 修复与维护 · fix(transfer): stage and verify complete archives before replacing files ([75846fff](https://github.com/Rowe1104/Octact/commit/75846fff85af2dba7010ec4fb001f7e72cb4fe6d))
+- 功能 · feat(release): ship per-user Windows Setup and native Debian installers ([c1cd21b3](https://github.com/Rowe1104/Octact/commit/c1cd21b3929e88e4c02426b009d8895da22e92c9))
+- 功能 · feat(windows): separate desktop and CLI entry points and organize resources ([e35bc836](https://github.com/Rowe1104/Octact/commit/e35bc836012f7df87b7f9f89c77095d4245647da))
+- 修复与维护 · fix(config): isolate Windows v2 state from legacy default installs ([5f24408c](https://github.com/Rowe1104/Octact/commit/5f24408c3c74e9ee3cda39d08d24808c53670f80))
+- 修复与维护 · fix(core): resolve remaining PR #13 review findings across Windows PTY job cleanup, fs\_read/log\_tail, shutdown guards, symlink src, Linux MemAvailable, and MCP instance-dir ([1637c23e](https://github.com/Rowe1104/Octact/commit/1637c23e77d0fe62a8c05f8f5aa50711d3d55368))
+- 修复与维护 · fix(platform): drain managed process pipes before Done and set nonblock UDS socketpair in test ([be8d5384](https://github.com/Rowe1104/Octact/commit/be8d5384d99ac66487654b7472778daae804d446))
+- 修复与维护 · fix(core): address PR #13 round-2 review findings for symlink ancestors, fs\_write perms, linux gui-helper block\_ms, and process\_list errors ([e2fb2de5](https://github.com/Rowe1104/Octact/commit/e2fb2de5d174da221517c0a2f769059aeb3f5260))
+- 修复与维护 · fix(node): make TestStreamableHTTP audit ordering deterministic and flush inbound peer audit before response ([e031c615](https://github.com/Rowe1104/Octact/commit/e031c615b69aed0d9cbe2bcc6159e6b3d261f500))
+- 修复与维护 · fix(core): resolve PR #13 review findings across fs transfer, linux process cleanup, PTY UTF-8, cwd exec, and mesh concurrency ([9b65a365](https://github.com/Rowe1104/Octact/commit/9b65a3655af32945d3472a6e0430bc4692f8e831))
+- 修复与维护 · fix(desktop): probe hosts through authenticated MCP and correct demo audit ([ba0d5853](https://github.com/Rowe1104/Octact/commit/ba0d5853aa366c4abd092c5f379c22dd8eb0c9dd))
+- 修复与维护 · fix(audit): describe setup and MCP actions without exposing payloads ([21562ade](https://github.com/Rowe1104/Octact/commit/21562ade807ca52a78c8202e030a25748da7b108))
+- 修复与维护 · fix(desktop): validate every setup result against the Wave 2A contract ([f18292da](https://github.com/Rowe1104/Octact/commit/f18292da964dd3007734c492cd6d2dcf022bfcf1))
+- 功能 · feat(desktop): rebuild the three-page console on the v2 loopback bridge ([ed8792ad](https://github.com/Rowe1104/Octact/commit/ed8792adf63dc4008aeaa12e377c116c5e2b88d4))
+- 功能 · feat(mcp): integrate v2 tools, resources, prompts and offline skill setup ([1b545a0e](https://github.com/Rowe1104/Octact/commit/1b545a0edd24f74e33ae4da9220e5badcff45fc4))
+- 功能 · feat(core): simplify to v2 multi-host peer engine with LAN+EasyTier mesh and full Win/Linux capabilities ([600495f6](https://github.com/Rowe1104/Octact/commit/600495f6552540bdcd11d8b3fe19564c9a0e4f3c))
+- 功能 · feat(inventory): add certificate-pinned status, private local API and terminal audit events ([97f1c848](https://github.com/Rowe1104/Octact/commit/97f1c848460b3acb378c61fff617aa7b84145fc3))
+- 修复与维护 · fix(ci): 使用作业临时目录修复嵌套 Go 缓存保存路径丢失 ([2ba9d890](https://github.com/Rowe1104/Octact/commit/2ba9d890b9778310a7f1b2fddcfbea849ae2d0f4))
+- 修复与维护 · fix(ci): 按完整尝试核验补跑，隔离文档分类与候选工件并只读复用主干缓存 ([33abef99](https://github.com/Rowe1104/Octact/commit/33abef9979022a3f2c6412dd314d507ea045f59d))
 
 ## v0.2.0
 
