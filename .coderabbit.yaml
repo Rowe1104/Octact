@@ -1,0 +1,80 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+language: zh-CN
+tone_instructions: >-
+  用简体中文，只报告本次变更引入或触发、有证据且值得修复的问题。
+  标明严重度、文件和行号，给出触发条件、预期与实际行为、影响、最小修复和回归验证。
+  合并同根因问题，跳过风格偏好。证据不足时明确待核实，勿声称已执行测试。
+  不复述秘密或漏洞利用细节，敏感问题按 SECURITY.md 私密处理。
+
+reviews:
+  profile: quiet
+  auto_review:
+    enabled: true
+    # V2 始终包含默认分支，当前默认分支为 main。
+    base_branches: ["^main$"]
+    drafts: false
+    auto_incremental_review: true
+    auto_pause_after_reviewed_commits: 0
+  auto_approvals:
+    enabled: false
+    allow_author_approval: false
+  slop_detection:
+    enabled: false
+  high_level_summary: false
+  auto_title_placeholder: ""
+  changed_files_summary: false
+  sequence_diagrams: false
+  estimate_code_review_effort: false
+  related_issues: false
+  related_prs: false
+  suggested_labels: false
+  suggested_reviewers: false
+  in_progress_fortune: false
+  poem: false
+  enable_prompt_for_ai_agents: false
+  finishing_touches:
+    autofix: {enabled: false}
+    fix_ci: {enabled: false}
+    resolve_merge_conflict: {enabled: false}
+    simplify: {enabled: false}
+    unit_tests: {enabled: false}
+  path_instructions:
+    - path: "{core,platform,checks}/**"
+      instructions: |
+        对照 checks/layers_test.go 检查 core 是否通过 core/ports 接入平台能力，系统调用、窗口和输入留在 platform。
+        核对 Windows/Linux 的 amd64、arm64 构建及错误路径，Linux 无头入口须 CGO_ENABLED=0、静态 ELF，无图形库强依赖。
+        追踪系统输出到协议错误码的映射，用中文和特殊字符检查 UTF-8 解码，避免透传 U+FFFD 或把无显示、权限不足报成成功。
+    - path: "core/internal/{node,transport,localapi,config,audit}/**"
+      instructions: |
+        沿连接及回退路径检查 TLS 1.3、证书 SHA-256 指纹和访问密钥校验，区分本机认证与远端权限。
+        检查错误、审计及导出是否泄露连接码、令牌、私钥或文件正文，审计写入失败须可见。
+        对传输检查断线、取消、并发覆盖与续传。核对内容校验、暂存清理、提交失败后的旧文件和返回状态，防止残件或误报完成。
+    - path: "{core/app,core/internal/node,platform,desktop/src}/**"
+      instructions: |
+        追踪并发请求、关窗和停服时的取消与限时等待，检查锁顺序、重复关闭、goroutine 和句柄回收。
+        指出可触发问题的执行顺序及适用的竞态、超时或退出测试。
+    - path: "{core/internal/{mcp,cli,setup,protocol,localapi,node},skills}/**"
+      instructions: |
+        对照工具目录、路由、CLI、内置 Skills 和 docs/architecture/protocol-and-mcp.md 核对参数、目标主机、返回值及错误码。
+        核实本机令牌与管理能力不会暴露给远端，独立 stdio 不越过快照边界。副作用结果不明须先查状态，检查反例测试。
+    - path: "{desktop/**,platform/linux/helper/**,platform/windows/{frame,webview,dialog}_windows.go,platform/internal/uds/workbench.go}"
+      instructions: |
+        对照原生桥接与真实数据检查主机选择、失败反馈和秘密展示，避免用演示数据掩盖故障。
+        核对缩放、键盘、主题和脱敏实拍，指出受影响操作及可复现条件。
+    - path: "{packaging/**,core/internal/update/**,platform/*/update_*.go,.github/{workflows,actions,ci}/**}"
+      instructions: |
+        检查目标系统、架构、CLI 与桌面安装包及其清单和摘要是否一致，校验失败须停止。
+        对照 docs/development/updates.md 核对升级、回退和卸载是否保留用户数据，检查是否静默变更服务、路由或防火墙。
+        检查 CI 是否仍覆盖完整差异、四个原生目标和安装包回读，区分交叉编译与原生验证。
+
+knowledge_base:
+  code_guidelines:
+    enabled: true
+    filePatterns:
+      - AGENTS.md
+      - files: REVIEW.md
+        applyTo: "**"
+
+issue_enrichment:
+  planning:
+    enabled: false
