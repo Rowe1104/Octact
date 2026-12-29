@@ -17,8 +17,9 @@ description: 通过 Octact MCP 在指定 Windows 或 Linux 主机定位应用、
 ## 仅在用户要求时打开 Windows 应用
 
 1. 先枚举并记录窗口。两端升级后用直接参数数组，例如 `process_start {"host":"win","argv":["mspaint.exe"],"visible":true}`。默认后台启动。若用户明确要求打开并前台操作且现场空闲，改用 `process_start {"host":"win","argv":["mspaint.exe"],"visible":true,"foreground":true}`，两种调用只选一种。必须显式指定 host。foreground_requested、visible_requested 和 pid 只确认启动请求，应用可能转交其他进程或复用窗口。不要用 shell、PTY 或脚本代替，也不要因等待或激活失败重开。
-2. 用返回的 pid 执行 `gui_wait {"host":"win","window_title":"画图","pid":810}`，对照启动前后的窗口，确认唯一新增窗口、标题、ID 和 PID，再用 `gui_wait {"host":"win","window":"42","pid":810,"text":"画布"}` 核对画布控件。无法确认归属时停止输入。
-3. 可见窗口可能仍在后台。已请求前台启动时禁止追加激活。对于只请求显示的窗口，仅在用户明确允许前台交互、无人操作且已核实目标时，用 `gui_act {"host":"win","window":"42","pid":810,"action":"activate"}` 请求系统激活一次。也适用于明确授权的已有窗口。要求 verified 为真，再枚举确认 foreground 并检查焦点。线程内焦点不能代替前台。ERR_BUSY（包括最近 5 秒有输入）、ERR_FOREGROUND_DENIED（系统拒绝）、ERR_FOREGROUND_CHANGED（前台变化或未知）、状态不明或焦点丢失时停止，不强抢或重试。请用户手动选择目标并确认继续，重新检查主机、窗口 ID、PID、foreground 和焦点后才可输入。
+2. 用返回的 pid 执行 `gui_wait {"host":"win","window_title":"画图","pid":810}`，对照启动前后的列表，确认唯一新增窗口的 ID、PID 和标题。归属不明或有多个候选时停止。
+3. 已获明确前台交互授权且现场空闲时，若窗口未在全局前台或已最小化，即使 foreground_requested=true，也可调用一次 `gui_act {"host":"win","window":"42","pid":810,"action":"activate"}`。已有窗口也须明确授权。目标端有界恢复不发送业务输入。要求 verified=true 和 focus_within=true。ERR_BUSY（含最近 5 秒有输入）、ERR_FOREGROUND_DENIED、ERR_FOREGROUND_CHANGED、ERR_WINDOW_DISABLED、超时或任何失败均停止，查看第二条阶段提示，不重开、不再激活、不输入。
+4. 重新枚举确认同一前台，核查弹窗和遮挡，用 `gui_wait {"host":"win","window":"42","pid":810,"text":"画布"}` 与新快照确认控件和焦点。按新客户区和 DPI 重算坐标，丢弃旧引用。焦点不能代替全局前台。不得把原操作转投弹窗。
 
 ## 从语义动作开始
 

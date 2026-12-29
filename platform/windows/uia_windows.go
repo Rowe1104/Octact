@@ -154,6 +154,23 @@ func (o *automation) describe(w ports.Window, c winRect, parent string) (ports.E
 	return el, ""
 }
 
+// Caller owns the COM apartment and releases the returned interface.
+func newAutomation(connection, transaction uintptr) (*automation, ports.GUIError) {
+	cls := syscall.GUID{Data1: 0xe22ad333, Data2: 0xb25f, Data3: 0x460c, Data4: [8]byte{0x83, 0xd0, 0x05, 0x81, 0x10, 0x73, 0x95, 0xc9}}
+	iid := syscall.GUID{Data1: 0x34723aff, Data2: 0xc9d, Data3: 0x49d0, Data4: [8]byte{0x98, 0x96, 0x7a, 0xb5, 0x2d, 0xf8, 0xcd, 0x8a}}
+	var uia *automation
+	hr, _, _ := ole32.NewProc("CoCreateInstance").Call(uintptr(unsafe.Pointer(&cls)), 0, 1, uintptr(unsafe.Pointer(&iid)), uintptr(unsafe.Pointer(&uia)))
+	if int32(hr) < 0 || uia == nil {
+		return nil, unavailableGUI
+	}
+	// IUIAutomation2: avoid automatic focus and bound provider timeouts.
+	if !uia.call(59, 0) || !uia.call(61, connection) || !uia.call(63, transaction) {
+		uia.release()
+		return nil, unavailableGUI
+	}
+	return uia, ""
+}
+
 func automationTree(ctx context.Context, w ports.Window, a *ports.Action, gate func() ports.GUIError) ([]ports.Element, ports.GUIError) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
@@ -170,18 +187,11 @@ func automationTree(ctx context.Context, w ports.Window, a *ports.Action, gate f
 		return nil, unavailableGUI
 	}
 	defer ole32.NewProc("CoUninitialize").Call()
-	cls := syscall.GUID{Data1: 0xe22ad333, Data2: 0xb25f, Data3: 0x460c, Data4: [8]byte{0x83, 0xd0, 0x05, 0x81, 0x10, 0x73, 0x95, 0xc9}}
-	iid := syscall.GUID{Data1: 0x34723aff, Data2: 0xc9d, Data3: 0x49d0, Data4: [8]byte{0x98, 0x96, 0x7a, 0xb5, 0x2d, 0xf8, 0xcd, 0x8a}}
-	var uia *automation
-	hr, _, _ = ole32.NewProc("CoCreateInstance").Call(uintptr(unsafe.Pointer(&cls)), 0, 1, uintptr(unsafe.Pointer(&iid)), uintptr(unsafe.Pointer(&uia)))
-	if int32(hr) < 0 || uia == nil {
-		return nil, unavailableGUI
+	uia, code := newAutomation(1500, 2500)
+	if code != "" {
+		return nil, code
 	}
 	defer uia.release()
-	// IUIAutomation2: avoid automatic focus and bound provider timeouts.
-	if !uia.call(59, 0) || !uia.call(61, 1500) || !uia.call(63, 2500) {
-		return nil, unavailableGUI
-	}
 	cache := uia.get(20)
 	if cache == nil {
 		return nil, unavailableGUI

@@ -78,13 +78,8 @@ func windowsPointer(h uintptr, gate func() ports.GUIError) pointerIO {
 				return false
 			}
 			// A mouse capture can redirect events even when the hit-test succeeds.
-			var state struct {
-				size, flags                               uint32
-				active, focus, capture, menu, move, caret uintptr
-				rect                                      winRect
-			}
-			state.size = uint32(unsafe.Sizeof(state))
-			if win("GetGUIThreadInfo", 0, uintptr(unsafe.Pointer(&state))) == 0 || state.active != h {
+			state, ok := foregroundThread()
+			if !ok || state.active != h {
 				return false
 			}
 			return state.capture == 0 || win("GetAncestor", state.capture, 2) == h && windowPID(state.capture) == windowPID(h)

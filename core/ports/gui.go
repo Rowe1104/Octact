@@ -92,6 +92,8 @@ type ActionReport struct {
 	Delivery, Verification, Method string
 	PointerPathObserved            bool
 	PointerReason                  string
+	ActivationStage                string
+	Activated                      *Window
 }
 
 // Keep the stable error code (also used by audit) separate from a small,
@@ -111,6 +113,25 @@ func WithPointerReason(err error, reason string) error {
 	switch reason {
 	case "stationary_timeout", "off_target", "button_changed", "button_timeout", "late_sample", "position_changed", "unrepresentable":
 		return pointerFailure{err, reason}
+	}
+	return err
+}
+
+type activationFailure struct {
+	error
+	stage string
+}
+
+func (e activationFailure) Unwrap() error           { return e.error }
+func (e activationFailure) ActivationStage() string { return e.stage }
+
+// Only send stage names from this fixed vocabulary across a trust boundary.
+func WithActivationStage(err error, stage string) error {
+	if err != nil {
+		switch stage {
+		case "target", "restore", "request", "window_pattern", "final_request", "verify":
+			return activationFailure{err, stage}
+		}
 	}
 	return err
 }

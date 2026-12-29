@@ -70,7 +70,7 @@ func TestComputerUseStdio(t *testing.T) {
 				}
 			}
 			checkText("process_start", descriptions["process_start"], "visible=true", "visible_requested", "foreground=true", "foreground_requested", "gui_wait", "pid")
-			checkText("gui_act", descriptions["gui_act"], "activate", "window ID", "pid", "stop input")
+			checkText("gui_act", descriptions["gui_act"], "activate once", "window ID", "pid", "stop input", "even after foreground_requested=true", "DPI")
 			checkText("gui_windows", descriptions["gui_windows"], "has_display", "host", "pid", "window=id", "ERR_HEADLESS_DISPLAY")
 			checkText("gui_snapshot", descriptions["gui_snapshot"], "ref", "ERR_ELEMENT_STALE")
 			checkText("gui_capture", descriptions["gui_capture"], "pixels", "x,y")

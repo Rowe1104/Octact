@@ -28,8 +28,9 @@ import (
 
 // ActionError is shared by loopback and authenticated peer responses.
 type ActionError struct {
-	Code          string `json:"error_code"`
-	PointerReason string `json:"pointer_reason,omitempty"`
+	Code            string `json:"error_code"`
+	ActivationStage string `json:"activation_stage,omitempty"`
+	PointerReason   string `json:"pointer_reason,omitempty"`
 }
 
 func ErrorResponse(err error) ActionError {
@@ -37,10 +38,13 @@ func ErrorResponse(err error) ActionError {
 	if detail, ok := err.(interface{ PointerReason() string }); ok {
 		body.PointerReason = detail.PointerReason()
 	}
+	if detail, ok := err.(interface{ ActivationStage() string }); ok {
+		body.ActivationStage = detail.ActivationStage()
+	}
 	return body
 }
 func (body ActionError) Err() error {
-	return ports.WithPointerReason(errors.New(body.Code), body.PointerReason)
+	return ports.WithActivationStage(ports.WithPointerReason(errors.New(body.Code), body.PointerReason), body.ActivationStage)
 }
 
 type Runtime struct {

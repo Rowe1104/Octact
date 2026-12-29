@@ -35,7 +35,7 @@ func describeGUI(specs []toolSpec) []toolSpec {
 		case "gui_act":
 			t.description = "Confirm host and window ID. For clicks use a fresh gui_snapshot ref or normalized client x,y in [0,1], never both. Prefer ref. Check foreground and focus before keyboard or pointer input. Hotkey keys put modifiers first. ok means delivery only. Verify the intended effect. On uncertainty or error inspect state, never blindly retry. 投递后核验。"
 			if props["path"] != nil {
-				t.description += " Pin pid. Drag uses path [x0,y0,x1,y1,...] (2-128 pairs, one stroke). Windows pointer_path_observed confirms sampled pointer positions only. Check pixels separately. Coordinate clicks and wheel events require confirmed arrival too. Stop on ERR_POINTER_CLIPPED, ERR_POINTER_MISMATCH or unknown outcome. Read any second error text before inspecting state. Never resend automatically. Scroll needs x,y and nonzero delta. On Windows use x,y for right_click, middle_click, double_click or modifier clicks (modifiers like [Shift]). For background input use click by ref or set_value with ref and text. type_text needs a focused editable receiver. Only with explicit permission for foreground interaction on Windows, request activate once with exact window ID and pid alone. Require verified=true, then recheck foreground and focus. On ERR_BUSY (including input within 5 seconds), ERR_FOREGROUND_DENIED, ERR_FOREGROUND_CHANGED or lost focus stop input. After a foreground launch request do not try activate as a fallback. Ask the user to select the target manually, then recheck. Never relaunch or force focus. Check method and delivery (foreground/background/unknown). Only verification=verified (verified=true) confirms the checked effect. For unverified, unchanged or mismatch use gui_wait or gui_snapshot."
+				t.description += " Pin pid. Drag uses path [x0,y0,x1,y1,...] (2-128 pairs, one stroke). Windows pointer_path_observed confirms sampled pointer positions only. Check pixels separately. Coordinate clicks and wheel events require confirmed arrival too. Stop on ERR_POINTER_CLIPPED, ERR_POINTER_MISMATCH or unknown outcome. Read any second error text before inspecting state. Never resend automatically. Scroll needs x,y and nonzero delta. On Windows use x,y for right_click, middle_click, double_click or modifier clicks (modifiers like [Shift]). For background input use click by ref or set_value with ref and text. type_text needs a focused editable receiver. Only for explicitly authorized foreground interaction on idle Windows, after gui_wait confirms the unique window, request activate once with exact window ID and pid alone if minimized or not foreground, even after foreground_requested=true. This bounded recovery sends no business input. Require verified=true and focus_within=true, then refresh foreground, focus, geometry, DPI, refs and hit target. On ERR_BUSY (including input within 5 seconds), ERR_FOREGROUND_DENIED, ERR_FOREGROUND_CHANGED or lost focus stop input. On failure or ambiguity inspect dialogs. Do not repeat activation or redirect input. Never relaunch or force focus. Check method and delivery (foreground/background/unknown). Only verification=verified (verified=true) confirms the checked effect. For unverified, unchanged or mismatch use gui_wait or gui_snapshot."
 			}
 		case "gui_wait":
 			t.description = "Wait read-only on host instead of sleeping or polling. With window ID use text or enabled alone to match a name/value substring (enabled requires an enabled control). Or use window_title without window/text/enabled. Optional pid. timeout_ms defaults to 5000, max 30000. Check state on timeout before repeating any action. 等待控件或窗口。"
@@ -49,7 +49,7 @@ func computerUseInstructions() string {
 	if Allowed("gui_wait") {
 		check = "Use gui_wait for an expected change or verify with gui_snapshot."
 	}
-	return "Computer Use needs no client Skills. Use hosts_list without ping to choose a host. Check has_display via host_status for that host, then gui_windows. On ERR_HEADLESS_DISPLAY use shell/files if appropriate. Only when asked to open a Windows app, use process_start with argv and visible=true. For explicitly authorized interaction on an idle host, also set foreground=true at launch. Verify the unique new window, PID, foreground and focus before input. Pin host and window ID. Prefer gui_snapshot refs over coordinates. Serialize input. gui_act ok means delivery only. " + check + " Never blindly repeat input."
+	return "Computer Use needs no client Skills. Use hosts_list without ping to choose a host. Check has_display via host_status for that host, then gui_windows. On ERR_HEADLESS_DISPLAY use shell/files if appropriate. Only when asked to open a Windows app, use process_start with argv and visible=true. For explicitly authorized interaction on an idle host, also set foreground=true at launch. Confirm a unique new window and PID. If authorized and still background or minimized, use gui_act activate once even after foreground_requested=true. Stop on failure. Refresh foreground, focus and bounds before input. Pin host and window ID. Prefer gui_snapshot refs over coordinates. Serialize input. gui_act ok means delivery only. " + check + " Never blindly repeat input."
 }
 
 func computerUseGuide() string {
@@ -77,7 +77,14 @@ gui_wait {"host":"lab","window_title":"另存为"}
 
 // The first MCP text item remains the legacy code. Derive the optional
 // second item locally, without rendering strings supplied by the target.
-func pointerGuidance(err error) string {
+func actionGuidance(err error) string {
+	if failure, ok := err.(interface{ ActivationStage() string }); ok {
+		stage := failure.ActivationStage()
+		label := map[string]string{"target": "目标校验", "restore": "还原最小化窗口", "request": "请求前台", "window_pattern": "复核最大化状态", "final_request": "最终前台请求", "verify": "前台与焦点回读"}[stage]
+		if label != "" {
+			return stage + " — " + label + "未确认。停止输入，重新枚举目标与弹窗，勿重开或重复激活。"
+		}
+	}
 	switch err.Error() {
 	case "ERR_POINTER_CLIPPED":
 		return "目标点超出当前光标活动范围。停止操作，核对目标窗口和显示器，勿修改系统限制。"

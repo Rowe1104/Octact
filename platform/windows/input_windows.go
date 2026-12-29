@@ -6,7 +6,6 @@ import (
 	"os"
 	"runtime"
 	"strings"
-	"time"
 	"unicode/utf16"
 	"unsafe"
 
@@ -240,6 +239,21 @@ const (
 // GetLastInputInfo is session-local. Use modulo DWORD arithmetic at tick wrap.
 func foregroundIdle(now, last uint32) bool { return int32(now-last) >= 5000 }
 
+func inputIntegrity(pid int) ports.GUIError {
+	own, e := integrity(uint32(os.Getpid()))
+	if e != "" {
+		return e
+	}
+	target, e := integrity(uint32(pid))
+	if e != "" {
+		return e
+	}
+	if target > own {
+		return "ERR_UIPI_BLOCKED"
+	}
+	return ""
+}
+
 func foregroundReady(before uintptr) ports.GUIError {
 	if _, code := activeSession(); code != "" {
 		return code
@@ -253,57 +267,12 @@ func foregroundReady(before uintptr) ports.GUIError {
 	if !foregroundIdle(uint32(now), last.Tick) {
 		return "ERR_BUSY"
 	}
-	for _, key := range []uintptr{1, 2, 4, 16, 17, 18, 91, 92} {
-		if win("GetAsyncKeyState", key)&0x8000 != 0 {
-			return "ERR_BUSY"
-		}
+	if inputHeld() || win("GetAsyncKeyState", 5)&0x8000 != 0 || win("GetAsyncKeyState", 6)&0x8000 != 0 {
+		return "ERR_BUSY"
 	}
 	if before == 0 || win("GetForegroundWindow") != before {
 		return foregroundChanged
 	}
-	return ""
-}
-
-// Windows can queue activation across input queues. Observe only while the
-// original window remains foreground. Never wait through a third window.
-func observeForeground(ctx context.Context, before, target uintptr, current func() uintptr) ports.GUIError {
-	deadline := time.Now().Add(200 * time.Millisecond)
-	for {
-		if ctx.Err() != nil {
-			return "ERR_CANCELLED"
-		}
-		if !time.Now().Before(deadline) {
-			return "ERR_WINDOW_NOT_FOCUSED"
-		}
-		switch current() {
-		case target:
-			return ""
-		case before:
-		default:
-			return foregroundChanged
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-}
-
-// requestForeground never retries, injects input or bypasses foreground policy.
-// A positive return from SetForegroundWindow alone cannot authorize input.
-func requestForeground(h, before uintptr, report *ports.ActionReport, request func(uintptr) ports.GUIError, verify func() ports.GUIError) ports.GUIError {
-	if before == 0 {
-		return foregroundChanged
-	}
-	report.Method = "win32.GetForegroundWindow"
-	if before != h {
-		report.Method = "win32.SetForegroundWindow"
-		if code := request(h); code != "" {
-			return code
-		}
-	}
-	if e := verify(); e != "" {
-		return e
-	}
-	report.Delivery = "foreground"
-	report.Verification = "verified"
 	return ""
 }
 
@@ -315,7 +284,16 @@ func (g *nativeGUI) Act(ctx context.Context, w ports.Window, a ports.Action) err
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	h := handleID(w.ID)
-	foreground := a.Action != "activate" && (a.Ref == "" || a.Action == "focus" || a.Action == "type_text")
+	if a.Report == nil {
+		a.Report = &ports.ActionReport{Verification: "unverified"}
+	}
+	if a.Action == "activate" {
+		if code := g.activate(ctx, w, a.Report); code != "" {
+			return code
+		}
+		return nil
+	}
+	foreground := a.Ref == "" || a.Action == "focus" || a.Action == "type_text"
 	gate := func() ports.GUIError {
 		if e := g.check(ctx, w.Session); e != "" {
 			return e
@@ -326,16 +304,8 @@ func (g *nativeGUI) Act(ctx context.Context, w ports.Window, a ports.Action) err
 		if w.Minimized || win("IsWindowEnabled", h) == 0 {
 			return staleGUI
 		}
-		own, e := integrity(uint32(os.Getpid()))
-		if e != "" {
+		if e := inputIntegrity(w.PID); e != "" {
 			return e
-		}
-		target, e := integrity(uint32(w.PID))
-		if e != "" {
-			return e
-		}
-		if target > own {
-			return "ERR_UIPI_BLOCKED"
 		}
 		if ctx.Err() != nil {
 			return "ERR_CANCELLED"
@@ -348,32 +318,7 @@ func (g *nativeGUI) Act(ctx context.Context, w ports.Window, a ports.Action) err
 	if e := gate(); e != "" {
 		return e
 	}
-	if a.Report == nil {
-		a.Report = &ports.ActionReport{Verification: "unverified"}
-	}
 	before := win("GetForegroundWindow")
-	if a.Action == "activate" {
-		foreground = true // Recheck the session, owner, permission and actual foreground.
-		if e := requestForeground(h, before, a.Report, func(target uintptr) ports.GUIError {
-			if code := foregroundReady(before); code != "" {
-				return code
-			}
-			if ctx.Err() != nil {
-				return "ERR_CANCELLED"
-			}
-			if win("SetForegroundWindow", target) == 0 {
-				return foregroundDenied
-			}
-			if code := observeForeground(ctx, before, target, func() uintptr { return win("GetForegroundWindow") }); code != "" {
-				return code
-			}
-			// Don't credit a user's intervening manual switch to this request.
-			return foregroundReady(target)
-		}, gate); e != "" {
-			return e
-		}
-		return nil
-	}
 	defer func() {
 		after := win("GetForegroundWindow")
 		if before == h || after == h {

@@ -85,7 +85,7 @@ func inventory() []toolSpec {
 		{"fs_transfer", "files", "Transfer files or merge trees. host means to_host. Check transfer_protocol, transferred_bytes, reused_bytes, resumed_bytes and payload_bytes when sync-1 is negotiated. 中断后先核实目的端，再以相同参数恢复未完成的传输。", obj(object{"from_host": host, "from_path": str, "to_host": host, "to_path": str}, "from_path", "to_path")},
 		{"log_tail", "logs", "Tail the last matching lines (default 100) using text or regex. 筛选日志尾部。", obj(object{"path": str, "lines": integer(1, 5000), "pattern": str, "regex": boolean}, "path")},
 		{"process_list", "process", "Inspect managed output and optionally system processes. 查询托管与系统进程。", obj(object{"filter": str, "include_system": boolean})},
-		{"process_start", "process", "Start a managed command or argv in background by default. Only when asked to open a Windows app, compare gui_windows before/after visible=true with direct argv. Only for authorized foreground interaction add foreground=true, explicit host and visible=true on an idle desktop. foreground_requested, visible_requested and pid confirm the request only. Use gui_wait with pid and window_title. Verify a unique new window, foreground and focus before input. If busy, denied or uncertain stop, never relaunch or force focus. Ask the user to select the window manually. 按需请求显示窗口，勿盲目重启。", command(false)},
+		{"process_start", "process", "Start a managed command or argv in background by default. Only when asked to open a Windows app, compare gui_windows before/after visible=true with direct argv. Only for authorized foreground interaction add foreground=true, explicit host and visible=true on an idle desktop. foreground_requested, visible_requested and pid confirm the request only. Use gui_wait with pid and window_title. Confirm the unique new window and pid. With explicit permission, if still background or minimized call gui_act activate once on that ID and pid, even after foreground_requested=true. Refresh foreground, focus and geometry. If busy, denied or uncertain stop, never relaunch or repeat activation. 按需请求显示窗口，勿盲目重启。", command(false)},
 		{"process_kill", "process", "Stop a verified process by managed ID or decimal PID string. 按托管 ID 或 PID 终止进程。", obj(object{"pid_or_id": str, "force": boolean}, "pid_or_id")},
 		{"pty_open", "terminal", "Open an interactive shell or program and return pty_id. 创建交互终端。", obj(object{"command": str, "argv": argv, "cwd": str, "rows": size, "cols": size})},
 		{"pty_io", "terminal", "Send input, optionally resize with rows and cols, then drain output. 读写终端并可调整尺寸。", obj(object{"pty_id": str, "input": text, "wait_ms": integer(0, 30000), "rows": size, "cols": size}, "pty_id")},
@@ -260,7 +260,7 @@ func (s *server) callTool(ctx context.Context, name string, args object) object 
 	if err != nil {
 		content := []object{{"type": "text", "text": err.Error()}}
 		if name == "gui_act" {
-			if guidance := pointerGuidance(err); guidance != "" {
+			if guidance := actionGuidance(err); guidance != "" {
 				content = append(content, object{"type": "text", "text": guidance})
 			}
 		}

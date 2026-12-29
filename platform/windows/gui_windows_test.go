@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"testing"
 
 	"octact/core/ports"
@@ -71,60 +70,5 @@ func TestGUIPhysicalCoordinatesAndCleanup(t *testing.T) {
 func TestForegroundIdle(t *testing.T) {
 	if foregroundIdle(4999, 0) || !foregroundIdle(5000, 0) || foregroundIdle(1, 2) || !foregroundIdle(3000, ^uint32(1999)) {
 		t.Fatal("invalid idle interval")
-	}
-}
-func TestObserveForeground(t *testing.T) {
-	for _, tc := range []struct {
-		samples []uintptr
-		want    ports.GUIError
-	}{
-		{[]uintptr{1, 1, 2}, ""}, {[]uintptr{1, 3, 2}, foregroundChanged}, {[]uintptr{0, 2}, foregroundChanged}, {[]uintptr{1}, "ERR_WINDOW_NOT_FOCUSED"},
-	} {
-		i := 0
-		code := observeForeground(t.Context(), 1, 2, func() uintptr { v := tc.samples[min(i, len(tc.samples)-1)]; i++; return v })
-		if code != tc.want {
-			t.Fatal(tc.samples, code)
-		}
-	}
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	if code := observeForeground(ctx, 1, 2, func() uintptr { return 2 }); code != "ERR_CANCELLED" {
-		t.Fatal(code)
-	}
-}
-
-func TestRequestForeground(t *testing.T) {
-	const lost ports.GUIError = "ERR_WINDOW_NOT_FOCUSED"
-	for _, tc := range []struct {
-		name           string
-		before         uintptr
-		granted        bool
-		readback, want ports.GUIError
-		requests       int
-	}{
-		{"unknown", 0, true, "", foregroundChanged, 0},
-		{"already foreground", 42, false, "", "", 0},
-		{"denied", 7, false, "", foregroundDenied, 1},
-		{"focus lost", 7, true, lost, lost, 1},
-		{"session changed", 7, true, noSession, noSession, 1},
-		{"verified", 7, true, "", "", 1},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			calls := 0
-			report := ports.ActionReport{Verification: "unverified"}
-			got := requestForeground(42, tc.before, &report, func(h uintptr) ports.GUIError {
-				if h != 42 {
-					t.Fatal(h)
-				}
-				calls++
-				if !tc.granted {
-					return foregroundDenied
-				}
-				return ""
-			}, func() ports.GUIError { return tc.readback })
-			if got != tc.want || calls != tc.requests || (report.Verification == "verified") != (got == "") {
-				t.Fatal(got, calls, report)
-			}
-		})
 	}
 }

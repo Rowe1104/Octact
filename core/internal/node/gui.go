@@ -332,10 +332,15 @@ func (e *Engine) handleGUICapture(ctx context.Context, data json.RawMessage) (an
 	return captureResult(im, out, req.CaptureOptions)
 }
 
-func (e *Engine) handleGUIAct(ctx context.Context, data json.RawMessage) (any, error) {
+func (e *Engine) handleGUIAct(ctx context.Context, data json.RawMessage) (response any, err error) {
 	req, ok := protocol.ParseGUIAction(data)
 	if !ok {
 		return nil, protocol.ErrParams
+	}
+	report := ports.ActionReport{Delivery: "unknown", Verification: "unverified", Method: "helper"}
+	if req.Action == "activate" {
+		report.ActivationStage = "target"
+		defer func() { err = ports.WithActivationStage(err, report.ActivationStage) }()
 	}
 	d, err := e.desktop()
 	if err != nil {
@@ -348,7 +353,6 @@ func (e *Engine) handleGUIAct(ctx context.Context, data json.RawMessage) (any, e
 	if req.PID != 0 && req.PID != w.PID {
 		return nil, ports.GUIError("ERR_WINDOW_NOT_FOUND")
 	}
-	report := ports.ActionReport{Delivery: "unknown", Verification: "unverified", Method: "helper"}
 	act := ports.Action{Action: req.Action, Ref: req.Ref, Modifiers: req.Modifiers, Report: &report}
 	if req.Text != nil {
 		act.Text = *req.Text
@@ -386,6 +390,10 @@ func (e *Engine) handleGUIAct(ctx context.Context, data json.RawMessage) (any, e
 		return nil, ports.WithPointerReason(err, report.PointerReason)
 	}
 	out := result{"ok": true, "delivery": report.Delivery, "method": report.Method, "verification": report.Verification, "verified": report.Verification == "verified"}
+	if report.Activated != nil && req.Action == "activate" {
+		out["window"] = windowPayload(*report.Activated)
+		out["focus_within"] = true
+	}
 	if report.PointerPathObserved {
 		out["pointer_path_observed"] = true
 	}
