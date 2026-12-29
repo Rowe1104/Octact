@@ -289,8 +289,11 @@ func TestSyncExplicitCancelAndConcurrentControl(t *testing.T) {
 	a, b, h := syncPair(t)
 	pc := a.getPeerClient(h)
 	pc.budget.mu.Lock()
-	pc.budget.rate = minRate
-	pc.budget.window = 1
+	for i := range pc.budget.paths {
+		d := pc.budget.paths[i].direction(upload, time.Now())
+		d.rate = minRate
+		d.window = 1
+	}
 	pc.budget.mu.Unlock()
 	root := t.TempDir()
 	data := make([]byte, 10*pieceSize)
@@ -335,34 +338,33 @@ func TestSyncExplicitCancelAndConcurrentControl(t *testing.T) {
 	}
 }
 func TestSyncBudgetAndCompression(t *testing.T) {
-	var g flowBudget
-	g.control(20*time.Millisecond, false)
+	var b flowBudget
+	b.control(lan, 20*time.Millisecond, false)
+	g := b.paths[lan].direction(upload, time.Now())
 	base := g.rate
 	for range 12 {
-		p, _ := g.acquire(t.Context(), "a", upload)
-		g.release(p, pieceSize, true)
+		p, _ := b.acquire(t.Context(), "a", upload, lan)
+		b.release(p, lan, pieceSize, true)
 	}
 	if g.rate <= base || g.window < 2 {
 		t.Fatal("no recovery")
 	}
+	p, _ := b.acquire(t.Context(), "a", upload, lan)
 	before := g.rate
-	g.control(time.Second, false)
+	b.control(lan, time.Second, false)
 	if g.rate >= before || g.window >= 3 {
 		t.Fatal("ignored latency")
 	}
+	b.release(p, lan, pieceSize, true)
 	g.window = 4
-	g.floor = 60 * time.Millisecond
-	g.capacity[upload] = 800 << 10
+	g.capacity = 800 << 10
 	g.rate = maxRate
-	if w, rate := g.limits(upload); w != 2 || rate != 6*(800<<10) {
+	if w, rate := g.limits(upload, 60*time.Millisecond); w != 2 || rate != 6*(800<<10) {
 		t.Fatalf("runaway upload %d/%d", w, rate)
 	}
-	if w, rate := g.limits(download); w != 4 || rate != maxRate {
-		t.Fatal("mixed direction estimates")
-	}
-	g.queue = []*flowWaiter{{"a"}, {"b"}}
-	g.last = "a"
-	if g.first().session != "b" {
+	b.queue = []*flowWaiter{{"a"}, {"b"}}
+	b.last = "a"
+	if b.first().session != "b" {
 		t.Fatal("starved")
 	}
 	raw := make([]byte, pieceSize)

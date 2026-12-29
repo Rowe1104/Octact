@@ -593,7 +593,9 @@ func (e *Engine) handlePeerRPC(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]string{"error_code": code})
 		return
 	}
+	execStart := time.Now()
 	v, err := e.executeLocal(r.Context(), action, data)
+	w.Header().Set(executionHeader, strconv.FormatInt(time.Since(execStart).Microseconds(), 10))
 	if err != nil {
 		code := err.Error()
 		e.log.Record(audit.DirectionInbound, source, "local", action, time.Since(start), code)
@@ -798,7 +800,7 @@ func (e *Engine) callRemoteRPC(ctx context.Context, h config.Host, action string
 		pc.failed(path, control, false)
 		return nil, protocol.ErrOutcomeUnknown
 	}
-	pc.success(path, control, time.Since(start), 0)
+	pc.success(path, control, networkTime(res, time.Since(start)), 0)
 	return json.RawMessage(data), nil
 }
 

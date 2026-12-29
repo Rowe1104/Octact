@@ -335,7 +335,10 @@ func (s *syncReceiver) seed(ctx context.Context, path string, old fs.FileInfo, v
 		offset += int64(len(b))
 		left -= int64(len(b))
 	}
-	return old.Size() == v.Size && hex.EncodeToString(h.Sum(nil)) == v.SHA, nil
+	// Reuse the bytes, but stage a replacement through the normal safe
+	// mode and read-only checks when executable bits changed.
+	return old.Mode().Perm()&0111 == safeFileMode(v.Mode)&0111 &&
+		old.Size() == v.Size && hex.EncodeToString(h.Sum(nil)) == v.SHA, nil
 }
 func (s *syncReceiver) accept(i int, raw []byte) error {
 	if i < 0 || i >= len(s.have) {
@@ -369,7 +372,7 @@ func (s *syncReceiver) stable() bool {
 			if !os.IsNotExist(err) {
 				return false
 			}
-		} else if err != nil || !os.SameFile(old, now) || now.Size() != old.Size() || !now.ModTime().Equal(old.ModTime()) {
+		} else if err != nil || !os.SameFile(old, now) || now.Mode() != old.Mode() || now.Size() != old.Size() || !now.ModTime().Equal(old.ModTime()) {
 			return false
 		}
 	}

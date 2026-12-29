@@ -44,8 +44,11 @@ func TestSyncDownloadAcrossLocalSessions(t *testing.T) {
 	for _, explicit := range []bool{true, false} {
 		pc := a.getPeerClient(h)
 		pc.budget.mu.Lock()
-		pc.budget.window = 1
-		pc.budget.rate = 256 << 10
+		for i := range pc.budget.paths {
+			d := pc.budget.paths[i].direction(download, time.Now())
+			d.window = 1
+			d.rate = 256 << 10
+		}
 		pc.budget.mu.Unlock()
 		ctx, cancel := context.WithCancelCause(t.Context())
 		complete := make(chan struct{})

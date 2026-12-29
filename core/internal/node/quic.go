@@ -282,7 +282,9 @@ func (pc *peerClient) promote(ctx context.Context, d *directSession, inbound boo
 		}
 	}
 	pc.paths[direct] = pathState{}
-	pc.paths[direct].connect.success(time.Since(start))
+	elapsed := time.Since(start)
+	pc.paths[direct].connect.success(elapsed)
+	pc.budget.promoted(elapsed, old != nil)
 	pc.mu.Unlock()
 	old.retire()
 	return true

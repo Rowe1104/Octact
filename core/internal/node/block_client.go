@@ -134,7 +134,7 @@ func (b blockClient) copy(ctx context.Context, watch *transferWatch, plan filePl
 			group.Go(func() {
 				start := time.Now()
 				pc := b.e.getPeerClient(b.h)
-				permit, err := pc.budget.acquire(ctx, b.id, b.flow)
+				permit, err := pc.acquirePiece(ctx, b.id, b.flow)
 				if err != nil {
 					results <- outcome{i, lan, protocol.ErrCancelled, 0}
 					return
@@ -144,7 +144,7 @@ func (b blockClient) copy(ctx context.Context, watch *transferWatch, plan filePl
 				client := b
 				client.rate = permit.rate
 				p, err := client.part(trial, i, plan, f, dst)
-				pc.budget.release(permit, int(plan.chunk()), err == nil)
+				pc.budget.release(permit, p, int(plan.chunk()), err == nil)
 				if err == nil {
 					watch.last.Store(int64(time.Since(watch.since)))
 				}

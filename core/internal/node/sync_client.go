@@ -60,12 +60,12 @@ type pieceResult struct {
 func (b blockClient) exchangePiece(ctx context.Context, p *syncPlan, dst *syncReceiver, i int) (r pieceResult) {
 
 	pc := b.e.getPeerClient(b.h)
-	slot, err := pc.budget.acquire(ctx, b.id, b.flow)
+	slot, err := pc.acquirePiece(ctx, b.id, b.flow)
 	if err != nil {
 		r.err = protocol.ErrCancelled
 		return
 	}
-	defer func() { pc.budget.release(slot, r.payload, r.err == nil) }()
+	defer func() { pc.budget.release(slot, r.path, r.payload, r.err == nil) }()
 	b.rate = slot.rate
 	trial, stop := context.WithTimeout(ctx, 17*time.Second)
 	defer stop()
