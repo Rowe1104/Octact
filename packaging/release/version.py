@@ -38,13 +38,18 @@ def bump(message):
     return {"feat": 2, "fix": 1, "perf": 1, "revert": 1}.get(match[1], 0)
 
 
-def plan():
+def plan(published=None):
     require(git("rev-parse", "--is-shallow-repository") == "false", "fetch full history and tags")
     tags = {}
     for name in git("tag", "--merged", "HEAD").splitlines():
         match = STABLE.fullmatch(name)
         if match:
             tags[tuple(map(int, match.groups()))] = name
+    if published is not None:
+        # A tag push is visible before publication. Unreleased tags must never
+        # become the baseline, even when they point at an older merged commit.
+        require(set(published) <= set(tags.values()), "published tags missing from HEAD history")
+        tags = {key: name for key, name in tags.items() if name in published}
     if not tags:
         return None, "v0.1.0", []
     current = max(tags)
@@ -102,9 +107,17 @@ def changelog(base, tag, changes, write=False):
     return notes
 
 
+def planned_notes(tag, sha, published):
+    notes = checked_notes(tag, sha)
+    previous, expected, entries = plan(published)
+    require(tag == expected, "tag differs from published history and Conventional Commits")
+    changelog(previous, tag, entries)
+    return notes
+
+
 def checked_notes(tag, sha):
-    # On a tag push the tag is already in history. The reviewed changelog,
-    # not a second automatic version bump, determines the published notes.
+    # Platform builders only need the reviewed tag and notes. The planner
+    # and publisher additionally compare against the public release history.
     clean(sha)
     match = STABLE.fullmatch(tag)
     require(match and all(len(part) <= 18 and int(part) <= 65535 for part in match.groups()),
@@ -124,11 +137,17 @@ if __name__ == "__main__":
     actions = parser.add_mutually_exclusive_group()
     actions.add_argument("--write", action="store_true")
     actions.add_argument("--check", metavar="TAG")
+    parser.add_argument("--published", nargs="*", metavar="TAG", help="use only these public stable releases")
     args = parser.parse_args()
-    previous, version, entries = plan()
     if args.check:
-        print(checked_notes(args.check, git("rev-parse", "HEAD")))
+        sha = git("rev-parse", "HEAD")
+        if args.published is None:
+            plan()  # require complete history even for the offline tag check
+            print(checked_notes(args.check, sha))
+        else:
+            print(planned_notes(args.check, sha, args.published))
     else:
+        previous, version, entries = plan(args.published)
         if args.write and version:
             changelog(previous, version, entries, write=True)
         print(json.dumps({"previous": previous, "version": version, "changes": len(entries)}))

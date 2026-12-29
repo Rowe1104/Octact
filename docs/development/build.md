@@ -16,6 +16,8 @@ python -B -m unittest discover -s .github/ci -v
 git diff --check
 ```
 
+发布测试通过临时 Git 历史和模拟 API 验证候选、权限、草稿续传、重复触发与公开下载。安装 actionlint 后，在仓库根目录执行 `actionlint` 检查工作流。正式标签会[自动公开发布](releasing.md)，禁止用真实标签测试。
+
 `go test ./checks` 检查 Windows、Linux 的 amd64 与 arm64 依赖图，实际构建两种 Linux ELF 并检查程序头和导入库。不依赖桌面或专用编译标签。只需 CLI 时可直接交叉构建。
 
 ```sh

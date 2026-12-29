@@ -90,6 +90,26 @@ class Versions(Scratch):
         with self.assertRaises(ValueError):
             version.changelog(*version.plan(), write=True)
 
+    def test_unpublished_tags_and_automation_commits(self):
+        version.git("tag", "v0.1.0")
+        self.commit("feat(release): new format")
+        version.changelog(*version.plan(), write=True)
+        self.commit("docs: prepare release")
+        version.git("tag", "v0.1.1")
+        self.commit("ci(release): publish tags automatically")
+        version.git("tag", "v0.2.0")
+        sha = version.git("rev-parse", "HEAD")
+        self.assertEqual(version.plan({"v0.1.0"})[:2], ("v0.1.0", "v0.2.0"))
+        self.assertIn(sha, version.planned_notes("v0.2.0", sha, {"v0.1.0"}))
+        with self.assertRaises(ValueError):
+            version.plan({"v0.9.9"})
+        with self.assertRaises(ValueError):
+            version.planned_notes("v0.2.0", sha, {"v0.1.0", "v0.2.0"})
+        self.commit("fix: missing generated row")
+        version.git("tag", "-f", "v0.2.0")
+        with self.assertRaisesRegex(ValueError, "review CHANGELOG"):
+            version.planned_notes("v0.2.0", version.git("rev-parse", "HEAD"), {"v0.1.0"})
+
     def test_shallow(self):
         self.commit("feat: new")
         subprocess.run(["git", "clone", "-q", "--depth=1", Path.cwd().as_uri(), "shallow"], check=True)
@@ -231,13 +251,14 @@ class Catalog(Scratch):
             bundle.skills()
 
 
-class Gates(Scratch):
+class FakeGitHub(Scratch):
     sha = "a" * 40
     tag = "v0.2.0"
 
     def setUp(self):
         super().setUp()
         self.user = {"login": publish.OWNER, "id": publish.OWNER_ID}
+        self.author = self.user
         repo = {"id": publish.REPO_ID, "full_name": version.REPO}
         self.repo = dict(repo, permissions={"admin": True}, owner=self.user, default_branch="main")
         self.branch = dict(protected=True, commit={"sha": self.sha})
@@ -300,14 +321,13 @@ class Gates(Scratch):
                 "/actions/runs/5": self.run,
                 "/git/ref/tags/" + self.tag: {"object": {"sha": self.sha, "type": "commit"}},
             }[path]
-        for required in ["/user", "/branches/main", "/actions/runs/5", "/immutable-releases",
-                         "/git/matching-refs/tags/v", "/releases?per_page=100&page=1", "/git/ref/tags/" + self.tag]:
+        for required in self.required_reads():
             self.assertIn(required, self.reads)
         self.assertTrue(any(p.startswith("/actions/runs/1/jobs?") for p in self.reads))
         self.reads.clear()
         self.writes.append((method, path))
         if path == "/releases":
-            self.drafts.append(dict(payload, id=7+len(self.drafts), author=self.user))
+            self.drafts.append(dict(payload, id=7+len(self.drafts), author=self.author))
             return self.drafts[-1]
         if method == "PATCH":
             self.assertEqual(payload, {"draft": False, "make_latest": "true"})
@@ -318,6 +338,12 @@ class Gates(Scratch):
             self.remote.append(dict(name=path.split("=")[1], state="uploaded", size=len(payload),
                                     digest="sha256:" + bundle.digest(payload)))
 
+
+class Gates(FakeGitHub):
+    def required_reads(self):
+        return ["/user", "/branches/main", "/actions/runs/5", "/immutable-releases",
+                "/git/matching-refs/tags/v", "/releases?per_page=100&page=1", "/git/ref/tags/" + self.tag]
+
     def execute(self, mode, rid=None):
         with patch.object(bundle, "verify_release"):
             publish.release(mode, self.candidate, "notes", rid)
@@ -327,9 +353,10 @@ class Gates(Scratch):
         env = dict(GITHUB_REPOSITORY=version.REPO, GITHUB_REF="refs/tags/" + self.tag, GITHUB_ACTIONS="true",
                    GITHUB_EVENT_NAME="push", GITHUB_REF_NAME=self.tag,
                    GITHUB_SHA=self.sha, GITHUB_ACTOR_ID=str(publish.OWNER_ID),
-                   GITHUB_TRIGGERING_ACTOR=publish.OWNER,
+                   GITHUB_TRIGGERING_ACTOR=publish.OWNER, GITHUB_REF_PROTECTED="true",
+                   GITHUB_WORKFLOW_SHA=self.sha, GITHUB_REPOSITORY_ID=str(publish.REPO_ID),
                    GITHUB_WORKFLOW_REF=f"{version.REPO}/{publish.WORKFLOW}@refs/tags/{self.tag}")
-        with patch.object(publish, "checked_notes"):
+        with patch.object(publish, "planned_notes"):
             publish.ci(env)
             for key in env:
                 with self.subTest(key=key), self.assertRaises(ValueError):

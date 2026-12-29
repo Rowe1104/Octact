@@ -1,0 +1,64 @@
+name: Octact publish
+
+on:
+  workflow_run:
+    workflows: [Octact release candidate]
+    types: [completed]
+
+permissions: {}
+
+# Serialize across versions. A queued older tag can never displace a newer release.
+concurrency:
+  group: octact-stable-publication
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    if: >-
+      github.repository == 'Rowe1104/Octact' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.path == '.github/workflows/release.yml' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.head_sha == github.sha &&
+      github.event.workflow_run.actor.login == github.repository_owner &&
+      github.event.workflow_run.triggering_actor.login == github.repository_owner &&
+      github.triggering_actor == github.repository_owner
+    permissions:
+      contents: read
+      actions: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    outputs:
+      artifact: ${{ steps.verify.outputs.artifact }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - id: verify
+        name: Verify completed tag run and installer payloads
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B packaging/release/actions_publish.py verify
+
+  publish:
+    needs: verify
+    permissions:
+      contents: write
+      actions: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      # Use only the default-branch workflow SHA. No cache or artifact code.
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Complete one draft, publish Latest and verify anonymous downloads
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERIFIED_ARTIFACT: ${{ needs.verify.outputs.artifact }}
+        run: python3 -B packaging/release/actions_publish.py publish
