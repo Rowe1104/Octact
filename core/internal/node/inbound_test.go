@@ -201,10 +201,28 @@ func TestInboundWatchAndTransfer(t *testing.T) {
 		e.store = server.store
 		ctx, cancel := context.WithCancel(e.ctx)
 		defer cancel()
-		var events []InboundStatus
-		go e.WatchInbound(ctx, func(s InboundStatus) { events = append(events, s) })
-		synctest.Wait()
-		if len(events) != 1 || len(events[0].Peers) != 0 {
+		// synctest.Wait accounts for past work, not future callbacks.
+		// Hand off one snapshot per tick and fail on duplicate notifications.
+		events := make(chan InboundStatus, 1)
+		go func() {
+			defer close(events)
+			e.WatchInbound(ctx, func(s InboundStatus) {
+				select {
+				case events <- s:
+				default:
+					t.Error("unexpected extra notification")
+				}
+			})
+		}()
+		next := func() InboundStatus {
+			t.Helper()
+			synctest.Wait()
+			if len(events) != 1 {
+				t.Fatal("missing notification")
+			}
+			return <-events
+		}
+		if len(next().Peers) != 0 {
 			t.Fatal("missing initial status")
 		}
 		c, other := net.Pipe()
@@ -221,26 +239,29 @@ func TestInboundWatchAndTransfer(t *testing.T) {
 		e.inbound.reap(time.Now().Add(time.Hour))
 		time.Sleep(499 * time.Millisecond)
 		synctest.Wait()
-		if len(events) != 1 {
+		if len(events) != 0 {
 			t.Fatal("early notification")
 		}
 		time.Sleep(time.Millisecond)
-		synctest.Wait()
-		if len(events) != 2 || len(events[1].Peers) != 1 || events[1].Peers[0].ActiveTransfers != 1 || events[1].ActiveSessions != 0 {
+		active := next()
+		if len(active.Peers) != 1 || active.Peers[0].ActiveTransfers != 1 || active.ActiveSessions != 0 {
 			t.Fatal("changes not coalesced")
 		}
 		finish()
+		current := e.InboundStatus()
+		if len(current.Peers) != 1 || current.Peers[0].ActiveTransfers != 0 || active.Peers[0].ActiveTransfers != 1 {
+			t.Fatal("transfer completion must not mutate the earlier snapshot")
+		}
 		if err := e.resetToken(); err != nil {
 			t.Fatal(err)
 		}
 		time.Sleep(500 * time.Millisecond)
-		synctest.Wait()
-		if len(events) != 3 || len(events[2].Peers) != 0 {
+		if len(next().Peers) != 0 {
 			t.Fatal("reset notification")
 		}
 		cancel()
-		synctest.Wait()
-		if len(e.inbound.listeners) != 0 {
+		// Closing events happens after WatchInbound unregisters its listener.
+		if _, open := <-events; open || len(e.inbound.listeners) != 0 {
 			t.Fatal("watch did not stop")
 		}
 	})
