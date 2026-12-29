@@ -55,7 +55,7 @@ class Routing(unittest.TestCase):
         guides = {p.as_posix() for p in Path("docs").rglob("*.md")}
         self.assertTrue(guides)
         self.assertLessEqual(guides, docs.ALLOWED)
-        for path in guides | {"AGENTS.md", "README.md", "README.en.md"}:
+        for path in guides | {"AGENTS.md", "README.md", "README.zh-CN.md"}:
             docs.verify(Path(path))
 
     def test_required_contexts_and_labels(self):
@@ -240,7 +240,7 @@ class Classification(unittest.TestCase):
 
     def test_non_regular_or_ambiguous_changes(self):
         for row in (b":100644 100755 abc def M\0README.md\0", b":100644 000000 abc 000 D\0README.md\0",
-                    b":100644 100644 abc def R100\0README.md\0README.en.md\0",
+                    b":100644 100644 abc def R100\0README.md\0README.zh-CN.md\0",
                     b":100644 100644 abc def M\0README.md", b":100644 120000 abc def T\0README.md\0"):
             with patch("docs.git", return_value=row):
                 self.assertFalse(docs.edits("a", "b"))
