@@ -69,7 +69,7 @@ func prompt(p object) object {
 		case "remote_debug_service":
 			text = "Check host_status and process_list on host. For a log path, read log_tail with lines=100. For a service name, filter processes and identify the log path first. Use exec for read-only, OS-appropriate diagnostics. Summarize evidence and next checks, redacting secrets."
 		case "cross_host_deploy":
-			text = "Check host_status on both hosts, verify paths, space and overwrite authorization and plan rollback. Use fs_transfer with artifact_path as from_path and target_path as to_path. Compare source and destination SHA-256 via exec. Stop on mismatch. Restart only an identified, authorized service, verify with process_list and log_tail, and report rollback steps."
+			text = "Check host_status on both hosts, verify paths, space and overwrite authorization and plan rollback. Use fs_transfer with artifact_path as from_path and target_path as to_path. Check transfer_protocol and compare source and destination SHA-256 via exec. Verify the destination before retrying an interrupted transfer. Stop on mismatch. Restart only an identified, authorized service, verify with process_list and log_tail, and report rollback steps."
 		}
 		if len(fields) > 0 {
 			data, _ := json.Marshal(args)

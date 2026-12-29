@@ -39,6 +39,7 @@ type blockSession struct {
 	id, source       string
 	started, expires time.Time
 	plan             filePlan
+	link             *syncLink
 	reader           *os.File
 	writer           *blockFile
 	done, committed  bool
@@ -57,6 +58,16 @@ func (e *Engine) finishBlocks(s *blockSession, err error) error {
 	s.done = true
 	<-e.blocks.slots
 	s.expires = time.Now().Add(blockTTL)
+	if l := s.link; l != nil && l.plan != nil {
+		if l.plan.root != nil {
+			l.plan.root.Close()
+		}
+		if l.dst != nil && l.dst.cache.release(s.committed || l.discard) != nil {
+			err = protocol.ErrIO
+		}
+		l.plan = nil
+		l.dst = nil
+	}
 	if s.reader != nil {
 		if s.reader.Close() != nil {
 			err = protocol.ErrIO
@@ -96,10 +107,15 @@ func (e *Engine) expireBlocks(all bool) {
 }
 
 func (e *Engine) reapBlocks(ctx context.Context) {
+	_, _ = e.claim(ctx, "", 0)
+	gc := time.NewTicker(time.Hour)
+	defer gc.Stop()
 	timer := time.NewTicker(15 * time.Second)
 	defer timer.Stop()
 	for {
 		select {
+		case <-gc.C:
+			_, _ = e.claim(ctx, "", 0)
 		case <-timer.C:
 			e.expireBlocks(false)
 		case <-ctx.Done():
@@ -127,21 +143,11 @@ func (e *Engine) startBlocks(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s := &blockSession{id: rand.Text(), source: e.peerSource(r), started: time.Now(), expires: time.Now().Add(blockTTL)}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	e.blocks.mu.Lock()
-	if e.blocks.items == nil {
-		e.blocks.items = make(map[string]*blockSession)
-		e.blocks.slots = make(chan struct{}, 32)
-	}
-	if len(e.blocks.items) >= 512 || len(e.blocks.slots) == cap(e.blocks.slots) {
-		e.blocks.mu.Unlock()
+	if !e.reserveBlock(s) {
 		w.WriteHeader(429)
 		return
 	}
-	e.blocks.slots <- struct{}{}
-	e.blocks.items[s.id] = s
-	e.blocks.mu.Unlock()
+	defer s.mu.Unlock()
 	if q.Download {
 		s.reader, s.plan, err = planSource(r.Context(), q.Path)
 		if q.Plan.Chunk == 64<<10 {
@@ -174,6 +180,10 @@ func (e *Engine) handleBlocks(w http.ResponseWriter, r *http.Request) {
 	_ = controller.SetReadDeadline(time.Now().Add(transferIdle))
 	_ = controller.SetWriteDeadline(time.Now().Add(transferIdle))
 	op := strings.TrimPrefix(r.URL.Path, blockPath)
+	if op == "sync" && r.Method == "POST" {
+		e.startSync(w, r)
+		return
+	}
 	if op == "open" && r.Method == "POST" {
 		e.startBlocks(w, r)
 		return
@@ -201,6 +211,10 @@ func (e *Engine) handleBlocks(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.link != nil {
+		e.syncOp(w, r, s, op, payload)
+		return
+	}
 	if op == "status" && r.Method == "GET" {
 		state := blockState{ID: s.id, Plan: s.plan, Committed: s.committed}
 		if s.writer != nil {

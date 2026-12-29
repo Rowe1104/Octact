@@ -58,7 +58,7 @@ func inventory() []toolSpec {
 		{"fs_list", "files", "List up to 5000 entries. Recursive depth defaults to 3. 列出目录并可限制递归深度。", obj(object{"path": str, "recursive": boolean, "max_depth": integer(1, 5000)}, "path")},
 		{"fs_read", "files", "Read text by 1-based line range or byte offset and byte limit. 按行或字节分片读取文本。", obj(object{"path": str, "start_line": integer(1, 1<<53-1), "end_line": integer(1, 1<<53-1), "offset": integer(0, 1<<53-1), "limit": integer(1, 4<<20)}, "path")},
 		{"fs_write", "files", "Write UTF-8 text, overwriting by default. 写入或追加文本，mkdir 可创建父目录。", obj(object{"path": str, "content": text, "mode": choice("overwrite", "append"), "mkdir": boolean}, "path", "content")},
-		{"fs_transfer", "files", "Stream files or trees between hosts via this node. host is shorthand for to_host. 跨机流式传输文件或目录。", obj(object{"from_host": host, "from_path": str, "to_host": host, "to_path": str}, "from_path", "to_path")},
+		{"fs_transfer", "files", "Transfer files or merge trees. host means to_host. Check transfer_protocol, transferred_bytes, reused_bytes, resumed_bytes and payload_bytes when sync-1 is negotiated. 中断后先核实目的端，再以相同参数恢复未完成的传输。", obj(object{"from_host": host, "from_path": str, "to_host": host, "to_path": str}, "from_path", "to_path")},
 		{"log_tail", "logs", "Tail the last matching lines (default 100) using text or regex. 筛选日志尾部。", obj(object{"path": str, "lines": integer(1, 5000), "pattern": str, "regex": boolean}, "path")},
 		{"process_list", "process", "Inspect managed output and optionally system processes. 查询托管与系统进程。", obj(object{"filter": str, "include_system": boolean})},
 		{"process_start", "process", "Start a managed background command or argv. 启动后台进程并返回 process_id。", command(false)},

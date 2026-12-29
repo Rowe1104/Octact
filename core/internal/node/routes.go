@@ -10,6 +10,7 @@ import (
 	"net/http/httptrace"
 	"net/netip"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -97,6 +98,8 @@ type peerClient struct {
 	retryDirect time.Time
 	connecting  bool
 	blocks      atomic.Bool
+	delta       atomic.Bool
+	budget      flowBudget
 	born        time.Time
 	upgrading   chan struct{}
 
@@ -397,7 +400,11 @@ func (pc *peerClient) dial(ctx context.Context, p peerPath) (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	conn := tls.Client(raw, pinnedTLSConfig(pc.host.NodeID))
+	cfg := pinnedTLSConfig(pc.host.NodeID)
+	if pc.engine.store != nil {
+		cfg.Certificates = []tls.Certificate{pc.engine.store.Certificate()}
+	}
+	conn := tls.Client(raw, cfg)
 	handshake, stop := context.WithTimeout(ctx, 5*time.Second)
 	defer stop()
 	if err = conn.HandshakeContext(handshake); err != nil {
@@ -448,6 +455,19 @@ func (b pendingBody) Close() error {
 	return nil
 }
 
+const executionHeader = "X-Octact-Execution-Us"
+
+// Only the authenticated peer can supply this hint. Missing (legacy) or
+// invalid durations retain the full elapsed time, including on a timeout.
+func networkTime(res *http.Response, elapsed time.Duration) time.Duration {
+	if res != nil {
+		if us, err := strconv.ParseInt(res.Header.Get(executionHeader), 10, 64); err == nil && us > 0 && us < elapsed.Microseconds() {
+			return elapsed - time.Duration(us)*time.Microsecond
+		}
+	}
+	return elapsed
+}
+
 func (pc *peerClient) send(req *http.Request, p peerPath) (*http.Response, bool, error) {
 	tr := pc.pools[p]
 	if (req.URL.Path == "/v2/stream/fs" || req.URL.Path == blockPath+"part") && pc.data[p] != nil {
@@ -472,7 +492,14 @@ func (pc *peerClient) send(req *http.Request, p peerPath) (*http.Response, bool,
 	if p == mesh && isControlPath(req.URL.Path) && pc.engine.networkPort() != nil {
 		link = pc.offerLinks(wire)
 	}
+	start := time.Now()
 	res, err := tr.RoundTrip(wire)
+	if isControlPath(req.URL.Path) {
+		pc.budget.control(p, networkTime(res, time.Since(start)), err != nil)
+		if err == nil && res.StatusCode == 200 && res.Header.Get(syncHeader) == "1" {
+			pc.delta.Store(true)
+		}
+	}
 	if link != nil {
 		if err == nil && res.StatusCode == 200 && res.Header.Get(featureHeader) == "direct-1 blocks-1" {
 			pc.blocks.Store(true)

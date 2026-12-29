@@ -244,6 +244,7 @@ func (e *Engine) Start(parent context.Context) error {
 	e.directSlots = make(chan struct{}, 16)
 	tlsCfg := &tls.Config{
 		MinVersion:   tls.VersionTLS13,
+		ClientAuth:   tls.RequestClientCert,
 		Certificates: []tls.Certificate{s.Certificate()},
 	}
 	e.server = &http.Server{
@@ -521,6 +522,9 @@ func (e *Engine) handlePeer(w http.ResponseWriter, r *http.Request) {
 	case !quicStream && r.Method == "POST" && r.URL.Path == "/v2/direct":
 		e.handleDirect(w, r)
 	case r.Method == "GET" && r.URL.Path == "/v2/status" && r.URL.RawQuery == "":
+		if verifiedCaller(r) {
+			w.Header().Set(syncHeader, "1")
+		}
 		w.Header().Set(featureHeader, "direct-1 blocks-1")
 		e.handlePeerStatus(w, r)
 	case r.Method == "POST" && strings.HasPrefix(r.URL.Path, "/v2/rpc/"):
@@ -589,7 +593,9 @@ func (e *Engine) handlePeerRPC(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]string{"error_code": code})
 		return
 	}
+	execStart := time.Now()
 	v, err := e.executeLocal(r.Context(), action, data)
+	w.Header().Set(executionHeader, strconv.FormatInt(time.Since(execStart).Microseconds(), 10))
 	if err != nil {
 		code := err.Error()
 		e.log.Record(audit.DirectionInbound, source, "local", action, time.Since(start), code)
@@ -794,7 +800,7 @@ func (e *Engine) callRemoteRPC(ctx context.Context, h config.Host, action string
 		pc.failed(path, control, false)
 		return nil, protocol.ErrOutcomeUnknown
 	}
-	pc.success(path, control, time.Since(start), 0)
+	pc.success(path, control, networkTime(res, time.Since(start)), 0)
 	return json.RawMessage(data), nil
 }
 
