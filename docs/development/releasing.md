@@ -11,26 +11,35 @@
 
 ## 从标签到候选
 
-[Octact release candidate](../../.github/workflows/release.yml) 只读，限定官方仓库、所有者及其重跑、创建事件、受保护标签、当前 main 和成功的同 SHA CI。校验通过后运行公共检查与四个原生任务。每个 runner 生成 CLI 和桌面安装包，只收集 dist/installers 中的 Setup.exe 和 .deb。汇总限定同仓库、SHA、标签、run ID、attempt 的四个 artifact，校验摘要、成员和载荷。候选保留 7 天。
+[Octact release candidate](../../.github/workflows/release.yml) 只读，限定官方仓库、所有者及其重跑、创建事件、受保护标签、当前 main 和成功的同 SHA CI。校验通过后运行公共检查与四个原生任务。每个 runner 生成 CLI 和桌面安装包，只收集 dist/installers 中的 Setup.exe 和 .deb。汇总限定同仓库、SHA、标签、run ID、attempt 的四个 artifact，校验摘要、成员和载荷。汇总时从两个通过校验的 CLI deb 提取原始载荷，生成与本地 build_installers.py 相同格式的静态归档。回读时逐项比对二进制、许可、第三方说明、SBOM、README.md 和包内 SHA256SUMS。不会发布带桌面资源的中间包。候选保留 7 天。
 
-候选共 **10 个文件**。`<tag>` 含 v，`<arch>` 分别取 amd64 和 arm64。
+候选共 **12 个文件**。`<tag>` 含 v，`<arch>` 分别取 amd64 和 arm64。
 
 | 文件 | 数量 |
 | --- | --- |
 | `Octact-cli-<tag>-windows-<arch>-Setup.exe`、`Octact-cli-<tag>-linux-<arch>.deb` | 4 |
 | `Octact-desktop-<tag>-windows-<arch>-Setup.exe`、`Octact-desktop-<tag>-linux-<arch>.deb` | 4 |
+| `Octact-cli-<tag>-linux-<arch>.tar.gz` | 2 |
 | `Octact-source-<tag>.zip` | 1 |
 | `SHA256SUMS` | 1 |
 
-校验表逐行列出其他九份文件，按文件名排序，小写 SHA-256 与文件名之间为两个空格，LF 结尾。每个资产最多 96 MiB，校验表最多 4096 字节。Windows 由 Inno Setup 生成当前用户安装程序，Linux 提供 Debian 软件包。桌面版安装五份可读的技能文档。两版都可通过 setup --skills-dir 导出内置技能。收集和只读复验时均校验安装包头、平台、版本、实际载荷、资源摘要、许可和 SBOM。源码包含本仓库提交、两份固定来源的 EasyTier 源码与[重建说明](../easytier.md)。
+校验表逐行列出其他十一份文件，按文件名排序，小写 SHA-256 与文件名之间为两个空格，LF 结尾。每个资产最多 96 MiB，校验表最多 4096 字节。Windows 由 Inno Setup 生成当前用户安装程序，Linux 提供 Debian 软件包和无图形依赖的 CLI 静态归档。桌面版安装五份可读的技能文档。两版都可通过 setup --skills-dir 导出内置技能。收集和只读复验时均校验安装包头、平台、版本、实际载荷、资源摘要、许可和 SBOM。源码包含本仓库提交、两份固定来源的 EasyTier 源码与[重建说明](../easytier.md)。
+
+## Linux CLI 安装演练
+
+从目标标签取回并审阅 [scripts/install.sh](../../scripts/install.sh)。先执行 `sh install.sh --version vX.Y.Z --dry-run` 检查选择，再去掉 `--dry-run` 安装。省略版本时通过 GitHub Latest 重定向锁定一次版本。早于提供静态包的版本只能使用其已有安装包。
+
+- `--method auto` 在有 Debian 标记和 dpkg 时选 deb，非 root 通过 sudo 执行 dpkg。其他环境或传入 `--prefix` 时选 tar。可显式传 `--method deb` 或 `--method tar`。
+- tar 默认写入当前用户的 `~/.local/bin/octact`，root 默认写入 `/usr/local/bin/octact`。可用 `--prefix /opt/octact` 指定安装到 `/opt/octact/bin/octact`。脚本不启动服务，不修改 PATH。手动安装的二进制需自行替换或移除。
+- 需要 curl、awk、sha256sum、mktemp 和相应解包工具。脚本只接受同一版本 SHA256SUMS 中唯一匹配的摘要，核对后才安装。摘要用于检查下载内容与该次清单的一致性。验收时用绝对路径执行 `octact version`，核对平台、版本和提交。
 
 ## 自动发布与权限
 
 [Octact publish](../../.github/workflows/publish.yml) 由候选工作流完成事件触发。两个任务均检出该事件对应的默认分支 SHA，禁用凭据持久化，不恢复缓存，也不运行候选中的代码。全仓库通过同一个并发组串行发布。只允许最高稳定标签，旧触发器不能覆盖新版本。
 
 - `verify` 只有 contents 和 actions 读取权限。[Actions 入口](../../packaging/release/actions_publish.py) 通过 API 复验候选工作流路径、ID、仓库、所有者、七项任务、提交和轮次，下载唯一候选，校验 ZIP、清单和全部载荷。只输出 artifact ID 和 SHA-256。
-- `publish` 单独获得 `contents: write` 与 `actions: read`，仅脚本步骤显式接收内置令牌。再次验证来源和候选绑定后，在内存中核对 ZIP 和九项校验和。凭据只交给固定 GitHub API 的 gh 子进程。旧本机入口仍限制为所有者本机身份，禁止在 Actions 使用，不能接管机器人草稿。
-- 每次写入前复查主干、CI、标签、候选和同名发布。由 github-actions[bot] 创建唯一草稿，正文含审核说明、源码 SHA 和候选绑定。逐个核对名称、上传状态、长度、摘要。全部吻合后仅一次切换为正式版和 Latest。随后检查标签、不可变属性、正文、Latest 和匿名可见的资产目录，并从公开链接下载十个文件逐字节比对。
+- `publish` 单独获得 `contents: write` 与 `actions: read`，仅脚本步骤显式接收内置令牌。再次验证来源和候选绑定后，在内存中核对 ZIP 和十一项校验和。凭据只交给固定 GitHub API 的 gh 子进程。旧本机入口仍限制为所有者本机身份，禁止在 Actions 使用，不能接管机器人草稿。
+- 每次写入前复查主干、CI、标签、候选和同名发布。由 github-actions[bot] 创建唯一草稿，正文含审核说明、源码 SHA 和候选绑定。逐个核对名称、上传状态、长度、摘要。全部吻合后仅一次切换为正式版和 Latest。随后检查标签、不可变属性、正文、Latest 和匿名可见的资产目录，并从公开链接下载十二个文件逐字节比对。
 
 ## 失败与恢复
 
@@ -43,3 +52,12 @@
 | 已公开但回验失败 | 立即停止分发并检查公开页面和下载。仅网络或可见性延迟时可按上文重跑发布回验。不可变版本不能原地替换，内容错误按新版本修复，客户端恢复见[升级与回滚](updates.md)。 |
 
 [本地验证](build.md)使用临时 Git 仓库和模拟的 GitHub API，不创建真实远端标签、草稿或 Release。真实 Actions 令牌权限、原生安装和公开下载仍需在获授权的正式流程中验收。
+
+## 独立登记 Official MCP Registry
+
+[server.json](../../server.json) 使用 [2025-12-11 正式 schema](https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json)。Octact 随 GitHub Release 二进制分发，按[官方手动安装规则](https://github.com/modelcontextprotocol/registry/blob/v1.8.53/docs/reference/server-json/official-registry-requirements.md#installation-or-connection-information)用 HTTPS `websiteUrl` 指向客户端接入指南。安装后用 `octact setup` 或绝对路径加 `mcp` 参数启动 stdio。没有独立包或公网 MCP 地址，省略 `packages` 和 `remotes`。本机认证接口与令牌不得写入登记信息。
+
+1. 发版前把 `version` 同步到 CHANGELOG 首个稳定版本，去掉 v。运行 `python -B -m unittest discover -s packaging/release -p test_registry.py` 离线核对。手动检查公开指南、仓库所有权和命名空间 `io.github.rowe1104/octact`。
+2. 所有者在受保护的 main 手动运行 [Publish Octact to MCP Registry](../../.github/workflows/publish-mcp.yml)，填入带 v 的标签并保留 `dry_run=true`。先核对版本，按[官方流程](https://modelcontextprotocol.io/registry/github-actions)验证固定版发布器的 Sigstore 签名，再将公开元数据送到 Registry 执行 `validate`。演练不登录、不登记，允许在打标签前运行。
+3. 取得登记授权后，在 main 仍指向标签提交、同版稳定 Release 已公开且不可变时，关闭 dry run 再运行。仅此路径使用 GitHub OIDC 登录并发布。核对 Registry 中名称、版本和安装链接，响应不明时先查询已有记录。
+4. 首次演练与登记通过前保持独立手动触发。日后若获准联动，可将登记步骤封装为可复用工作流，由 publish.yml 在公开下载回验成功后单独调用，传入已验证的标签和提交，保留来源校验及最小权限。直接监听标签推送会早于正式资产可用。

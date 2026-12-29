@@ -85,9 +85,44 @@ class Actions(FakeGitHub):
         self.assertIn("中文说明", self.latest["body"])
         self.assertIn(self.candidate.checksum, Path("summary").read_text(encoding="utf-8"))
         self.promote()
-        self.assertEqual(len(self.downloads), 20)
-        self.assertEqual(len(self.writes), 12)
+        self.assertEqual(len(self.downloads), 2 * len(self.assets))
+        self.assertEqual(len(self.writes), len(self.assets) + 2)
         self.assertEqual(self.inspect.call_count, 1)
+
+    def test_reviewed_upgrade_notes_fit_client_preview(self):
+        log = Path(__file__).resolve().parents[2] / "CHANGELOG.md"
+        notes = log.read_text(encoding="utf-8").split("\n## v0.3.0\n", 1)[1].partition("\n## ")[0].strip()
+        reviewed = notes.partition(version.GENERATED)[0].strip()
+        source = f"[源码 {self.sha}](https://github.com/{version.REPO}/tree/{self.sha})"
+        body = publish.release_body("v0.3.0", self.sha, notes + "\n\n" + source)
+        # core/internal/update.notes limits its preview by UTF-8 bytes, not characters.
+        preview = body.encode()[:2048]
+        self.assertIn("MCP 客户端指向新目录中的 `octact-cli.exe`", reviewed)
+        self.assertIn("回退时恢复配套的旧程序、状态与客户端路径", reviewed)
+        self.assertIn(reviewed.encode(), preview)
+        self.assertTrue(body.startswith(reviewed + "\n\n" + source + "\n\n## Octact v0.3.0"))
+        self.assertLess(body.index("Choose a download"), body.index("<details>"))
+
+    def test_bilingual_notes_and_replay(self):
+        source = f"[源码 {self.sha}](https://github.com/{version.REPO}/tree/{self.sha})"
+        row = "- 功能 · feat: 中文 ([12345678](https://github.com/Rowe1104/Octact/commit/12345678))"
+        self.notes.return_value = "升级前请备份。\n\n" + version.GENERATED + row + "\n\n" + source
+        self.verify()
+        self.promote()
+        body = self.latest["body"]
+        self.assertLess(body.index("Run commands"), body.index("通过 MCP"))
+        for item in ("Setup.exe", ".deb", ".tar.gz", "SHA256SUMS", f"/{self.sha}/scripts/install.sh",
+                     f"sh install.sh --version {self.tag}", "升级前请备份。", source, row):
+            self.assertIn(item, body)
+        details = "<details><summary>Full Changelog / 完整提交记录</summary>"
+        self.assertLess(body.index(source), body.index(details))
+        self.assertIn(details + "\n\n" + row + "\n\n</details>\n\n<!-- ", body)
+        self.assertEqual(body.count(row), 1)
+        self.assertTrue(body.endswith(f"<!-- {self.candidate.name} artifact=6 {self.item['digest']} -->"))
+        writes = self.writes.copy()
+        self.promote()
+        self.assertEqual(self.writes, writes)
+        self.assertNotIn("<details>", publish.release_body(self.tag, self.sha, source))
 
     def test_reject_untrusted_context_or_mixed_attempt(self):
         for key in set(self.env) - {"GITHUB_OUTPUT", "GITHUB_STEP_SUMMARY"} | {"GH_DEBUG", "GITHUB_TOKEN", "GH_HOST"}:
@@ -124,16 +159,16 @@ class Actions(FakeGitHub):
 
     def test_resume_create_upload_and_patch_after_lost_responses(self):
         self.verify()
-        for count in (1, 4, 12):
+        for count in (1, 4, len(self.assets) + 2):
             self.stop_after = count
             with self.assertRaises(TimeoutError):
                 self.promote()
             self.assertEqual(len(self.writes), count)
-            self.assertEqual(self.drafts[0]["draft"], count != 12)
+            self.assertEqual(self.drafts[0]["draft"], count != len(self.assets) + 2)
         self.promote()
-        self.assertEqual(len(set(self.writes)), 12)
-        self.assertEqual(len(self.writes), 12)
-        self.assertEqual(len(self.downloads), 10)
+        self.assertEqual(len(set(self.writes)), len(self.assets) + 2)
+        self.assertEqual(len(self.writes), len(self.assets) + 2)
+        self.assertEqual(len(self.downloads), len(self.assets))
 
     def test_reject_draft_debris_and_races(self):
         self.verify()
@@ -170,7 +205,7 @@ class Actions(FakeGitHub):
             self.promote()
         with patch.dict(self.latest, immutable=False), self.assertRaises(ValueError):
             self.promote()
-        self.assertEqual(len(self.writes), 12)
+        self.assertEqual(len(self.writes), len(self.assets) + 2)
 
 
 class DownloadTests(unittest.TestCase):

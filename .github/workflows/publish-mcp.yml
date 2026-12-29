@@ -1,0 +1,74 @@
+name: Publish Octact to MCP Registry
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Stable Octact tag (vX.Y.Z)
+        type: string
+        required: true
+      dry_run:
+        description: Validate only, without signing in or publishing
+        type: boolean
+        default: true
+        required: true
+
+permissions: {}
+
+concurrency:
+  group: octact-mcp-publish
+  cancel-in-progress: false
+
+jobs:
+  registry:
+    if: >-
+      github.repository == 'Rowe1104/Octact' && github.ref == 'refs/heads/main' &&
+      github.ref_protected && github.actor == github.repository_owner &&
+      github.triggering_actor == github.actor
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      TAG: ${{ inputs.tag }}
+      MCP_PUBLISHER_VERSION: v1.8.53
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Match reviewed metadata to the requested version
+        run: |
+          python3 -B -m unittest discover -s packaging/release -p test_registry.py
+          test "$TAG" = "v$(jq -er .version server.json)"
+      - name: Require the public stable release built from this commit
+        if: ${{ !inputs.dry_run }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse "refs/tags/$TAG^{commit}")" = "$GITHUB_SHA"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" |
+            jq -e --arg tag "$TAG" '.tag_name == $tag and .draft == false and .prerelease == false and .immutable == true'
+      - uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+      - name: Verify the publisher before extraction
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          archive=mcp-publisher_linux_amd64.tar.gz
+          url="https://github.com/modelcontextprotocol/registry/releases/download/$MCP_PUBLISHER_VERSION"
+          curl -fsSLO "$url/$archive"
+          curl -fsSLO "$url/$archive.sigstore.json"
+          cosign verify-blob --bundle "$archive.sigstore.json" \
+            --certificate-identity "https://github.com/modelcontextprotocol/registry/.github/workflows/release.yml@refs/tags/$MCP_PUBLISHER_VERSION" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com "$archive"
+          tar -xzf "$archive" mcp-publisher
+      - name: Validate with the official Registry
+        run: '"$RUNNER_TEMP/mcp-publisher" validate server.json'
+      - name: Publish using GitHub OIDC
+        if: ${{ !inputs.dry_run }}
+        run: |
+          "$RUNNER_TEMP/mcp-publisher" login github-oidc
+          "$RUNNER_TEMP/mcp-publisher" publish server.json

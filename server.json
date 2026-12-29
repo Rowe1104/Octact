@@ -1,0 +1,12 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.rowe1104/octact",
+  "title": "Octact",
+  "description": "Run commands, transfer files and control desktop apps across paired Windows and Linux hosts.",
+  "version": "0.3.0",
+  "repository": {
+    "url": "https://github.com/Rowe1104/Octact",
+    "source": "github"
+  },
+  "websiteUrl": "https://github.com/Rowe1104/Octact/blob/main/docs/cli/SKILL.md"
+}

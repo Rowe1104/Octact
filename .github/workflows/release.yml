@@ -80,7 +80,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - id: package
-        name: Verify eight installers, source and checksums from this attempt
+        name: Verify installers, build static CLI archives and check the complete release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

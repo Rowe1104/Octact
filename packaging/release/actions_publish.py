@@ -115,7 +115,7 @@ def public_downloads(candidate, rid, metadata, assets):
             if suffix == "latest":
                 require(anonymous(url, len(assets[name])) == assets[name], "public bytes changed: " + name)
     p.check_ref(candidate.tag, candidate.sha)
-    print("Verified immutable Latest and all ten anonymous downloads", candidate.name)
+    print("Verified immutable Latest and all anonymous downloads", candidate.name)
 
 
 def promote(mode, env, event):
@@ -149,7 +149,7 @@ def promote(mode, env, event):
     public_downloads(candidate, rid, metadata, assets)
     with open(env["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
         print(f"[{candidate.tag}](https://github.com/{REPO}/releases/tag/{candidate.tag})"
-              f" · immutable Latest · 10 downloads verified\n\n"
+              f" · immutable Latest · {len(assets)} downloads verified\n\n"
               f"Source `{candidate.sha}`, run {candidate.run}, attempt {candidate.attempt}, release {rid}\n\n"
               f"Artifact `{binding}`\n\nSHA256SUMS `{candidate.checksum}`", file=summary)
 

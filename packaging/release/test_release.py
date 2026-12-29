@@ -166,17 +166,35 @@ class Packaging(Scratch):
         for name in data:
             Path(name).write_bytes(data[name])
         checksum = bundle.sums(data)
-        self.assertEqual(len(checksum.splitlines()), 9)
+        self.assertEqual(len(checksum.splitlines()), 11)
         for bad in [checksum + checksum, checksum.replace(b"\n", b"\r\n"), checksum[:-1],
                     checksum.replace(b"  ", b" "), checksum.upper()]:
             Path("SHA256SUMS").write_bytes(bad)
             with self.assertRaises(ValueError):
                 bundle.check_assets(Path("."), tag)
         Path("SHA256SUMS").write_bytes(checksum)
-        self.assertEqual(len(bundle.check_assets(Path("."), tag)), 10)
+        self.assertEqual(len(bundle.check_assets(Path("."), tag)), 12)
         Path("extra").touch()
         with self.assertRaises(ValueError):
             bundle.check_assets(Path("."), tag)
+
+    def test_static_cli_archive_matches_deb(self):
+        Path("README.md").write_bytes("说明".encode())
+        for arch in ("amd64", "arm64"):
+            payload = {"octact": arch.encode(), "LICENSE": b"license", "SBOM.json": b"{}",
+                       "THIRD_PARTY_NOTICES.txt": b"notices"}
+            deb = installers.deb(payload, "cli", "v1.0.0", arch)
+            files = installers.read_deb(deb, "cli", "v1.0.0", arch)
+            data = bundle.portable_cli(files)
+            self.assertEqual(data, bundle.portable_cli(payload))
+            bundle.verify_portable(data, payload)
+            entries = bundle.unpack(data, "linux")
+            checksum = entries.pop("SHA256SUMS")
+            self.assertEqual(entries, {**payload, "README.md": "说明".encode()})
+            self.assertEqual(checksum, bundle.sums(entries))
+            for change in ({"octact": b"other"}, {"extra": b"unexpected"}):
+                with self.assertRaises(ValueError):
+                    bundle.verify_portable(bundle.portable_cli({**files, **change}), payload)
 
     def test_dist_requires_exact_manifests(self):
         Path("LICENSE").write_bytes(b"license")
@@ -210,9 +228,33 @@ class Packaging(Scratch):
 
 
 class WindowsFinish(unittest.TestCase):
+    def test_only_compiler_copy_has_utf8_bom(self):
+        source = Path("packaging/windows/setup.iss")
+        original = source.read_bytes()
+        self.assertFalse(original.startswith(b"\xef\xbb\xbf"))
+
+        def compile_setup(args, *, cwd, check):
+            data = (cwd / args[-1]).read_bytes()
+            self.assertEqual(data, b"\xef\xbb\xbf" + original)
+            self.assertIn("启动 Octact", data.decode("utf-8-sig"))
+
+        with patch.dict(os.environ, ISCC="ISCC"), patch.object(subprocess, "run", side_effect=compile_setup) as run:
+            installers.windows(Path("Setup.exe"), {"Octact.exe": b"exe"}, "desktop", "dev", "a"*40, "amd64")
+            run.assert_called_once()
+        self.assertEqual(source.read_bytes(), original)
+
     def test_desktop_only(self):
         script = Path(__file__).resolve().parents[1] / "windows/setup.iss"
         text = script.read_text(encoding="utf-8")
+        for marker in ('Name: "en"', 'Name: "zhcn"', 'zhcn.LanguageID=$0804', '[CustomMessages]',
+                       'en.Launch=Launch Octact', 'zhcn.Launch=启动 Octact',
+                       'en.Shortcut=Create a desktop shortcut', 'zhcn.Shortcut=创建桌面快捷方式'):
+            self.assertIn(marker, text)
+        for key in ("Launch", "Shortcut", "ShortcutFailed", "LaunchDenied", "LaunchFailed",
+                    "EmptyFolder", "PreviousLocation", "ExistingShortcut"):
+            self.assertIn(f"CustomMessage('{key}')", text)
+            for language in ("en", "zhcn"):
+                self.assertEqual(text.count(f"{language}.{key}="), 1)
         # Mirror the edition-only ISPP conditionals, without invoking ISCC on Linux.
         desktop, cli = [], []
         branch = None
@@ -229,7 +271,7 @@ class WindowsFinish(unittest.TestCase):
             else:
                 branch.append(line)
         for marker in ("CloseApplications=yes", "CloseApplicationsFilter=*.exe,*.dll",
-                       "wpFinished", "FinishOption('打开 Octact')", "FinishOption('添加桌面快捷方式')",
+                       "wpFinished", "FinishOption(CustomMessage('Launch'))", "FinishOption(CustomMessage('Shortcut'))",
                        "Result.Checked := True", "CurStep <> ssDone", "if WizardSilent then",
                        "{param:OCTACT_RELAUNCH|0}", "if not IsAdmin then", "ExecAsOriginalUser(",
                        "Elevated <> 0", "CreateProcessWithTokenW", "CreateShellLink(",
@@ -306,6 +348,7 @@ class Catalog(Scratch):
             for arch in ("amd64", "arm64"):
                 expected.add(f"Octact-desktop-{tag}-{system}-{arch}{ext}")
                 expected.add(f"Octact-cli-{tag}-{system}-{arch}{ext}")
+        expected.update(f"Octact-cli-{tag}-linux-{arch}.tar.gz" for arch in ("amd64", "arm64"))
         self.assertEqual(bundle.asset_names(tag), expected)
         for fn in (bundle.filename, bundle.desktop_name):
             with self.assertRaises(ValueError):
@@ -406,7 +449,7 @@ class FakeGitHub(Scratch):
             return self.drafts[-1]
         if method == "PATCH":
             self.assertEqual(payload, {"draft": False, "make_latest": "true"})
-            self.assertEqual(len(self.remote), 10)
+            self.assertEqual(len(self.remote), len(self.assets))
             self.drafts[0].update(draft=False, immutable=True)
             self.latest = self.drafts[0]
         else:
@@ -458,8 +501,11 @@ class Gates(FakeGitHub):
             return {"artifacts": listing, "total_count": len(listing)}
 
         with patch.object(publish, "api", side_effect=serve), patch.object(publish, "ci"), \
-                patch.object(bundle, "source_bundle", return_value=b"demo"), patch.object(bundle, "verify_release"):
+                patch.object(bundle, "source_bundle", return_value=b"demo"), patch.object(bundle, "verify_release"), \
+                patch.object(bundle, "verify_installer", return_value={"octact": b"demo"}), \
+                patch.object(bundle, "portable_cli", return_value=b"demo") as portable:
             publish.collect(Path("out"), env)
+            self.assertEqual(portable.call_count, 2)
             self.assertEqual(bundle.check_assets(Path("out"), self.tag), self.assets)
             with self.assertRaises(ValueError):
                 publish.collect(Path("retry"), dict(env, GITHUB_RUN_ATTEMPT="2"))
@@ -539,12 +585,12 @@ class Gates(FakeGitHub):
         self.execute("draft")
         self.execute("preview")
         self.execute("draft")
-        self.assertEqual(len(self.writes), 11)
+        self.assertEqual(len(self.writes), len(self.assets) + 1)
         self.remote.pop()
         with self.assertRaises(ValueError):
             self.execute("publish", 7)
         self.execute("draft")
-        self.assertEqual(len(self.writes), 12)
+        self.assertEqual(len(self.writes), len(self.assets) + 2)
         with self.assertRaises(ValueError):
             self.execute("publish", 9)
         for change in [{"name": "extra"}, {"digest": "bad"}, {"state": "starter"}, {"size": 1}]:
@@ -553,7 +599,7 @@ class Gates(FakeGitHub):
         for change in [{"body": "other candidate"}, {"target_commitish": "other"}, {"draft": False}]:
             with patch.dict(self.drafts[0], change), self.assertRaises(ValueError):
                 self.execute("publish", 7)
-        self.assertEqual(len(self.writes), 12)
+        self.assertEqual(len(self.writes), len(self.assets) + 2)
         self.execute("publish", 7)
         self.assertEqual(self.writes[-1], ("PATCH", "/releases/7"))
         with self.assertRaises(ValueError):
