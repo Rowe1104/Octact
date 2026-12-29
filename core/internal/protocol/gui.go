@@ -3,6 +3,7 @@ package protocol
 import (
 	"encoding/json"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -51,6 +52,11 @@ func ParseGUIAction(data []byte) (GUIAction, bool) {
 		return a, false
 	}
 	switch a.Action {
+	case "activate":
+		id, err := strconv.ParseUint(a.Window, 10, 64)
+		if err != nil || id == 0 || strconv.FormatUint(id, 10) != a.Window || a.PID == 0 || point || a.Ref != "" {
+			return a, false
+		}
 	case "click":
 		if !point && a.Ref == "" {
 			return a, false

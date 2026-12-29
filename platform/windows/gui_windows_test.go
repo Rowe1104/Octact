@@ -66,3 +66,36 @@ func TestGUIPhysicalCoordinatesAndCleanup(t *testing.T) {
 		t.Fatal(text)
 	}
 }
+
+func TestRequestForeground(t *testing.T) {
+	const lost ports.GUIError = "ERR_WINDOW_NOT_FOCUSED"
+	for _, tc := range []struct {
+		name           string
+		before         uintptr
+		granted        bool
+		readback, want ports.GUIError
+		requests       int
+	}{
+		{"unknown", 0, true, "", lost, 0},
+		{"already foreground", 42, false, "", "", 0},
+		{"denied", 7, false, "", lost, 1},
+		{"focus lost", 7, true, lost, lost, 1},
+		{"session changed", 7, true, noSession, noSession, 1},
+		{"verified", 7, true, "", "", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			report := ports.ActionReport{Verification: "unverified"}
+			got := requestForeground(42, tc.before, &report, func(h uintptr) bool {
+				if h != 42 {
+					t.Fatal(h)
+				}
+				calls++
+				return tc.granted
+			}, func() ports.GUIError { return tc.readback })
+			if got != tc.want || calls != tc.requests || (report.Verification == "verified") != (got == "") {
+				t.Fatal(got, calls, report)
+			}
+		})
+	}
+}

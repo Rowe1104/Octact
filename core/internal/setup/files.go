@@ -114,12 +114,19 @@ func replace(path string, old, next []byte) (string, error) {
 const legacySkill = "octact-gui-control"
 const legacyDigest = "4a77c5d918b690f74b4ce25dcfe7349d9e94dcb5114ebbbdcee576b59bcc7024"
 
-// The pre-bundle computer-use guide had the same directory name.
-// Recognize only this immutable version for in-place upgrade or removal.
-const previousComputerUseDigest = "46d2d8bbf6c0d9ad8ad151cb0b6521da0f68336e2319388788229a695b6aed47"
-
+// Only exact preview files may be upgraded in place. These revisions
+// share a name but differ in their Linux and Windows instructions.
 func managedPrevious(name string, data []byte) bool {
-	return name == "octact-computer-use" && fmt.Sprintf("%x", sha256.Sum256(data)) == previousComputerUseDigest
+	if name != "octact-computer-use" {
+		return false
+	}
+	switch fmt.Sprintf("%x", sha256.Sum256(data)) {
+	case "46d2d8bbf6c0d9ad8ad151cb0b6521da0f68336e2319388788229a695b6aed47", // 8bb90309
+		"b2a4f214fb676950494ac65168bd70d5916150771252f233315ed0fe29937d6f", // 0705f75a
+		"db4c1555b1502ad3385af68a1ea73c86f6eb84d5dec70a7e89be03f4c7503198": // 5719c08e
+		return true
+	}
+	return false
 }
 
 func managedLegacy(data []byte) bool {

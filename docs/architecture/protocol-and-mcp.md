@@ -34,6 +34,13 @@ octact v2 log_tail '{"host":"build-linux","path":"/srv/app/run.log","lines":20}'
 
 桌面另有两个本机鉴权入口，均要求显式的 UI 来源，不向 CLI、MCP 或远端提供。用户点击显示或复制时，`/v2/mesh_credentials` 以空对象取回网络名和同网密钥。常规 settings 仅提供密钥是否存在、默认中继、活动连接数和重启标记等非秘密信息。`/v2/hosts_update` 要求已有 node_id，并仅接受 alias 或同指纹的新 code 二者之一。两项操作都只审计动作与结果，不记录参数或响应。成功的 UI 本地 settings、integration_status、audit_query 读取不产生审计事件。桌面查询和导出均可传布尔值 only_failures、hide_probes，默认关闭。
 
+## 按需打开 Windows 应用
+
+1. 用同一 host 的 host_status 和 gui_windows 核对桌面、记录原窗口。仅在用户要求打开时调用 `process_start {"host":"win","argv":["mspaint.exe"],"visible":true}`。visible 是可选布尔值，默认 false。true 只允许直接 argv，Windows 请求 SW_SHOWNOACTIVATE，控制台仍隐藏。托管作业的生命周期不变，根进程退出会终止作业内子进程。exec 和 pty_open 不支持此参数。
+2. process_id、pid、started_at 与 visible_requested=true 表示已请求可见启动。应用可能忽略显示要求、转交启动或复用窗口。对照前后列表，用实际 pid 调用 `gui_wait {"host":"win","pid":810,"window_title":"画图"}`，确认唯一新增窗口的 ID、PID 和标题，再用 `gui_wait {"host":"win","window":"42","pid":810,"text":"画布"}` 核对目标控件。无法确定归属时停止输入。
+3. 仅在用户明确授权前台交互且无人操作时，可对已确认的新窗口或明确指定的已有窗口调用 `gui_act {"host":"win","window":"42","pid":810,"action":"activate"}`。要求精确窗口 ID 和 PID，不接受标题、ref 或坐标。Windows 在交互桌面核对权限和窗口，至多调用一次 SetForegroundWindow。verified=true 仅确认回读时该窗口在前台。输入前重新检查 foreground 和具体控件焦点。最小化、系统拒绝、焦点丢失（ERR_WINDOW_NOT_FOCUSED）或结果不明均停止，不强制前置、不重启或重发。
+4. 升级两端。旧节点拒绝未知参数（ERR_INVALID_PARAMS），不要删参数重发。无显示、会话不可用、锁屏、权限不足和不支持分别可见 ERR_HEADLESS_DISPLAY、ERR_SESSION_UNAVAILABLE、ERR_DESKTOP_LOCKED、ERR_OS_PERMISSION_REQUIRED 和 ERR_UNAVAILABLE。应用启动与激活是两次独立操作，等待或激活失败不会撤销启动。
+
 ## GUI 参数和结果
 
 仅配置 MCP 即可从 tools/list 发现图形操作。目标节点在本机执行，远端无需安装 Skill。详见[平台约束](gui-helper.md)和[调用示例](../../skills/octact-computer-use/SKILL.md)。没有新增节点管理权限。升级两端后再使用新参数。

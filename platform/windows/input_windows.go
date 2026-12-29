@@ -276,6 +276,27 @@ func physicalInput(ctx context.Context, h uintptr, a ports.Action, gate func() p
 	return ""
 }
 
+// requestForeground never retries, injects input or bypasses foreground policy.
+// A positive return from SetForegroundWindow alone cannot authorize input.
+func requestForeground(h, before uintptr, report *ports.ActionReport, request func(uintptr) bool, verify func() ports.GUIError) ports.GUIError {
+	if before == 0 {
+		return "ERR_WINDOW_NOT_FOCUSED"
+	}
+	report.Method = "win32.GetForegroundWindow"
+	if before != h {
+		report.Method = "win32.SetForegroundWindow"
+		if !request(h) {
+			return "ERR_WINDOW_NOT_FOCUSED"
+		}
+	}
+	if e := verify(); e != "" {
+		return e
+	}
+	report.Delivery = "foreground"
+	report.Verification = "verified"
+	return ""
+}
+
 func (g *nativeGUI) Act(ctx context.Context, w ports.Window, a ports.Action) error {
 	if !g.acting.CompareAndSwap(false, true) {
 		return ports.GUIError("ERR_BUSY")
@@ -284,7 +305,7 @@ func (g *nativeGUI) Act(ctx context.Context, w ports.Window, a ports.Action) err
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	h := handleID(w.ID)
-	foreground := a.Ref == "" || a.Action == "focus" || a.Action == "type_text"
+	foreground := a.Action != "activate" && (a.Ref == "" || a.Action == "focus" || a.Action == "type_text")
 	gate := func() ports.GUIError {
 		if e := g.check(ctx, w.Session); e != "" {
 			return e
@@ -321,6 +342,15 @@ func (g *nativeGUI) Act(ctx context.Context, w ports.Window, a ports.Action) err
 		a.Report = &ports.ActionReport{Verification: "unverified"}
 	}
 	before := win("GetForegroundWindow")
+	if a.Action == "activate" {
+		foreground = true // Recheck the session, owner, permission and actual foreground.
+		if e := requestForeground(h, before, a.Report, func(target uintptr) bool {
+			return win("GetForegroundWindow") == before && win("SetForegroundWindow", target) != 0
+		}, gate); e != "" {
+			return e
+		}
+		return nil
+	}
 	defer func() {
 		after := win("GetForegroundWindow")
 		if before == h || after == h {

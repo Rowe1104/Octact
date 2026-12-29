@@ -1,8 +1,11 @@
 package main
 
 import (
+	"os"
+	"strconv"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -124,5 +127,40 @@ func TestWindowsPTYCloseDoesNotTerminateReapedJob(t *testing.T) {
 	}
 	if got := termCalls.Load(); got != beforeClose {
 		t.Fatalf("Close terminated job handle after natural exit cleanup: before=%d after=%d", beforeClose, got)
+	}
+}
+
+// Inspect the real child STARTUPINFO without opening anything on a CI desktop.
+func TestProcessShowWindow(t *testing.T) {
+	const key = "OCTACT_TEST_SHOW_WINDOW"
+	if want := os.Getenv(key); want != "" {
+		var si syscall.StartupInfo
+		if err := syscall.GetStartupInfo(&si); err != nil || si.Flags&syscall.STARTF_USESHOWWINDOW == 0 || strconv.Itoa(int(si.ShowWindow)) != want {
+			t.Fatalf("startup flags=%x show=%d want=%s err=%v", si.Flags, si.ShowWindow, want, err)
+		}
+		return
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, show := range []int{syscall.SW_HIDE, syscall.SW_SHOWNOACTIVATE} {
+		mp, err := (platform{}).StartProcess(ports.ProcessRequest{
+			Argv:    []string{exe, "-test.run=^TestProcessShowWindow$"},
+			Env:     map[string]string{key: strconv.Itoa(show)},
+			Visible: show != syscall.SW_HIDE,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-mp.Done():
+			if code, ok := mp.ExitCode(); !ok || code != 0 {
+				t.Fatalf("show=%d exit=%d: %s", show, code, mp.Output())
+			}
+		case <-time.After(10 * time.Second):
+			_ = mp.Kill(true)
+			t.Fatal("startup probe timed out")
+		}
 	}
 }

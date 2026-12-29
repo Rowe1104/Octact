@@ -1266,7 +1266,7 @@ func (e *Engine) executeLocal(ctx context.Context, action string, data json.RawM
 	case "process_list":
 		return e.handleProcessList(data)
 	case "process_start":
-		return e.handleProcessStart(data)
+		return e.handleProcessStart(ctx, data)
 	case "process_kill":
 		return e.handleProcessKill(data)
 	case "pty_open":

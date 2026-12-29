@@ -64,6 +64,8 @@ func TestGUIObservationAndDispatch(t *testing.T) {
 		{"gui_capture", `{"display":"d1"}`, "ERR_DISPLAY_NOT_FOUND"},
 		{"gui_capture", `{"window":"1","display":"d0"}`, "ERR_INVALID_PARAMS"},
 		{"gui_capture", `{"display":"d0"}`, ""},
+		{"gui_act", `{"action":"activate","window":"sample 42","pid":5}`, "ERR_INVALID_PARAMS"},
+		{"gui_act", `{"action":"activate","window":"1","pid":6}`, "ERR_WINDOW_NOT_FOUND"},
 		{"gui_act", `{"action":"click","window":"2","pid":5,"ref":"a"}`, "ERR_WINDOW_NOT_FOUND"},
 		{"gui_act", `{"action":"click","window":"2","ref":"b"}`, "ERR_ELEMENT_STALE"},
 		{"gui_act", `{"action":"click","window":"2","ref":"old"}`, "ERR_ELEMENT_STALE"},
@@ -87,6 +89,73 @@ func TestGUIObservationAndDispatch(t *testing.T) {
 	cancel()
 	if _, err := engine.handleGUIWait(cancelCtx, []byte(`{"window_title":"sample"}`)); err == nil || err.Error() != "ERR_CANCELLED" {
 		t.Error(err)
+	}
+}
+
+type launchHost struct {
+	testGUIHost
+	started []ports.ProcessRequest
+}
+
+func (h *launchHost) StartProcess(req ports.ProcessRequest) (ports.ManagedProcess, error) {
+	h.started = append(h.started, req)
+	return h.fixture.StartProcess(req)
+}
+
+type lockedDesktop struct{ testDesktop }
+
+func (*lockedDesktop) Session(context.Context) (ports.SessionInfo, ports.GUIError) {
+	return ports.SessionInfo{}, "ERR_DESKTOP_LOCKED"
+}
+
+func TestVisibleProcessStart(t *testing.T) {
+	ctx := t.Context()
+	const open = `{"argv":["应用.exe","中文 + 50%"],"visible":true}`
+	for _, tc := range []struct {
+		host Native
+		code string
+	}{
+		{fixture{}, "ERR_HEADLESS_DISPLAY"},
+		{testGUIHost{}, "ERR_UNAVAILABLE"},
+		{testGUIHost{d: new(lockedDesktop)}, "ERR_DESKTOP_LOCKED"},
+	} {
+		e := New(tc.host, t.TempDir(), "test")
+		e.ctx = ctx
+		if _, err := e.handleProcessStart(ctx, []byte(open)); err == nil || err.Error() != tc.code {
+			t.Fatal(err)
+		}
+	}
+	h := &launchHost{testGUIHost: testGUIHost{d: new(testDesktop)}}
+	e := New(h, t.TempDir(), "test")
+	e.ctx = ctx
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := e.handleProcessStart(cancelled, []byte(open)); err == nil || err.Error() != "ERR_CANCELLED" {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{`{"command":"","argv":["app"],"visible":true}`, `{"Argv":["app"],"visible":true}`, `{"command":"app","visible":true}`, `{"argv":["app"],"visible":null}`, `{"argv":["app"],"Visible":true}`, `{"argv":[""],"visible":true}`} {
+		if _, err := e.handleProcessStart(ctx, []byte(bad)); err == nil || err.Error() != "ERR_INVALID_PARAMS" {
+			t.Fatal(bad, err)
+		}
+	}
+	if len(h.started) != 0 {
+		t.Fatal("unexpected launch")
+	}
+	for i, raw := range []string{`{"command":"app"}`, open} {
+		v, err := e.handleProcessStart(ctx, []byte(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		res := v.(result)
+		if err = e.procs[res["process_id"].(string)].killIfRunning(true); err != nil {
+			t.Fatal(err)
+		}
+		if h.started[i].Visible != (i == 1) || (res["visible_requested"] == true) != (i == 1) || res["foreground"] != nil {
+			t.Fatal(res)
+		}
+	}
+	if h.started[1].Argv[1] != "中文 + 50%" {
+		t.Fatal(h.started)
 	}
 }
 

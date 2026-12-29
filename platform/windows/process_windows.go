@@ -107,11 +107,14 @@ func (platform) StartProcess(req ports.ProcessRequest) (ports.ManagedProcess, er
 		return nil, err
 	}
 
-	pi, err := spawnWithJob(exePath, cmdLine, dir, env, []*os.File{devNull, w, w}, job, 0)
+	pi, err := spawnWithJob(exePath, cmdLine, dir, env, []*os.File{devNull, w, w}, job, 0, req.Visible)
 	w.Close()
 	if err != nil {
 		r.Close()
 		syscall.CloseHandle(syscall.Handle(job))
+		if req.Visible && (os.IsPermission(err) || err == syscall.Errno(740)) { // ERROR_ELEVATION_REQUIRED
+			return nil, deniedGUI
+		}
 		return nil, err
 	}
 	defer syscall.CloseHandle(pi.Thread)

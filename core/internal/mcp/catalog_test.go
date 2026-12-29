@@ -116,6 +116,27 @@ func TestRPC(t *testing.T) {
 	for name, args := range map[string]object{"exec": {"command": "x", "argv": []string{"x"}}, "fs_read": {"path": "x", "limit": 4194305}, "hosts_list": {"host": "remote"}, "pty_io": {"pty_id": "x", "rows": 1}, "fs_write": {"path": "file", "content": "x", "mode": "oops"}, "gui_act": {"action": "click"}, "host_status": {"foo": true}} {
 		send("tools/call", object{"name": name, "arguments": args}, true)
 	}
+	for _, bad := range []object{
+		{"action": "activate", "window": "42"},
+		{"action": "activate", "window": "042", "pid": 810},
+		{"action": "activate", "window": "Paint", "pid": 810},
+		{"action": "activate", "window": "42", "pid": 810, "ref": "a"},
+		{"action": "activate", "window": "42", "pid": 810, "x": 0, "y": 1},
+	} {
+		send("tools/call", object{"name": "gui_act", "arguments": bad}, true)
+	}
+	send("tools/call", object{"name": "gui_act", "arguments": object{"action": "activate", "window": "42", "pid": 810}}, false)
+	for _, name := range []string{"process_start", "exec", "pty_open"} {
+		send("tools/call", object{"name": name, "arguments": object{"command": "app", "visible": true}}, true)
+		send("tools/call", object{"name": name, "arguments": object{"argv": []string{"app"}, "visible": true}}, name != "process_start")
+		if name == "process_start" && input["visible"] != true {
+			t.Fatal(input)
+		}
+	}
+	send("tools/call", object{"name": "process_start", "arguments": object{"argv": []string{"app"}, "visible": false}}, false)
+	if _, has := input["visible"]; has {
+		t.Fatal(input)
+	}
 	send("tools/call", object{"name": "pty_io", "arguments": object{"pty_id": "x", "rows": 12, "cols": 42}}, false)
 	if !reflect.DeepEqual(input["resize"], object{"rows": 12.0, "cols": 42.0}) {
 		t.Error(input)

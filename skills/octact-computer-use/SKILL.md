@@ -14,6 +14,12 @@ description: 通过 Octact MCP 在指定 Windows 或 Linux 主机定位应用、
 3. `gui_snapshot {"host":"win","window":"42"}`，沿 parent 找唯一匹配的 role、name、automation_id 和 enabled。只用最新 ref，不能按排列猜测。滚动、切换焦点、重绘或动作后重新读取。
 4. 大树可用 `gui_snapshot {"host":"win","window":"42","query":"颜色","max_elements":80}`，结果带祖先，truncated 时不能推断未显示的控件不存在。仅在保存了同条件上次视图时用 `gui_snapshot {"host":"win","window":"42","query":"颜色","max_elements":80,"since":"previous-id"}`。since 取上次 snapshot_id。delta 为真时删除 removed 和 elements 中的旧引用，再按 positions 的零基位置插入 elements。否则整体替换。
 
+## 仅在用户要求时打开 Windows 应用
+
+1. 先枚举并记录窗口。两端升级后用直接参数数组，例如 `process_start {"host":"win","argv":["mspaint.exe"],"visible":true}`。默认后台启动。visible_requested 和 pid 只确认启动请求，应用可能转交其他进程或复用窗口。不要用 shell、PTY 或脚本代替，也不要因等待或激活失败重开。
+2. 用返回的 pid 执行 `gui_wait {"host":"win","window_title":"画图","pid":810}`，对照启动前后的窗口，确认唯一新增窗口、标题、ID 和 PID，再用 `gui_wait {"host":"win","window":"42","pid":810,"text":"画布"}` 核对画布控件。无法确认归属时停止输入。
+3. 可见窗口可能仍在后台。仅在用户明确允许前台交互、无人操作且已核实目标时，用 `gui_act {"host":"win","window":"42","pid":810,"action":"activate"}` 请求系统激活一次。也适用于明确授权的已有窗口。要求 verified 为真，再枚举确认 foreground 并检查焦点。系统拒绝、状态不明或焦点丢失时停止，不强抢或盲重试。
+
 ## 从语义动作开始
 
 - 例如画图选色，确认“红色”支持 invoke 后调用 `gui_act {"host":"win","window":"42","pid":810,"action":"click","ref":"uia-red"}`。Windows 按 select、toggle、invoke 顺序选首个可用动作。要指定辅助动作，只用控件 actions 列出的方法，如 `gui_act {"host":"win","window":"42","action":"expand","ref":"uia-menu"}`，也可用 collapse 或 scroll_into_view。应用自身可能弹窗或前置。
