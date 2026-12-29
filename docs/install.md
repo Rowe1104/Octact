@@ -1,6 +1,6 @@
 # 安装与首次连接
 
-从 [Octact Releases](https://github.com/Rowe1104/Octact/releases) 选定一个稳定版本，按[文件名表](../README.md#选择下载包)下载本机包和同页 `SHA256SUMS`。Windows 在系统信息查看 x64 或 ARM64，Linux 用 `uname -m` 区分 x86_64 与 aarch64。
+从 [Octact Releases](https://github.com/Rowe1104/Octact/releases) 选定一个稳定版本，按[文件名表](../README.zh-CN.md#选择下载包)下载本机包和同页 `SHA256SUMS`。Windows 在系统信息查看 x64 或 ARM64，Linux 用 `uname -m` 区分 x86_64 与 aarch64。
 
 ## 安装与卸载
 
@@ -12,6 +12,12 @@
 - Debian/Ubuntu 运行 `sudo apt install ./Octact-desktop-v0.3.0-linux-amd64.deb` 或 `sudo apt install ./Octact-cli-v0.3.0-linux-amd64.deb`，请换成实际文件名。桌面版随包提供 Computer Use Helper，apt 一并解析工作台、AT-SPI、X11 和 Wayland 所需依赖。安装后从应用菜单打开 Octact，或运行 `/usr/lib/octact-desktop/octact desktop`。CLI 独立版在 `/usr/bin/octact`，无图形依赖。用 `sudo apt remove octact-desktop` 或 `sudo apt remove octact-cli` 分别卸载。
 
 需要 Linux 图形操作时，请在目标用户的已解锁图形会话中运行桌面版节点。桌面包与 CLI 可共存，检查正在运行的节点路径，避免复用已运行的无头实例。仅配置 MCP 即可调用，无需手工部署 Helper、其他 Agent 或 Skills。安装包不会自动开启 X11 授权或修改系统策略。限制见[图形组件说明](architecture/gui-helper.md)。
+
+## Linux 静态 CLI
+
+v0.3.0 发布时尚无静态归档。后续版本若在发布页列出 `Octact-cli-<tag>-linux-<arch>.tar.gz`，可用同版 `SHA256SUMS` 校验后解压，直接运行其中的 `octact`。静态 CLI 无图形依赖，Linux 目标机需要操作桌面时请安装桌面版。
+
+也可先审阅[安装脚本](../scripts/install.sh)，保存为 `install.sh` 后运行 `sh install.sh --dry-run` 查看安装计划。默认使用最新正式版，在有 dpkg 的 Debian 系统及其衍生版上选择 `.deb`，其他环境选择静态归档。指定版本、安装位置和校验方法见[发布指南](development/releasing.md)。
 
 ## 在线检查与下载
 

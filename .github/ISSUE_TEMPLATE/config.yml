@@ -3,3 +3,6 @@ contact_links:
   - name: 私密报告漏洞 / Report a vulnerability privately
     url: https://github.com/Rowe1104/Octact/security/advisories/new
     about: 请勿公开漏洞细节。Keep security reports private.
+  - name: 问答与展示 / Questions and showcases
+    url: https://github.com/Rowe1104/Octact/discussions
+    about: 咨询用法或分享脱敏的工作流。Ask for help or share a sanitized workflow.

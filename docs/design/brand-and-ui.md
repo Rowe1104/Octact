@@ -1,8 +1,12 @@
 # Octact 品牌规范 v2.0
 
-**Borderless reach. Explicit trust.** 无界触达，跨域即行。
+**Every machine, within your AI agent's reach.**
 
-## 无界触达 · Borderless Reach
+你的每一台电脑，皆在 AI Agent 触及之内。
+
+## 标志与主标语
+
+中英文主标语分别使用上方文案，在字标下方独立排版。字标本身只包含图形标志和 Octact 名称。
 
 Octact 连接 Windows 和 Linux 节点。「破界之环」（Open Horizon O）以两道右上开放的圆弧构成字母 O。中心实点代表本机 Agent，开口处的实点代表远端。工作台明确显示本机和目标主机。
 
@@ -31,8 +35,8 @@ Octact 连接 Windows 和 Linux 节点。「破界之环」（Open Horizon O）�
 | [octact.ico](../../assets/brand/octact.ico) | 应用和安装程序图标，16、20、24、32、40、48 px 为 32 位 DIB 加 AND 掩码，64、96、128、256 px 为 PNG |
 | [空闲托盘](../../assets/brand/octact-tray-template.svg) · [被连接托盘](../../assets/brand/octact-tray-controlled.svg) | 省略内环，连接状态点与外环留透明间隔。Windows 使用四帧 ICO，Linux 使用 128 px PNG |
 | [octact-mark.svg](../../assets/brand/octact-mark.svg) | 256 × 256 透明标志，深底版。与 [桌面副本](../../desktop/public/octact-mark.svg) 保持字节一致 |
-| [octact-wordmark-dark.svg](../../assets/brand/octact-wordmark-dark.svg) | 深底横排字标，左标志、右 Octact，副标语「无界触达，跨域即行」 |
-| [octact-wordmark-light.svg](../../assets/brand/octact-wordmark-light.svg) | 浅底横排字标，英文副标语。两版均使用无衬线，字重 700，字距 -0.03em |
+| [octact-wordmark-dark.svg](../../assets/brand/octact-wordmark-dark.svg) · [octact-wordmark-light.svg](../../assets/brand/octact-wordmark-light.svg) | 352 × 128，分别用于深色和浅色背景。左侧为标志，右侧为 Octact，使用无衬线字体，字重 700，字距 -0.03em |
+| [octact-social-preview.png](../../assets/brand/octact-social-preview.png) | 1280 × 640，供 GitHub 仓库社交分享预览使用 |
 
 禁止拉伸、透视、渐变或光晕。避免低对比背景。状态提示配合文字，不只依赖颜色。详见[工作台规范](ui-style.md)。
 

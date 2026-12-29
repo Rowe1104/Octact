@@ -1,6 +1,6 @@
-# Octact v0.3.0 文档
+# Octact 文档
 
-[中文快速开始](../README.md) · [English quick start](../README.en.md) · [正式发布](https://github.com/Rowe1104/Octact/releases)
+[中文快速开始](../README.zh-CN.md) · [English quick start](../README.md) · [正式发布](https://github.com/Rowe1104/Octact/releases)
 
 | 我要做什么 | 从这里开始 |
 | --- | --- |
@@ -12,4 +12,4 @@
 | 开发、评审、验收与发版 | [协作入口](../AGENTS.md) · [开发规范](development/guidelines.md) · [代码审查与 CodeRabbit](../REVIEW.md) · [构建](development/build.md) · [标签自动发布与恢复](development/releasing.md) |
 | 核对设计和里程碑 | [品牌](design/brand-and-ui.md) · [工作台](design/ui-style.md) · [路线图](product/roadmap.md) · [协调约定](bot/SOUL.md) |
 
-文档描述 v0.3.0 集成目标。Windows 命令行入口为 `octact-cli.exe`。核对具体构建时先运行 `octact version`，再看 `octact setup --list` 和 MCP 的 `tools/list`。单独的引擎开发分支可能尚未包含桌面或客户端集成。
+文档跟随当前分支。使用已发布的安装包时，请对照同版本标签下的文档。Windows 命令行入口为 `octact-cli.exe`。核对具体构建时先运行 `octact version`，再看 `octact setup --list` 和 MCP 的 `tools/list`。
