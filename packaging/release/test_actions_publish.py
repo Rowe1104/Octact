@@ -89,6 +89,27 @@ class Actions(FakeGitHub):
         self.assertEqual(len(self.writes), len(self.assets) + 2)
         self.assertEqual(self.inspect.call_count, 1)
 
+    def test_bilingual_notes_and_replay(self):
+        source = f"[源码 {self.sha}](https://github.com/{version.REPO}/tree/{self.sha})"
+        row = "- 功能 · feat: 中文 ([12345678](https://github.com/Rowe1104/Octact/commit/12345678))"
+        self.notes.return_value = "升级前请备份。\n\n" + version.GENERATED + row + "\n\n" + source
+        self.verify()
+        self.promote()
+        body = self.latest["body"]
+        self.assertLess(body.index("Run commands"), body.index("通过 MCP"))
+        for item in ("Setup.exe", ".deb", ".tar.gz", "SHA256SUMS", f"/{self.sha}/scripts/install.sh",
+                     f"sh install.sh --version {self.tag}", "升级前请备份。", source, row):
+            self.assertIn(item, body)
+        details = "<details><summary>Full Changelog / 完整提交记录</summary>"
+        self.assertLess(body.index(source), body.index(details))
+        self.assertIn(details + "\n\n" + row + "\n\n</details>\n\n<!-- ", body)
+        self.assertEqual(body.count(row), 1)
+        self.assertTrue(body.endswith(f"<!-- {self.candidate.name} artifact=6 {self.item['digest']} -->"))
+        writes = self.writes.copy()
+        self.promote()
+        self.assertEqual(self.writes, writes)
+        self.assertNotIn("<details>", publish.release_body(self.tag, self.sha, source))
+
     def test_reject_untrusted_context_or_mixed_attempt(self):
         for key in set(self.env) - {"GITHUB_OUTPUT", "GITHUB_STEP_SUMMARY"} | {"GH_DEBUG", "GITHUB_TOKEN", "GH_HOST"}:
             with self.subTest(key=key), patch.dict(self.env, {key: "bad"}), self.assertRaises(ValueError):

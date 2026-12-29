@@ -13,7 +13,7 @@ import zipfile
 
 import bundle
 from bundle import TARGETS, digest, filename, sums, unique
-from version import REPO, STABLE, checked_notes, git, planned_notes, require
+from version import GENERATED, REPO, STABLE, checked_notes, git, planned_notes, require
 
 OWNER = REPO.split("/")[0]
 OWNER_ID = 57236132
@@ -287,11 +287,62 @@ def release(mode, candidate, notes, draft_id=None):
     publish_draft(candidate, rid, metadata, assets, owner)
 
 
+def release_body(tag, sha, notes):
+    # Keep the reviewed prose and source link visible, folding only the
+    # machine-generated section from version.changelog.
+    reviewed, marker, commits = notes.partition(GENERATED)
+    if marker:
+        commits, source, link = commits.partition("\n\n[源码 ")
+        reviewed = (reviewed.rstrip() + source + link).strip()
+    intro = f"""## Octact {tag}
+
+Run commands, move files and control apps across Windows and Linux from your MCP client.
+Desktop includes the CLI. For headless Linux, choose the static CLI.
+
+通过 MCP 客户端在 Windows 和 Linux 主机间执行命令、传输文件和操作应用。
+桌面版已含 CLI，无头 Linux 可直接使用静态 CLI。
+
+### Choose a download / 选包速查
+
+| Platform / 平台 | Desktop / 桌面版 | CLI / 命令行 |
+| --- | --- | --- |
+| Windows | `Octact-desktop-{tag}-windows-<arch>-Setup.exe` | `Octact-cli-{tag}-windows-<arch>-Setup.exe` |
+| Debian / Ubuntu | `Octact-desktop-{tag}-linux-<arch>.deb` | `Octact-cli-{tag}-linux-<arch>.deb` |
+| Linux (static / 静态) | — | `Octact-cli-{tag}-linux-<arch>.tar.gz` |
+
+Choose `amd64` (x64) or `arm64` (AArch64). Verify manual downloads against `SHA256SUMS`.
+按架构选包，手动下载后请核对同版 `SHA256SUMS`。
+
+### Linux CLI quick install / 快速安装
+
+Review the script before running it. Use `--method tar` to skip dpkg.
+请先审阅脚本。指定 `--method tar` 可直接安装静态版。
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/{REPO}/{sha}/scripts/install.sh -o install.sh
+```
+
+After review / 审阅脚本后执行
+
+```sh
+sh install.sh --version {tag} --dry-run &&
+  sh install.sh --version {tag}
+```"""
+    parts = [intro]
+    if reviewed:
+        parts.append(reviewed)
+    if marker:
+        parts.append("<details><summary>Full Changelog / 完整提交记录</summary>\n\n"
+                     + commits.strip() + "\n\n</details>")
+    return "\n\n".join(parts)
+
+
 def release_metadata(candidate, artifact, notes):
     binding = f"<!-- {candidate.name} artifact={artifact[0]} {artifact[1]} -->"
     tag = candidate.tag
     return {"tag_name": tag, "target_commitish": candidate.sha, "name": "Octact " + tag,
-            "body": notes + "\n\n" + binding, "draft": True, "prerelease": False}
+            "body": release_body(tag, candidate.sha, notes) + "\n\n" + binding,
+            "draft": True, "prerelease": False}
 
 
 def complete_draft(mode, rid, metadata, assets, recheck, artifact, author):
