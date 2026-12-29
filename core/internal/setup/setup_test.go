@@ -309,3 +309,41 @@ func TestComputerUseMigration(t *testing.T) {
 		})
 	}
 }
+
+func TestPromptAndOptionalSkills(t *testing.T) {
+	m := sandbox(t)
+	m.InstanceDir = filepath.Join(m.Home, "图形 示例")
+	prompt := m.Prompt()
+	args, _ := json.Marshal(m.args())
+	for _, part := range []string{"标准 stdio MCP 可单独使用", "控制端可选指南", "JSON 或 TOML", "仅在用户要求同时安装 Skills", m.Binary, string(args)} {
+		if !strings.Contains(prompt, part) {
+			t.Fatalf("prompt is missing %q", part)
+		}
+	}
+	if strings.Count(prompt, "\n") != 4 || strings.Contains(prompt, "ping=true") {
+		t.Fatal(prompt)
+	}
+	for _, i := range []int{2, 3} {
+		c := m.List()[i]
+		var original string
+		if c.ID == "codex" {
+			original = "[mcp_servers.keep]\ncommand='other'\n" + m.toml() + "startup_timeout_sec=31\n# custom\n"
+		} else {
+			entry := m.entry()
+			entry["env"] = map[string]string{"custom": "保留"}
+			data, _ := json.Marshal(map[string]any{"mcpServers": map[string]any{"octact": entry, "keep": map[string]string{"command": "other"}}})
+			original = string(data)
+		}
+		put(t, c.ConfigPath, original)
+		if c = m.List()[i]; !c.MCPInstalled || c.SkillsInstalled {
+			t.Fatal(c)
+		}
+		r, err := m.Change(Request{c.ID, true, true}, false)
+		if err != nil || len(r.Results) != 1 || r.Results[0].Error != "" || r.Results[0].Backup != "" || r.Results[0].SkillsWritten != len(skills.All()) || get(t, c.ConfigPath) != original {
+			t.Fatal(r, err)
+		}
+		if c = m.List()[i]; !c.MCPInstalled || !c.SkillsInstalled {
+			t.Fatal(c)
+		}
+	}
+}

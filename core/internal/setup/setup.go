@@ -139,7 +139,8 @@ func (m Manager) List() []Client {
 }
 
 func (m Manager) Prompt() string {
-	return fmt.Sprintf("使用可执行文件 \"%s\" 接入 Octact。\n运行 setup --list 确认当前客户端 ID 和配置路径。\n运行 setup --agent <ID> 安装 MCP 与内置技能。\n重载客户端，调用 hosts_list（ping=true）并报告在线主机。\n请用中文汇总安装结果。", m.Binary)
+	args, _ := json.Marshal(m.args())
+	return fmt.Sprintf("按用户指定的客户端和范围接入 Octact。标准 stdio MCP 可单独使用，Skills 是控制端可选指南。\n使用可执行文件 \"%s\"，运行 setup --list 核对客户端和配置路径。\n只接入 MCP 时，按客户端格式合入 JSON 或 TOML，command 用上述路径，args 为 %s，保留已有配置。\n仅在用户要求同时安装 Skills 时运行 setup --agent <ID>，一键安装默认合装 MCP 与 Skills。\n重载客户端后调用 hosts_list 核对别名，用中文汇总结果。", m.Binary, args)
 }
 
 func (m Manager) Status(url string) map[string]any {

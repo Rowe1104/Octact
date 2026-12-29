@@ -10,7 +10,7 @@
 
 1. **打开即开服。** 安装桌面版后，从 Windows 开始菜单或 Linux 应用菜单打开 Octact。无头服务器安装 CLI 版，Windows 在安装目录运行 `.\octact-cli.exe serve`，Linux 运行 `octact serve`。保持窗口或服务进程运行。
 2. **逐台添加主机。** 在目标机的「主机」页复制本机连接码，回到控制机点「添加主机」，粘贴并设别名。无头机可另开终端运行 `.\octact-cli.exe hosts code`（Windows）或 `octact hosts code`（Linux）。首次连接优先尝试局域网，后续根据控制和文件传输表现自动选择已配对的 TCP 或内嵌 EasyTier 路径。跨网条件见[组网指南](docs/easytier.md)。
-3. **接入 MCP & Skills。** 在控制机的「MCP & Skills」页选择 Orca、Claude Code、Codex 或 Cursor 并安装。重载客户端，试着问「列出在线主机，检查 build-linux 的磁盘余量」。将示例别名换成你刚添加的主机。
+3. **接入 AI 客户端。** 标准 stdio MCP 可单独使用，Skills 是控制端的可选操作指南。只接入 MCP 时，在控制机「MCP & Skills → 快速接入」复制适合客户端的 JSON 或 TOML 片段，合入现有配置。一键安装默认同时安装 MCP 和 Skills。重载客户端后，试着让它检查你刚添加的主机的磁盘余量。
 
 **连接码等同访问凭据。** 持有者可用节点运行账户的权限执行命令和读写文件。只在可信设备间私下传递。泄露后在签发机重置访问密钥，并更换已泄露的组网密钥。有系统托盘时，默认关窗后节点仍在运行。要停止节点，请在托盘菜单中选择「退出 Octact」。
 
