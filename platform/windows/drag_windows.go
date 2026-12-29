@@ -22,12 +22,15 @@ func (r winRect) contains(p cursorPoint) bool {
 	return p.x >= r.l && p.x < r.r && p.y >= r.t && p.y < r.b
 }
 
+// MOUSEEVENTF_MOVE | MOVE_NOCOALESCE | VIRTUALDESK | ABSOLUTE.
+const absoluteMoveFlags = 0x0001 | 0x2000 | 0x4000 | 0x8000
+
 func absoluteMove(screen winRect, at cursorPoint) (winInput, ports.GUIError) {
 	if !screen.contains(at) {
 		return winInput{}, staleGUI
 	}
 	scale := func(v, n int32) uint32 { return uint32((int64(v)*65536 + 32768) / int64(n)) }
-	return winInput{X: scale(at.x-screen.l, screen.r-screen.l), Y: scale(at.y-screen.t, screen.b-screen.t), Flags: 0xe001}, ""
+	return winInput{X: scale(at.x-screen.l, screen.r-screen.l), Y: scale(at.y-screen.t, screen.b-screen.t), Flags: absoluteMoveFlags}, ""
 }
 
 func pointerHit(h uintptr, p cursorPoint) bool {
@@ -78,27 +81,78 @@ func windowsDrag(h uintptr, gate func() ports.GUIError) dragIO {
 	}
 }
 
+// Keep only classifications. No pointer coordinates, window identity,
+// free text or input history may leave this observation.
+type pointerObservation struct {
+	status, gap, button string
+	elapsed             time.Duration
+}
+
+func pointerGap(actual, want cursorPoint) string {
+	dx, dy := int64(actual.x)-int64(want.x), int64(actual.y)-int64(want.y)
+	switch max(dx, -dx, dy, -dy) {
+	case 0:
+		return "exact"
+	case 1:
+		return "one"
+	case 2, 3, 4:
+		return "two_to_four"
+	default:
+		return "over_four"
+	}
+}
+
+func (o pointerObservation) String() string {
+	if o.status == "" {
+		return "observation=none"
+	}
+	return fmt.Sprintf("observation=%s gap=%s button=%s wait_ms=%d", o.status, o.gap, o.button, o.elapsed.Milliseconds())
+}
+
 // A move accepted by SendInput may still be pending or filtered. Only
 // observe the original point while waiting. Never inject another move.
-func (io dragIO) observe(ctx context.Context, from, to cursorPoint, pressed, changingButton bool) ports.GUIError {
-	deadline := time.Now().Add(80 * time.Millisecond)
+func (io dragIO) observe(ctx context.Context, from, to cursorPoint, pressed, changingButton bool, obs *pointerObservation) ports.GUIError {
+	start := time.Now()
+	deadline := start.Add(80 * time.Millisecond)
+	*obs = pointerObservation{gap: "unknown", button: "unknown"}
+	defer func() { obs.elapsed = time.Since(start) }()
 	for {
 		if ctx.Err() != nil {
+			obs.status = "cancelled"
 			return "ERR_CANCELLED"
 		}
 		actual, ok := io.cursor()
 		if !ok {
+			obs.status = "read_failed"
 			return deniedGUI
 		}
 		button := io.pressed()
-		if actual == to && button == pressed {
-			return ""
+		obs.gap = pointerGap(actual, to)
+		obs.button = "match"
+		if button != pressed {
+			obs.button = "mismatch"
 		}
-		if actual != from || (!changingButton && button != pressed) || !time.Now().Before(deadline) {
+		switch {
+		case actual == to && button == pressed:
+			obs.status = "matched"
+			return ""
+		case actual != from && actual != to:
+			obs.status = "off_target"
+			return "ERR_POINTER_MISMATCH"
+		case !changingButton && button != pressed:
+			obs.status = "button_changed"
+			return "ERR_POINTER_MISMATCH"
+		case !time.Now().Before(deadline):
+			if changingButton {
+				obs.status = "button_timeout"
+			} else {
+				obs.status = "stationary_timeout"
+			}
 			return "ERR_POINTER_MISMATCH"
 		}
 		select {
 		case <-ctx.Done():
+			obs.status = "cancelled"
 			return "ERR_CANCELLED"
 		case <-time.After(time.Millisecond):
 		}
@@ -129,6 +183,7 @@ func runDrag(ctx context.Context, io dragIO, client winRect, a ports.Action) (re
 	points := interpolate(a.Path, client)
 	screen := io.screen()
 	phase := "preflight"
+	var obs pointerObservation
 	confirmed := 0
 	clipState := "unknown"
 	var held []winInput
@@ -146,7 +201,8 @@ func runDrag(ctx context.Context, io dragIO, client winRect, a ports.Action) (re
 			if reason == "" {
 				reason = "OK"
 			}
-			fmt.Fprintf(os.Stderr, "octact drag phase=%s reason=%s desktop=%d,%d,%d,%d clip=%s samples=%d confirmed=%d down_sent=%t up_sent=%t cleanup=%d cleanup_ok=%t\n", phase, string(reason), screen.l, screen.t, screen.r-screen.l, screen.b-screen.t, clipState, len(points), confirmed, down, up, len(cleanup), released)
+			fmt.Fprintf(os.Stderr, "octact drag phase=%s reason=%s geometry_changed=%t clip=%s samples=%d confirmed=%d down_sent=%t up_sent=%t cleanup=%d cleanup_ok=%t %s\n",
+				phase, reason, io.screen() != screen, clipState, len(points), confirmed, down, up, len(cleanup), released, obs.String())
 		}
 	}()
 	if len(points) == 0 {
@@ -187,6 +243,7 @@ func runDrag(ctx context.Context, io dragIO, client winRect, a ports.Action) (re
 			}
 		}
 		phase = "move"
+		obs = pointerObservation{}
 		if e := io.check(screen, at); e != "" {
 			return e
 		}
@@ -208,7 +265,7 @@ func runDrag(ctx context.Context, io dragIO, client winRect, a ports.Action) (re
 			return failedInput
 		}
 		phase = "arrival"
-		if e := io.observe(ctx, from, at, down, false); e != "" {
+		if e := io.observe(ctx, from, at, down, false, &obs); e != "" {
 			return e
 		}
 		// Check again after the move: a hover may change capture or open a popup.
@@ -234,7 +291,7 @@ func runDrag(ctx context.Context, io dragIO, client winRect, a ports.Action) (re
 				return failedInput
 			}
 			down = true
-			if e := io.observe(ctx, at, at, true, true); e != "" {
+			if e := io.observe(ctx, at, at, true, true, &obs); e != "" {
 				return e
 			}
 		}
@@ -249,7 +306,7 @@ func runDrag(ctx context.Context, io dragIO, client winRect, a ports.Action) (re
 	}
 	up = true
 	last := path[len(path)-1]
-	if e := io.observe(ctx, last, last, false, true); e != "" {
+	if e := io.observe(ctx, last, last, false, true, &obs); e != "" {
 		return e
 	}
 	phase = "observed"

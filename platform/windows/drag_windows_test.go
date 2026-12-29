@@ -5,6 +5,7 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+	"unsafe"
 
 	"octact/core/ports"
 )
@@ -186,6 +187,70 @@ func TestDragConfirmation(t *testing.T) {
 				result := runDrag(ctx, io, client, a)
 				if result != tc.code || moves != tc.moves || downs != tc.downs || ups != tc.ups || mods != 0 || report.PointerPathObserved != (tc.code == "") || report.Verification != "unverified" || time.Since(start) > time.Second {
 					t.Fatalf("got %v moves=%d downs=%d ups=%d mods=%d report=%+v", result, moves, downs, ups, mods, report)
+				}
+			})
+		})
+	}
+}
+
+func TestMouseInputABIAndQuantization(t *testing.T) {
+	var m winInput
+	fields := [...]uintptr{unsafe.Sizeof(m), unsafe.Offsetof(m.Kind), unsafe.Offsetof(m.X), unsafe.Offsetof(m.Y), unsafe.Offsetof(m.Data), unsafe.Offsetof(m.Flags), unsafe.Offsetof(m.Time), unsafe.Offsetof(m.Extra)}
+	if fields != [8]uintptr{40, 0, 8, 12, 16, 20, 24, 32} {
+		t.Fatal(fields)
+	}
+	screen := winRect{0, 0, 1920, 1080}
+	client := winRect{0, 23, 1920, 1032}
+	x, y := screenPoint(client, ports.Point{X: 0.463, Y: 0.449})
+	if x != 888 || y != 476 {
+		t.Fatal("unexpected first point")
+	}
+	m, e := absoluteMove(screen, cursorPoint{x, y})
+	if e != "" || m != (winInput{X: 30327, Y: 28914, Flags: 0xe001}) {
+		t.Fatal(m, e)
+	}
+	for _, screen := range []winRect{screen, {0, 0, 3440, 1440}, {-1920, -360, 3440, 1080}} {
+		for i := int32(0); i < max(screen.r-screen.l, screen.b-screen.t); i++ {
+			at := cursorPoint{screen.l + i%(screen.r-screen.l), screen.t + i%(screen.b-screen.t)}
+			move, e := absoluteMove(screen, at)
+			if e != "" || decodePoint(screen, move) != at {
+				t.Fatal("absolute pixel-center round trip", screen, i)
+			}
+		}
+	}
+}
+
+func TestPointerObservationClassification(t *testing.T) {
+	from, to := cursorPoint{0, 0}, cursorPoint{20, 10}
+	for _, tc := range []struct {
+		name                     string
+		actual                   cursorPoint
+		button, changing, failed bool
+		code                     ports.GUIError
+		status, gap, buttonState string
+		elapsed                  time.Duration
+	}{
+		{"matched", to, false, false, false, "", "matched", "exact", "match", 0},
+		{"stationary", from, false, false, false, "ERR_POINTER_MISMATCH", "stationary_timeout", "over_four", "match", 80 * time.Millisecond},
+		{"one", cursorPoint{19, 10}, false, false, false, "ERR_POINTER_MISMATCH", "off_target", "one", "match", 0},
+		{"four", cursorPoint{20, 14}, false, false, false, "ERR_POINTER_MISMATCH", "off_target", "two_to_four", "match", 0},
+		{"different", cursorPoint{11, 13}, false, false, false, "ERR_POINTER_MISMATCH", "off_target", "over_four", "match", 0},
+		{"both", cursorPoint{20, 11}, true, false, false, "ERR_POINTER_MISMATCH", "off_target", "one", "mismatch", 0},
+		{"button", to, true, false, false, "ERR_POINTER_MISMATCH", "button_changed", "exact", "mismatch", 0},
+		{"before", from, true, false, false, "ERR_POINTER_MISMATCH", "button_changed", "over_four", "mismatch", 0},
+		{"button timeout", to, false, true, false, "ERR_POINTER_MISMATCH", "button_timeout", "exact", "mismatch", 80 * time.Millisecond},
+		{"read", from, false, false, true, deniedGUI, "read_failed", "unknown", "unknown", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				io := dragIO{cursor: func() (cursorPoint, bool) { return tc.actual, !tc.failed }, pressed: func() bool { return tc.button }}
+				start := from
+				if tc.changing {
+					start = to
+				}
+				var obs pointerObservation
+				if got := io.observe(t.Context(), start, to, tc.changing, tc.changing, &obs); got != tc.code || obs.status != tc.status || obs.gap != tc.gap || obs.button != tc.buttonState || obs.elapsed != tc.elapsed {
+					t.Fatal(got, obs)
 				}
 			})
 		})
