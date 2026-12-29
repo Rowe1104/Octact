@@ -5,6 +5,40 @@ import (
 	"unsafe"
 )
 
+// RT_GROUP_ICON IDs in packaging/release/icons.py. Dark/light is the taskbar.
+const (
+	appIconID             = 1
+	trayDarkIconID        = 2
+	trayDarkActiveIconID  = 3
+	trayLightIconID       = 4
+	trayLightActiveIconID = 5
+
+	smCXIcon   = 11
+	smCXSmIcon = 49
+)
+
+var metricsForDPI = user.NewProc("GetSystemMetricsForDpi")
+
+func windowIcon(module, metric, dpi uintptr) uintptr {
+	var size uintptr
+	if metricsForDPI.Find() == nil {
+		size, _, _ = metricsForDPI.Call(metric, dpi)
+	}
+	if size == 0 {
+		size = win("GetSystemMetrics", metric)
+	}
+	// IMAGE_ICON, LR_SHARED. USER32 owns the handles across DPI changes.
+	return win("LoadImageW", module, appIconID, 1, size, size, 0x8000)
+}
+
+func setWindowIcons(hwnd, module, dpi uintptr) {
+	for kind, metric := range [...]uintptr{smCXSmIcon, smCXIcon} {
+		if icon := windowIcon(module, metric, dpi); icon != 0 {
+			win("SendMessageW", hwnd, 0x80, uintptr(kind), icon) // WM_SETICON
+		}
+	}
+}
+
 // Register a real top-level class so the default static-control renderer
 // cannot paint a second copy of the title when a modal disables its owner.
 func registerTopLevel(module uintptr, name *uint16) bool {
@@ -22,8 +56,9 @@ func registerTopLevel(module uintptr, name *uint16) bool {
 	class.instance = module
 	class.name = name
 	class.cursor = win("LoadCursorW", 0, 32512)
-	class.icon = win("LoadIconW", module, 1)
-	class.smallIcon = class.icon
+	dpi := max(96, win("GetDpiForSystem"))
+	class.icon = windowIcon(module, smCXIcon, dpi)
+	class.smallIcon = windowIcon(module, smCXSmIcon, dpi)
 	return win("RegisterClassExW", uintptr(unsafe.Pointer(&class))) != 0
 }
 
@@ -34,7 +69,11 @@ func workbenchWindow(width, height uintptr) uintptr {
 		return 0
 	}
 	title := wideText("Octact")
-	return win("CreateWindowExW", 0, uintptr(unsafe.Pointer(name)), uintptr(unsafe.Pointer(title)), 0x02cf0000, 0x80000000, 0, width, height, 0, 0, module, 0)
+	hwnd := win("CreateWindowExW", 0, uintptr(unsafe.Pointer(name)), uintptr(unsafe.Pointer(title)), 0x02cf0000, 0x80000000, 0, width, height, 0, 0, module, 0)
+	if hwnd != 0 {
+		setWindowIcons(hwnd, module, max(96, win("GetDpiForWindow", hwnd)))
+	}
+	return hwnd
 }
 
 // ICoreWebView2Settings9 makes the compositor translate CSS app-region
@@ -167,6 +206,8 @@ func (s *webSurface) installFrame(handle func(nativeMessage) bool) func() {
 			move.Call(lp+24, uintptr(unsafe.Pointer(&minTrack)), unsafe.Sizeof(minTrack))
 			return 0
 		case 0x2e0: // WM_DPICHANGED
+			module, _, _ := kernel.NewProc("GetModuleHandleW").Call(0)
+			setWindowIcons(h, module, wp&0xffff)
 			var r winRect
 			move.Call(uintptr(unsafe.Pointer(&r)), lp, unsafe.Sizeof(r))
 			win("SetWindowPos", h, 0, uintptr(r.l), uintptr(r.t), uintptr(r.r-r.l), uintptr(r.b-r.t), 0x14)

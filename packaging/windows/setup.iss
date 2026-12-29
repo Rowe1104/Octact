@@ -4,6 +4,7 @@ AppId=Octact.{#Edition}.{#CPU}
 AppName={#Title}
 AppVersion={#Tag}
 AppPublisher=Octact
+SetupIconFile={#SetupIcon}
 VersionInfoVersion={#Numeric}
 VersionInfoDescription={#Binding}
 DefaultDirName={localappdata}\Programs\{#Title}

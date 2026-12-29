@@ -49,3 +49,11 @@ func TestControllerBackground(t *testing.T) {
 		t.Fatalf("released Controller2 %d times", released)
 	}
 }
+
+func TestShellIconGroups(t *testing.T) {
+	// Keep in sync with the IDs in packaging/release/icons.py.
+	ids := [...]int{appIconID, trayDarkIconID, trayDarkActiveIconID, trayLightIconID, trayLightActiveIconID}
+	if ids != [5]int{1, 2, 3, 4, 5} {
+		t.Fatalf("unexpected shell icon group IDs %v", ids)
+	}
+}

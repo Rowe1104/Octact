@@ -1,6 +1,7 @@
 """Offline native packaging contracts. No GUI, network or credentials required."""
 from argparse import Namespace
 from pathlib import Path
+from io import BytesIO
 import os
 import struct
 import tempfile
@@ -10,29 +11,125 @@ import zipfile
 
 import desktop
 import bundle
+import icons
+import installers
+
+try:
+    from PIL import Image
+except ImportError:  # The offline template job runs without build dependencies.
+    Image = None
 
 
 class Desktop(unittest.TestCase):
     def test_versions(self):
-        data = desktop.windows_version("v0.3.0")
+        data = icons.windows_version("v0.3.0")
         self.assertIn("0.3.0\0".encode("utf-16le"), data)
         with self.assertRaises(ValueError):
-            desktop.windows_version("v1.2.65536")
+            icons.windows_version("v1.2.65536")
 
+    def test_ico_frames(self):
+        for resource, name in {1: "octact", **icons.TRAY}.items():
+            data = (icons.BRAND / (name + ".ico")).read_bytes()
+            sizes = (16, 20, 24, 32, 40, 48, 64, 96, 128, 256) if resource == 1 else (16, 20, 24, 32)
+            self.assertEqual(struct.unpack_from("<HHH", data), (0, 1, len(sizes)))
+            offset = 6 + 16 * len(sizes)
+            for i, size in enumerate(sizes):
+                entry = struct.unpack_from("<BBBBHHII", data, 6 + i * 16)
+                self.assertEqual(entry[:6], (size % 256, size % 256, 0, 0, 1, 32))
+                length, start = entry[6:]
+                self.assertEqual(offset, start)
+                offset += length
+                frame = data[start:offset]
+                if size >= 64:
+                    self.assertTrue(frame.startswith(b"\x89PNG\r\n\x1a\n"))
+                    self.assertEqual(struct.unpack_from(">IIBB", frame, 16), (size, size, 8, 6))
+                    continue
+                self.assertEqual(struct.unpack_from("<IiiHHI", frame), (40, size, size * 2, 1, 32, 0))
+                stride = ((size + 31) // 32) * 4
+                mask = frame[40 + size * size * 4:]
+                self.assertEqual(len(mask), stride * size)
+                for y in range(size):
+                    for x in range(size):
+                        alpha = frame[43 + 4 * (size * y + x)]
+                        self.assertEqual(bool(mask[y * stride + x // 8] & (128 >> (x % 8))), alpha == 0)
+            self.assertEqual(offset, len(data))
+
+    @unittest.skipUnless(Image, "Pillow is installed in the native build job")
+    def test_rgba_masters_and_generated_icons(self):
+        for name, size in [("octact-app-icon-1024", 1024), ("octact-app-icon-small-128", 128),
+                           *((name, 128) for name in icons.TRAY.values())]:
+            with Image.open(icons.BRAND / (name + ".png")) as image:
+                self.assertEqual((image.format, image.mode, image.size), ("PNG", "RGBA", (size, size)))
+                for x in (0, size - 1):
+                    for y in (0, size - 1):
+                        self.assertEqual(image.getpixel((x, y))[3], 0)
+        for resource, frames in icons.icon_groups(True).items():
+            name = icons.TRAY.get(resource, "octact")
+            with Image.open(icons.BRAND / (name + ".ico")) as file:
+                for size, data in frames.items():
+                    # PNG compression can differ between platform zlib builds.
+                    with Image.open(BytesIO(icons.ico({size: data}))) as generated:
+                        self.assertEqual(file.ico.getimage((size, size)).tobytes(), generated.tobytes())
+                        for x in (0, size - 1):
+                            for y in (0, size - 1):
+                                self.assertEqual(generated.getpixel((x, y))[3], 0)
+
+    @unittest.skipUnless(Image, "Pillow is installed in the native build job")
+    def test_linux_images(self):
+        files = icons.linux_icons()
+        self.assertEqual(files.keys(), icons.LINUX_ICONS)
+        for path, size in icons.HICOLOR.items():
+            with Image.open(BytesIO(files[path])) as image:
+                self.assertEqual((image.mode, image.size), ("RGBA", (size, size)))
+                self.assertEqual(image.getpixel((0, 0))[3], 0)
+        blob = installers.deb(files, "desktop", "dev", "amd64")
+        self.assertEqual(installers.read_deb(blob, "desktop", "dev", "amd64"), files)
+
+    @unittest.skipUnless(Image, "Pillow is installed in the native build job")
     def test_coff_architectures(self):
-        class Icon:
-            def resize(self, size):
-                return self
+        def directory(offset):
+            count, = struct.unpack_from("<H", section, offset + 14)
+            return dict(struct.unpack_from("<II", section, offset + 16 + 8*i) for i in range(count))
 
-            def save(self, out, kind):
-                out.write(b"png")
+        def leaf(entry):
+            offset = directory(entry & 0x7fffffff)[0x409]
+            start, size = struct.unpack_from("<II", section, offset)
+            return section[start:start+size]
 
         with tempfile.TemporaryDirectory() as tmp:
             for arch, magic in [("amd64", 0x8664), ("arm64", 0xaa64)]:
-                desktop.windows_resource(Path(tmp), Icon(), arch, "v0.3.0")
-                resource = (Path(tmp) / "icon.syso").read_bytes()
-                self.assertEqual(struct.unpack_from("<H", resource)[0], magic)
-                self.assertIn(desktop.windows_version("v0.3.0"), resource)
+                for full in (True, False):
+                    icons.windows_resource(Path(tmp), arch, "v0.3.0", desktop=full)
+                    resource = (Path(tmp) / "icon.syso").read_bytes()
+                    self.assertEqual(struct.unpack_from("<H", resource)[0], magic)
+                    section = resource[60:]
+                    types = directory(0)
+                    self.assertEqual(leaf(directory(types[16] & 0x7fffffff)[1]), icons.windows_version("v0.3.0"))
+                    groups = directory(types[14] & 0x7fffffff)
+                    frames = directory(types[3] & 0x7fffffff)
+                    self.assertEqual(set(groups), {1, 2, 3, 4, 5} if full else {1})
+                    self.assertEqual(len(frames), 26 if full else 10)
+                    for rid, entry in groups.items():
+                        group = leaf(entry)
+                        sizes = icons.APP_SIZES if rid == 1 else icons.TRAY_SIZES
+                        self.assertEqual(struct.unpack_from("<HHH", group), (0, 1, len(sizes)))
+                        for i, size in enumerate(sizes):
+                            pos = 6 + 14 * i
+                            index, = struct.unpack_from("<H", group, pos + 12)
+                            self.assertEqual(group[pos:pos+12], icons.icon_entry(size, leaf(frames.pop(index))))
+                    self.assertFalse(frames)
+
+    def test_setup_icon(self):
+        script = Path("packaging/windows/setup.iss").read_text(encoding="utf-8")
+        self.assertIn("SetupIconFile={#SetupIcon}", script)
+        self.assertIn(r"UninstallDisplayIcon={app}\{#Icon}", script)
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, ISCC="ISCC"), \
+                patch.object(installers.subprocess, "run") as run:
+            for kind, exe in [("desktop", "Octact.exe"), ("cli", "octact-cli.exe")]:
+                installers.windows(Path(tmp) / "Setup.exe", {exe: b"exe"}, kind, "dev", "a"*40, "amd64")
+                cmd = run.call_args.args[0]
+                self.assertIn("/DSetupIcon=" + str(icons.BRAND / "octact.ico"), cmd)
+                self.assertIn("/DIcon=" + exe, cmd)
 
     def test_native_archives_and_modes(self):
         def build(args, root):

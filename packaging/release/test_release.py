@@ -10,6 +10,7 @@ import zipfile
 
 import bundle
 import installers
+import icons
 import publish
 import version
 
@@ -213,6 +214,34 @@ class Catalog(Scratch):
         for arch in ("amd64", "arm64"):
             for kind in ("cli", "desktop"):
                 files = {"octact": b"elf", "LICENSE": b"license"}
+                if kind == "desktop":
+                    # Fixture headers for the dependency-free release verifier.
+                    for size in (16, 24, 32, 48, 64, 128, 256, 512):
+                        files[f"hicolor/{size}x{size}/apps/octact.png"] = (
+                            b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR" + size.to_bytes(4, "big") * 2 + b"\x08\x06")
+                    files["hicolor/scalable/apps/octact.svg"] = (icons.BRAND / "octact-icon.svg").read_bytes()
+                    for name in icons.TRAY.values():
+                        files[name + ".png"] = (icons.BRAND / (name + ".png")).read_bytes()
+                    layout = installers.linux_files(files, kind)
+                    for key, value in files.items():
+                        prefix = "usr/share/icons/" if key.startswith("hicolor/") else "usr/lib/octact-desktop/"
+                        self.assertEqual(layout[prefix + key], value)
+                    self.assertIn(b"Icon=octact\nStartupWMClass=Octact\n",
+                                  layout["usr/share/applications/Octact.desktop"])
+                    path = "usr/share/icons/hicolor/16x16/apps/octact.png"
+                    for wrong in (b"bad", None):
+                        broken = layout.copy()
+                        if wrong:
+                            broken[path] = wrong
+                        else:
+                            del broken[path]
+                        with patch.object(installers, "linux_files", return_value=broken):
+                            bad = installers.deb(files, kind, "v1.2.3", arch)
+                        with self.assertRaises(ValueError):
+                            installers.read_deb(bad, kind, "v1.2.3", arch)
+                else:
+                    self.assertEqual(set(installers.linux_files(files, kind)),
+                                     {"usr/bin/octact", "usr/share/doc/octact-cli/LICENSE"})
                 blob = installers.deb(files, kind, "v1.2.3", arch)
                 self.assertEqual(installers.read_deb(blob, kind, "v1.2.3", arch), files)
                 with self.assertRaises(ValueError):
