@@ -23,6 +23,8 @@ Start with a [public issue](https://github.com/Rowe1104/Octact/issues/new/choose
 
 ## 提交与合入
 
+按[代码审查规范](REVIEW.md)逐条核实人工和 CodeRabbit 意见，在原讨论回复修复提交与验证结果或误报依据。
+
 按 [PR 模板](.github/pull_request_template.md)列明动机、风险、验证命令和未测项。开 PR 者跟进 CI、讨论、冲突、返修与重验直到可合并。`main` 要求通过 PR、跟上最新主线、按[工作流](.github/workflows/ci.yml)通过通用检查和四个原生目标并解决所有讨论。无旁路，禁止删除和强推。单维护者模式下强制审批数为 0，[CODEOWNERS](.github/CODEOWNERS) 用于标明评审归属。维护者仍须核实最新提交与证据。
 
 受托代理在推送、开 PR、合并、打标签、发布、改许可或付费前分别取得维护者授权。未获授权时只交付本地分支、提交、差异和仓库外证据。协作改动由协调者复核。
