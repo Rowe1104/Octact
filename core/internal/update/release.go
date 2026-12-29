@@ -255,3 +255,11 @@ func (q *lookup) check(ctx context.Context, current string, download bool) (Stat
 	s.State = "available"
 	return s, nil
 }
+
+// ReleasePage constructs the only browser targets the native bridge accepts.
+func ReleasePage(tag string) string {
+	if tagPattern.MatchString(tag) {
+		return tagURL + tag
+	}
+	return strings.TrimSuffix(releases, "/")
+}

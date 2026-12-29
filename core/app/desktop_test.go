@@ -4,11 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"octact/core/internal/localapi"
+	"fmt"
 	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
+
+	"octact/core/internal/localapi"
+	"octact/core/internal/update"
 )
 
 type testFrame struct{ commands []string }
@@ -77,6 +81,84 @@ func TestWakeDesktop(t *testing.T) {
 		}
 		if err := server.Close(t.Context()); err != nil {
 			t.Fatal(err)
+		}
+	}
+}
+
+type bridgeUpdateHost struct {
+	loopbackHost
+	update.Native
+	opened chan string
+}
+
+func (*bridgeUpdateHost) Target() (string, string) { return "linux", "amd64" }
+func (*bridgeUpdateHost) ReadSecretLine(context.Context, string) ([]byte, error) {
+	panic("unexpected prompt")
+}
+func (h *bridgeUpdateHost) OpenUpdateTarget(target string) error { h.opened <- target; return nil }
+
+type updateFrame struct {
+	testFrame
+	messages chan string
+}
+
+func (s *updateFrame) Deliver(value string) { s.messages <- value }
+
+func TestDesktopUpdateBoundary(t *testing.T) {
+	ctx := t.Context()
+	h := &bridgeUpdateHost{opened: make(chan string, 2)}
+	s := &updateFrame{messages: make(chan string, 16)}
+	d := document{nonce: "test", dir: t.TempDir(), host: h, busy: make(chan struct{}, 16)}
+	d.client.Token = "secret"
+	d.attachUpdates(ctx, s)
+	defer d.updates.Close(ctx)
+	send := func(id int, action, nonce, auth string, args map[string]any) {
+		raw, _ := json.Marshal(map[string]any{"v": 1, "id": fmt.Sprint(id), "nonce": nonce, "authorization": auth, "url": "window:" + action, "args": args})
+		d.receive(ctx, s, "A"+string(raw))
+	}
+	empty := map[string]any{}
+	send(1, "open-release", "bad", "Bearer secret", empty)
+	send(1, "open-release", "test", "Bearer bad", empty)
+	send(1, "update-status", "test", "Bearer secret", empty)
+	send(1, "open-release", "test", "Bearer secret", empty)
+	reply := func(id int, success bool) {
+		t.Helper()
+		select {
+		case data := <-s.messages:
+			var msg struct {
+				ID, Nonce string
+				Result    update.Status
+				Error     *struct{ Code string }
+			}
+			if err := json.Unmarshal([]byte(data), &msg); err != nil || msg.ID != fmt.Sprint(id) || msg.Nonce != "test" || success != (msg.Error == nil) || success && msg.Result.State != "idle" {
+				t.Fatal("unexpected reply", data)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("no update reply")
+		}
+	}
+	reply(1, true)
+	for i, op := range []string{"update-status", "update-check", "update-download", "update-cancel", "update-install", "update-open-dir", "open-release", "check-update", "open-release?url=bad"} {
+		id := i + 2
+		send(id, op, "test", "Bearer secret", map[string]any{"url": "https://github.com/Rowe1104/Octact/releases/../../evil", "directory": ".."})
+		reply(id, false)
+	}
+	send(12, "update-open-dir", "test", "Bearer secret", empty)
+	reply(12, false)
+	send(13, "update-install", "test", "Bearer secret", empty)
+	reply(13, false)
+	if len(h.opened) != 0 {
+		t.Fatal("renderer-controlled target opened")
+	}
+	send(14, "open-release", "test", "Bearer secret", empty)
+	reply(14, true)
+	const base = "https://github.com/Rowe1104/Octact/releases"
+	if len(h.opened) != 1 || <-h.opened != base {
+		t.Fatal("release fallback")
+	}
+	for _, tag := range []string{"v1.2.3?url=other", "v1.2.3#fragment", "v1.2.3/../x", "https://evil.example/"} {
+		if update.ReleasePage(tag) != base {
+			t.Fatal("untrusted release tag", tag)
 		}
 	}
 }

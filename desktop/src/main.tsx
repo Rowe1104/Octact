@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { api, Brand, Btn, describe, Banner, Toast, native } from "./common.tsx";
 import { onInbound } from "./bridge/native.ts";
 import type { Host, Settings, InboundStatus } from "./bridge/schema.ts";
+import { useUpdater } from "./update.tsx";
 import { SettingsPage } from "./preferences.tsx";
 import { Home } from "./home.tsx";
 import { IntegrationPage } from "./integration.tsx";
@@ -16,6 +17,7 @@ const pages = {
 } as const;
 type Page = keyof typeof pages;
 function App() {
+  const updater = useUpdater();
   const [page, go] = useState<Page>("hosts"),
     [auditDirection, filterAudit] = useState(""),
     [section, selectSection] = useState<"general" | "mesh">("general");
@@ -188,6 +190,10 @@ function App() {
             onClick={() => settings("general")}
           >
             <span>设置</span>
+            {(updater.status?.state === "available" ||
+              updater.status?.state === "ready") && (
+              <i className="update-dot" title="发现新版本" />
+            )}
           </Btn>
           <Btn
             title={light ? "切换深色" : "切换浅色"}
@@ -305,6 +311,7 @@ function App() {
             ) : (
               cfg && (
                 <SettingsPage
+                  updater={updater}
                   cfg={cfg}
                   section={section}
                   version={local?.status?.version}

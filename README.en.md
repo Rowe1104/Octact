@@ -14,6 +14,8 @@ These steps target the **complete v0.3.0 distribution**. Check the release versi
 
 **Treat connection codes as credentials.** Anyone holding a code can run commands and access files with the node account’s permissions. Share privately with trusted devices. If exposed, rotate the access token on the issuing host and replace any exposed mesh secret. By default, closing the window keeps the node running when a system tray is available. Choose Exit Octact from the tray menu to stop the node.
 
+In Settings, check for desktop updates and download a verified installer. On Windows you can install and restart. Linux shows the download folder and an apt command. See [updates and rollback](docs/development/updates.md).
+
 ## Downloads
 
 Choose one installer from the [same stable release](https://github.com/Rowe1104/Octact/releases/latest). Keep the v prefix in `<tag>`. Choose amd64 (x64) or arm64 for `<arch>`.

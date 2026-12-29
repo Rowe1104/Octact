@@ -15,3 +15,7 @@ type UpdateProxy interface {
 type WindowsInstaller interface {
 	LaunchWindowsInstaller(path, sha256 string) error
 }
+
+// UpdateOpener delegates a validated local directory or official release URL
+// to the OS. The renderer never supplies the target.
+type UpdateOpener interface{ OpenUpdateTarget(target string) error }

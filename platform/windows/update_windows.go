@@ -124,3 +124,15 @@ func (p platform) LaunchWindowsInstaller(path, expected string) error {
 	_ = child.Release()
 	return nil
 }
+
+func (platform) OpenUpdateTarget(target string) error {
+	name, err := syscall.UTF16PtrFromString(target)
+	if err != nil {
+		return err
+	}
+	result, _, _ := syscall.NewLazyDLL("shell32.dll").NewProc("ShellExecuteW").Call(0, uintptr(unsafe.Pointer(wideText("open"))), uintptr(unsafe.Pointer(name)), 0, 0, 1)
+	if result <= 32 {
+		return os.ErrInvalid
+	}
+	return nil
+}

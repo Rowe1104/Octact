@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { api, Btn, Copy, describe, Icon, useAction } from "./common.tsx";
+import { UpdatePanel, type Updater } from "./update.tsx";
+import { api, Copy, Icon, useAction } from "./common.tsx";
 import type { Settings } from "./bridge/schema.ts";
 import { address, label, relays } from "./validation.ts";
 
@@ -14,6 +15,7 @@ type Draft = {
 };
 
 export function SettingsPage({
+  updater,
   cfg,
   version,
   arch,
@@ -22,6 +24,7 @@ export function SettingsPage({
   changing,
   update,
 }: {
+  updater: Updater;
   cfg: Settings;
   version?: string;
   arch?: string;
@@ -33,7 +36,6 @@ export function SettingsPage({
   const [draft, edit] = useState<Partial<Draft>>({});
   const [visible, reveal] = useState(false),
     [stored, cache] = useState("");
-  const [check, show] = useState<{ title: string; text: string }>();
   const { busy, run, error, clear } = useAction();
   const target = useRef<HTMLElement>(null);
   useEffect(() => {
@@ -305,51 +307,12 @@ export function SettingsPage({
             </button>
           </div>
         </section>
-        <section className="panel" id="settings-update">
-          <h2>
-            <Icon name="download" size={19} />
-            版本与在线更新
-          </h2>
-          <div className="between">
-            <div>
-              Octact {version || "—"}　<small>{arch || "架构未知"}</small>
-            </div>
-            <Btn
-              icon="refresh"
-              className="outline"
-              disabled={busy || changing}
-              onClick={() =>
-                run(async () => {
-                  show({ title: "正在检查", text: "" });
-                  try {
-                    const res = await api("check_update");
-                    show({
-                      title: res.includes("已是最新")
-                        ? "已是最新"
-                        : "发现新版本",
-                      text: res,
-                    });
-                  } catch (e) {
-                    show({
-                      title: "检查失败",
-                      text: describe(e) + " · 请检查网络连接",
-                    });
-                  }
-                })
-              }
-            >
-              检查更新
-            </Btn>
-          </div>
-          {check && (
-            <div role="status" className="result">
-              <b>{check.title}</b>
-              <p>{check.text}</p>
-              {version && <Copy label="复制当前版本" value={version} />}
-            </div>
-          )}
-          {/* 更新进度与安装操作由后续更新接口提供。 */}
-        </section>
+        <UpdatePanel
+          updater={updater}
+          version={version}
+          arch={arch}
+          peers={cfg.inbound_peers.length}
+        />
       </fieldset>
       <div className="save">
         {error}

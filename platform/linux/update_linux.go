@@ -33,3 +33,25 @@ func (platform) UpdateMove(from *os.File, src string, to *os.File, dst string) e
 	}
 	return from.Sync()
 }
+
+func (platform) OpenUpdateTarget(target string) error {
+	// Use the installed GTK runtime's GIO launcher, without invoking a shell.
+	const gio = "/usr/bin/gio"
+	null, err := os.OpenFile(os.DevNull, os.O_RDWR, 0)
+	if err != nil {
+		return err
+	}
+	defer null.Close()
+	child, err := os.StartProcess(gio, []string{gio, "open", target}, &os.ProcAttr{Dir: "/", Files: []*os.File{null, null, null}})
+	if err != nil {
+		return err
+	}
+	state, err := child.Wait()
+	if err != nil {
+		return err
+	}
+	if !state.Success() {
+		return os.ErrInvalid
+	}
+	return nil
+}

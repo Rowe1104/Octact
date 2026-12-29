@@ -171,6 +171,48 @@ export function checkSetup(
   )
     throw Error("ERR_SETUP");
 }
+export const updateStatus = v.object({
+  revision: count,
+  state: v.picklist([
+    "idle",
+    "checking",
+    "up_to_date",
+    "ahead",
+    "available",
+    "downloading",
+    "ready",
+    "installing",
+    "error",
+  ]),
+  current: str,
+  latest: v.optional(str),
+  release_notes: v.optional(str),
+  asset_name: v.optional(str),
+  sha256: v.optional(v.pipe(str, v.regex(/^[a-f0-9]{64}$/))),
+  immutable_unverified: bool,
+  installer_started: bool,
+  rate_limit_reset: v.optional(count),
+  downloaded_bytes: count,
+  total_bytes: count,
+  percent: v.pipe(count, v.maxValue(100)),
+  bytes_per_sec: count,
+  path: v.optional(str),
+  directory: v.optional(str),
+  command: v.optional(str),
+  error_code: v.optional(str),
+  message: v.optional(str),
+});
+export type UpdateStatus = v.InferOutput<typeof updateStatus>;
+export const updateActions = {
+  update_status: "window:update-status",
+  update_check: "window:update-check",
+  update_download: "window:update-download",
+  update_cancel: "window:update-cancel",
+  update_install: "window:update-install",
+  update_open_dir: "window:update-open-dir",
+  open_release: "window:open-release",
+} as const;
+export type UpdateAction = keyof typeof updateActions;
 export const results = {
   mcp: v.object({
     jsonrpc: v.literal("2.0"),
@@ -197,7 +239,13 @@ export const results = {
   audit_query: v.array(event),
   audit_export: v.union([v.object({ path: str }), v.object({ content: str })]),
   shutdown: ok,
-  check_update: str,
+  update_status: updateStatus,
+  update_check: updateStatus,
+  update_download: updateStatus,
+  update_cancel: updateStatus,
+  update_install: updateStatus,
+  update_open_dir: updateStatus,
+  open_release: updateStatus,
 };
 export type Op = keyof typeof results;
 export type Result<K extends Op> = v.InferOutput<(typeof results)[K]>;

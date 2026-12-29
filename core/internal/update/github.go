@@ -156,15 +156,23 @@ func github() *http.Client { return githubFor(nil) }
 
 func proxyFor(system ports.UpdateProxy) func(*http.Request) (*url.URL, error) {
 	return func(r *http.Request) (*url.URL, error) {
-		proxy, err := http.ProxyFromEnvironment(r)
+		if system == nil {
+			proxy, err := http.ProxyFromEnvironment(r)
+			if err != nil {
+				return nil, errProxy
+			}
+			return proxy, nil
+		}
+		// Windows settings can change while the desktop is in the tray.
+		env := httpproxy.FromEnvironment()
+		proxy, err := env.ProxyFunc()(r.URL)
 		if err != nil {
 			return nil, errProxy
 		}
-		if proxy != nil || system == nil {
+		if proxy != nil {
 			return proxy, nil
 		}
 		// A nil environment result can also mean an explicit NO_PROXY bypass.
-		env := httpproxy.FromEnvironment()
 		env.HTTPSProxy = "http://proxy.invalid"
 		env.HTTPProxy = env.HTTPSProxy
 		if probe, _ := env.ProxyFunc()(r.URL); probe == nil {

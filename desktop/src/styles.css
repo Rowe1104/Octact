@@ -1536,3 +1536,114 @@ article code {
     font-size: 12px;
   }
 }
+
+footer button[title="设置"] {
+  position: relative;
+}
+.update-dot {
+  position: absolute;
+  top: 7px;
+  right: 7px;
+  width: 7px;
+  height: 7px;
+  background: var(--accent);
+  border-radius: 50%;
+  box-shadow: 0 0 0 2px var(--side);
+}
+.update-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  border-top: 1px solid var(--edge);
+  padding-top: 14px;
+  overflow-wrap: anywhere;
+}
+.update-asset {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  font-size: 13px;
+  user-select: text;
+}
+.update-hash {
+  color: var(--muted);
+  font-size: 12px;
+}
+.update-hash code {
+  font-size: 12px;
+  user-select: all;
+  overflow-wrap: anywhere;
+}
+.update-body summary {
+  cursor: pointer;
+  color: var(--accent);
+  font-size: 13px;
+  width: fit-content;
+}
+.update-body pre {
+  margin-top: 8px;
+  max-height: min(140px, 19vh);
+  padding: 10px 14px;
+  font-family: inherit;
+}
+.update-warning {
+  font-size: 13px;
+  color: var(--medium);
+  background: color-mix(in srgb, var(--medium) 9%, transparent);
+  border-left: 3px solid var(--medium);
+  padding: 10px 14px;
+  border-radius: 6px;
+}
+.update-progress {
+  display: grid;
+  gap: 6px;
+  font-variant-numeric: tabular-nums;
+  font-size: 13px;
+  color: var(--muted);
+}
+.update-progress b {
+  color: var(--accent);
+}
+.update-progress progress::-webkit-progress-value {
+  background: var(--accent);
+  border-radius: 8px;
+  transition: width 0.18s linear;
+}
+.apt-command {
+  display: block;
+  overflow-x: auto;
+  white-space: nowrap;
+  user-select: all;
+  border-radius: 8px;
+  padding: 10px;
+  background: var(--bg);
+}
+@media (max-height: 530px) {
+  .update-body {
+    gap: 8px;
+    padding-top: 9px;
+  }
+  .update-body pre {
+    max-height: 60px;
+  }
+  .update-warning {
+    padding: 6px 10px;
+  }
+  .update-actions {
+    gap: 5px;
+  }
+}
+
+.update-body [role="status"] {
+  font-weight: 600;
+}
+.update-progress progress {
+  border: none;
+  border-radius: 8px;
+  overflow: hidden;
+  appearance: none;
+}
+.update-progress progress::-webkit-progress-bar {
+  background: var(--edge);
+}

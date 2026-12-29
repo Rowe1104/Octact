@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { connect } from "../src/bridge/native.ts";
+import { connect, onUpdate } from "../src/bridge/native.ts";
 import { checkSetup, toolGroups, parse } from "../src/bridge/schema.ts";
 import { demo } from "../src/bridge/demo.ts";
 
@@ -214,4 +214,30 @@ test("new tools remain visible, unknown categories are grouped", () => {
     tools: [{ name: "new_tool", category: "new" }],
   });
   assert.deepEqual(toolGroups(data), [{ label: "其他", tools: ["new_tool"] }]);
+});
+
+test("authenticated update events reject wrong origin, nonce and invalid progress", async () => {
+  const { win, runtime, reply, handlers, sent } = fixture();
+  const call = connect(win, runtime);
+  const seen = [];
+  const unsubscribe = onUpdate((s) => seen.push(s));
+  const result = await demo("update_status");
+  const packet = { event: "window:update", result };
+  handlers.message({
+    origin: "https://invalid.example",
+    source: win,
+    data: JSON.stringify({ ...packet, v: 1, nonce: runtime.nonce }),
+  });
+  reply({ ...packet, nonce: "wrong" });
+  reply(packet, {});
+  reply({ ...packet, result: { ...result, percent: 101 } });
+  reply(packet);
+  unsubscribe();
+  reply(packet);
+  assert.deepEqual(seen, [result]);
+  const status = call("update_status");
+  assert.equal(sent[0].url, "window:update-status");
+  reply({ result });
+  assert.deepEqual(await status, result);
+  handlers.pagehide();
 });

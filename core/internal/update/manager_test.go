@@ -45,6 +45,10 @@ func TestEnvironmentProxyWins(t *testing.T) {
 	if got, err := proxy(r); err != nil || got == nil || got.Port() != "8123" {
 		t.Fatal("env proxy", err)
 	}
+	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:8124")
+	if got, err := proxy(r); err != nil || got == nil || got.Port() != "8124" {
+		t.Fatal("stale proxy", got, err)
+	}
 	r, _ = http.NewRequest("GET", tagsAPI+"v1.0.0", nil)
 	if got, err := proxy(r); err != nil || got != nil {
 		t.Fatal("bypass", err)
@@ -295,5 +299,31 @@ func TestInstallerTamperingAndErrors(t *testing.T) {
 	}
 	if networkError(t.Context(), errors.New("offline")) != errOffline || networkError(t.Context(), errProxy) != errProxy {
 		t.Fatal("classification")
+	}
+}
+
+func TestShutdownDuringTransfer(t *testing.T) {
+	events := make(chan Status, 8)
+	m := NewManager(&testHost{system: "windows"}, "dev", t.TempDir(), func(s Status) { events <- s })
+	m.status = Status{State: "available", Latest: "v1.0.0", AssetName: desktopName("v1.0.0", "windows", "amd64"), TotalBytes: 10, SHA256: digest([]byte("chunkchunk"))}
+	m.lookup.client.Transport = transport(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(&blockingReader{ctx: r.Context()}), ContentLength: 10}, nil
+	})
+	if err := m.Download(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	start := await(t, events, "downloading")
+	progress := await(t, events, "downloading")
+	if progress.Revision <= start.Revision {
+		t.Fatal("non-monotonic progress")
+	}
+	if err := m.Close(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if m.Status().ErrorCode != "ERR_CANCELLED" || m.Check(t.Context()) != errBusy {
+		t.Fatal(m.Status())
+	}
+	if entries, err := os.ReadDir(m.dir); err != nil || len(entries) != 0 {
+		t.Fatal(entries, err)
 	}
 }

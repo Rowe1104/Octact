@@ -1,6 +1,10 @@
 import { safeParse } from "valibot";
 import {
   inboundStatus,
+  updateStatus,
+  updateActions,
+  type UpdateStatus,
+  type UpdateAction,
   type InboundStatus,
   parse,
   results,
@@ -28,6 +32,16 @@ export function onInbound(listener: (status: InboundStatus) => void) {
   return () => {
     subscribers.delete(listener);
   };
+}
+const updates = new Set<(status: UpdateStatus) => void>();
+export function onUpdate(listener: (status: UpdateStatus) => void) {
+  updates.add(listener);
+  return () => {
+    updates.delete(listener);
+  };
+}
+export function publishUpdate(status: UpdateStatus) {
+  for (const listener of updates) listener(status);
 }
 type Finish = (err?: string, result?: unknown) => void;
 export function connect(
@@ -64,6 +78,11 @@ export function connect(
       return;
     }
     if (closed || m?.v !== 1 || m.nonce !== nonce) return;
+    if (m.event === "window:update") {
+      const status = safeParse(updateStatus, m.result);
+      if (status.success) publishUpdate(status.output);
+      return;
+    }
     if (m.event === "window:inbound") {
       const status = safeParse(inboundStatus, m.result);
       if (status.success)
@@ -87,8 +106,8 @@ export function connect(
     const url =
       op === "clipboard_write"
         ? "window:clipboard"
-        : op === "check_update"
-          ? "window:check-update"
+        : Object.hasOwn(updateActions, op)
+          ? updateActions[op as UpdateAction]
           : "http://" + addr + "/v2/" + op;
     const message = JSON.stringify({
       v: 1,

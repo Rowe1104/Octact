@@ -79,8 +79,13 @@ func saveInstaller(ctx context.Context, c *http.Client, dir string, s Status, re
 	if err != nil {
 		return "", errDisk
 	}
-	if reuse && os.MkdirAll(dir, 0700) != nil {
-		return "", errDisk
+	if reuse {
+		if os.MkdirAll(dir, 0700) != nil {
+			return "", errDisk
+		}
+		if st, e := os.Lstat(dir); e != nil || !st.IsDir() || st.Mode()&os.ModeSymlink != 0 {
+			return "", errDisk
+		}
 	}
 	path := filepath.Join(dir, s.AssetName)
 	if _, err = os.Lstat(path); err == nil {

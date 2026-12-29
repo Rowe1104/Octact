@@ -60,6 +60,29 @@ try {
           location.origin,
         );
       };
+      let update = {
+        revision: 0,
+        current: "v0.3.0",
+        state: "idle",
+        immutable_unverified: false,
+        installer_started: false,
+        downloaded_bytes: 0,
+        total_bytes: 0,
+        percent: 0,
+        bytes_per_sec: 0,
+      };
+      window.sendUpdate = (patch, nonce = "n".repeat(43)) => {
+        update = { ...update, ...patch, revision: update.revision + 1 };
+        window.postMessage(
+          JSON.stringify({
+            v: 1,
+            nonce,
+            event: "window:update",
+            result: update,
+          }),
+          location.origin,
+        );
+      };
       const runtime = {
         addEventListener(_, listener) {
           receive = listener;
@@ -75,10 +98,13 @@ try {
             if (
               raw[0] !== "A" ||
               m.authorization !== "Bearer " + "t".repeat(43) ||
-              m.args.text !== "[]"
+              ![
+                "[]",
+                "sudo apt install ./Octact-desktop-v0.4.0-linux-amd64.deb",
+              ].includes(m.args.text)
             )
               throw Error("clipboard");
-            events.push(["clipboard_write"]);
+            events.push(["clipboard_write", m.args.text]);
             window.postMessage(
               JSON.stringify({
                 v: 1,
@@ -91,10 +117,48 @@ try {
             return;
           }
           if (
+            [
+              "window:update-status",
+              "window:update-check",
+              "window:update-download",
+              "window:update-cancel",
+              "window:update-install",
+              "window:update-open-dir",
+              "window:open-release",
+            ].includes(m.url)
+          ) {
+            if (
+              raw[0] !== "A" ||
+              m.authorization !== "Bearer " + "t".repeat(43) ||
+              Object.keys(m.args).length
+            )
+              throw Error("update auth");
+            events.push([m.url, m.args]);
+            if (m.url === "window:update-check")
+              window.sendUpdate({ state: "checking" });
+            if (m.url === "window:update-download")
+              window.sendUpdate({ state: "downloading" });
+            if (m.url === "window:update-cancel")
+              window.sendUpdate({
+                state: "error",
+                error_code: "ERR_CANCELLED",
+              });
+            if (m.url === "window:update-install")
+              window.sendUpdate({ state: "installing" });
+            const data = JSON.stringify({
+              v: 1,
+              id: m.id,
+              nonce: m.nonce,
+              result: update,
+            });
+            if (shell === "windows") receive({ data });
+            else window.postMessage(data, location.origin);
+            return;
+          }
+          if (
             raw[0] !== "A" ||
             m.authorization !== "Bearer " + "t".repeat(43) ||
-            (m.url !== "window:check-update" &&
-              !m.url.startsWith("http://127.0.0.1:23456/v2/"))
+            !m.url.startsWith("http://127.0.0.1:23456/v2/")
           )
             throw Error("invalid request");
           const op = m.url.split("/").pop();
@@ -120,7 +184,6 @@ try {
                 },
               },
             ],
-            "window:check-update": "已是最新版本 v0.3.0",
             audit_query: [],
             mcp: {
               jsonrpc: "2.0",
@@ -432,8 +495,152 @@ try {
     await save.click();
     await page.getByText("设置已同步").waitFor();
     assert.ok(await save.isDisabled());
-    await page.getByText("检查更新").click();
-    await page.getByText("已是最新", { exact: true }).waitFor();
+    const panel = page.locator("#settings-update");
+    const send = async (patch) =>
+      page.evaluate((p) => window.sendUpdate(p), patch);
+    const shot = async (file, light = false) => {
+      if (!process.env.OCTACT_EVIDENCE) return;
+      const theme = light ? "切换浅色" : "切换深色";
+      if (await page.getByTitle(theme).count())
+        await page.getByTitle(theme).click();
+      await page.locator(light ? "html.light" : "html:not(.light)").waitFor();
+      await page.setViewportSize({ width: 1024, height: 680 });
+      await panel.evaluate((el) => el.scrollIntoView({ block: "end" }));
+      await page.mouse.move(4, 4);
+      await page.screenshot({
+        path: join(process.env.OCTACT_EVIDENCE, file + ".png"),
+        animations: "disabled",
+      });
+    };
+    await page.evaluate(() =>
+      window.sendUpdate({ state: "ready" }, "x".repeat(43)),
+    );
+    await panel.getByText("检查更新").click();
+    await panel.getByText("正在检查更新…").waitFor();
+    await send({ state: "up_to_date" });
+    await panel.getByText("已是最新版本", { exact: true }).waitFor();
+    await panel.getByText("重新检查").click();
+    await send({ state: "ahead", latest: "v0.2.0" });
+    await panel.getByText(/当前版本高于最新正式版 v0.2.0/).waitFor();
+    const asset =
+      shell === "windows"
+        ? "Octact-desktop-v0.4.0-windows-amd64-Setup.exe"
+        : "Octact-desktop-v0.4.0-linux-amd64.deb";
+    const available = {
+      state: "available",
+      latest: "v0.4.0",
+      asset_name: asset,
+      sha256:
+        "7e8f2016c3571ad40ca31bf26bf184790993b9135b10f83029487c16baf5241a",
+      total_bytes: 40 * 1048576,
+      immutable_unverified: true,
+      rate_limit_reset: Math.floor(Date.now() / 1000) + 1800,
+      release_notes:
+        "改进主机连接状态显示，支持从系统托盘恢复窗口。\n修复切换网络后检查更新失败的问题。",
+    };
+    await send(available);
+    await page.getByTitle("发现新版本").waitFor();
+    await panel.getByText(/未能复核发布不可变/).waitFor();
+    await panel.getByText("更新日志").click();
+    assert.equal(await panel.getByText(/已通过 SHA-256 校验/).count(), 0);
+    await panel.getByText("查看发布页").click();
+    await page.setViewportSize({ width: 720, height: 480 });
+    assert.ok(await panel.evaluate((el) => el.scrollWidth <= el.clientWidth));
+    if (shell === "windows") {
+      await shot("update-available-ratelimit-light", true);
+      await shot("update-available-ratelimit-dark");
+    }
+    await panel.getByText("下载更新").click();
+    await send({
+      state: "downloading",
+      downloaded_bytes: 16 * 1048576,
+      percent: 40,
+      bytes_per_sec: 3276800,
+    });
+    await panel.getByText("40%").waitFor();
+    await page.evaluate(() =>
+      window.postMessage(
+        JSON.stringify({
+          v: 1,
+          nonce: "n".repeat(43),
+          event: "window:update",
+          result: {
+            revision: 0,
+            state: "idle",
+            current: "v0.3.0",
+            immutable_unverified: false,
+            installer_started: false,
+            downloaded_bytes: 0,
+            total_bytes: 0,
+            bytes_per_sec: 0,
+            percent: 0,
+          },
+        }),
+        location.origin,
+      ),
+    );
+    await panel.getByText("3.1 MB/s").waitFor();
+    if (shell === "windows") await shot("update-downloading-dark");
+    await panel.getByText("取消下载").click();
+    await panel.getByText(/已取消下载/).waitFor();
+    for (const [error_code, message] of [
+      ["ERR_LIMIT", "预计重置时间"],
+      ["ERR_UPDATE_HASH", "校验失败"],
+      ["ERR_UPDATE_DISK", "磁盘空间"],
+      ["ERR_UPDATE_PROXY", "无法连接代理"],
+    ]) {
+      await send({ state: "error", error_code });
+      await panel.getByText(message, { exact: false }).waitFor();
+    }
+    if (shell === "windows") await shot("update-error-dark");
+    await panel.getByText("重试").click();
+    await send({ ...available, immutable_unverified: false });
+    await panel.getByText("下载更新").click();
+    const command = "sudo apt install ./" + asset;
+    await send({
+      state: "ready",
+      percent: 100,
+      command: shell === "linux" ? command : undefined,
+      directory: "/example/updates",
+      path: "/example/updates/" + asset,
+    });
+    await panel.getByText(/安装包已就绪/).waitFor();
+    await panel.getByText("打开所在目录").click();
+    if (shell === "linux") {
+      await shot("update-ready-linux-light", true);
+      await panel.getByText("复制安装命令").click();
+      await page.waitForFunction(
+        (command) =>
+          window.events.some(
+            ([op, v]) => op === "clipboard_write" && v === command,
+          ),
+        command,
+      );
+    } else {
+      await push("n".repeat(43), 2);
+      await shot("update-ready-win-dark");
+      await panel.getByText("立即安装并重启").click();
+      const dialog = page.getByRole("dialog");
+      await dialog.getByText(/当前有 2 台设备连接本机/).waitFor();
+      await dialog.getByText("取消").click();
+      assert.ok(
+        await page.evaluate(
+          () => !window.events.some(([op]) => op === "window:update-install"),
+        ),
+      );
+      await panel.getByText("立即安装并重启").click();
+      await dialog.getByText("确认安装并重启").click();
+      await panel.getByText(/正在启动安装程序/).waitFor();
+      assert.equal(
+        await page.evaluate(
+          () =>
+            window.events.filter(([op]) => op === "window:update-install")
+              .length,
+        ),
+        1,
+      );
+    }
+    await page.setViewportSize({ width: 960, height: 640 });
     await page.getByTitle("MCP & Skills").click();
     await page.getByText("当前版本未提供客户端检测信息").waitFor();
     await page.getByText("MCP Tools · 1").waitFor();

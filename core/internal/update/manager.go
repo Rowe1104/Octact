@@ -14,6 +14,7 @@ import (
 // Status is a value snapshot. Installer paths are local-only and never
 // accepted back as inputs from the renderer.
 type Status struct {
+	Revision            uint64 `json:"revision"`
 	InstallerStarted    bool   `json:"installer_started"`
 	State               string `json:"state"`
 	Current             string `json:"current"`
@@ -38,6 +39,8 @@ type Manager struct {
 	mu       sync.Mutex
 	status   Status
 	cancel   context.CancelFunc
+	done     chan struct{}
+	closed   bool
 	notify   func(Status)
 	dir      string
 	lookup   lookup
@@ -75,7 +78,7 @@ func (m *Manager) start(ctx context.Context, action string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	s := m.status
-	if m.cancel != nil || s.State == "installing" {
+	if m.closed || m.cancel != nil || s.State == "installing" {
 		return errBusy
 	}
 	switch action {
@@ -92,9 +95,11 @@ func (m *Manager) start(ctx context.Context, action string) error {
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	m.cancel = cancel
+	m.done = make(chan struct{})
+	s.Revision = m.status.Revision + 1
 	s.State = action
 	m.status = s
-	go m.run(ctx, s)
+	go m.run(ctx, s, m.done)
 	return nil
 }
 
@@ -104,7 +109,8 @@ func (m *Manager) emit(s Status) {
 	}
 }
 
-func (m *Manager) run(ctx context.Context, s Status) {
+func (m *Manager) run(ctx context.Context, s Status, done chan struct{}) {
+	defer close(done)
 	m.emit(s)
 	var err error
 	switch s.State {
@@ -119,6 +125,7 @@ func (m *Manager) run(ctx context.Context, s Status) {
 				s.Percent = int(min(99, n*100/total))
 			}
 			m.mu.Lock()
+			s.Revision = m.status.Revision + 1
 			m.status = s
 			m.mu.Unlock()
 			m.emit(s)
@@ -165,6 +172,7 @@ func (m *Manager) run(ctx context.Context, s Status) {
 	m.mu.Lock()
 	m.cancel()
 	m.cancel = nil
+	s.Revision = m.status.Revision + 1
 	m.status = s
 	m.mu.Unlock()
 	m.emit(s)
@@ -188,4 +196,24 @@ func (m *Manager) launch(ctx context.Context, s Status) error {
 		return errLaunch
 	}
 	return nil
+}
+
+// Close prevents new jobs and lets a cancelled download unlink its partial file.
+func (m *Manager) Close(ctx context.Context) error {
+	m.mu.Lock()
+	m.closed = true
+	if m.cancel != nil {
+		m.cancel()
+	}
+	done := m.done
+	m.mu.Unlock()
+	if done == nil {
+		return nil
+	}
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
