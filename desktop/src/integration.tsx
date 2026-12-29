@@ -9,6 +9,7 @@ import {
   Modal,
   Toolbar,
   useAction,
+  useI18n,
 } from "./common.tsx";
 import { Connection, Capacity } from "./home.tsx";
 import {
@@ -20,31 +21,36 @@ import {
 } from "./bridge/schema.ts";
 
 type Client = Integration["clients"][number];
-function installed(label: string, value: boolean) {
+function Installed({ label, value }: { label: string; value: boolean }) {
+  const { t } = useI18n();
   return (
     <span className={value ? "yes" : "muted"}>
-      {label} {value ? "已安装" : "未安装"}
+      {t(value ? "integration.installed" : "integration.notInstalled", {
+        label,
+      })}
     </span>
   );
 }
 export function IntegrationPage() {
+  const { locale, t } = useI18n();
   const [info, set] = useState<Integration>(),
     [remove, ask] = useState<Client>(),
-    [message, notify] = useState("");
+    [message, notify] = useState<{ text: string; alert: boolean }>();
   const { busy, run, error } = useAction();
   async function load() {
     set(await api("integration_status"));
   }
   useEffect(() => {
     void run(load);
-  }, []);
+  }, [locale]);
 
   const eligible = info?.clients.filter((c) => c.detected && !c.error) ?? [];
   const [expanded, expand] = useState("");
   function change(clients: Client[], install: boolean) {
-    notify("");
+    notify(undefined);
     void run(async () => {
       const feedback: string[] = [];
+      let failed = false;
       try {
         for (const client of clients) {
           const agent = client.id;
@@ -59,17 +65,32 @@ export function IntegrationPage() {
             checkSetup(response, agent, install);
             const r = response.results[0];
             feedback.push(
-              client.name +
-                (install
-                  ? " · 写入 " + r.skills_written + " 个技能"
-                  : " · 已移除") +
-                (r.backup_path ? " · 备份 " + r.backup_path : ""),
+              (install
+                ? t(
+                    r.skills_written === 1
+                      ? "integration.skillsWrittenOne"
+                      : "integration.skillsWrittenMany",
+                    { name: client.name, count: r.skills_written },
+                  )
+                : t("integration.removed", { name: client.name })) +
+                (r.backup_path
+                  ? t("integration.backup", { path: r.backup_path })
+                  : ""),
             );
           } catch (e) {
-            feedback.push(client.name + " · 失败 " + describe(e));
+            failed = true;
+            feedback.push(
+              t("integration.failed", {
+                name: client.name,
+                error: describe(e, locale),
+              }),
+            );
           }
         }
-        notify(feedback.join("\n") + "\n请重载客户端使已写入的配置生效。");
+        notify({
+          text: feedback.join("\n") + "\n" + t("integration.reloadHint"),
+          alert: failed,
+        });
         await load();
       } finally {
         ask(undefined);
@@ -80,7 +101,7 @@ export function IntegrationPage() {
     <>
       <Toolbar>
         <Btn
-          title="重新检测"
+          title={t("integration.redetect")}
           icon="refresh"
           disabled={busy}
           onClick={() => run(load)}
@@ -91,29 +112,25 @@ export function IntegrationPage() {
           disabled={busy || !eligible.length}
           onClick={() => change(eligible, true)}
         >
-          全部一键接入
+          {t("integration.installAll")}
         </Btn>
       </Toolbar>
       <div className="between">
-        <h2>客户端接入</h2>
-        <small>批量接入仅包含已检测且配置可用的客户端</small>
+        <h2>{t("integration.clientsHeading")}</h2>
+        <small>{t("integration.clientsHint")}</small>
       </div>
-      <small>
-        一键安装默认包含 MCP 和 Skills。仅使用标准 stdio MCP
-        时，在「快速接入」复制适合客户端的 JSON 或 TOML 配置。Skills
-        是控制端的可选指南。
-      </small>
+      <small>{t("integration.mcpOptionalNote")}</small>
       {error}
       {message && (
-        <Banner alert={message.includes("失败")} close={() => notify("")}>
-          {message}
+        <Banner alert={message.alert} close={() => notify(undefined)}>
+          {message.text}
         </Banner>
       )}
       {info && (
         <>
           <div className="panel clients">
             {!info.clients.length && (
-              <div className="empty">当前版本未提供客户端检测信息</div>
+              <div className="empty">{t("integration.noClients")}</div>
             )}
             {info.clients.map((c) => {
               const active = c.mcp_installed || c.skills_installed,
@@ -127,7 +144,7 @@ export function IntegrationPage() {
                   <button
                     className="client-name"
                     aria-expanded={expanded === c.id}
-                    title="查看配置路径"
+                    title={t("integration.showPaths")}
                     onClick={() => expand(expanded === c.id ? "" : c.id)}
                   >
                     <span aria-hidden className={"mark " + c.id}>
@@ -150,16 +167,24 @@ export function IntegrationPage() {
                   </button>
                   <small className="row">
                     <i className={c.detected ? "online" : ""} />
-                    {c.detected ? "已检测" : "未检测"}
+                    {c.detected
+                      ? t("integration.detected")
+                      : t("integration.notDetected")}
                   </small>
-                  {installed("MCP", c.mcp_installed)}
+                  <Installed label="MCP" value={c.mcp_installed} />
                   <span>
                     {mcpOnly ? (
-                      <span className="muted">Skills 可选</span>
+                      <span className="muted">
+                        {t("integration.skillsOptional")}
+                      </span>
                     ) : (
-                      installed("Skills", c.skills_installed)
+                      <Installed label="Skills" value={c.skills_installed} />
                     )}
-                    {shared && <small className="shared">共享技能目录</small>}
+                    {shared && (
+                      <small className="shared">
+                        {t("integration.sharedSkillsDir")}
+                      </small>
+                    )}
                   </span>
                   <div className="row">
                     <button
@@ -168,12 +193,12 @@ export function IntegrationPage() {
                       onClick={() => change([c], true)}
                     >
                       {full
-                        ? "更新"
+                        ? t("integration.actionUpdate")
                         : mcpOnly
-                          ? "选装 Skills"
+                          ? t("integration.actionAddSkills")
                           : active
-                            ? "补全安装"
-                            : "一键安装"}
+                            ? t("integration.actionComplete")
+                            : t("integration.actionInstall")}
                     </button>
                     {active && (
                       <button
@@ -181,33 +206,41 @@ export function IntegrationPage() {
                         disabled={busy}
                         onClick={() => ask(c)}
                       >
-                        移除
+                        {t("integration.actionRemove")}
                       </button>
                     )}
                   </div>
                   {(c.error || !c.detected) && (
                     <div className="paths">
                       <small className={c.error ? "bad" : ""}>
-                        {c.error || "未检测到客户端，可手动配置。"}
+                        {c.error || t("integration.notDetectedHint")}
                       </small>
                       <button
                         onClick={() =>
                           document.getElementById("quick")?.focus()
                         }
                       >
-                        前往快速接入
+                        {t("integration.gotoQuick")}
                       </button>
                     </div>
                   )}
                   {expanded === c.id && (
                     <div className="paths">
                       {[
-                        ["配置路径", c.config_path],
-                        ["技能目录", c.skills_dir],
-                      ].map(([k, v]) => (
+                        [
+                          t("integration.configPath"),
+                          t("integration.copyConfigPath"),
+                          c.config_path,
+                        ],
+                        [
+                          t("integration.skillsDir"),
+                          t("integration.copySkillsDir"),
+                          c.skills_dir,
+                        ],
+                      ].map(([k, copyLabel, v]) => (
                         <div key={k} className="between">
                           <code>{v}</code>
-                          <Copy label={"复制" + k} value={v} />
+                          <Copy label={copyLabel} value={v} />
                         </div>
                       ))}
                     </div>
@@ -217,30 +250,29 @@ export function IntegrationPage() {
             })}
           </div>
           {remove && (
-            <Modal title="移除接入" busy={busy} close={() => ask(undefined)}>
-              <p>移除 {remove.name} 中的 Octact MCP 配置与 Skills？</p>
+            <Modal
+              title={t("integration.removeModalTitle")}
+              busy={busy}
+              close={() => ask(undefined)}
+            >
+              <p>{t("integration.removeModalBody", { name: remove.name })}</p>
               {info.clients.some(
                 (c) => c.id !== remove.id && c.skills_dir === remove.skills_dir,
-              ) && (
-                <p>
-                  共享技能目录受保护。若另一客户端仍接入 Octact
-                  MCP，将保留其中的技能。
-                </p>
-              )}
+              ) && <p>{t("integration.removeModalShared")}</p>}
               <div className="actions">
                 <button
                   disabled={busy}
                   className="outline"
                   onClick={() => ask(undefined)}
                 >
-                  取消
+                  {t("common.cancel")}
                 </button>
                 <button
                   disabled={busy}
                   className="danger"
                   onClick={() => change([remove], false)}
                 >
-                  确认移除
+                  {t("integration.confirmRemove")}
                 </button>
               </div>
             </Modal>
@@ -253,8 +285,13 @@ export function IntegrationPage() {
   );
 }
 function Quick({ data }: { data: Integration }) {
+  const { t } = useI18n();
   const [tab, select] = useState(0);
-  const labels = ["AI 安装提示词", "MCP JSON", "MCP TOML"];
+  const labels = [
+    t("integration.tabPrompt"),
+    t("integration.tabJson"),
+    t("integration.tabToml"),
+  ];
   const text = [
     data.ai_install_prompt,
     data.mcp_json_snippet,
@@ -263,22 +300,26 @@ function Quick({ data }: { data: Integration }) {
   return (
     <section className="panel quick" id="quick" tabIndex={-1}>
       <div className="between">
-        <h2>快速接入</h2>
+        <h2>{t("integration.quickHeading")}</h2>
         <small>
-          标准输入输出 · stdio　<code>octact mcp</code>
+          {t("integration.quickStdio")} · <code>octact mcp</code>
         </small>
       </div>
       <div className="between">
         <div className="segment">
           {labels.map((l, i) => (
-            <button key={l} aria-pressed={tab === i} onClick={() => select(i)}>
+            <button key={i} aria-pressed={tab === i} onClick={() => select(i)}>
               {l}
             </button>
           ))}
         </div>
-        <Copy primary label={"复制 " + labels[tab]} value={text} />
+        <Copy
+          primary
+          label={t("integration.copySnippet", { label: labels[tab] })}
+          value={text}
+        />
       </div>
-      <pre>{text || "当前版本未提供此配置"}</pre>
+      <pre>{text || t("integration.snippetUnavailable")}</pre>
     </section>
   );
 }
@@ -331,6 +372,7 @@ function Markdown({ text, summary }: { text: string; summary?: string }) {
   );
 }
 function Catalog({ data }: { data: Integration }) {
+  const { locale, t } = useI18n();
   const [tab, select] = useState(0),
     [preview, open] = useState<{
       title: string;
@@ -341,24 +383,22 @@ function Catalog({ data }: { data: Integration }) {
     [raw, toggle] = useState(false),
     [tool, inspect] = useState("");
   const { run, busy, error } = useAction();
-  const groups = toolGroups(data);
+  const groups = toolGroups(data, locale);
   const selected = data.tools.find(
-    (t) => typeof t !== "string" && t.name === tool,
+    (item) => typeof item !== "string" && item.name === tool,
   );
   return (
     <>
       <div className="between browser">
         <div className="tabs">
           {[
-            "MCP Tools · " + groups.flatMap((g) => g.tools).length,
-            "Resources & Prompts",
-            "内置 Skills",
+            t("integration.tabTools", {
+              count: groups.flatMap((g) => g.tools).length,
+            }),
+            t("integration.tabResourcesPrompts"),
+            t("integration.tabSkills"),
           ].map((name, i) => (
-            <button
-              key={name}
-              aria-pressed={tab === i}
-              onClick={() => select(i)}
-            >
+            <button key={i} aria-pressed={tab === i} onClick={() => select(i)}>
               {name}
             </button>
           ))}
@@ -384,7 +424,7 @@ function Catalog({ data }: { data: Integration }) {
               })
             }
           >
-            试调 hosts_list
+            {t("integration.probeHosts")}
           </Btn>
         )}
       </div>
@@ -407,9 +447,9 @@ function Catalog({ data }: { data: Integration }) {
                 <section className="between paths">
                   <span>
                     {(typeof selected === "object" && selected.description) ||
-                      "暂无说明"}
+                      t("integration.noDescription")}
                   </span>
-                  <Copy label="复制工具名" value={tool} />
+                  <Copy label={t("integration.copyToolName")} value={tool} />
                 </section>
               )}
             </div>
@@ -427,7 +467,12 @@ function Catalog({ data }: { data: Integration }) {
                   <div className="panel result" key={item.name}>
                     <div className="between">
                       <code>{item.uri || item.name}</code>
-                      {item.uri && <Copy label="复制 URI" value={item.uri} />}
+                      {item.uri && (
+                        <Copy
+                          label={t("integration.copyUri")}
+                          value={item.uri}
+                        />
+                      )}
                     </div>
                     <p>{item.description}</p>
                     <div className="row">
@@ -472,10 +517,10 @@ function Catalog({ data }: { data: Integration }) {
         </div>
       )}
       {tab === 2 && !data.skills.length && (
-        <div className="empty">暂无内置 Skills</div>
+        <div className="empty">{t("integration.noSkills")}</div>
       )}
       {tab === 1 && !data.resources.length && !data.prompts.length && (
-        <div className="empty">暂无资源或提示词</div>
+        <div className="empty">{t("integration.noResources")}</div>
       )}
       {preview && (
         <Modal wide drawer title={preview.title} close={() => open(undefined)}>
@@ -483,9 +528,12 @@ function Catalog({ data }: { data: Integration }) {
             <>
               <div className="between">
                 <div className="segment">
-                  {["概览", "原始 JSON"].map((l, i) => (
+                  {[
+                    t("integration.previewOverview"),
+                    t("integration.previewRawJson"),
+                  ].map((l, i) => (
                     <button
-                      key={l}
+                      key={i}
                       aria-pressed={!!i === raw}
                       onClick={() => toggle(!!i)}
                     >
@@ -493,7 +541,7 @@ function Catalog({ data }: { data: Integration }) {
                     </button>
                   ))}
                 </div>
-                <Copy label="复制 JSON" value={preview.text} />
+                <Copy label={t("integration.copyJson")} value={preview.text} />
               </div>
               {raw || !preview.hosts.length ? (
                 <pre>{preview.text}</pre>
@@ -503,12 +551,12 @@ function Catalog({ data }: { data: Integration }) {
                     <b>{h.alias}</b>
                     <Connection h={h} />
                     <Capacity
-                      name="内存"
+                      name={t("hosts.memory")}
                       total={h.status?.memory_bytes}
                       free={h.status?.available_memory_bytes}
                     />
                     <Capacity
-                      name="磁盘"
+                      name={t("hosts.disk")}
                       total={h.status?.disk_bytes}
                       free={h.status?.disk_free_bytes}
                     />
@@ -520,7 +568,10 @@ function Catalog({ data }: { data: Integration }) {
             <>
               <div className="between">
                 <small>SKILL.md</small>
-                <Copy label="复制原文" value={preview.text} />
+                <Copy
+                  label={t("integration.copyMarkdown")}
+                  value={preview.text}
+                />
               </div>
               <Markdown text={preview.text} summary={preview.summary} />
             </>

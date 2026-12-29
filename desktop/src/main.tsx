@@ -1,22 +1,34 @@
 import { useEffect, useState, useRef } from "react";
 import { createRoot } from "react-dom/client";
-import { api, Brand, Btn, describe, Banner, Toast, native } from "./common.tsx";
+import {
+  api,
+  Brand,
+  Btn,
+  describe,
+  Banner,
+  Toast,
+  native,
+  useI18n,
+} from "./common.tsx";
 import { onInbound } from "./bridge/native.ts";
 import type { Host, Settings, InboundStatus } from "./bridge/schema.ts";
+import { applyDocumentLocale, type MessageKey } from "./i18n.ts";
 import { useUpdater } from "./update.tsx";
 import { SettingsPage } from "./preferences.tsx";
 import { Home } from "./home.tsx";
 import { IntegrationPage } from "./integration.tsx";
 import { AuditPage } from "./audit.tsx";
 import "./styles.css";
-const pages = {
-  hosts: "主机",
-  mcp: "MCP & Skills",
-  audit: "审计日志",
-  settings: "设置",
-} as const;
-type Page = keyof typeof pages;
+
+const pageKeys: Record<"hosts" | "mcp" | "audit" | "settings", MessageKey> = {
+  hosts: "page.hosts",
+  mcp: "page.mcp",
+  audit: "page.audit",
+  settings: "page.settings",
+};
+type Page = keyof typeof pageKeys;
 function App() {
+  const { locale, t } = useI18n();
   const updater = useUpdater();
   const [page, go] = useState<Page>("hosts"),
     [auditDirection, filterAudit] = useState(""),
@@ -26,7 +38,7 @@ function App() {
   const [error, fail] = useState(""),
     [probing, busy] = useState(false),
     [notice, notify] = useState("");
-  const [updated, stamp] = useState(""),
+  const [updatedAt, stamp] = useState<number>(),
     [systemLight, match] = useState(
       () => matchMedia("(prefers-color-scheme: light)").matches,
     );
@@ -46,7 +58,7 @@ function App() {
       const data = await api("hosts_list", { ping: true });
       if (id === epoch.current) {
         list(data);
-        stamp(new Date().toLocaleTimeString());
+        stamp(Date.now());
         notify("");
       }
     } catch (e) {
@@ -107,6 +119,10 @@ function App() {
   useEffect(() => {
     document.documentElement.classList.toggle("light", light);
   }, [light]);
+  const pageTitle = t(pageKeys[page]);
+  useEffect(() => {
+    applyDocumentLocale(locale, pageTitle);
+  }, [locale, pageTitle]);
   useEffect(() => {
     if (page !== "hosts" || probing) return;
     const timer = setInterval(() => {
@@ -138,6 +154,13 @@ function App() {
     go("settings");
   }
   const inbound = cfg?.inbound_peers.length ?? 0;
+  const inboundLabel = t(
+    inbound === 1 ? "nav.inboundLabelOne" : "nav.inboundLabelMany",
+    { count: inbound },
+  );
+  const updated = updatedAt
+    ? new Date(updatedAt).toLocaleTimeString(locale)
+    : "";
   const mode = light ? "dark" : "light";
   return (
     <>
@@ -147,56 +170,59 @@ function App() {
           Octact
         </div>
         <nav>
-          {(["hosts", "mcp", "audit"] as const).map((p) => (
-            <Btn
-              icon={p}
-              key={p}
-              title={pages[p]}
-              aria-current={page === p ? "page" : undefined}
-              aria-label={pages[p]}
-              onClick={() => {
-                filterAudit("");
-                go(p);
-              }}
-            >
-              <span>{pages[p]}</span>
-              {p === "hosts" && inbound > 0 && (
-                <small
-                  className="nav-inbound"
-                  title={`已被 ${inbound} 台设备连接`}
-                  aria-label={`已被 ${inbound} 台设备连接`}
-                >
-                  <i />
-                  <span>被连接</span>
-                  {inbound}
-                </small>
-              )}
-              {p === "hosts" && (
-                <small className="count" aria-hidden>
-                  {hosts.filter((h) => h !== local && h.online).length}
-                </small>
-              )}
-            </Btn>
-          ))}
+          {(["hosts", "mcp", "audit"] as const).map((p) => {
+            const label = t(pageKeys[p]);
+            return (
+              <Btn
+                icon={p}
+                key={p}
+                title={label}
+                aria-current={page === p ? "page" : undefined}
+                aria-label={label}
+                onClick={() => {
+                  filterAudit("");
+                  go(p);
+                }}
+              >
+                <span>{label}</span>
+                {p === "hosts" && inbound > 0 && (
+                  <small
+                    className="nav-inbound"
+                    title={inboundLabel}
+                    aria-label={inboundLabel}
+                  >
+                    <i />
+                    <span>{t("nav.inboundBadge")}</span>
+                    {inbound}
+                  </small>
+                )}
+                {p === "hosts" && (
+                  <small className="count" aria-hidden>
+                    {hosts.filter((h) => h !== local && h.online).length}
+                  </small>
+                )}
+              </Btn>
+            );
+          })}
         </nav>
         <small className="version">{local?.status?.version}</small>
         <footer>
           <Btn
             icon="settings"
-            title="设置"
-            aria-label="设置"
+            title={t("page.settings")}
+            aria-label={t("page.settings")}
             aria-current={page === "settings" ? "page" : undefined}
             disabled={!cfg}
             onClick={() => settings("general")}
           >
-            <span>设置</span>
+            <span>{t("page.settings")}</span>
             {(updater.status?.state === "available" ||
               updater.status?.state === "ready") && (
-              <i className="update-dot" title="发现新版本" />
+              <i className="update-dot" title={t("nav.updateAvailable")} />
             )}
           </Btn>
           <Btn
-            title={light ? "切换深色" : "切换浅色"}
+            title={light ? t("nav.switchDark") : t("nav.switchLight")}
             icon={light ? "moon" : "sun"}
             disabled={!cfg || changing}
             onClick={() => changeTheme(mode)}
@@ -205,13 +231,19 @@ function App() {
       </aside>
       <main>
         <header>
-          <h1>{pages[page]}</h1>
+          <h1>{pageTitle}</h1>
           <div className="toolbar row" />
           {!native ? (
-            <small className="demo">演示模式</small>
+            <small className="demo">
+              {locale === "zh-CN" ? "演示模式" : "Demo"}
+            </small>
           ) : (
             <div className="controls">
-              <button title="最小化" data-window="minimize">
+              <button
+                title={t("window.minimize")}
+                aria-label={t("window.minimize")}
+                data-window="minimize"
+              >
                 <svg
                   width="10"
                   height="10"
@@ -222,7 +254,11 @@ function App() {
                   <path d="M0 5.5H10" />
                 </svg>
               </button>
-              <button title="最大化" data-window="maximize">
+              <button
+                title={t("window.maximize")}
+                aria-label={t("window.maximize")}
+                data-window="maximize"
+              >
                 <svg
                   width="10"
                   height="10"
@@ -233,7 +269,11 @@ function App() {
                   <path d="M.5.5h9v9h-9z" />
                 </svg>
               </button>
-              <button title="还原" data-window="restore">
+              <button
+                title={t("window.restore")}
+                aria-label={t("window.restore")}
+                data-window="restore"
+              >
                 <svg
                   width="10"
                   height="10"
@@ -244,7 +284,11 @@ function App() {
                   <path d="M.5 2.5h7v7h-7zM2.5 2V.5h7v7H8" />
                 </svg>
               </button>
-              <button title="关闭窗口" data-window="close">
+              <button
+                title={t("window.close")}
+                aria-label={t("window.close")}
+                data-window="close"
+              >
                 <svg
                   width="10"
                   height="10"
@@ -285,7 +329,7 @@ function App() {
                         .catch((e) => fail(describe(e)));
                   }}
                 >
-                  刷新
+                  {t("common.refresh")}
                 </Btn>
               </Banner>
             )}

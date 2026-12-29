@@ -35,6 +35,8 @@ try {
       return r.fulfill({ contentType: "text/html; charset=utf-8", body: html });
     });
     await page.addInitScript((shell) => {
+      if (!localStorage.getItem("octact.locale"))
+        localStorage.setItem("octact.locale", "zh-CN");
       const events = (window.events = []);
       let receive;
       let legacy = true;
@@ -382,6 +384,30 @@ try {
     assert.equal(await page.locator("main .prefs section.panel").count(), 3);
     const save = page.getByText("保存设置");
     assert.ok(await save.isDisabled());
+    await page.getByRole("button", { name: "English", exact: true }).click();
+    await page.locator('html[lang="en-US"]').waitFor();
+    assert.equal(await page.title(), "Octact · Settings");
+    assert.ok(await page.getByText("Save settings").isDisabled());
+    for (const [width, height] of [
+      [1280, 900],
+      [720, 480],
+      [390, 640],
+    ]) {
+      await page.setViewportSize({ width, height });
+      await page.locator(".scroll").evaluate((el) => {
+        el.scrollTop = 0;
+      });
+      assert.ok(
+        await page
+          .locator(".scroll")
+          .evaluate((el) => el.scrollWidth <= el.clientWidth),
+      );
+    }
+    await page.setViewportSize({ width: 960, height: 640 });
+    await page.getByRole("button", { name: "简体中文", exact: true }).click();
+    await page.locator('html[lang="zh-CN"]').waitFor();
+    assert.equal(await page.title(), "Octact · 设置");
+    assert.ok(await save.isDisabled());
     for (const theme of ["light", "dark"]) {
       await page
         .getByRole("button", {
@@ -660,7 +686,7 @@ try {
     }
     await page.keyboard.press("Escape");
     await page.getByTitle("重新检测").click();
-    await page.getByText("一键安装").click();
+    await page.getByRole("button", { name: "一键安装", exact: true }).click();
     await page.getByText("ERR_CONFIG_WRITE").waitFor();
     await page.getByTitle("最大化").click();
     await page.evaluate(() =>
