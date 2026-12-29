@@ -186,6 +186,9 @@ func (b blockClient) transferPieces(parent context.Context, p *syncPlan, dst *sy
 		case <-ctx.Done():
 			return protocol.ErrCancelled
 		case r := <-results:
+			if ctx.Err() != nil {
+				return protocol.ErrCancelled
+			}
 			pending--
 			stats.Payload += int64(r.payload)
 			if r.err != nil {

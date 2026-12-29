@@ -23,7 +23,6 @@ import (
 
 	"octact/core/internal/config"
 	"octact/core/internal/mcp"
-	"octact/core/internal/protocol"
 	"octact/core/ports"
 )
 
@@ -131,7 +130,7 @@ func Start(ctx context.Context, fs config.Files, dir, version string, call Dispa
 			// HTTP writer (including a dying stdio client) is a disconnect.
 			if id := r.Header.Get("X-Octact-Cancel"); id != "" {
 				if fn, ok := transfers.Load(id); ok {
-					fn.(context.CancelCauseFunc)(protocol.ErrCancelled)
+					fn.(context.CancelCauseFunc)(mcp.ExplicitCancel)
 				}
 				w.WriteHeader(http.StatusNoContent)
 				return
@@ -258,7 +257,7 @@ func (r Runtime) Call(ctx context.Context, source, action string, args json.RawM
 	req.Header.Set("X-Octact-Source", source)
 	if action == "fs_transfer" && source == "mcp" {
 		if ctx.Err() != nil {
-			return nil, protocol.ErrCancelled
+			return nil, mcp.ExplicitCancel
 		}
 		// Keep the original request alive just long enough to forward an
 		// explicit cancellation, never the operation itself.
@@ -269,7 +268,7 @@ func (r Runtime) Call(ctx context.Context, source, action string, args json.RawM
 		req = req.WithContext(life)
 		stop := context.AfterFunc(ctx, func() {
 			defer end()
-			if context.Cause(ctx) != protocol.ErrCancelled {
+			if context.Cause(ctx) != mcp.ExplicitCancel {
 				return
 			}
 			clean, done := context.WithTimeout(context.Background(), time.Second)
