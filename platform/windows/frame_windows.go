@@ -92,6 +92,7 @@ func (s *webSurface) Window(action string) {
 	switch action {
 	case "light", "dark":
 		s.light = action == "light"
+		s.frameTheme()
 		win("InvalidateRect", s.hwnd, 0, 0)
 	case "minimize", "maximize", "restore", "close":
 		command := map[string]uintptr{"minimize": 0xf020, "maximize": 0xf030, "restore": 0xf120, "close": 0xf060}[action]
@@ -99,10 +100,117 @@ func (s *webSurface) Window(action string) {
 	}
 }
 
+// RtlGetVersion returns the OS build even without a compatibility manifest.
+func windowsBuild() uint32 {
+	var info struct {
+		size, major, minor, build, platform uint32
+		servicePack                         [128]uint16
+	}
+	info.size = uint32(unsafe.Sizeof(info))
+	status, _, _ := syscall.NewLazyDLL("ntdll.dll").NewProc("RtlGetVersion").Call(uintptr(unsafe.Pointer(&info)))
+	if status != 0 {
+		return 0
+	}
+	return info.build
+}
+
+var dwm = syscall.NewLazyDLL("dwmapi.dll")
+
+func (s *webSurface) attribute(id uintptr, value uint32) bool {
+	hr, _, _ := dwm.NewProc("DwmSetWindowAttribute").Call(s.hwnd, id, uintptr(unsafe.Pointer(&value)), 4)
+	return int32(hr) >= 0
+}
+
+func (s *webSurface) frameTheme() {
+	dark, border := uint32(1), uint32(0x0043352c)
+	if s.light {
+		dark, border = 0, 0x00eee5de
+	}
+	s.attribute(20, dark)   // DWMWA_USE_IMMERSIVE_DARK_MODE
+	s.attribute(34, border) // DWMWA_BORDER_COLOR
+}
+
+type windowCorners struct {
+	legacy, updating, notified bool
+	preference                 uint32
+	width, height, radius      int32
+}
+
+// Only change DWM policy on transitions. A failed preference sticks to the
+// region path so a later successful call cannot leave a stale HRGN behind.
+func (c *windowCorners) native(maximized bool, set func(uintptr, uint32) bool) bool {
+	if c.legacy {
+		return false
+	}
+	want := uint32(2) // DWMWCP_ROUND
+	if maximized {
+		want = 1 // DWMWCP_DONOTROUND
+	}
+	if c.preference != want {
+		c.legacy = !set(33, want)
+		c.preference = want
+	}
+	return !c.legacy
+}
+
+func cornerRadius(dpi int32) int32 {
+	return (8*dpi + 48) / 96 // MulDiv(8, dpi, 96)
+}
+
+func (s *webSurface) syncCorners() {
+	c := &s.corners
+	// SetWindowRgn can synchronously dispatch window position messages.
+	if c.updating || win("IsIconic", s.hwnd) != 0 {
+		return
+	}
+	c.updating = true
+	defer func() { c.updating = false }()
+	maximized := win("IsZoomed", s.hwnd) != 0
+	if !c.native(maximized, s.attribute) {
+		s.clipWindow(maximized)
+	}
+	if s.received {
+		s.captionState()
+	}
+}
+
+func (s *webSurface) clipWindow(maximized bool) {
+	c := &s.corners
+	if maximized {
+		if c.radius != 0 && win("SetWindowRgn", s.hwnd, 0, 1) != 0 {
+			c.radius = 0
+		}
+		return
+	}
+	var rect winRect
+	if win("GetWindowRect", s.hwnd, uintptr(unsafe.Pointer(&rect))) == 0 {
+		return
+	}
+	w, h, r := rect.r-rect.l, rect.b-rect.t, cornerRadius(s.dpi())
+	if w <= 0 || h <= 0 || (w == c.width && h == c.height && r == c.radius) {
+		return
+	}
+	diameter := uintptr(2 * r)
+	region := gdiCall("CreateRoundRectRgn", 0, 0, uintptr(w+1), uintptr(h+1), diameter, diameter)
+	if region == 0 {
+		return
+	}
+	if win("SetWindowRgn", s.hwnd, region, 1) == 0 {
+		// USER32 takes ownership only on success.
+		gdiCall("DeleteObject", region)
+		return
+	}
+	c.width, c.height, c.radius = w, h, r
+}
+
 func (s *webSurface) captionState() {
 	state := "window:normal"
 	if win("IsZoomed", s.hwnd) != 0 {
 		state = "window:maximized"
+	}
+	if s.corners.legacy && !s.corners.notified {
+		s.corners.notified = true
+		s.Deliver("window:rounded:css")
 	}
 	if s.lastState != state {
 		s.lastState = state
@@ -117,7 +225,7 @@ func (s *webSurface) edge() int32 {
 	if win("IsZoomed", s.hwnd) != 0 {
 		return 0
 	}
-	return 5 * s.dpi() / 96
+	return (5*s.dpi() + 48) / 96
 }
 
 func edgeHit(r winRect, x, y, e int32) uintptr {
@@ -211,6 +319,7 @@ func (s *webSurface) installFrame(handle func(nativeMessage) bool) func() {
 			var r winRect
 			move.Call(uintptr(unsafe.Pointer(&r)), lp, unsafe.Sizeof(r))
 			win("SetWindowPos", h, 0, uintptr(r.l), uintptr(r.t), uintptr(r.r-r.l), uintptr(r.b-r.t), 0x14)
+			s.syncCorners()
 			s.resize()
 			return 0
 		case 0x14:
@@ -235,8 +344,12 @@ func (s *webSurface) installFrame(handle func(nativeMessage) bool) func() {
 	if win("SetWindowLongPtrW", s.hwnd, wndProc, proc) == 0 {
 		return nil
 	}
-	// DWMWA_BORDER_COLOR is optional on Windows 10.
-	none := uint32(0xfffffffe)
-	syscall.NewLazyDLL("dwmapi.dll").NewProc("DwmSetWindowAttribute").Call(s.hwnd, 34, uintptr(unsafe.Pointer(&none)), 4)
+	s.corners.legacy = windowsBuild() < 22000
+	s.syncCorners()
+	s.frameTheme()
+	if !s.corners.legacy {
+		margins := [4]int32{0, 0, 1, 0}
+		dwm.NewProc("DwmExtendFrameIntoClientArea").Call(s.hwnd, uintptr(unsafe.Pointer(&margins)))
+	}
 	return func() { win("SetWindowLongPtrW", s.hwnd, wndProc, previous) }
 }

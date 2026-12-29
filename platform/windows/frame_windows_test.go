@@ -1,8 +1,11 @@
 package main
 
 import (
+	"runtime"
+	"slices"
 	"syscall"
 	"testing"
+	"unsafe"
 )
 
 func TestFrameHitZones(t *testing.T) {
@@ -55,5 +58,71 @@ func TestShellIconGroups(t *testing.T) {
 	ids := [...]int{appIconID, trayDarkIconID, trayDarkActiveIconID, trayLightIconID, trayLightActiveIconID}
 	if ids != [5]int{1, 2, 3, 4, 5} {
 		t.Fatalf("unexpected shell icon group IDs %v", ids)
+	}
+}
+
+func TestCornerPolicy(t *testing.T) {
+	for _, tc := range []struct {
+		legacy, fail bool
+		want         []uint32
+	}{{true, false, nil}, {false, true, []uint32{2}}, {false, false, []uint32{2, 1, 2}}} {
+		c := windowCorners{legacy: tc.legacy}
+		var calls []uint32
+		set := func(attr uintptr, value uint32) bool {
+			if attr != 33 {
+				t.Fatalf("corner attribute %d", attr)
+			}
+			calls = append(calls, value)
+			return !tc.fail
+		}
+		for _, zoom := range []bool{false, false, true, true, false} {
+			if c.native(zoom, set) != (!tc.legacy && !tc.fail) {
+				t.Fatal("unexpected fallback")
+			}
+		}
+		if !slices.Equal(calls, tc.want) {
+			t.Fatalf("preferences %v, want %v", calls, tc.want)
+		}
+	}
+	for dpi, want := range map[int32]int32{96: 8, 120: 10, 144: 12, 168: 14, 192: 16} {
+		if got := cornerRadius(dpi); got != want {
+			t.Fatalf("%d DPI radius %d", dpi, got)
+		}
+	}
+}
+
+// Exercise the Win10 path on newer hosts too. Use a hidden stock window so
+// this test needs neither a WebView nor a running Octact node.
+func TestCompatibilityRegion(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	hwnd := win("CreateWindowExW", 0, uintptr(unsafe.Pointer(wideText("STATIC"))), 0,
+		0x80000000, 0, 0, 720, 480, 0, 0, 0, 0)
+	if hwnd == 0 {
+		t.Skip("cannot create a test window in this session")
+	}
+	defer win("DestroyWindow", hwnd)
+	s := webSurface{hwnd: hwnd, corners: windowCorners{legacy: true}}
+	region := gdiCall("CreateRectRgn", 0, 0, 0, 0)
+	if region == 0 {
+		t.Fatal("CreateRectRgn")
+	}
+	defer gdiCall("DeleteObject", region)
+	for _, width := range []uintptr{720, 960} {
+		win("SetWindowPos", hwnd, 0, 0, 0, width, 480, 0x14)
+		s.syncCorners()
+		if win("GetWindowRgn", hwnd, region) == 0 ||
+			gdiCall("PtInRegion", region, 0, 0) != 0 ||
+			gdiCall("PtInRegion", region, width-1, 240) == 0 {
+			t.Fatalf("incorrect rounded region for width %d", width)
+		}
+	}
+	s.clipWindow(true)
+	if win("GetWindowRgn", hwnd, region) != 0 {
+		t.Fatal("maximized region was not cleared")
+	}
+	s.clipWindow(false)
+	if win("GetWindowRgn", hwnd, region) == 0 {
+		t.Fatal("restored window has no region")
 	}
 }

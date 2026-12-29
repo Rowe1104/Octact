@@ -120,8 +120,8 @@ try {
   assert.ok(await original.evaluate((el) => el.isConnected));
   await click("EasyTier 在线");
   await page.getByRole("switch").waitFor();
-  await page.mouse.click(65, 70);
-  await page.getByRole("dialog").waitFor({ state: "detached" });
+  await page.locator("#settings-mesh:focus").waitFor();
+  await click("主机");
   await click("切换浅色");
   await shot("02-hosts-light");
   await click("主机详情 Build-01");
@@ -304,7 +304,7 @@ try {
   await click("确认删除");
   for (const width of [960, 760, 720, 640, 390]) {
     await page.setViewportSize({ width, height: 640 });
-    for (const title of ["主机", "MCP & Skills", "审计日志"]) {
+    for (const title of ["主机", "MCP & Skills", "审计日志", "设置"]) {
       await page.getByTitle(title, { exact: true }).click();
       await shot(width === 760 ? "30-narrow-" + title.replace(" & ", "-") : "");
     }

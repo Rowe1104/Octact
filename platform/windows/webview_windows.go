@@ -79,6 +79,7 @@ type webSurface struct {
 	received              bool
 	light                 bool
 	lastState             string
+	corners               windowCorners
 }
 
 func (s *webSurface) callback(f func(uintptr, *webCOM)) uintptr {
@@ -270,9 +271,9 @@ func (s *webSurface) Run(ctx context.Context, html []byte, receive func(string))
 	restore := s.installFrame(func(m nativeMessage) bool {
 		switch m.kind {
 		case 5:
-			s.resize()
-			if s.received && m.wp != 1 {
-				s.captionState()
+			if m.wp != 1 { // Ignore SIZE_MINIMIZED's zero bounds.
+				s.syncCorners()
+				s.resize()
 			}
 		case 7:
 			if s.controller != nil {

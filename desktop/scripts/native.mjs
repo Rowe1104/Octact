@@ -30,13 +30,16 @@ const init = `(()=>{
    if(e.isTrusted&&button)command(button.dataset.window);
   });
   window.addEventListener("message",e=>{
-   if(e.source!==window||e.origin!==origin||!["window:normal","window:maximized"].includes(e.data))return;
-   document.documentElement.dataset.maximized=String(e.data==="window:maximized");
+   if(e.source!==window||e.origin!==origin)return;
+   const state=document.documentElement.dataset;
+   if(["window:normal","window:maximized"].includes(e.data))state.maximized=String(e.data==="window:maximized");
+   if(["window:rounded:css","window:rounded:gtk","window:rounded:none"].includes(e.data))state.rounded=e.data.split(":")[2];
   });
   new MutationObserver(()=>command(document.documentElement.classList.contains("light")?"light":"dark")).observe(document.documentElement,{attributes:true,attributeFilter:["class"]});
  const runtime=OCTACT_RUNTIME_CONFIG;
  document.documentElement.classList.toggle("light",runtime.theme==="light" || (runtime.theme==="system" && matchMedia("(prefers-color-scheme: light)").matches));
  if(shell==="linux"){
+   command(document.documentElement.classList.contains("light")?"light":"dark");
    let last="";
    const sync=()=>{
      const bar=document.querySelector("header"),actions=bar?.querySelector(".toolbar");

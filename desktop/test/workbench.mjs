@@ -38,6 +38,19 @@ try {
       const events = (window.events = []);
       let receive;
       let legacy = true;
+      const settings = {
+        name: "Design-PC",
+        listen_addr: "127.0.0.1:7680",
+        configured_listen: "0.0.0.0:7680",
+        easytier_enabled: true,
+        easytier_connected: true,
+        mesh_ip: "10.79.67.2",
+        mesh_name: "studio",
+        mesh_secret_set: true,
+        relay_peers: ["tcp://relay.example:11010"],
+        default_relays: ["tcp://relay.example:11010"],
+        theme: "dark",
+      };
       const runtime = {
         addEventListener(_, listener) {
           receive = listener;
@@ -71,24 +84,34 @@ try {
           if (
             raw[0] !== "A" ||
             m.authorization !== "Bearer " + "t".repeat(43) ||
-            !m.url.startsWith("http://127.0.0.1:23456/v2/")
+            (m.url !== "window:check-update" &&
+              !m.url.startsWith("http://127.0.0.1:23456/v2/"))
           )
             throw Error("invalid request");
           const op = m.url.split("/").pop();
           events.push([op, m.args]);
-          const settings = {
-            name: "Local",
-            listen_addr: "127.0.0.1:7680",
-            configured_listen: "0.0.0.0:7680",
-            easytier_enabled: false,
-            easytier_connected: false,
-            mesh_name: "dev",
-            mesh_secret_set: true,
-            relay_peers: null,
-            theme: "dark",
-          };
+          if (op === "settings_update") {
+            Object.assign(settings, m.args);
+            if (m.args.listen_addr)
+              settings.configured_listen = m.args.listen_addr;
+          }
           const results = {
-            hosts_list: [],
+            hosts_list: [
+              {
+                node_id: "a".repeat(64),
+                alias: settings.name,
+                online: true,
+                connection: "local",
+                latency_ms: 0,
+                status: {
+                  name: settings.name,
+                  os: shell,
+                  arch: "amd64",
+                  version: "v0.3.0",
+                },
+              },
+            ],
+            "window:check-update": "已是最新版本 v0.3.0",
             audit_query: [],
             mcp: {
               jsonrpc: "2.0",
@@ -180,7 +203,37 @@ try {
     assert.equal(await page.locator(".inbound-peer").count(), 0);
     await push("n".repeat(43), 2);
     await page.getByText("已被 2 台设备连接").waitFor();
-    await page.getByText("被连接 2", { exact: true }).waitFor();
+    const badge = page.locator(".nav-inbound");
+    await badge.waitFor();
+    assert.equal(await badge.getAttribute("aria-label"), "已被 2 台设备连接");
+    await page.setViewportSize({ width: 1280, height: 900 });
+    assert.match(await badge.innerText(), /被连接\s*2/);
+    const frame = async (value) =>
+      page.evaluate(
+        (value) => window.postMessage("window:" + value, location.origin),
+        value,
+      );
+    const rounded = shell === "windows" ? "css" : "gtk";
+    await frame("rounded:" + rounded);
+    await frame("normal");
+    await page
+      .locator(`html[data-rounded="${rounded}"][data-maximized="false"]`)
+      .waitFor();
+    const radius = () =>
+      page
+        .locator("#root")
+        .evaluate((el) => getComputedStyle(el).borderTopLeftRadius);
+    assert.equal(await radius(), shell === "windows" ? "8px" : "11px");
+    await frame("maximized");
+    await page.getByTitle("还原").waitFor();
+    assert.equal(await radius(), "0px");
+    await frame("normal");
+    await page.getByTitle("最大化").waitFor();
+    assert.notEqual(await radius(), "0px");
+    await frame("rounded:none");
+    await page.locator('html[data-rounded="none"]').waitFor();
+    assert.equal(await radius(), "0px");
+    if (shell === "windows") await frame("rounded:css");
     for (const label of [
       "Build-01",
       "8ac310f2",
@@ -204,9 +257,17 @@ try {
       assert.equal(
         await page.locator("aside").evaluate((el) => {
           const badge = el.querySelector(".nav-inbound");
+          const rect = badge.getBoundingClientRect(),
+            button = badge.closest("button").getBoundingClientRect();
           return (
-            badge.getBoundingClientRect().right <=
-            el.getBoundingClientRect().right
+            badge.innerText.trim() === "2" &&
+            badge.scrollWidth <= badge.clientWidth &&
+            rect.left >= button.left &&
+            rect.right <= button.right &&
+            rect.bottom <= button.bottom &&
+            Math.abs(rect.x + rect.width / 2 - (button.x + button.width / 2)) <
+              1 &&
+            rect.right <= el.getBoundingClientRect().right
           );
         }),
         true,
@@ -226,7 +287,7 @@ try {
       ),
     );
     assert.equal(await page.getByLabel("方向").inputValue(), "inbound");
-    await page.getByText("被连接 2", { exact: true }).click();
+    await page.getByTitle("主机", { exact: true }).click();
     await page.getByTitle("切换浅色").click();
     await page.getByTitle("切换深色").waitFor();
     await push("n".repeat(43), 2);
@@ -235,8 +296,97 @@ try {
     await push("n".repeat(43), 0);
     await page.getByText("暂无设备连入").waitFor();
     assert.equal(await page.locator(".inbound-peer,.nav-inbound").count(), 0);
+    await page.getByText("EasyTier 在线").click();
+    await page.locator("main #settings-mesh:focus").waitFor();
+    await page.waitForFunction(
+      () =>
+        document.querySelector("#settings-mesh").getBoundingClientRect().top <
+        100,
+    );
+    assert.equal(await page.locator("dialog[open]").count(), 0);
+    await page.locator('footer [aria-current="page"][title="设置"]').waitFor();
+    await page.getByTitle("主机", { exact: true }).click();
     await page.getByTitle("设置").click();
-    await page.getByText("保存设置").click();
+    assert.equal(await page.locator("main .prefs section.panel").count(), 3);
+    const save = page.getByText("保存设置");
+    assert.ok(await save.isDisabled());
+    for (const theme of ["light", "dark"]) {
+      await page
+        .getByRole("button", {
+          name: theme === "dark" ? "深色" : "浅色",
+          exact: true,
+        })
+        .click();
+      await page
+        .locator(theme === "dark" ? "html:not(.light)" : "html.light")
+        .waitFor();
+      assert.ok(await save.isDisabled());
+      for (const [size, width, height] of [
+        ["wide", 1280, 900],
+        ["compact", 720, 480],
+        ["phone", 390, 640],
+      ]) {
+        await page.setViewportSize({ width, height });
+        await page.locator(".scroll").evaluate((el) => {
+          el.scrollTop = 0;
+        });
+        assert.ok(
+          await page
+            .locator(".scroll")
+            .evaluate((el) => el.scrollWidth <= el.clientWidth),
+        );
+        assert.ok(
+          await save.evaluate(
+            (el) => el.getBoundingClientRect().bottom <= innerHeight,
+          ),
+        );
+        if (size === "compact") {
+          assert.ok(
+            await page
+              .locator(".mesh .compact")
+              .evaluate(
+                (el) =>
+                  el.getBoundingClientRect().bottom <=
+                  document.querySelector(".save").getBoundingClientRect().top,
+              ),
+          );
+        }
+        if (size === "phone") {
+          const widths = await page
+            .locator("aside button[title]")
+            .evaluateAll((buttons) =>
+              buttons.slice(0, 4).map((b) => b.getBoundingClientRect().width),
+            );
+          assert.equal(widths.length, 4);
+          assert.ok(Math.max(...widths) - Math.min(...widths) < 1);
+        } else if (shell === "windows" && process.env.OCTACT_EVIDENCE)
+          await page.screenshot({
+            path: join(
+              process.env.OCTACT_EVIDENCE,
+              `settings-${size}-${theme}.png`,
+            ),
+            animations: "disabled",
+          });
+      }
+    }
+    await page.setViewportSize({ width: 960, height: 640 });
+    const alias = page.getByLabel("本机别名");
+    await alias.fill("Lab-02");
+    assert.ok(await save.isEnabled());
+    await page.getByRole("button", { name: "浅色", exact: true }).click();
+    await page.locator("html.light").waitFor();
+    assert.equal(await alias.inputValue(), "Lab-02");
+    assert.deepEqual(
+      await page.evaluate(
+        () => window.events.filter((e) => e[0] === "settings_update").at(-1)[1],
+      ),
+      { theme: "light" },
+    );
+    await save.click();
+    await page.getByText("设置已同步").waitFor();
+    assert.ok(await save.isDisabled());
+    await page.getByText("检查更新").click();
+    await page.getByText("已是最新", { exact: true }).waitFor();
     await page.getByTitle("MCP & Skills").click();
     await page.getByText("当前版本未提供客户端检测信息").waitFor();
     await page.getByText("MCP Tools · 1").waitFor();

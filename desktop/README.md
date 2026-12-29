@@ -1,6 +1,6 @@
 # Octact 桌面工作台
 
-Windows 和 Linux 的 amd64、arm64 桌面一体包与便携包在[同一版本](../docs/development/releasing.md)发布。主机、MCP & Skills、审计日志共用一个工作台。设置从侧栏底部打开。浏览器预览使用内存演示数据，刷新后重置。演示中的客户端和主机操作不会修改本机配置。
+Windows 和 Linux 的 amd64、arm64 桌面一体包与便携包在[同一版本](../docs/development/releasing.md)发布。主机、MCP & Skills、审计日志与设置共用一个工作台。从侧栏底部切换到设置页。浏览器预览使用内存演示数据，刷新后重置。演示中的客户端和主机操作不会修改本机配置。
 
 ## 构建与验证
 

@@ -218,6 +218,41 @@ def view():
     manager.connect("script-message-received::octact", posted)
     if not manager.register_script_message_handler("octact", None):
         sys.exit("ERR_UNAVAILABLE")
+    display = window.get_display()
+    # XWayland may have WAYLAND_DISPLAY set while GTK uses an X11 display.
+    wayland = os.environ.get("WAYLAND_DISPLAY") and "Wayland" in type(display).__name__
+    composite = bool(wayland or (display.is_composited() and display.is_rgba()))
+    provider = Gtk.CssProvider()
+    provider.load_from_data(b"""
+        window.octact { background: #10141a; border: 1px solid #2c3543; border-radius: 0; }
+        window.octact.light { background: #fafbfd; border-color: #dee5ee; }
+        window.octact-rounded { border-radius: 12px; }
+        window.octact.octact-rounded { background: transparent; }
+        window.octact.expanded { border-width: 0; }
+    """)
+    Gtk.StyleContext.add_provider_for_display(display, provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+    window.add_css_class("octact")
+
+    def theme(light):
+        if light:
+            window.add_css_class("light")
+        else:
+            window.remove_css_class("light")
+        color = Gdk.RGBA()
+        color.parse("transparent" if composite else ("#fafbfd" if light else "#10141a"))
+        web.set_background_color(color)
+
+    def shape():
+        expanded = window.is_maximized() or window.is_fullscreen()
+        for name, enabled in (("octact-rounded", composite and not expanded), ("expanded", expanded)):
+            if enabled:
+                window.add_css_class(name)
+            else:
+                window.remove_css_class(name)
+        return expanded
+
+    theme(False)
+    shape()
     frameless(web)
     state = json.loads(line())
     window.set_default_size(state["Width"], state["Height"])
@@ -281,9 +316,7 @@ def view():
                     "window:close": window.close}
         if text in ("window:light", "window:dark"):
             # Don't override GTK's system preference, which drives matchMedia.
-            color = Gdk.RGBA()
-            color.parse("#10141a" if text == "window:dark" else "#fafbfd")
-            web.set_background_color(color)
+            theme(text == "window:light")
         elif text in controls:
             controls[text]()
         else:
@@ -291,7 +324,9 @@ def view():
         return False
 
     def resized(*_):
-        post("window:maximized" if window.is_maximized() or window.is_fullscreen() else "window:normal")
+        expanded = shape()
+        post("window:rounded:gtk" if composite else "window:rounded:none")
+        post("window:maximized" if expanded else "window:normal")
 
     web.connect("load-changed", lambda _, event: resized() if event == WebKit.LoadEvent.FINISHED else None)
     window.connect("notify::maximized", resized)
