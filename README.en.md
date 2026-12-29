@@ -12,7 +12,9 @@ These steps target the **complete v0.3.0 distribution**. Check the release versi
 2. **Add your hosts.** Copy the connection code from Hosts on the target. On the controller, choose Add Host, paste the code and assign an alias. On a headless target, run `.\octact-cli.exe hosts code` on Windows or `octact hosts code` on Linux in another terminal. Octact starts with LAN and adapts between the paired TCP address and [embedded EasyTier](docs/easytier.md) using control and directional transfer results.
 3. **Connect your AI client.** On the controller, open MCP & Skills and install for Orca, Claude Code, Codex or Cursor. Reload the client and ask it to list online hosts and check free disk space on one of your aliases.
 
-**Treat connection codes as credentials.** Anyone holding a code can run commands and access files with the node account’s permissions. Share privately with trusted devices. If exposed, rotate the access token on the issuing host and replace any exposed mesh secret. Closing the desktop window stops its node.
+**Treat connection codes as credentials.** Anyone holding a code can run commands and access files with the node account’s permissions. Share privately with trusted devices. If exposed, rotate the access token on the issuing host and replace any exposed mesh secret. By default, closing the window keeps the node running when a system tray is available. Choose Exit Octact from the tray menu to stop the node.
+
+In Settings, check for desktop updates and download a verified installer. On Windows you can install and restart. Linux shows the download folder and an apt command. See [updates and rollback](docs/development/updates.md).
 
 ## Downloads
 

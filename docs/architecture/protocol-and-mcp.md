@@ -12,6 +12,8 @@ octact v2 host_status '{"host":"build-linux"}'
 octact v2 log_tail '{"host":"build-linux","path":"/srv/app/run.log","lines":20}'
 ```
 
+桌面实例二次启动通过私有端点 `POST /v2/window_show` 唤醒已有窗口。此端点在本机认证之外要求唯一的 `X-Octact-Source: ui` 和空对象参数，无头服务返回 `ERR_HEADLESS_DISPLAY`。CLI、MCP 和远端操作目录均不暴露此端点。设置的 `close_behavior` 可取 `tray`（默认）或 `exit`，运行态 `tray_supported` 只读。
+
 ## 31 个基础操作
 
 表内名称直接拼到 `/v2/`。**工具列同时是全部 22 个扁平 MCP 工具**。管理列只供本机 CLI 或桌面调用。`host` 可选本机 `local`、已保存的别名或节点 ID。写操作前明确指定目标。

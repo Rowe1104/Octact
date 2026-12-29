@@ -113,7 +113,7 @@ func Start(ctx context.Context, fs config.Files, dir, version string, call Dispa
 			return
 		}
 		source := r.Header.Get("X-Octact-Source")
-		if (action == "mesh_credentials" || action == "hosts_update") && source != "ui" {
+		if (action == "mesh_credentials" || action == "hosts_update" || action == "window_show") && (source != "ui" || len(r.Header.Values("X-Octact-Source")) != 1) {
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
 		}

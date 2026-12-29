@@ -47,6 +47,7 @@ type Settings struct {
 	MeshName        string   `json:"mesh_name"`
 	MeshSecret      string   `json:"mesh_secret"`
 	RelayPeers      []string `json:"relay_peers"`
+	CloseBehavior   string   `json:"close_behavior"`
 	Theme           string   `json:"theme"`
 }
 
@@ -212,6 +213,9 @@ func ValidRelayPeer(peer string) bool {
 }
 
 func (c Settings) valid() bool {
+	if c.CloseBehavior != "" && c.CloseBehavior != "tray" && c.CloseBehavior != "exit" {
+		return false
+	}
 	if !Label(c.Name) || !ValidAddress(c.ListenAddr, true) || !ValidSecret(c.Token) || !Label(c.MeshName) || !Label(c.MeshSecret) || !slices.Contains([]string{"light", "dark", "system"}, c.Theme) || len(c.RelayPeers) > 32 {
 		return false
 	}
@@ -327,6 +331,9 @@ func Open(fs Files, dir string) (*Store, error) {
 	if !fresh && (e != nil || !utf8.Valid(b) || json.Unmarshal(b, &s.settings) != nil || !s.settings.valid()) {
 		return nil, ErrInvalid
 	}
+	if s.settings.CloseBehavior == "" {
+		s.settings.CloseBehavior = "tray"
+	}
 	if e = s.loadKey(fresh); e != nil {
 		return nil, e
 	}
@@ -346,6 +353,7 @@ func Open(fs Files, dir string) (*Store, error) {
 			MeshSecret:      Secret(),
 			RelayPeers:      slices.Clone(DefaultRelayPeers),
 			Theme:           "system",
+			CloseBehavior:   "tray",
 		}
 		if e = s.save("config.json", s.settings); e != nil {
 			return nil, e
@@ -383,6 +391,9 @@ func (s *Store) Update(fn func(*Settings)) error {
 	c := s.settings
 	c.RelayPeers = slices.Clone(c.RelayPeers)
 	fn(&c)
+	if c.CloseBehavior == "" {
+		c.CloseBehavior = "tray"
+	}
 	if c.NodeID != s.settings.NodeID || !c.valid() {
 		return ErrInvalid
 	}

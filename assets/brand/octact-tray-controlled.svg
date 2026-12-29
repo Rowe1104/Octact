@@ -1,9 +1,13 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
-  <title>Octact · Open Horizon</title>
-  <g transform="scale(.25)" fill="#22D3EE">
-    <path d="M 102 64 A 38 38 0 1 1 64 26" fill="none" stroke="currentColor" stroke-width="14" stroke-linecap="round"/>
-    <circle cx="64" cy="64" r="11"/>
-    <circle cx="93" cy="35" r="13"/>
-    <circle cx="106" cy="106" r="19" fill="#F43F5E"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <title>Octact · Connected</title>
+  <mask id="badge">
+    <rect width="128" height="128" fill="white"/>
+    <circle cx="104" cy="104" r="27" fill="black"/>
+  </mask>
+  <g fill="currentColor" mask="url(#badge)">
+    <path d="M 112 64 A 48 48 0 1 1 64 16" fill="none" stroke="currentColor" stroke-width="17" stroke-linecap="round"/>
+    <circle cx="64" cy="64" r="12"/>
+    <circle cx="99" cy="29" r="15"/>
   </g>
+  <circle cx="104" cy="104" r="19" fill="#F43F5E"/>
 </svg>

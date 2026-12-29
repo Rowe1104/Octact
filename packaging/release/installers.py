@@ -10,6 +10,7 @@ import subprocess
 import tarfile
 import tempfile
 
+from icons import BRAND, HICOLOR, LINUX_ICONS, SCALABLE, TRAY
 from version import STABLE, require
 
 
@@ -39,6 +40,7 @@ def windows(path, payload, kind, tag, sha, arch):
     directory = {"desktop": "Octact", "cli": "Octact CLI"}[kind]
     args = {"Edition": kind, "CPU": arch, "Title": directory, "Tag": tag, "Binding": info.rsplit(" ", 1)[0],
             "Allowed": "x64os" if arch == "amd64" else "arm64",
+            "SetupIcon": str(BRAND / "octact.ico"),
             "Icon": "Octact.exe" if kind == "desktop" else "octact-cli.exe",
             "Numeric": "0.0.0.0" if tag == "dev" else tag[1:] + ".0",
             "Output": str(path.parent.resolve()), "Base": path.stem}
@@ -94,10 +96,12 @@ def linux_files(payload, kind):
     if kind == "cli":
         return {("usr/bin/octact" if k == "octact" else "usr/share/doc/octact-cli/" + k): v
                 for k, v in payload.items()}
-    files = {"usr/lib/octact-desktop/" + k: v for k, v in payload.items()}
+    require(LINUX_ICONS <= payload.keys(), "missing desktop icons")
+    files = {("usr/share/icons/" if k in HICOLOR or k == SCALABLE else "usr/lib/octact-desktop/") + k: v
+             for k, v in payload.items()}
     files["usr/share/applications/Octact.desktop"] = (
         b"[Desktop Entry]\nType=Application\nName=Octact\nExec=/usr/lib/octact-desktop/octact desktop\n"
-        b"Icon=/usr/lib/octact-desktop/octact.png\nTerminal=false\nCategories=Network;RemoteAccess;\n")
+        b"Icon=octact\nStartupWMClass=Octact\nTerminal=false\nCategories=Network;RemoteAccess;\n")
     return files
 
 
@@ -172,6 +176,17 @@ def read_deb(data, kind, tag, arch):
     if kind == "desktop":
         prefix = "usr/lib/octact-desktop/"
         payload = {k[len(prefix):]: v for k, v in files.items() if k.startswith(prefix)}
+        for key in (*HICOLOR, SCALABLE):
+            path = "usr/share/icons/" + key
+            require(path in files and key not in payload, "missing or duplicate hicolor icon")
+            payload[key] = files[path]
+        require(payload[SCALABLE] == (BRAND / "octact-icon.svg").read_bytes(), "wrong scalable icon")
+        for key, size in HICOLOR.items():
+            header = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR" + size.to_bytes(4, "big") * 2 + b"\x08\x06"
+            require(payload[key].startswith(header), "wrong hicolor PNG " + key)
+        for name in TRAY.values():
+            key = name + ".png"
+            require(payload.get(key) == (BRAND / key).read_bytes(), "wrong tray icon " + key)
     else:
         payload = {k.rsplit("/", 1)[-1]: v for k, v in files.items()}
     require(linux_files(payload, kind) == files, "deb layout")

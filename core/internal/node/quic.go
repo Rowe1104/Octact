@@ -252,7 +252,7 @@ func (pc *peerClient) promote(ctx context.Context, d *directSession, inbound boo
 		return false
 	}
 	ping.Header.Set("Authorization", "Bearer "+pc.host.Token)
-	ping.Header.Set("X-Octact-Peer", pc.engine.store.Settings().NodeID)
+	setPeerHeaders(ping, pc.engine.store.Settings())
 	start := time.Now()
 	reply, err := tr.RoundTrip(ping)
 	if err != nil {
@@ -381,7 +381,7 @@ func (pc *peerClient) exchange(ctx context.Context, p peerPath, local, remote ne
 		return false
 	}
 	req.Header.Set("Authorization", "Bearer "+pc.host.Token)
-	req.Header.Set("X-Octact-Peer", cfg.NodeID)
+	setPeerHeaders(req, cfg)
 	res, _, err := pc.send(req, p)
 	if err != nil {
 		return errors.Is(err, errAuth)

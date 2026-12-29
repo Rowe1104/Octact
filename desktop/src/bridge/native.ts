@@ -1,4 +1,11 @@
+import { safeParse } from "valibot";
 import {
+  inboundStatus,
+  updateStatus,
+  updateActions,
+  type UpdateStatus,
+  type UpdateAction,
+  type InboundStatus,
   parse,
   results,
   type Call,
@@ -18,6 +25,23 @@ declare global {
   interface Window {
     octact?: Runtime;
   }
+}
+const subscribers = new Set<(status: InboundStatus) => void>();
+export function onInbound(listener: (status: InboundStatus) => void) {
+  subscribers.add(listener);
+  return () => {
+    subscribers.delete(listener);
+  };
+}
+const updates = new Set<(status: UpdateStatus) => void>();
+export function onUpdate(listener: (status: UpdateStatus) => void) {
+  updates.add(listener);
+  return () => {
+    updates.delete(listener);
+  };
+}
+export function publishUpdate(status: UpdateStatus) {
+  for (const listener of updates) listener(status);
 }
 type Finish = (err?: string, result?: unknown) => void;
 export function connect(
@@ -53,7 +77,19 @@ export function connect(
     } catch {
       return;
     }
-    if (m?.v === 1 && m.nonce === nonce && typeof m.id === "string")
+    if (closed || m?.v !== 1 || m.nonce !== nonce) return;
+    if (m.event === "window:update") {
+      const status = safeParse(updateStatus, m.result);
+      if (status.success) publishUpdate(status.output);
+      return;
+    }
+    if (m.event === "window:inbound") {
+      const status = safeParse(inboundStatus, m.result);
+      if (status.success)
+        for (const listener of subscribers) listener(status.output);
+      return;
+    }
+    if (typeof m.id === "string")
       pending.get(m.id)?.(
         m.error ? m.error.code || "ERR_LOCAL_API" : undefined,
         m.result,
@@ -70,8 +106,8 @@ export function connect(
     const url =
       op === "clipboard_write"
         ? "window:clipboard"
-        : op === "check_update"
-          ? "window:check-update"
+        : Object.hasOwn(updateActions, op)
+          ? updateActions[op as UpdateAction]
           : "http://" + addr + "/v2/" + op;
     const message = JSON.stringify({
       v: 1,

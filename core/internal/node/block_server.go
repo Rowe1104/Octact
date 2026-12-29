@@ -43,6 +43,7 @@ type blockSession struct {
 	reader           *os.File
 	writer           *blockFile
 	done, committed  bool
+	endTransfer      func()
 }
 
 type blockTable struct {
@@ -56,6 +57,10 @@ func (e *Engine) finishBlocks(s *blockSession, err error) error {
 		return err
 	}
 	s.done = true
+	if s.endTransfer != nil {
+		s.endTransfer()
+		s.endTransfer = nil
+	}
 	<-e.blocks.slots
 	s.expires = time.Now().Add(blockTTL)
 	if l := s.link; l != nil && l.plan != nil {
@@ -148,6 +153,7 @@ func (e *Engine) startBlocks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer s.mu.Unlock()
+	s.endTransfer = e.inbound.startTransfer(r)
 	if q.Download {
 		s.reader, s.plan, err = planSource(r.Context(), q.Path)
 		if q.Plan.Chunk == 64<<10 {

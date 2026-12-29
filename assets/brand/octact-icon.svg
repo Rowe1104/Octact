@@ -1,7 +1,8 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
   <title>Octact · Open Horizon</title>
-  <rect x=".5" y=".5" width="511" height="511" rx="112.64" fill="#10141B" stroke="#232A36"/>
-  <g transform="scale(4)" fill="#22D3EE" stroke-linecap="round">
+  <rect x="64" y="64" width="896" height="896" rx="202" fill="#10141B"/>
+  <rect x="67" y="67" width="890" height="890" rx="199" fill="none" stroke="#2A3444" stroke-width="6"/>
+  <g transform="scale(8)" fill="#22D3EE" stroke-linecap="round">
     <path d="M 102 64 A 38 38 0 1 1 64 26" fill="none" stroke="#F4F7FA" stroke-width="11"/>
     <path d="M 84 64 A 20 20 0 1 1 64 44" fill="none" stroke="#7C8B9E" stroke-width="9"/>
     <circle cx="64" cy="64" r="6.5"/>

@@ -290,15 +290,17 @@ enabled=true
 // Mesh wraps a live embedded EasyTier WASM instance capable of both listening
 // for inbound virtual connections and dialing any peer IPv4 on the same mesh.
 type Mesh struct {
-	cfg         MeshConfig
-	host        *et.Host
-	node        *et.Instance
-	once        sync.Once
-	dialFn      func(ctx context.Context, targetIP string, port int) (net.Conn, error)
-	closeFn     func() error
-	opened      time.Time
-	health      map[string]relaySample
-	clientConns int // active connections, protected by MeshSupervisor.mu
+	cfg           MeshConfig
+	host          *et.Host
+	node          *et.Instance
+	once          sync.Once
+	dialFn        func(ctx context.Context, targetIP string, port int) (net.Conn, error)
+	closeFn       func() error
+	opened        time.Time
+	health        map[string]relaySample
+	inboundRoutes map[uint32]string
+	routesUntil   time.Time
+	clientConns   int // active connections, protected by MeshSupervisor.mu
 }
 
 func OpenMesh(ctx context.Context, cfg MeshConfig) (*Mesh, error) { return openMesh(ctx, cfg, nil) }

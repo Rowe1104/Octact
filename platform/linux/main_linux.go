@@ -2,10 +2,12 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
+	"syscall"
 
 	"octact/core/app"
 	"octact/platform/internal/uds"
@@ -54,3 +56,6 @@ func main() {
 	}
 	os.Exit(app.Run(platform{}, os.Args[1:], os.Stdout, os.Stderr))
 }
+
+func (platform) TerminationSignal() os.Signal { return syscall.SIGTERM }
+func (platform) InstanceBusy(err error) bool  { return errors.Is(err, syscall.EWOULDBLOCK) }

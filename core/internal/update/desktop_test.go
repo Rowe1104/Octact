@@ -11,10 +11,16 @@ import (
 )
 
 func TestDesktopChecksUnifiedRelease(t *testing.T) {
-	stable, _ := fixture("v0.2.0", []byte("data"))
+	stable, blobs := fixture("v0.2.0", []byte("data"))
 	c := github()
 	c.Transport = transport(func(req *http.Request) (*http.Response, error) {
-		if req.URL.String() != latest {
+		if req.URL.String() == releases+"latest" {
+			return latestRedirect(stable.Tag), nil
+		}
+		if req.URL.String() == downloads+stable.Tag+"/"+sums {
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(blobs[sums]))}, nil
+		}
+		if req.URL.String() != tagsAPI+stable.Tag {
 			t.Fatal("unexpected download")
 		}
 		b, _ := json.Marshal(stable)
@@ -38,8 +44,8 @@ func TestDesktopChecksUnifiedRelease(t *testing.T) {
 		}
 	}
 	stable.Assets = append(stable.Assets, asset{Name: "removed-platform"})
-	if _, e := installerUpdate(t.Context(), c, "dev", "linux", "arm64", "desktop", ""); e == nil {
-		t.Fatal("accepted unexpected asset")
+	if _, e := installerUpdate(t.Context(), c, "dev", "linux", "arm64", "desktop", ""); e != nil {
+		t.Fatal("unrelated release asset should not block updates", e)
 	}
 	for _, op := range []string{"apply", "dialog", "recover", "rollback", "check extra"} {
 		if Desktop(context.Background(), nil, "v0.2.0", strings.Fields(op), io.Discard, io.Discard) != 50 {
