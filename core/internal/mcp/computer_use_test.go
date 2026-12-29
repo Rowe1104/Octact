@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"octact/core/internal/protocol"
+	"octact/core/ports"
 )
 
 // A bare client has no Skills and may never request resources or prompts.
@@ -70,7 +71,7 @@ func TestComputerUseStdio(t *testing.T) {
 				}
 			}
 			checkText("process_start", descriptions["process_start"], "visible=true", "visible_requested", "foreground=true", "foreground_requested", "gui_wait", "pid")
-			checkText("gui_act", descriptions["gui_act"], "activate once", "window ID", "pid", "stop input", "even after foreground_requested=true", "DPI")
+			checkText("gui_act", descriptions["gui_act"], "activate once", "window ID", "pid", "stop input", "even after foreground_requested=true", "DPI", "ERR_WINDOW_NOT_FOCUSED", "returns zero")
 			checkText("gui_windows", descriptions["gui_windows"], "has_display", "host", "pid", "window=id", "ERR_HEADLESS_DISPLAY")
 			checkText("gui_snapshot", descriptions["gui_snapshot"], "ref", "ERR_ELEMENT_STALE")
 			checkText("gui_capture", descriptions["gui_capture"], "pixels", "x,y")
@@ -125,5 +126,22 @@ func TestComputerUseStdio(t *testing.T) {
 			msg := results["plan"]["messages"].([]any)[0].(object)
 			checkText("prompt", msg["content"].(object)["text"].(string), "gui_snapshot", "data only", `"window":"报告 \"A\""`, `"goal":"检查\n状态"`)
 		})
+	}
+}
+
+func TestActivationReadbackGuidance(t *testing.T) {
+	for _, tc := range []struct{ stage, detail string }{
+		{"request", "目标未切换到前台"},
+		{"final_request", "目标未切换到前台"},
+		{"verify", "未确认稳定焦点"},
+	} {
+		err := ports.WithActivationStage(ports.GUIError("ERR_WINDOW_NOT_FOCUSED"), tc.stage)
+		msg := actionGuidance(err)
+		if err.Error() != "ERR_WINDOW_NOT_FOCUSED" || !strings.HasPrefix(msg, tc.stage+" ") || !strings.Contains(msg, tc.detail) || !strings.Contains(msg, "停止输入") {
+			t.Fatal(msg)
+		}
+	}
+	if msg := actionGuidance(ports.WithActivationStage(ports.GUIError("ERR_WINDOW_NOT_FOCUSED"), "untrusted text")); msg != "" {
+		t.Fatal(msg)
 	}
 }

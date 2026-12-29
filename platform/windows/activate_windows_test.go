@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -31,9 +32,27 @@ func TestForegroundRecovery(t *testing.T) {
 		{"normal snapped", "F", "request", notFocused},
 		{"maximized", "FM", "verify", ""},
 		{"final request", "FMF", "verify", ""},
-		{"final refused", "FMF", "final_request", foregroundDenied},
+		{"final zero unchanged", "FMF", "final_request", notFocused},
+		{"final zero delayed", "FMF", "verify", ""},
+		{"both zero delayed", "FMF", "verify", ""},
 		{"timeout", "FMF", "final_request", notFocused},
-		{"denied", "F", "request", foregroundDenied},
+		{"zero ordinary unchanged", "F", "request", notFocused},
+		{"zero delayed", "F", "verify", ""},
+		{"zero maximized provider", "FM", "verify", ""},
+		{"zero provider rejected", "FM", "window_pattern", foregroundDenied},
+		{"zero focus missing", "F", "verify", notFocused},
+		{"zero focus changing", "F", "verify", notFocused},
+		{"zero switched", "F", "request", foregroundChanged},
+		{"zero busy", "F", "request", "ERR_BUSY"},
+		{"zero permission denied", "F", "request", deniedGUI},
+		{"zero popup", "F", "request", "ERR_WINDOW_DISABLED"},
+		{"zero transient resize", "F", "request", staleGUI},
+		{"zero DPI before UIA", "F", "window_pattern", staleGUI},
+		{"zero DPI after UIA", "FM", "window_pattern", staleGUI},
+		{"zero verify moved", "F", "verify", staleGUI},
+		{"zero provider delayed switch", "F", "verify", ""},
+		{"zero cancelled", "F", "request", "ERR_CANCELLED"},
+		{"zero short deadline", "F", "request", "ERR_TIMEOUT"},
 		{"pattern refused", "FM", "window_pattern", foregroundDenied},
 		{"provider missing", "F", "window_pattern", unavailableGUI},
 		{"layout changed", "F", "window_pattern", staleGUI},
@@ -62,14 +81,19 @@ func TestForegroundRecovery(t *testing.T) {
 				if tc.name == "cancelled" {
 					cancel()
 				}
-				if tc.name == "cancel during wait" {
+				if tc.name == "zero short deadline" {
+					var stop context.CancelFunc
+					ctx, stop = context.WithTimeout(ctx, 85*time.Millisecond)
+					defer stop()
+				}
+				if tc.name == "cancel during wait" || tc.name == "zero cancelled" {
 					time.AfterFunc(75*time.Millisecond, cancel)
 				}
 				events := ""
 				var report ports.ActionReport
 				sample := func() (activationSample, ports.GUIError) {
 					elapsed := time.Since(start)
-					s := activationSample{front: before, focused: true, maximized: true}
+					s := activationSample{front: before, focus: 81, maximized: true}
 					s.window = ports.Window{ID: "42", PID: 5, Client: ports.Rect{Width: 800, Height: 600}, Scale: 1}
 					switch tc.name {
 					case "old ID", "locked", "higher integrity", "hung", "modal owner disabled":
@@ -79,30 +103,65 @@ func TestForegroundRecovery(t *testing.T) {
 						if !s.window.Minimized && (tc.name == "minimized" || events == "RF") {
 							s.front = 42
 						}
-					case "normal snapped", "same thread focus is insufficient":
+					case "normal snapped", "same thread focus is insufficient", "zero ordinary unchanged":
 						s.maximized = false
-					case "async":
+					case "async", "zero delayed":
 						if elapsed >= 100*time.Millisecond {
 							s.front = 42
 						}
-					case "maximized":
+					case "maximized", "zero maximized provider":
 						if events == "FM" {
 							s.front = 42
+						}
+					case "final zero delayed", "both zero delayed":
+						if events == "FMF" && elapsed >= 600*time.Millisecond {
+							s.front = 42
+						}
+					case "zero busy", "zero permission denied", "zero popup":
+						if elapsed >= 50*time.Millisecond {
+							return s, tc.want
+						}
+					case "zero transient resize":
+						if elapsed == 50*time.Millisecond {
+							s.window.Client.X++
+						}
+					case "zero DPI before UIA":
+						if report.ActivationStage == "window_pattern" {
+							s.window.Scale = 2
+						}
+					case "zero DPI after UIA":
+						if events == "FM" {
+							s.window.Scale = 2
+						}
+					case "zero provider delayed switch":
+						if report.ActivationStage == "window_pattern" || report.ActivationStage == "verify" {
+							s.front = 42
+						}
+					case "zero focus changing", "zero verify moved":
+						if events != "" {
+							s.front = 42
+						}
+						if report.ActivationStage == "verify" {
+							if tc.name == "zero focus changing" {
+								s.focus++
+							} else {
+								s.window.Client.X++
+							}
 						}
 					case "final request":
 						if events == "FMF" {
 							s.front = 42
 						}
-					case "no child focus":
+					case "no child focus", "zero focus missing":
 						if events != "" {
 							s.front = 42
-							s.focused = false
+							s.focus = 0
 						}
 					case "lost during verify":
 						if events != "" && report.ActivationStage != "verify" {
 							s.front = 42
 						}
-					case "manual switch":
+					case "manual switch", "zero switched":
 						if events != "" {
 							s.front = 9
 						}
@@ -124,7 +183,7 @@ func TestForegroundRecovery(t *testing.T) {
 					restore: func() bool { events += "R"; return tc.name != "restore refused" },
 					request: func() bool {
 						events += "F"
-						return tc.name != "denied" && !(tc.name == "final refused" && events == "FMF")
+						return !(strings.HasPrefix(tc.name, "zero ") || tc.name == "both zero delayed" || strings.HasPrefix(tc.name, "final zero ") && events == "FMF")
 					},
 					reapply: func(check func() ports.GUIError) ports.GUIError {
 						if tc.name == "deadline during UIA" {
@@ -137,7 +196,7 @@ func TestForegroundRecovery(t *testing.T) {
 							return e
 						}
 						events += "M"
-						if tc.name == "pattern refused" {
+						if tc.name == "pattern refused" || tc.name == "zero provider rejected" {
 							return foregroundDenied
 						}
 						return ""
@@ -152,7 +211,11 @@ func TestForegroundRecovery(t *testing.T) {
 				if got != "" && report.Activated != nil {
 					t.Fatal(report)
 				}
-				if tc.name == "timeout" && time.Since(start) != 750*time.Millisecond {
+				if want, ok := map[string]time.Duration{
+					"zero ordinary unchanged": 250, "zero delayed": 100, "final zero delayed": 600,
+					"both zero delayed": 600, "final zero unchanged": 750, "zero maximized provider": 250,
+					"zero cancelled": 75, "zero short deadline": 85, "timeout": 750,
+				}[tc.name]; ok && time.Since(start) != want*time.Millisecond {
 					t.Fatal(time.Since(start))
 				}
 			})

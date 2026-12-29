@@ -11,9 +11,10 @@ import (
 const notFocused ports.GUIError = "ERR_WINDOW_NOT_FOCUSED"
 
 type activationSample struct {
-	window             ports.Window
-	front              uintptr
-	maximized, focused bool
+	window    ports.Window
+	front     uintptr
+	maximized bool
+	focus     uintptr
 }
 
 type activationIO struct {
@@ -42,6 +43,9 @@ func recoverForeground(ctx context.Context, before, target uintptr, io activatio
 		return ""
 	}
 	var s activationSample
+	// A restore may change geometry. Pin the resulting layout before the
+	// first foreground request and check every background sample thereafter.
+	var pinned *activationSample
 	seen := before == target
 	read := func() ports.GUIError {
 		if e := deadline(); e != "" {
@@ -59,11 +63,13 @@ func recoverForeground(ctx context.Context, before, target uintptr, io activatio
 			seen = true
 		} else if seen || s.front != before {
 			return foregroundChanged
+		} else if pinned != nil && (s.maximized != pinned.maximized || s.window.Minimized || !sameInputTarget(pinned.window, s.window)) {
+			return staleGUI
 		}
 		return ""
 	}
 	ready := func() bool {
-		return s.front == target && !s.window.Minimized && s.focused && s.window.Client.Width > 0 && s.window.Client.Height > 0
+		return s.front == target && !s.window.Minimized && s.focus != 0 && s.window.Client.Width > 0 && s.window.Client.Height > 0
 	}
 	observe := func() ports.GUIError {
 		end := time.Now().Add(250 * time.Millisecond)
@@ -83,11 +89,18 @@ func recoverForeground(ctx context.Context, before, target uintptr, io activatio
 	}
 	verify := func() ports.GUIError {
 		report.ActivationStage = "verify"
+		if !ready() {
+			return notFocused
+		}
+		prior := s
 		if e := read(); e != "" {
 			return e
 		}
-		if !ready() {
+		if !ready() || prior.focus != s.focus {
 			return notFocused
+		}
+		if !sameInputTarget(prior.window, s.window) || prior.maximized != s.maximized {
+			return staleGUI
 		}
 		report.Activated = &s.window
 		report.Delivery = "foreground"
@@ -122,12 +135,14 @@ func recoverForeground(ctx context.Context, before, target uintptr, io activatio
 	request := func(stage string) ports.GUIError {
 		report.ActivationStage = stage
 		report.Method = "win32.SetForegroundWindow"
-		if !io.request() {
-			return foregroundDenied
-		}
+		// SetForegroundWindow has no documented denial reason. A zero
+		// return is not proof of a permission error, and a nonzero return
+		// cannot establish lasting focus. Both require the same readback.
+		io.request()
 		return observe()
 	}
-	wasMaximized := s.maximized
+	layout := s
+	pinned = &layout
 	if e := request("request"); e != "" {
 		return e
 	}
@@ -136,7 +151,7 @@ func recoverForeground(ctx context.Context, before, target uintptr, io activatio
 	}
 	// A second request requires a successful provider transition on the
 	// exact maximized window. Never normalize a snapped window or retry a denial.
-	if !wasMaximized || !s.maximized || s.window.Minimized {
+	if !layout.maximized {
 		return notFocused
 	}
 	report.ActivationStage = "window_pattern"
@@ -147,9 +162,6 @@ func recoverForeground(ctx context.Context, before, target uintptr, io activatio
 		}
 		if seen {
 			return notFocused
-		}
-		if !s.maximized || s.window.Minimized {
-			return staleGUI
 		}
 		return ""
 	}); e != "" {
@@ -163,9 +175,6 @@ func recoverForeground(ctx context.Context, before, target uintptr, io activatio
 	}
 	if seen {
 		return verify()
-	}
-	if !s.maximized || s.window.Minimized {
-		return staleGUI
 	}
 	if e := request("final_request"); e != "" {
 		return e
@@ -189,11 +198,20 @@ func foregroundThread() (guiThreadInfo, bool) {
 	return state, ok
 }
 
+// Never restore an owner underneath a visible enabled popup or redirect
+// to it. Check again after the potentially blocking WM_NULL probe.
+func activationBlocked(h uintptr) bool {
+	popup := win("GetWindow", h, 6) // GW_ENABLEDPOPUP
+	return win("IsWindowEnabled", h) == 0 || popup != 0 && popup != h && win("IsWindowVisible", popup) != 0
+}
+
 // Bind the same top-level HWND, PID, desktop, thread and owner throughout.
 // Restoring a minimized window can legitimately change its bounds and DPI.
 func (g *nativeGUI) activate(ctx context.Context, w ports.Window, report *ports.ActionReport) ports.GUIError {
 	h := handleID(w.ID)
 	before := win("GetForegroundWindow")
+	beforePID := windowPID(before)
+	beforeThread := win("GetWindowThreadProcessId", before, 0)
 	thread := win("GetWindowThreadProcessId", h, 0)
 	owner := win("GetWindow", h, 4) // GW_OWNER
 	if _, e := targetWindow(w); e != "" {
@@ -218,7 +236,7 @@ func (g *nativeGUI) activate(ctx context.Context, w ports.Window, report *ports.
 		if int32(hr) < 0 || cloaked != 0 {
 			return s, noSession
 		}
-		if win("IsWindowEnabled", h) == 0 {
+		if activationBlocked(h) {
 			return s, "ERR_WINDOW_DISABLED"
 		}
 		if e := inputIntegrity(w.PID); e != "" {
@@ -246,12 +264,20 @@ func (g *nativeGUI) activate(ctx context.Context, w ports.Window, report *ports.
 		if state.capture != 0 || state.menu != 0 || state.move != 0 {
 			return s, "ERR_BUSY"
 		}
-		s.focused = state.focus != 0 && win("GetAncestor", state.focus, 2) == h && windowPID(state.focus) == uint32(w.PID)
+		if s.front == before && (beforePID == 0 || windowPID(before) != beforePID || win("GetWindowThreadProcessId", before, 0) != beforeThread) {
+			return s, foregroundChanged
+		}
+		if state.focus != 0 && win("GetAncestor", state.focus, 2) == h && windowPID(state.focus) == uint32(w.PID) {
+			s.focus = state.focus
+		}
 		s.window.Foreground = s.front == h
 		if e = foregroundReady(s.front); e != "" {
 			return s, e
 		}
-		if windowPID(h) != uint32(w.PID) || win("IsWindowEnabled", h) == 0 || win("GetWindowThreadProcessId", h, 0) != thread {
+		if activationBlocked(h) {
+			return s, "ERR_WINDOW_DISABLED"
+		}
+		if windowPID(h) != uint32(w.PID) || win("GetWindowThreadProcessId", h, 0) != thread {
 			return s, noWindow
 		}
 		return s, ""

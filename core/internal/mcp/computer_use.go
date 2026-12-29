@@ -35,7 +35,7 @@ func describeGUI(specs []toolSpec) []toolSpec {
 		case "gui_act":
 			t.description = "Confirm host and window ID. For clicks use a fresh gui_snapshot ref or normalized client x,y in [0,1], never both. Prefer ref. Check foreground and focus before keyboard or pointer input. Hotkey keys put modifiers first. ok means delivery only. Verify the intended effect. On uncertainty or error inspect state, never blindly retry. 投递后核验。"
 			if props["path"] != nil {
-				t.description += " Pin pid. Drag uses path [x0,y0,x1,y1,...] (2-128 pairs, one stroke). Windows pointer_path_observed confirms sampled pointer positions only. Check pixels separately. Coordinate clicks and wheel events require confirmed arrival too. Stop on ERR_POINTER_CLIPPED, ERR_POINTER_MISMATCH or unknown outcome. Read any second error text before inspecting state. Never resend automatically. Scroll needs x,y and nonzero delta. On Windows use x,y for right_click, middle_click, double_click or modifier clicks (modifiers like [Shift]). For background input use click by ref or set_value with ref and text. type_text needs a focused editable receiver. Only for explicitly authorized foreground interaction on idle Windows, after gui_wait confirms the unique window, request activate once with exact window ID and pid alone if minimized or not foreground, even after foreground_requested=true. This bounded recovery sends no business input. Require verified=true and focus_within=true, then refresh foreground, focus, geometry, DPI, refs and hit target. On ERR_BUSY (including input within 5 seconds), ERR_FOREGROUND_DENIED, ERR_FOREGROUND_CHANGED or lost focus stop input. On failure or ambiguity inspect dialogs. Do not repeat activation or redirect input. Never relaunch or force focus. Check method and delivery (foreground/background/unknown). Only verification=verified (verified=true) confirms the checked effect. For unverified, unchanged or mismatch use gui_wait or gui_snapshot."
+				t.description += " Pin pid. Drag uses path [x0,y0,x1,y1,...] (2-128 pairs, one stroke). Windows pointer_path_observed confirms sampled pointer positions only. Check pixels separately. Coordinate clicks and wheel events require confirmed arrival too. Stop on ERR_POINTER_CLIPPED, ERR_POINTER_MISMATCH or unknown outcome. Read any second error text before inspecting state. Never resend automatically. Scroll needs x,y and nonzero delta. On Windows use x,y for right_click, middle_click, double_click or modifier clicks (modifiers like [Shift]). For background input use click by ref or set_value with ref and text. type_text needs a focused editable receiver. Only for explicitly authorized foreground interaction on idle Windows, after gui_wait confirms the unique window, request activate once with exact window ID and pid alone if minimized or not foreground, even after foreground_requested=true. This bounded recovery sends no business input. Windows checks actual foreground and focus even if the request returns zero. ERR_WINDOW_NOT_FOCUSED can mean no switch or unstable focus. Read the stage and stop on either. Require verified=true, window.foreground=true and focus_within=true, then refresh foreground, focus, geometry, DPI, refs and hit target. On ERR_BUSY (including input within 5 seconds), ERR_FOREGROUND_DENIED, ERR_FOREGROUND_CHANGED or lost focus stop input. On failure or ambiguity inspect dialogs. Do not repeat activation or redirect input. Never relaunch or force focus. Check method and delivery (foreground/background/unknown). Only verification=verified (verified=true) confirms the checked effect. For unverified, unchanged or mismatch use gui_wait or gui_snapshot."
 			}
 		case "gui_wait":
 			t.description = "Wait read-only on host instead of sleeping or polling. With window ID use text or enabled alone to match a name/value substring (enabled requires an enabled control). Or use window_title without window/text/enabled. Optional pid. timeout_ms defaults to 5000, max 30000. Check state on timeout before repeating any action. 等待控件或窗口。"
@@ -82,7 +82,16 @@ func actionGuidance(err error) string {
 		stage := failure.ActivationStage()
 		label := map[string]string{"target": "目标校验", "restore": "还原最小化窗口", "request": "请求前台", "window_pattern": "复核最大化状态", "final_request": "最终前台请求", "verify": "前台与焦点回读"}[stage]
 		if label != "" {
-			return stage + " — " + label + "未确认。停止输入，重新枚举目标与弹窗，勿重开或重复激活。"
+			detail := label + "未确认"
+			if err.Error() == "ERR_WINDOW_NOT_FOCUSED" {
+				switch stage {
+				case "request", "final_request":
+					detail = "观察期内目标未切换到前台，不能据此判断权限原因"
+				case "verify":
+					detail = "已观察到目标前台，但未确认稳定焦点或有效客户区"
+				}
+			}
+			return stage + " — " + detail + "。停止输入，重新枚举目标与弹窗，勿重开或重复激活。"
 		}
 	}
 	switch err.Error() {
