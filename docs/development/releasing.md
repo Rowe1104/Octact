@@ -43,3 +43,12 @@
 | 已公开但回验失败 | 立即停止分发并检查公开页面和下载。仅网络或可见性延迟时可按上文重跑发布回验。不可变版本不能原地替换，内容错误按新版本修复，客户端恢复见[升级与回滚](updates.md)。 |
 
 [本地验证](build.md)使用临时 Git 仓库和模拟的 GitHub API，不创建真实远端标签、草稿或 Release。真实 Actions 令牌权限、原生安装和公开下载仍需在获授权的正式流程中验收。
+
+## 独立登记 Official MCP Registry
+
+[server.json](../../server.json) 使用 [2025-12-11 正式 schema](https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json)。Octact 随 GitHub Release 二进制分发，按[官方手动安装规则](https://github.com/modelcontextprotocol/registry/blob/v1.8.53/docs/reference/server-json/official-registry-requirements.md#installation-or-connection-information)用 HTTPS `websiteUrl` 指向客户端接入指南。安装后用 `octact setup` 或绝对路径加 `mcp` 参数启动 stdio。没有独立包或公网 MCP 地址，省略 `packages` 和 `remotes`。本机认证接口与令牌不得写入登记信息。
+
+1. 发版前把 `version` 同步到 CHANGELOG 首个稳定版本，去掉 v。运行 `python -B -m unittest discover -s packaging/release -p test_registry.py` 离线核对。手动检查公开指南、仓库所有权和命名空间 `io.github.rowe1104/octact`。
+2. 所有者在受保护的 main 手动运行 [Publish Octact to MCP Registry](../../.github/workflows/publish-mcp.yml)，填入带 v 的标签并保留 `dry_run=true`。先核对版本，按[官方流程](https://modelcontextprotocol.io/registry/github-actions)验证固定版发布器的 Sigstore 签名，再将公开元数据送到 Registry 执行 `validate`。演练不登录、不登记，允许在打标签前运行。
+3. 取得登记授权后，在 main 仍指向标签提交、同版稳定 Release 已公开且不可变时，关闭 dry run 再运行。仅此路径使用 GitHub OIDC 登录并发布。核对 Registry 中名称、版本和安装链接，响应不明时先查询已有记录。
+4. 首次演练与登记通过前保持独立手动触发。日后若获准联动，可将登记步骤封装为可复用工作流，由 publish.yml 在公开下载回验成功后单独调用，传入已验证的标签和提交，保留来源校验及最小权限。直接监听标签推送会早于正式资产可用。
