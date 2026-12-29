@@ -9,7 +9,7 @@
 | 给 AI 客户端安装 MCP 和 Skills | [CLI 示例](cli/SKILL.md) · [本机 API、工具与资源](architecture/protocol-and-mcp.md) |
 | 了解凭据和平台能力 | [架构决策](architecture/adr-001.md) · [节点架构](architecture/overview.md) · [接口入口](architecture/interfaces.md) · [图形会话与 Helper](architecture/gui-helper.md) |
 | 检查更新与恢复 | [升级与回滚](development/updates.md) |
-| 开发、验收、发版 | [协作入口](../AGENTS.md) · [开发规范](development/guidelines.md) · [构建](development/build.md) · [发布](development/releasing.md) |
+| 开发、评审、验收与发版 | [协作入口](../AGENTS.md) · [开发规范](development/guidelines.md) · [代码审查与 CodeRabbit](../REVIEW.md) · [构建](development/build.md) · [发布](development/releasing.md) |
 | 核对设计和里程碑 | [品牌](design/brand-and-ui.md) · [工作台](design/ui-style.md) · [路线图](product/roadmap.md) · [协调约定](bot/SOUL.md) |
 
 文档描述 v0.3.0 集成目标。Windows 命令行入口为 `octact-cli.exe`。核对具体构建时先运行 `octact version`，再看 `octact setup --list` 和 MCP 的 `tools/list`。单独的引擎开发分支可能尚未包含桌面或客户端集成。
