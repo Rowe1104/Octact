@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import {
   api,
   Banner,
@@ -7,6 +7,7 @@ import {
   describe,
   Icon,
   Modal,
+  native,
   Toolbar,
   useAction,
   useI18n,
@@ -31,17 +32,41 @@ function Installed({ label, value }: { label: string; value: boolean }) {
     </span>
   );
 }
+type FeedbackItem =
+  | {
+      kind: "installed";
+      name: string;
+      skillsWritten: number;
+      backupPath: string;
+    }
+  | { kind: "removed"; name: string; backupPath: string }
+  | { kind: "failed"; name: string; error: unknown };
+
 export function IntegrationPage() {
   const { locale, t } = useI18n();
   const [info, set] = useState<Integration>(),
     [remove, ask] = useState<Client>(),
-    [message, notify] = useState<{ text: string; alert: boolean }>();
+    [feedback, notify] = useState<FeedbackItem[]>();
   const { busy, run, error } = useAction();
   async function load() {
     set(await api("integration_status"));
   }
   useEffect(() => {
     void run(load);
+  }, []);
+  const lastLocale = useRef(locale);
+  useEffect(() => {
+    if (native || lastLocale.current === locale) return;
+    lastLocale.current = locale;
+    let ignore = false;
+    void api("integration_status")
+      .then((next) => {
+        if (!ignore) set(next);
+      })
+      .catch(() => {});
+    return () => {
+      ignore = true;
+    };
   }, [locale]);
 
   const eligible = info?.clients.filter((c) => c.detected && !c.error) ?? [];
@@ -49,8 +74,7 @@ export function IntegrationPage() {
   function change(clients: Client[], install: boolean) {
     notify(undefined);
     void run(async () => {
-      const feedback: string[] = [];
-      let failed = false;
+      const items: FeedbackItem[] = [];
       try {
         for (const client of clients) {
           const agent = client.id;
@@ -64,39 +88,57 @@ export function IntegrationPage() {
               : await api("setup_remove", { agent });
             checkSetup(response, agent, install);
             const r = response.results[0];
-            feedback.push(
-              (install
-                ? t(
-                    r.skills_written === 1
-                      ? "integration.skillsWrittenOne"
-                      : "integration.skillsWrittenMany",
-                    { name: client.name, count: r.skills_written },
-                  )
-                : t("integration.removed", { name: client.name })) +
-                (r.backup_path
-                  ? t("integration.backup", { path: r.backup_path })
-                  : ""),
+            items.push(
+              install
+                ? {
+                    kind: "installed",
+                    name: client.name,
+                    skillsWritten: r.skills_written,
+                    backupPath: r.backup_path,
+                  }
+                : {
+                    kind: "removed",
+                    name: client.name,
+                    backupPath: r.backup_path,
+                  },
             );
           } catch (e) {
-            failed = true;
-            feedback.push(
-              t("integration.failed", {
-                name: client.name,
-                error: describe(e, locale),
-              }),
-            );
+            items.push({ kind: "failed", name: client.name, error: e });
           }
         }
-        notify({
-          text: feedback.join("\n") + "\n" + t("integration.reloadHint"),
-          alert: failed,
-        });
+        notify(items);
         await load();
       } finally {
         ask(undefined);
       }
     });
   }
+  const message = feedback && {
+    alert: feedback.some((item) => item.kind === "failed"),
+    text:
+      feedback
+        .map((item) =>
+          item.kind === "failed"
+            ? t("integration.failed", {
+                name: item.name,
+                error: describe(item.error, locale),
+              })
+            : (item.kind === "installed"
+                ? t(
+                    item.skillsWritten === 1
+                      ? "integration.skillsWrittenOne"
+                      : "integration.skillsWrittenMany",
+                    { name: item.name, count: item.skillsWritten },
+                  )
+                : t("integration.removed", { name: item.name })) +
+              (item.backupPath
+                ? t("integration.backup", { path: item.backupPath })
+                : ""),
+        )
+        .join("\n") +
+      "\n" +
+      t("integration.reloadHint"),
+  };
   return (
     <>
       <Toolbar>

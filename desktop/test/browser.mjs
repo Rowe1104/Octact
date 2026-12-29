@@ -262,6 +262,30 @@ try {
   await shot("08-audit");
   await page.getByText("执行命令").click();
   await shot("09-detail");
+  await page.evaluate(() => {
+    localStorage.setItem("octact.locale", "en-US");
+    window.dispatchEvent(
+      new StorageEvent("storage", {
+        key: "octact.locale",
+        newValue: "en-US",
+      }),
+    );
+  });
+  await page.locator('html[lang="en-US"]').waitFor();
+  await page.getByText("Run command", { exact: true }).waitFor();
+  assert.equal(await page.locator('button[aria-expanded="true"]').count(), 1);
+  await page.evaluate(() => {
+    localStorage.setItem("octact.locale", "zh-CN");
+    window.dispatchEvent(
+      new StorageEvent("storage", {
+        key: "octact.locale",
+        newValue: "zh-CN",
+      }),
+    );
+  });
+  await page.locator('html[lang="zh-CN"]').waitFor();
+  await page.getByText("执行命令", { exact: true }).waitFor();
+  assert.equal(await page.locator('button[aria-expanded="true"]').count(), 1);
   await click("查看原始 JSON");
   await shot("25-audit-json");
   await page.getByText("执行命令", { exact: true }).click();

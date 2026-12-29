@@ -38,6 +38,7 @@ try {
       if (!localStorage.getItem("octact.locale"))
         localStorage.setItem("octact.locale", "zh-CN");
       const events = (window.events = []);
+      const failOnce = (window.failOnce = {});
       let receive;
       let legacy = true;
       const settings = {
@@ -136,6 +137,19 @@ try {
             )
               throw Error("update auth");
             events.push([m.url, m.args]);
+            if (failOnce[m.url]) {
+              const code = failOnce[m.url];
+              delete failOnce[m.url];
+              const data = JSON.stringify({
+                v: 1,
+                id: m.id,
+                nonce: m.nonce,
+                error: { code },
+              });
+              if (shell === "windows") receive({ data });
+              else window.postMessage(data, location.origin);
+              return;
+            }
             if (m.url === "window:update-check")
               window.sendUpdate({ state: "checking" });
             if (m.url === "window:update-download")
@@ -165,6 +179,19 @@ try {
             throw Error("invalid request");
           const op = m.url.split("/").pop();
           events.push([op, m.args]);
+          if (failOnce[op]) {
+            const code = failOnce[op];
+            delete failOnce[op];
+            const data = JSON.stringify({
+              v: 1,
+              id: m.id,
+              nonce: m.nonce,
+              error: { code },
+            });
+            if (shell === "windows") receive({ data });
+            else window.postMessage(data, location.origin);
+            return;
+          }
           if (op === "settings_update") {
             Object.assign(settings, m.args);
             if (m.args.listen_addr)
@@ -186,7 +213,21 @@ try {
                 },
               },
             ],
-            audit_query: [],
+            audit_query: [
+              {
+                id: "evt-1",
+                ts: new Date(Date.now() - 60000).toISOString(),
+                direction: "outbound",
+                source: "mcp",
+                host: "a".repeat(64),
+                action: "exec",
+                summary: "build release",
+                duration_ms: 42,
+                status: "ok",
+                error_code: "",
+              },
+            ],
+            audit_export: { path: "/example/octact-audit.jsonl" },
             mcp: {
               jsonrpc: "2.0",
               id: 1,
@@ -361,6 +402,76 @@ try {
       ),
     );
     assert.equal(await page.getByLabel("方向").inputValue(), "inbound");
+    await page.getByText("build release").click();
+    await page.getByText("查看原始 JSON").waitFor();
+    await page.getByRole("button", { name: "导出 JSONL", exact: true }).click();
+    await page.getByText("已保存至 /example/octact-audit.jsonl").waitFor();
+    const auditBefore = await page.evaluate(() => {
+      const queries = window.events.filter(
+        (e) => Array.isArray(e) && e[0] === "audit_query",
+      );
+      const last = queries.at(-1)[1];
+      return { count: queries.length, since: last.since, until: last.until };
+    });
+    await page.evaluate(() => {
+      localStorage.setItem("octact.locale", "en-US");
+      window.dispatchEvent(
+        new StorageEvent("storage", {
+          key: "octact.locale",
+          newValue: "en-US",
+        }),
+      );
+    });
+    await page.locator('html[lang="en-US"]').waitFor();
+    await page.getByText("View raw JSON").waitFor();
+    await page.getByText("Saved to /example/octact-audit.jsonl").waitFor();
+    assert.equal(await page.locator(".audit-detail").count(), 1);
+    assert.equal(
+      await page.evaluate(
+        () =>
+          window.events.filter(
+            (e) => Array.isArray(e) && e[0] === "audit_query",
+          ).length,
+      ),
+      auditBefore.count,
+    );
+    await page.getByRole("button", { name: "Export CSV", exact: true }).click();
+    await page.waitForFunction(
+      () =>
+        window.events.filter((e) => Array.isArray(e) && e[0] === "audit_export")
+          .length >= 2,
+    );
+    const exportedBounds = await page.evaluate(() => {
+      const last = window.events
+        .filter((e) => Array.isArray(e) && e[0] === "audit_export")
+        .at(-1)[1];
+      return { since: last.since, until: last.until };
+    });
+    assert.deepEqual(exportedBounds, {
+      since: auditBefore.since,
+      until: auditBefore.until,
+    });
+    await page.evaluate(() => {
+      localStorage.setItem("octact.locale", "zh-CN");
+      window.dispatchEvent(
+        new StorageEvent("storage", {
+          key: "octact.locale",
+          newValue: "zh-CN",
+        }),
+      );
+    });
+    await page.locator('html[lang="zh-CN"]').waitFor();
+    await page.getByText("查看原始 JSON").waitFor();
+    await page.getByText("已保存至 /example/octact-audit.jsonl").waitFor();
+    assert.equal(
+      await page.evaluate(
+        () =>
+          window.events.filter(
+            (e) => Array.isArray(e) && e[0] === "audit_query",
+          ).length,
+      ),
+      auditBefore.count,
+    );
     await page.getByTitle("主机", { exact: true }).click();
     await page.getByTitle("切换浅色").click();
     await page.getByTitle("切换深色").waitFor();
@@ -521,6 +632,87 @@ try {
     await save.click();
     await page.getByText("设置已同步").waitFor();
     assert.ok(await save.isDisabled());
+    // Config save failure and update action failure must re-translate on locale switch
+    // without re-invoking the backend or clearing the unsaved draft.
+    await alias.fill("Draft-Keep");
+    await page.evaluate(() => {
+      window.failOnce.settings_update = "ERR_INVALID_CONFIG";
+    });
+    await save.click();
+    await page.getByText("配置无效或名称重复 · ERR_INVALID_CONFIG").waitFor();
+    const saveCalls = await page.evaluate(
+      () =>
+        window.events.filter(
+          (e) => Array.isArray(e) && e[0] === "settings_update",
+        ).length,
+    );
+    await page.getByRole("button", { name: "English", exact: true }).click();
+    await page
+      .getByText("Invalid configuration or duplicate name · ERR_INVALID_CONFIG")
+      .waitFor();
+    assert.equal(
+      await page.getByLabel("Local alias").inputValue(),
+      "Draft-Keep",
+    );
+    assert.equal(
+      await page.evaluate(
+        () =>
+          window.events.filter(
+            (e) => Array.isArray(e) && e[0] === "settings_update",
+          ).length,
+      ),
+      saveCalls,
+    );
+    await page.evaluate(() => {
+      window.failOnce["window:update-check"] = "ERR_UPDATE_PROXY";
+    });
+    await page
+      .locator("#settings-update")
+      .getByRole("button", { name: "Check for updates", exact: true })
+      .click();
+    await page
+      .locator("#settings-update")
+      .getByText("Cannot reach proxy. Check system proxy or VPN settings.")
+      .waitFor();
+    const checkCalls = await page.evaluate(
+      () =>
+        window.events.filter(
+          (e) => Array.isArray(e) && e[0] === "window:update-check",
+        ).length,
+    );
+    await page.getByRole("button", { name: "简体中文", exact: true }).click();
+    await page
+      .locator("#settings-update")
+      .getByText("无法连接代理。请检查系统代理或 VPN 设置。")
+      .waitFor();
+    assert.equal(await alias.inputValue(), "Draft-Keep");
+    assert.equal(
+      await page.evaluate(
+        () =>
+          window.events.filter(
+            (e) => Array.isArray(e) && e[0] === "window:update-check",
+          ).length,
+      ),
+      checkCalls,
+    );
+    await page.evaluate(() => {
+      window.failOnce["window:update-check"] = "raw backend failure: EIO";
+    });
+    await page
+      .locator("#settings-update")
+      .getByRole("button", { name: "检查更新", exact: true })
+      .click();
+    await page
+      .locator("#settings-update")
+      .getByText("raw backend failure: EIO")
+      .waitFor();
+    await page.getByRole("button", { name: "English", exact: true }).click();
+    await page
+      .locator("#settings-update")
+      .getByText("raw backend failure: EIO")
+      .waitFor();
+    await page.getByRole("button", { name: "简体中文", exact: true }).click();
+    await page.getByRole("button", { name: "撤销更改", exact: true }).click();
     const panel = page.locator("#settings-update");
     const send = async (patch) =>
       page.evaluate((p) => window.sendUpdate(p), patch);
@@ -717,10 +909,111 @@ try {
     );
     assert.deepEqual(failures, []);
     await page.close();
+    // Verify update_status init error and top-level hosts_list error re-translate
+    // on locale switch without re-issuing bridge calls.
+    const initPage = await browser.newPage({
+      viewport: { width: 960, height: 640 },
+    });
+    const initFailures = [];
+    initPage.setDefaultTimeout(4000);
+    initPage.on("pageerror", (e) => initFailures.push(e.message));
+    initPage.on("console", (e) => {
+      if (e.type() === "error") initFailures.push(e.text());
+    });
+    await initPage.route("**/*", (r) => {
+      if (r.request().url() !== address) {
+        initFailures.push("external request");
+        return r.abort();
+      }
+      return r.fulfill({ contentType: "text/html; charset=utf-8", body: html });
+    });
+    await initPage.addInitScript((shell) => {
+      localStorage.setItem("octact.locale", "zh-CN");
+      const events = (window.events = []);
+      let receive;
+      const settings = {
+        name: "Design-PC",
+        listen_addr: "127.0.0.1:7680",
+        configured_listen: "0.0.0.0:7680",
+        easytier_enabled: false,
+        easytier_connected: false,
+        mesh_name: "studio",
+        mesh_secret_set: false,
+        relay_peers: [],
+        theme: "dark",
+        close_behavior: "tray",
+        tray_supported: true,
+      };
+      const runtime = {
+        addEventListener(_, listener) {
+          receive = listener;
+        },
+        postMessage(raw) {
+          const m = JSON.parse(raw.slice(1));
+          if (raw[0] === "W") return;
+          events.push(m.url);
+          const send = (payload) => {
+            const data = JSON.stringify({
+              v: 1,
+              id: m.id,
+              nonce: m.nonce,
+              ...payload,
+            });
+            if (shell === "windows") receive({ data });
+            else window.postMessage(data, location.origin);
+          };
+          if (m.url === "window:update-status") {
+            send({ error: { code: "ERR_TIMEOUT" } });
+            return;
+          }
+          if (m.url.endsWith("/v2/hosts_list")) {
+            send({ error: { code: "ERR_UNAVAILABLE" } });
+            return;
+          }
+          if (m.url.endsWith("/v2/settings")) {
+            send({ result: settings });
+            return;
+          }
+          send({ error: { code: "ERR_UNAVAILABLE" } });
+        },
+      };
+      if (shell === "windows") window.chrome.webview = runtime;
+      else window.octactFrame = runtime;
+    }, shell);
+    await initPage.goto(address, { timeout: 30000 });
+    await initPage.getByText("服务不可用 · ERR_UNAVAILABLE").waitFor();
+    await initPage.getByTitle("设置", { exact: true }).click();
+    await initPage
+      .locator("#settings-update")
+      .getByText("请求超时，请刷新确认结果 · ERR_TIMEOUT")
+      .waitFor();
+    const initCounts = await initPage.evaluate(() => ({
+      updateStatus: window.events.filter((u) => u === "window:update-status")
+        .length,
+      hostsList: window.events.filter((u) => u.endsWith("/v2/hosts_list"))
+        .length,
+    }));
+    await initPage
+      .getByRole("button", { name: "English", exact: true })
+      .click();
+    await initPage.getByText("Service unavailable · ERR_UNAVAILABLE").waitFor();
+    await initPage
+      .locator("#settings-update")
+      .getByText("Request timed out; refresh to verify · ERR_TIMEOUT")
+      .waitFor();
+    const afterCounts = await initPage.evaluate(() => ({
+      updateStatus: window.events.filter((u) => u === "window:update-status")
+        .length,
+      hostsList: window.events.filter((u) => u.endsWith("/v2/hosts_list"))
+        .length,
+    }));
+    assert.deepEqual(afterCounts, initCounts);
+    assert.deepEqual(initFailures, []);
+    await initPage.close();
     console.log(
       "PASS",
       shell,
-      "single-channel workbench, legacy fallback, setup failure, window controls",
+      "single-channel workbench, legacy fallback, setup failure, window controls, error & audit i18n regressions",
     );
   }
 } finally {

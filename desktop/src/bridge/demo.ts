@@ -11,7 +11,7 @@ import {
   type Settings,
   type UpdateStatus,
 } from "./schema.ts";
-function createDemo(): Call {
+export function createDemo(): Call {
   const idle: UpdateStatus = {
     revision: 0,
     current: "v0.3.0",
@@ -332,15 +332,15 @@ function createDemo(): Call {
     ["写入文件", "Write file"],
   ];
   const baseTime = Date.now();
-  function buildEvents(locale: Locale): Audit[] {
-    const en = locale === "en-US";
-    return actions.map(([zhSummary, enSummary], i) => {
-      const direction = (["local", "outbound", "inbound", "outbound"] as const)[
-        i % 4
-      ];
-      const peer = hosts[(i % 6) + 1].node_id;
-      return {
-        summary: en ? enSummary : zhSummary,
+  const auditRecords = actions.map(([zh, en], i) => {
+    const direction = (["local", "outbound", "inbound", "outbound"] as const)[
+      i % 4
+    ];
+    const peer = hosts[(i % 6) + 1].node_id;
+    return {
+      zh,
+      en,
+      event: {
         id: String(i),
         ts: new Date(baseTime - i * i * 57000 - 18000).toISOString(),
         direction,
@@ -373,8 +373,15 @@ function createDemo(): Call {
         duration_ms: [2, 128, 8, 5, 423, 12, 47, 79, 16, 31, 8, 2][i],
         status: i === 5 ? "error" : "ok",
         error_code: i === 5 ? "ERR_NODE_UNREACHABLE" : "",
-      };
-    });
+      },
+    };
+  });
+  function buildEvents(locale: Locale): Audit[] {
+    const en = locale === "en-US";
+    return auditRecords.map(({ zh, en: enSummary, event }) => ({
+      ...event,
+      summary: en ? enSummary : zh,
+    }));
   }
   let generation = 1;
   function respond(op: Op, a: Args) {

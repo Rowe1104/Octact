@@ -35,9 +35,9 @@ function App() {
     [section, selectSection] = useState<"general" | "mesh">("general");
   const [cfg, save] = useState<Settings>(),
     [hosts, list] = useState<Host[]>([]);
-  const [error, fail] = useState(""),
+  const [error, fail] = useState<{ raw: unknown }>(),
     [probing, busy] = useState(false),
-    [notice, notify] = useState("");
+    [notice, notify] = useState<{ raw: unknown }>();
   const [updatedAt, stamp] = useState<number>(),
     [systemLight, match] = useState(
       () => matchMedia("(prefers-color-scheme: light)").matches,
@@ -59,10 +59,10 @@ function App() {
       if (id === epoch.current) {
         list(data);
         stamp(Date.now());
-        notify("");
+        notify(undefined);
       }
     } catch (e) {
-      if (id === epoch.current) notify(describe(e));
+      if (id === epoch.current) notify({ raw: e });
     } finally {
       if (id === epoch.current) busy(false);
     }
@@ -76,10 +76,10 @@ function App() {
         const data = await api("settings");
         if (!closed && id === revision.current) {
           acceptSettings(data, previous);
-          fail("");
+          fail(undefined);
         }
       } catch (e) {
-        if (!closed) fail(describe(e));
+        if (!closed) fail({ raw: e });
       }
     }
     const unsubscribe = onInbound((status) => {
@@ -139,7 +139,7 @@ function App() {
     try {
       const next = await api("settings_update", patch);
       acceptSettings(next, previous);
-      fail("");
+      fail(undefined);
       if (!patch.theme) void refresh(true);
     } finally {
       revision.current++;
@@ -147,7 +147,7 @@ function App() {
     }
   }
   function changeTheme(theme: string) {
-    void update({ theme }).catch((e) => notify(describe(e)));
+    void update({ theme }).catch((e) => notify({ raw: e }));
   }
   function settings(section: "general" | "mesh") {
     selectSection(section);
@@ -311,11 +311,11 @@ function App() {
               <Banner
                 alert
                 close={() => {
-                  fail("");
-                  notify("");
+                  fail(undefined);
+                  notify(undefined);
                 }}
               >
-                {error || notice}
+                {describe((error ?? notice)!.raw, locale)}
                 <Btn
                   icon="refresh"
                   onClick={() => {
@@ -324,9 +324,9 @@ function App() {
                       api("settings")
                         .then((s) => {
                           save(s);
-                          fail("");
+                          fail(undefined);
                         })
-                        .catch((e) => fail(describe(e)));
+                        .catch((e) => fail({ raw: e }));
                   }}
                 >
                   {t("common.refresh")}

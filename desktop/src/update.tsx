@@ -2,7 +2,13 @@ import { useEffect, useState } from "react";
 import { api, Btn, Copy, Icon, Modal, describe, useI18n } from "./common.tsx";
 import { onUpdate } from "./bridge/native.ts";
 import type { UpdateAction, UpdateStatus } from "./bridge/schema.ts";
-import { describeUpdateError } from "./i18n.ts";
+import { describeUpdateError, type Locale } from "./i18n.ts";
+
+function formatUpdateFailure(err: unknown, locale: Locale) {
+  return err instanceof Error && err.message.startsWith("ERR_UPDATE_")
+    ? describeUpdateError(err.message, locale)
+    : describe(err, locale);
+}
 
 function size(bytes: number) {
   if (bytes < 1024) return bytes + " B";
@@ -15,29 +21,28 @@ function size(bytes: number) {
 export function useUpdater() {
   const [status, set] = useState<UpdateStatus>();
   const [pending, busy] = useState(false),
-    [failure, fail] = useState("");
+    [failure, fail] = useState<{ raw: unknown }>();
   function accept(next: UpdateStatus) {
     set((old) => (old && old.revision > next.revision ? old : next));
   }
   useEffect(() => {
     const off = onUpdate(accept);
     void api("update_status")
-      .then(accept)
-      .catch((e) => fail(describe(e)));
+      .then((next) => {
+        fail(undefined);
+        accept(next);
+      })
+      .catch((e) => fail({ raw: e }));
     return off;
   }, []);
   async function act(action: UpdateAction) {
     if (pending) return;
     busy(true);
-    fail("");
+    fail(undefined);
     try {
       accept(await api(action));
     } catch (e) {
-      fail(
-        e instanceof Error && e.message.startsWith("ERR_UPDATE_")
-          ? describeUpdateError(e.message)
-          : describe(e),
-      );
+      fail({ raw: e });
     } finally {
       busy(false);
     }
@@ -251,7 +256,9 @@ export function UpdatePanel({
             )}
           </div>
         )}
-        {failure && <p role="alert">{failure}</p>}
+        {failure && (
+          <p role="alert">{formatUpdateFailure(failure.raw, locale)}</p>
+        )}
       </div>
       {confirm && ready && (
         <Modal title={t("update.confirmTitle")} close={() => ask(false)}>

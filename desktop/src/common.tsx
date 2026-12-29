@@ -169,7 +169,7 @@ export function Copy({
   value?: string | (() => Promise<string>);
   primary?: boolean;
 }) {
-  const { locale, t } = useI18n();
+  const { t } = useI18n();
   const [state, set] = useState<"" | "copying" | "copied">(""),
     [manual, show] = useState("");
   async function copy() {
@@ -188,7 +188,7 @@ export function Copy({
       }
     } catch (e) {
       set("");
-      toast(describe(e, locale));
+      toast({ raw: e });
     }
   }
   const statusLabel =
@@ -223,16 +223,17 @@ export function Copy({
   );
 }
 export function useAction() {
+  const { locale } = useI18n();
   const [busy, set] = useState(false),
-    [error, fail] = useState("");
+    [error, fail] = useState<{ raw: unknown }>();
   async function run(action: () => Promise<void>) {
     if (busy) return;
     set(true);
-    fail("");
+    fail(undefined);
     try {
       await action();
     } catch (e) {
-      fail(describe(e));
+      fail({ raw: e });
     } finally {
       set(false);
     }
@@ -240,10 +241,10 @@ export function useAction() {
   return {
     busy,
     run,
-    clear: () => fail(""),
+    clear: () => fail(undefined),
     error: error && (
-      <Banner alert close={() => fail("")}>
-        {error}
+      <Banner alert close={() => fail(undefined)}>
+        {describe(error.raw, locale)}
       </Banner>
     ),
   };
@@ -271,17 +272,21 @@ export function Banner({
     </div>
   );
 }
-export function toast(message: string) {
-  window.dispatchEvent(new CustomEvent("notice", { detail: message }));
+type ToastPayload = string | { raw: unknown };
+export function toast(message: ToastPayload) {
+  window.dispatchEvent(
+    new CustomEvent<ToastPayload>("notice", { detail: message }),
+  );
 }
 export function Toast() {
-  const [text, set] = useState("");
+  const { locale } = useI18n();
+  const [payload, set] = useState<ToastPayload>();
   useEffect(() => {
     let timer: number;
     const listener = (e: Event) => {
-      set((e as CustomEvent<string>).detail);
+      set((e as CustomEvent<ToastPayload>).detail);
       clearTimeout(timer);
-      timer = window.setTimeout(() => set(""), 4000);
+      timer = window.setTimeout(() => set(undefined), 4000);
     };
     window.addEventListener("notice", listener);
     return () => {
@@ -289,10 +294,16 @@ export function Toast() {
       clearTimeout(timer);
     };
   }, []);
-  return text
+  const text =
+    payload === undefined
+      ? ""
+      : typeof payload === "string"
+        ? payload
+        : describe(payload.raw, locale);
+  return payload !== undefined
     ? createPortal(
         <div className="toast">
-          <Banner alert close={() => set("")}>
+          <Banner alert close={() => set(undefined)}>
             {text}
           </Banner>
         </div>,

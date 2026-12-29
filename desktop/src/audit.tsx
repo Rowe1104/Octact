@@ -1,4 +1,4 @@
-import { Fragment, useState, useEffect, useMemo } from "react";
+import { Fragment, useState, useEffect, useMemo, useRef } from "react";
 import {
   api,
   Banner,
@@ -7,6 +7,7 @@ import {
   Btn,
   describe,
   Icon,
+  native,
   useAction,
   useI18n,
 } from "./common.tsx";
@@ -62,7 +63,7 @@ export function AuditPage({
     [revision, refresh] = useState(0);
   const [loading, load] = useState(true),
     [message, notify] = useState(""),
-    [error, fail] = useState("");
+    [error, fail] = useState<{ raw: unknown }>();
   const { busy, run, error: exportError } = useAction();
   // Reuse the same time bounds for export, excluding the query's own audit event.
   const applied = useMemo(
@@ -71,28 +72,33 @@ export function AuditPage({
       only_failures: only,
       hide_probes: hide,
     }),
-    [period, host, direction, query, revision, only, hide, locale],
+    [period, host, direction, query, revision, only, hide],
   );
+  const appliedRef = useRef(applied);
+  const querySeq = useRef(0);
+  const lastLocale = useRef(locale);
   useEffect(() => {
+    appliedRef.current = applied;
+    const seq = ++querySeq.current;
     let ignore = false;
     load(true);
     open("");
-    fail("");
+    fail(undefined);
     notify("");
     const timer = setTimeout(
       () => {
         api("audit_query", applied)
           .then((data) => {
-            if (!ignore) set(data);
+            if (!ignore && seq === querySeq.current) set(data);
           })
           .catch((e) => {
-            if (!ignore) {
+            if (!ignore && seq === querySeq.current) {
               set([]);
-              fail(describe(e, locale));
+              fail({ raw: e });
             }
           })
           .finally(() => {
-            if (!ignore) load(false);
+            if (!ignore && seq === querySeq.current) load(false);
           });
       },
       applied.query ? 300 : 0,
@@ -101,7 +107,27 @@ export function AuditPage({
       ignore = true;
       clearTimeout(timer);
     };
-  }, [applied, locale]);
+  }, [applied]);
+  useEffect(() => {
+    if (native || lastLocale.current === locale) return;
+    lastLocale.current = locale;
+    const current = appliedRef.current;
+    const seq = querySeq.current;
+    let ignore = false;
+    void api("audit_query", current)
+      .then((data) => {
+        if (
+          !ignore &&
+          seq === querySeq.current &&
+          appliedRef.current === current
+        )
+          set(data);
+      })
+      .catch(() => {});
+    return () => {
+      ignore = true;
+    };
+  }, [locale]);
   function name(id: string) {
     if (id === "local") return t("common.local");
     return (
@@ -243,8 +269,8 @@ export function AuditPage({
         </Banner>
       )}
       {error && (
-        <Banner alert close={() => fail("")}>
-          {error}
+        <Banner alert close={() => fail(undefined)}>
+          {describe(error.raw, locale)}
         </Banner>
       )}
       {exportError}
