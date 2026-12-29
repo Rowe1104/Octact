@@ -470,6 +470,10 @@ func capturePixels(h uintptr, r ports.Rect) (image.Image, ports.GUIError) {
 	if width <= 0 || height <= 0 || width > (24<<20)/height {
 		return nil, "ERR_LIMIT"
 	}
+	// GdiFlush drains the calling thread's batch. Keep the DC on that
+	// thread until all deferred GDI cleanup, including ReleaseDC, finishes.
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
 	dc := win("GetWindowDC", h)
 	if dc == 0 {
 		return nil, deniedGUI
