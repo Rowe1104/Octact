@@ -1,5 +1,29 @@
 # Octact 变更记录
 
+## v0.4.0
+
+### Upgrade from v0.3.0 / 从 v0.3.0 升级
+
+**Upgrade manually.** v0.3.0 rejects the expanded asset list (`ERR_UPDATE_INVALID`). Back up instance data and client settings. Stop Octact and MCP processes. Match edition and architecture. Verify `SHA256SUMS`, then run Setup in the current Octact folder on Windows or install the Linux `.deb`. Check version, hosts and MCP paths. Protocol v2 is unchanged.
+
+**请手动升级。** 新增 Linux 归档会让各平台 v0.3.0 更新器报 `ERR_UPDATE_INVALID`。备份实例数据和客户端配置，退出 Octact 并停止 MCP 进程。选用与原版相同的类型和架构，核对 `SHA256SUMS`。Windows 运行安装程序并沿用原目录，Linux 安装对应的 `.deb`。协议仍为 v2。重启后核对版本、主机和 MCP 路径。
+
+### Highlights / 主要变化
+
+- Desktop adds English and Chinese, a settings page, inbound status and improved updates. With a tray, closing hides the window by default. Quit to stop the node.
+- 桌面版可切换中英文，新增设置页和入站连接提示，改进在线更新。有托盘时，默认关窗后节点继续运行，请从托盘退出。
+- MCP guides desktop actions without Skills. Windows can restore windows and recheck readiness via `gui_wait`. In tests, a drag after autofocus left no stroke. Automated drawing failed. Cross-display dragging is untested.
+- MCP 无需 Skills 即可引导桌面操作。Windows 支持恢复窗口和 `gui_wait` 只读复核。实测自动获焦后拖拽未落笔，自动绘制未通过，跨屏拖拽未测。
+- Linux adds static CLI archives and an installer script. Windows Setup is bilingual. See the bilingual guides, issue forms and contribution guidelines.
+- Linux 新增静态 CLI 归档和安装脚本。Windows 安装向导支持中英文，可选启动桌面版和创建快捷方式。双语指南已更新，新增问题模板和贡献指南。
+
+### 提交记录
+
+- 功能 · feat(release): add MCP Registry metadata, static Linux CLI archives and bilingual installers and notes (#24) ([72380cc0](https://github.com/Rowe1104/Octact/commit/72380cc037bfc8f46d1e33d44faeb50b0c60b238))
+- 功能 · feat(desktop): add bilingual en-US/zh-CN i18n, v0.3.0 screenshots and social preview (#25) ([9393937d](https://github.com/Rowe1104/Octact/commit/9393937df3bfcc61b09e01a49746cb5aa65d491e))
+- 功能 · feat(mcp): 支持独立桌面操作、Windows 窗口恢复与只读就绪复核 (#23) ([d6b821a6](https://github.com/Rowe1104/Octact/commit/d6b821a6e7d75e66871ff65b4121d99202034ca4))
+- 功能 · feat(desktop): 升级圆角图标与窗口、系统托盘、安装选项、被连接状态、独立设置页并修复在线更新 (#22) ([c25d560a](https://github.com/Rowe1104/Octact/commit/c25d560a51abc90f439a69e6cf14910889f5e227))
+
 ## v0.3.0
 
 ### 安装与兼容性
