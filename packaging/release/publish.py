@@ -142,6 +142,12 @@ def collect(folder, env):
             require(len(z.infolist()) == 2 and set(z.namelist()) == names and
                     all(0 < e.file_size <= 96 << 20 for e in z.infolist()), "native archive contents")
             files.update({n: z.read(n) for n in names})
+        # The native action uploads only the two installers. Reuse their exact
+        # CLI bytes and metadata, never the private desktop staging archive.
+        if system == "linux":
+            deb = files[filename(tag, system, arch)]
+            payload = bundle.verify_installer(deb, "cli", tag, sha, system, arch)
+            files[bundle.tar_name(tag, arch)] = bundle.portable_cli(payload)
 
     def fetch(commit):
         return subprocess.check_output(["gh", "api", "--hostname", "github.com",

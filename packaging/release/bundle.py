@@ -1,4 +1,4 @@
-"""Build and verify private staging archives and the installer-only release."""
+"""Build and verify private staging archives and public release assets."""
 import argparse
 import gzip
 import hashlib
@@ -80,8 +80,13 @@ def desktop_name(tag, system, arch):
     return installers.name("desktop", tag, system, arch)
 
 
+def tar_name(tag, arch):
+    return filename(tag, "linux", arch).removesuffix(".deb") + ".tar.gz"
+
+
 def asset_names(tag):
-    return {fn(tag, *target) for target in TARGETS for fn in (filename, desktop_name)} | {f"Octact-source-{tag}.zip"}
+    installers = {fn(tag, *target) for target in TARGETS for fn in (filename, desktop_name)}
+    return installers | {tar_name(tag, arch) for system, arch in TARGETS if system == "linux"} | {f"Octact-source-{tag}.zip"}
 
 
 def source_bundle(sha, fetch):
@@ -261,6 +266,28 @@ def validate_payload(files, exe):
             "incorrect inner manifest")
 
 
+def write_tar(raw, files, exe):
+    with gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=0) as gz:
+        with tarfile.open(mode="w", fileobj=gz, format=tarfile.USTAR_FORMAT) as out:
+            for name in sorted(files):
+                info = tarfile.TarInfo(name)
+                info.mode = 0o755 if name == exe else 0o644
+                info.size = len(files[name])
+                out.addfile(info, BytesIO(files[name]))
+
+
+def portable_files(payload):
+    files = {**payload, "README.md": Path("README.md").read_bytes()}
+    files["SHA256SUMS"] = sums(files)
+    return files
+
+
+def portable_cli(payload):
+    raw = BytesIO()
+    write_tar(raw, portable_files(payload), "octact")
+    return raw.getvalue()
+
+
 def archive(path, files, exe):
     validate_payload(files, exe)
     # Fixed timestamps, order and permissions, independent of the build host.
@@ -272,13 +299,8 @@ def archive(path, files, exe):
                 info.external_attr = (stat.S_IFREG | (0o755 if name == exe else 0o644)) << 16
                 out.writestr(info, files[name], zipfile.ZIP_DEFLATED)
     else:
-        with path.open("xb") as raw, gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=0) as gz:
-            with tarfile.open(mode="w", fileobj=gz, format=tarfile.USTAR_FORMAT) as out:
-                for name in sorted(files):
-                    info = tarfile.TarInfo(name)
-                    info.mode = 0o755 if name == exe else 0o644
-                    info.size = len(files[name])
-                    out.addfile(info, BytesIO(files[name]))
+        with path.open("xb") as raw:
+            write_tar(raw, files, exe)
     require(path.stat().st_size <= 96 * 1024 * 1024, "archive exceeds updater size limit")
     verify(path, files, exe)
 
@@ -421,6 +443,11 @@ def verify_installer(data, kind, tag, sha, system, arch):
         require(payload.keys() == required, "unexpected CLI payload")
         verify_binary(payload, "", tag, sha, system, arch)
         require(payload["THIRD_PARTY_NOTICES.txt"].endswith(skill_text()), "missing skills")
+    return payload
+
+
+def verify_portable(data, payload):
+    require(unpack(data, "linux") == portable_files(payload), "portable CLI differs from verified deb")
 
 
 def verify_release(files, tag, sha):
@@ -429,7 +456,10 @@ def verify_release(files, tag, sha):
             and files["SHA256SUMS"] == sums({k: files[k] for k in names}), "release checksum set")
     for system, arch in TARGETS:
         for kind in ("cli", "desktop"):
-            verify_installer(files[installers.name(kind, tag, system, arch)], kind, tag, sha, system, arch)
+            data = files[installers.name(kind, tag, system, arch)]
+            payload = verify_installer(data, kind, tag, sha, system, arch)
+            if (system, kind) == ("linux", "cli"):
+                verify_portable(files[tar_name(tag, arch)], payload)
     verify_source(files[f"Octact-source-{tag}.zip"], sha)
 
 

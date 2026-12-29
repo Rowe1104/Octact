@@ -36,6 +36,13 @@ def build(stage, output, tag, sha, system, arch):
         require(installers.read(data, kind, tag, sha, system, arch) == payload, "installer read-back mismatch")
         bundle.verify_installer(data, kind, tag, sha, system, arch)
         print(bundle.digest(data), dest.name)
+        if (system, kind) == ("linux", "cli"):
+            portable = output / bundle.tar_name(tag, arch)
+            with portable.open("xb") as out:
+                out.write(bundle.portable_cli(payload))
+            data = portable.read_bytes()
+            bundle.verify_portable(data, payload)
+            print(bundle.digest(data), portable.name)
     if tag != "dev":
         clean(sha)
 

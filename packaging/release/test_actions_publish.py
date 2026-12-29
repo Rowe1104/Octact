@@ -85,8 +85,8 @@ class Actions(FakeGitHub):
         self.assertIn("中文说明", self.latest["body"])
         self.assertIn(self.candidate.checksum, Path("summary").read_text(encoding="utf-8"))
         self.promote()
-        self.assertEqual(len(self.downloads), 20)
-        self.assertEqual(len(self.writes), 12)
+        self.assertEqual(len(self.downloads), 2 * len(self.assets))
+        self.assertEqual(len(self.writes), len(self.assets) + 2)
         self.assertEqual(self.inspect.call_count, 1)
 
     def test_reject_untrusted_context_or_mixed_attempt(self):
@@ -124,16 +124,16 @@ class Actions(FakeGitHub):
 
     def test_resume_create_upload_and_patch_after_lost_responses(self):
         self.verify()
-        for count in (1, 4, 12):
+        for count in (1, 4, len(self.assets) + 2):
             self.stop_after = count
             with self.assertRaises(TimeoutError):
                 self.promote()
             self.assertEqual(len(self.writes), count)
-            self.assertEqual(self.drafts[0]["draft"], count != 12)
+            self.assertEqual(self.drafts[0]["draft"], count != len(self.assets) + 2)
         self.promote()
-        self.assertEqual(len(set(self.writes)), 12)
-        self.assertEqual(len(self.writes), 12)
-        self.assertEqual(len(self.downloads), 10)
+        self.assertEqual(len(set(self.writes)), len(self.assets) + 2)
+        self.assertEqual(len(self.writes), len(self.assets) + 2)
+        self.assertEqual(len(self.downloads), len(self.assets))
 
     def test_reject_draft_debris_and_races(self):
         self.verify()
@@ -170,7 +170,7 @@ class Actions(FakeGitHub):
             self.promote()
         with patch.dict(self.latest, immutable=False), self.assertRaises(ValueError):
             self.promote()
-        self.assertEqual(len(self.writes), 12)
+        self.assertEqual(len(self.writes), len(self.assets) + 2)
 
 
 class DownloadTests(unittest.TestCase):
