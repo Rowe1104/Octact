@@ -60,7 +60,7 @@ type pieceResult struct {
 func (b blockClient) exchangePiece(ctx context.Context, p *syncPlan, dst *syncReceiver, i int) (r pieceResult) {
 
 	pc := b.e.getPeerClient(b.h)
-	slot, err := pc.budget.acquire(ctx, b.id)
+	slot, err := pc.budget.acquire(ctx, b.id, b.flow)
 	if err != nil {
 		r.err = protocol.ErrCancelled
 		return

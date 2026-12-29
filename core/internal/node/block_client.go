@@ -134,7 +134,7 @@ func (b blockClient) copy(ctx context.Context, watch *transferWatch, plan filePl
 			group.Go(func() {
 				start := time.Now()
 				pc := b.e.getPeerClient(b.h)
-				permit, err := pc.budget.acquire(ctx, b.id)
+				permit, err := pc.budget.acquire(ctx, b.id, b.flow)
 				if err != nil {
 					results <- outcome{i, lan, protocol.ErrCancelled, 0}
 					return

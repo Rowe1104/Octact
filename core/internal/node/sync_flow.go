@@ -11,7 +11,8 @@ import (
 // directions). Only data waiters queue. Control never acquires a permit.
 type flowBudget struct {
 	mu                   sync.Mutex
-	rate                 int // payload bytes/sec
+	rate                 int               // payload bytes/sec
+	capacity             [trafficCount]int // smoothed delivered bytes/sec by direction
 	window, active, good int
 	floor                time.Duration
 	quietUntil           time.Time
@@ -21,6 +22,8 @@ type flowBudget struct {
 }
 type flowWaiter struct{ session string }
 type permit struct {
+	flow  traffic
+	width int
 	rate  int
 	start time.Time
 }
@@ -73,7 +76,7 @@ func (g *flowBudget) first() *flowWaiter {
 	}
 	return g.queue[0]
 }
-func (g *flowBudget) acquire(ctx context.Context, id string) (permit, error) {
+func (g *flowBudget) acquire(ctx context.Context, id string, flow traffic) (permit, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.init()
@@ -89,10 +92,11 @@ func (g *flowBudget) acquire(ctx context.Context, id string) (permit, error) {
 		g.signal()
 	}()
 	for ctx.Err() == nil {
-		if g.active < g.window && g.first() == w {
+		width, rate := g.limits(flow)
+		if g.active < width && g.first() == w {
 			g.active++
 			g.last = id
-			return permit{g.rate / g.window, time.Now()}, nil
+			return permit{flow: flow, width: width, rate: rate / width, start: time.Now()}, nil
 		}
 		changed := g.notify
 		g.mu.Unlock()
@@ -104,11 +108,40 @@ func (g *flowBudget) acquire(ctx context.Context, id string) (permit, error) {
 	}
 	return permit{}, ctx.Err()
 }
+
+// A clean LAN must not train a later upload to burst at LAN speed on
+// an asymmetric tunnel. Keep the control loop near the observed delivery
+// rate even after thousands of successes. Allow one extra block to cover
+// disk and protocol overhead beyond the estimated bandwidth-delay product.
+func (g *flowBudget) limits(flow traffic) (int, int) {
+	width, rate := g.window, g.rate
+	if goodput := g.capacity[flow]; goodput > 0 {
+		rate = min(rate, max(minRate, goodput*6))
+		if flow == upload && g.floor >= 15*time.Millisecond {
+			bdp := int(time.Duration(goodput) * min(g.floor, 250*time.Millisecond) / time.Second)
+			width = min(width, max(2, 1+(bdp+pieceSize/2)/pieceSize))
+		}
+	}
+	return width, rate
+}
+
 func (g *flowBudget) release(p permit, n int, ok bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.active--
 	now := time.Now()
+	elapsed := now.Sub(p.start)
+	if ok && n >= pieceSize/2 && elapsed > 0 {
+		delivered := min(maxRate, int(int64(n*p.width)*int64(time.Second)/int64(elapsed)))
+		prev := g.capacity[p.flow]
+		if prev == 0 {
+			prev = delivered
+		}
+		g.capacity[p.flow] = (7*prev + delivered) / 8
+		// Limit stored credit too: a latency event must reduce the actual
+		// send rate instead of only reducing an unreachable ceiling.
+		_, g.rate = g.limits(p.flow)
+	}
 	// Subtract deliberate pacing. Compare the remaining queuing delay
 	// with the best authenticated control round-trip, not the file size.
 	queue := now.Sub(p.start) - time.Duration(int64(max(0, n-8192))*int64(time.Second)/int64(p.rate))
@@ -116,7 +149,7 @@ func (g *flowBudget) release(p permit, n int, ok bool) {
 		g.backoff(now)
 	} else if now.After(g.quietUntil) {
 		g.good++
-		if g.good >= 2*g.window {
+		if g.good >= 2*p.width {
 			g.good = 0
 			step := max(8192, g.rate/8)
 			// Probe more quickly only on the first clean ramp. A congestion

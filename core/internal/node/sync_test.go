@@ -339,7 +339,7 @@ func TestSyncBudgetAndCompression(t *testing.T) {
 	g.control(20*time.Millisecond, false)
 	base := g.rate
 	for range 12 {
-		p, _ := g.acquire(t.Context(), "a")
+		p, _ := g.acquire(t.Context(), "a", upload)
 		g.release(p, pieceSize, true)
 	}
 	if g.rate <= base || g.window < 2 {
@@ -349,6 +349,16 @@ func TestSyncBudgetAndCompression(t *testing.T) {
 	g.control(time.Second, false)
 	if g.rate >= before || g.window >= 3 {
 		t.Fatal("ignored latency")
+	}
+	g.window = 4
+	g.floor = 60 * time.Millisecond
+	g.capacity[upload] = 800 << 10
+	g.rate = maxRate
+	if w, rate := g.limits(upload); w != 2 || rate != 6*(800<<10) {
+		t.Fatalf("runaway upload %d/%d", w, rate)
+	}
+	if w, rate := g.limits(download); w != 4 || rate != maxRate {
+		t.Fatal("mixed direction estimates")
 	}
 	g.queue = []*flowWaiter{{"a"}, {"b"}}
 	g.last = "a"
