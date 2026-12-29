@@ -21,6 +21,7 @@ type blockClient struct {
 	h    config.Host
 	id   string
 	flow traffic
+	rate int
 }
 
 func (b blockClient) request(ctx context.Context, method, op string, body []byte, hash string, z bool) (*http.Response, peerPath, error) {
@@ -31,6 +32,13 @@ func (b blockClient) request(ctx context.Context, method, op string, body []byte
 	req.Header.Set("Authorization", "Bearer "+b.h.Token)
 	req.Header.Set("X-Octact-Peer", b.e.store.Settings().NodeID)
 	req.Header.Set(transferID, b.id)
+	if b.rate > 0 {
+		req.Header.Set(paceHeader, strconv.Itoa(b.rate))
+		if len(body) > 8192 {
+			req.Body = io.NopCloser(&pacedReader{ctx: ctx, src: bytes.NewReader(body), rate: b.rate})
+			req.GetBody = nil
+		}
+	}
 	if hash != "" {
 		req.Header.Set(blockSum, hash)
 	}
@@ -38,7 +46,7 @@ func (b blockClient) request(ctx context.Context, method, op string, body []byte
 		req.Header.Set("X-Octact-Codec", "deflate")
 	}
 	flow := b.flow
-	if op == "status" || op == "abort" {
+	if op == "status" || method == "DELETE" {
 		flow = control
 	}
 	return b.e.getPeerClient(b.h).roundTrip(req, flow)
@@ -125,9 +133,18 @@ func (b blockClient) copy(ctx context.Context, watch *transferWatch, plan filePl
 			inflight++
 			group.Go(func() {
 				start := time.Now()
+				pc := b.e.getPeerClient(b.h)
+				permit, err := pc.budget.acquire(ctx, b.id)
+				if err != nil {
+					results <- outcome{i, lan, protocol.ErrCancelled, 0}
+					return
+				}
 				trial, stop := context.WithTimeout(ctx, 17*time.Second)
 				defer stop()
-				p, err := b.part(trial, i, plan, f, dst)
+				client := b
+				client.rate = permit.rate
+				p, err := client.part(trial, i, plan, f, dst)
+				pc.budget.release(permit, int(plan.chunk()), err == nil)
 				if err == nil {
 					watch.last.Store(int64(time.Since(watch.since)))
 				}
@@ -183,13 +200,25 @@ func (b blockClient) copy(ctx context.Context, watch *transferWatch, plan filePl
 
 func (e *Engine) blockTransfer(ctx context.Context, h config.Host, flow traffic, src, dest string, watch *transferWatch) (stats transferStats, mode string, used bool, result error) {
 	pc := e.getPeerClient(h)
-	if !pc.blocks.Load() && e.networkPort() != nil {
+	pc.mu.Lock()
+	cold := pc.session == nil || pc.session.conn.Context().Err() != nil
+	probe := cold && !pc.connecting && !time.Now().Before(pc.retryDirect) && e.networkPort() != nil
+	pc.mu.Unlock()
+	if !pc.blocks.Load() || probe {
 		if _, _, err := e.remoteStatus(ctx, h); errors.Is(err, errAuth) {
 			return stats, "", true, err
 		}
 	}
 	if !pc.blocks.Load() {
 		return stats, "", false, nil
+	}
+	if pc.delta.Load() {
+		return e.syncTransfer(ctx, h, flow, src, dest, watch)
+	}
+	if flow == upload {
+		if st, e := os.Stat(src); e != nil || st.IsDir() {
+			return stats, "", false, nil
+		}
 	}
 	pc.waitUpgrade(ctx)
 	client := blockClient{e: e, h: h, flow: flow}

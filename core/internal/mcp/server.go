@@ -316,11 +316,11 @@ func (s *server) start(parent context.Context, id any, file bool, run func(conte
 		s.failure(id, -32000, "ERR_BUSY")
 		return
 	}
-	ctx, cancel := context.WithCancel(parent)
-	s.active[id] = cancel
+	ctx, cancel := context.WithCancelCause(parent)
+	s.active[id] = func() { cancel(protocol.ErrCancelled) }
 	s.mu.Unlock()
 	s.workers.Go(func() {
-		defer cancel()
+		defer cancel(nil)
 		run(ctx)
 		s.mu.Lock()
 		delete(s.active, id)

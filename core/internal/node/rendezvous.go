@@ -109,7 +109,7 @@ func (e *Engine) retryInbound(id string) {
 }
 
 func (e *Engine) primeHost(h config.Host) {
-	if e.mesh == nil || e.networkPort() == nil || h.MeshName == "" {
+	if e.networkPort() == nil {
 		return
 	}
 	// The store assigns AddedAt when inserting. Use that exact record so
@@ -119,7 +119,14 @@ func (e *Engine) primeHost(h config.Host) {
 		return
 	}
 	pc := e.getPeerClient(current)
-	if pc.pools[mesh] == nil {
+	if pc.pools[lan] != nil {
+		go func() {
+			ctx, stop := context.WithTimeout(pc.dialCtx, transport.LANDialTimeout)
+			defer stop()
+			_, _, _ = e.remoteStatus(ctx, current)
+		}()
+	}
+	if e.mesh == nil || pc.pools[mesh] == nil {
 		return
 	}
 	go func() {
@@ -134,11 +141,16 @@ func (e *Engine) primeHost(h config.Host) {
 func (pc *peerClient) waitUpgrade(ctx context.Context) {
 	pc.mu.Lock()
 	done := pc.upgrading
+	base := pc.paths[lan].usage[statusProbe].cost
 	pc.mu.Unlock()
 	if done == nil {
 		return
 	}
-	timer := time.NewTimer(1800 * time.Millisecond)
+	budget := 1800 * time.Millisecond
+	if base > 0 {
+		budget = min(budget, max(250*time.Millisecond, 8*base))
+	}
+	timer := time.NewTimer(budget)
 	defer timer.Stop()
 	select {
 	case <-ctx.Done():

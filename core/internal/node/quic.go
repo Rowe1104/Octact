@@ -273,6 +273,7 @@ func (pc *peerClient) promote(ctx context.Context, d *directSession, inbound boo
 	pc.session = d
 	pc.retryDirect = time.Time{}
 	pc.blocks.Store(reply.Header.Get(featureHeader) == "direct-1 blocks-1")
+	pc.delta.Store(reply.Header.Get(syncHeader) == "1")
 	for i := range pc.paths {
 		pc.paths[i].connect.retry = time.Time{}
 		pc.paths[i].connect.failures = 0

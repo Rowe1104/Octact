@@ -503,9 +503,10 @@ var (
 )
 
 type transferStats struct {
-	Files int   `json:"files"`
-	Bytes int64 `json:"bytes"`
-	IsDir bool  `json:"is_dir"`
+	Sync  *syncStats `json:"-"`
+	Files int        `json:"files"`
+	Bytes int64      `json:"bytes"`
+	IsDir bool       `json:"is_dir"`
 }
 
 func safeFileMode(hdrMode int64) fs.FileMode {
@@ -987,7 +988,7 @@ func (e *Engine) handleFSTransfer(ctx context.Context, data json.RawMessage) (re
 			}
 			return nil, auditHost, protocol.ErrIO
 		}
-		if info.Mode().IsRegular() && info.Size() >= blockSize && info.Size() <= blockSize*maxBlocks {
+		if info.IsDir() || info.Mode().IsRegular() && info.Size() >= blockSize && info.Size() <= blockSize*maxBlocks {
 			var used bool
 			stats, toMode, used, err = e.blockTransfer(ctx, dstHost, upload, req.FromPath, req.ToPath, watch)
 			if used {
@@ -1068,7 +1069,7 @@ func (e *Engine) handleFSTransfer(ctx context.Context, data json.RawMessage) (re
 	if toMode == "" {
 		toMode = "local"
 	}
-	return result{
+	reply := result{
 		"from_connection": fromMode,
 		"to_connection":   toMode,
 		"from_host":       fromLabel,
@@ -1078,5 +1079,15 @@ func (e *Engine) handleFSTransfer(ctx context.Context, data json.RawMessage) (re
 		"files":           stats.Files,
 		"bytes":           stats.Bytes,
 		"is_dir":          stats.IsDir,
-	}, auditHost, nil
+	}
+	if stats.Sync != nil {
+		reply["transfer_protocol"] = "sync-1"
+		reply["transferred_bytes"] = stats.Sync.Sent
+		reply["reused_bytes"] = stats.Bytes - stats.Sync.Sent
+		reply["resumed_bytes"] = stats.Sync.Resumed
+		reply["payload_bytes"] = stats.Sync.Payload
+	} else {
+		reply["transfer_protocol"] = "legacy"
+	}
+	return reply, auditHost, nil
 }

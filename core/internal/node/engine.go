@@ -244,6 +244,7 @@ func (e *Engine) Start(parent context.Context) error {
 	e.directSlots = make(chan struct{}, 16)
 	tlsCfg := &tls.Config{
 		MinVersion:   tls.VersionTLS13,
+		ClientAuth:   tls.RequestClientCert,
 		Certificates: []tls.Certificate{s.Certificate()},
 	}
 	e.server = &http.Server{
@@ -521,6 +522,9 @@ func (e *Engine) handlePeer(w http.ResponseWriter, r *http.Request) {
 	case !quicStream && r.Method == "POST" && r.URL.Path == "/v2/direct":
 		e.handleDirect(w, r)
 	case r.Method == "GET" && r.URL.Path == "/v2/status" && r.URL.RawQuery == "":
+		if verifiedCaller(r) {
+			w.Header().Set(syncHeader, "1")
+		}
 		w.Header().Set(featureHeader, "direct-1 blocks-1")
 		e.handlePeerStatus(w, r)
 	case r.Method == "POST" && strings.HasPrefix(r.URL.Path, "/v2/rpc/"):

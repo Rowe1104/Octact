@@ -171,22 +171,39 @@ func (b *blockFile) commit(ctx context.Context) error {
 
 // Bound both input and output, including the worst-case expansion of a
 // single compressed block. Sample text before allocating a compressor.
-var compressors = sync.Pool{New: func() any { w, _ := flate.NewWriter(io.Discard, flate.BestSpeed); return w }}
+var compressors = sync.Pool{New: func() any { w, _ := flate.NewWriter(io.Discard, 2); return w }}
 
 func encodeBlock(raw []byte) ([]byte, bool) {
 	if len(raw) < 4096 {
 		return raw, false
 	}
-	sample := raw[:2048]
-	var used [256]bool
-	symbols := 0
-	for _, b := range sample {
-		if !used[b] {
-			used[b] = true
-			symbols++
+	// Sample the body and tail as well: ZIP headers and log prefixes
+	// are poor proxies for the entropy of a complete block. A broad
+	// alphabet alone does not rule out a repeated binary pattern.
+	noisy := 0
+	for _, off := range []int{0, (len(raw) - 1024) / 2, len(raw) - 1024} {
+		sample := raw[off : off+1024]
+		var used [256]bool
+		var pairs [1024]bool
+		symbols, distinct := 0, 0
+		for i, b := range sample {
+			if !used[b] {
+				used[b] = true
+				symbols++
+			}
+			if i > 0 {
+				pair := (int(sample[i-1])*251 + int(b)) & 1023
+				if !pairs[pair] {
+					pairs[pair] = true
+					distinct++
+				}
+			}
+		}
+		if symbols > 230 && distinct > 550 {
+			noisy++
 		}
 	}
-	if symbols > 230 {
+	if noisy >= 2 {
 		return raw, false
 	}
 	var buf bytes.Buffer

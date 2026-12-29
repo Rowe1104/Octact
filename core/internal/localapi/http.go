@@ -5,6 +5,7 @@ package localapi
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
@@ -22,6 +23,7 @@ import (
 
 	"octact/core/internal/config"
 	"octact/core/internal/mcp"
+	"octact/core/internal/protocol"
 	"octact/core/ports"
 )
 
@@ -51,6 +53,7 @@ func Start(ctx context.Context, fs config.Files, dir, version string, call Dispa
 	}
 	rt := Runtime{Addr: ln.Addr().String(), Token: config.Secret(), PID: os.Getpid()}
 	slots := make(chan struct{}, 16)
+	var transfers sync.Map
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Content-Type", "application/json")
@@ -123,6 +126,27 @@ func Start(ctx context.Context, fs config.Files, dir, version string, call Dispa
 			return
 		}
 		ctx := context.WithValue(r.Context(), urlKey{}, "http://"+rt.Addr+"/v2/mcp")
+		if source == "mcp" && action == "fs_transfer" {
+			// Only explicit cancellation discards resumable data. Losing a local
+			// HTTP writer (including a dying stdio client) is a disconnect.
+			if id := r.Header.Get("X-Octact-Cancel"); id != "" {
+				if fn, ok := transfers.Load(id); ok {
+					fn.(context.CancelCauseFunc)(protocol.ErrCancelled)
+				}
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+			if id := r.Header.Get("X-Octact-Job"); id != "" {
+				var cancel context.CancelCauseFunc
+				ctx, cancel = context.WithCancelCause(ctx)
+				defer cancel(nil)
+				if _, dup := transfers.LoadOrStore(id, cancel); dup {
+					w.WriteHeader(409)
+					return
+				}
+				defer transfers.Delete(id)
+			}
+		}
 		v, err := call(ctx, source, action, data)
 		if err != nil {
 			w.WriteHeader(http.StatusBadRequest)
@@ -232,6 +256,38 @@ func (r Runtime) Call(ctx context.Context, source, action string, args json.RawM
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+r.Token)
 	req.Header.Set("X-Octact-Source", source)
+	if action == "fs_transfer" && source == "mcp" {
+		if ctx.Err() != nil {
+			return nil, protocol.ErrCancelled
+		}
+		// Keep the original request alive just long enough to forward an
+		// explicit cancellation, never the operation itself.
+		id := rand.Text()
+		req.Header.Set("X-Octact-Job", id)
+		life, end := context.WithCancel(context.WithoutCancel(ctx))
+		defer end()
+		req = req.WithContext(life)
+		stop := context.AfterFunc(ctx, func() {
+			defer end()
+			if context.Cause(ctx) != protocol.ErrCancelled {
+				return
+			}
+			clean, done := context.WithTimeout(context.Background(), time.Second)
+			defer done()
+			signal, err := http.NewRequestWithContext(clean, "POST", "http://"+r.Addr+"/v2/fs_transfer", strings.NewReader("{}"))
+			if err != nil {
+				return
+			}
+			signal.Header.Set("Content-Type", "application/json")
+			signal.Header.Set("Authorization", "Bearer "+r.Token)
+			signal.Header.Set("X-Octact-Source", "mcp")
+			signal.Header.Set("X-Octact-Cancel", id)
+			if resp, _ := loopback.RoundTrip(signal); resp != nil {
+				resp.Body.Close()
+			}
+		})
+		defer stop()
+	}
 	res, e := loopback.RoundTrip(req)
 	if e != nil {
 		return nil, errors.New("ERR_NODE_UNREACHABLE")
