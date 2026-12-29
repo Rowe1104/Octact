@@ -91,7 +91,7 @@ func forbidden(p pkg) error {
 		if isRetired(dep) {
 			return fmt.Errorf("retired import %s -> %s", p.ImportPath, dep)
 		}
-		if native && dep == "syscall" || native && dep == "net" && fileImport(p, dep, "network_windows.go", "network_linux.go") || p.ImportPath == "octact/platform/windows" && dep == "golang.org/x/sys/windows" && fileImport(p, dep, "network_windows.go") || p.ImportPath == "octact/platform/windows" && dep == "unsafe" {
+		if native && dep == "syscall" || native && dep == "net" && fileImport(p, dep, "network_windows.go", "network_linux.go") || p.ImportPath == "octact/platform/windows" && dep == "golang.org/x/sys/windows" && fileImport(p, dep, "network_windows.go", "proxy_windows.go") || p.ImportPath == "octact/platform/windows" && dep == "unsafe" {
 			continue
 		}
 		if strings.HasPrefix(dep, "golang.org/x/sys/") && (!unix || dep != "golang.org/x/sys/unix") {
@@ -109,7 +109,7 @@ func forbidden(p pkg) error {
 		if dep == "net" && (p.ImportPath == "octact/core/internal/config" || p.ImportPath == "octact/core/internal/transport") {
 			continue
 		}
-		if dep == "net/http" && p.ImportPath == "octact/core/internal/update" && fileImport(p, dep, "github.go", "command.go") {
+		if dep == "net/http" && p.ImportPath == "octact/core/internal/update" && fileImport(p, dep, "github.go", "command.go", "release.go", "stream.go") {
 			continue
 		}
 		switch dep {
@@ -134,7 +134,7 @@ func forbidden(p pkg) error {
 			allowed = dep == "octact/core/internal/setup" || dep == "octact/core/internal/mcp" || dep == "octact/core/internal/audit" || dep == "octact/core/internal/config" || dep == "octact/core/internal/localapi" || dep == "octact/core/internal/protocol" || dep == "octact/core/internal/transport" || dep == "octact/core/ports"
 		case "octact/core/internal/transport":
 			allowed = dep == "octact/core/internal/config" || dep == "octact/core/internal/protocol" || dep == "octact/core/ports"
-		case "octact/core/internal/config":
+		case "octact/core/internal/config", "octact/core/internal/update":
 			allowed = dep == "octact/core/ports"
 		case "octact/core/internal/setup":
 			allowed = dep == "octact/skills" || dep == "octact/core/internal/mcp"

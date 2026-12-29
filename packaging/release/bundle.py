@@ -14,6 +14,7 @@ import tempfile
 import zipfile
 
 import installers
+from icons import LINUX_ICONS, windows_resource, windows_source
 
 from version import REPO, checked_notes, clean, require
 
@@ -412,7 +413,8 @@ def verify_desktop_files(files, tag, sha, system, arch):
         for exe in (() if tag == "dev" else (binary, root + WINDOWS_GUI)):
             require((tag[1:] + "\0").encode("utf-16le") in files[exe], "PE version")
     else:
-        expected.update({root + "Octact.desktop", root + "octact.png"})
+        expected.add(root + "Octact.desktop")
+        expected.update(root + key for key in LINUX_ICONS)
         expected.update(root + "helper/" + name for name in installers.GUI_FILES)
         verify_linux_helper(files, binary, arch)
         if tag != "dev":
@@ -471,8 +473,16 @@ def build(folder, tag, sha, system, arch):
         binary = Path(tmp) / exe
         flags = (f"-X octact/core/app.Version={tag} -X octact/core/app.revision={sha} "
                  "-X octact/core/app.modified=false")
-        go("build", "-mod=readonly", "-trimpath", "-buildvcs=false", "-ldflags", flags,
-           "-o", str(binary), "./platform/" + system, GOOS=system, GOARCH=arch, CGO_ENABLED="0")
+        command = ["go", "build", "-mod=readonly", "-trimpath", "-buildvcs=false", "-ldflags", flags,
+                   "-o", str(binary), "./platform/" + system]
+        env = {**os.environ, "GOOS": system, "GOARCH": arch, "CGO_ENABLED": "0"}
+        if system == "windows":
+            windows_resource(Path(tmp), arch, None if tag == "dev" else tag)
+            env["GOWORK"] = "off"
+            with windows_source(Path(tmp) / "icon.syso", env, desktop=False) as module:
+                subprocess.run(command, cwd=module, env=env, check=True)
+        else:
+            subprocess.run(command, env=env, check=True)
         subprocess.run([inspector, binary, system, arch, tag, sha], check=True)
         if system == go("env", "GOHOSTOS") and arch == go("env", "GOHOSTARCH"):
             result = subprocess.check_output([binary, "version"]).decode()

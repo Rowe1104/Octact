@@ -735,6 +735,7 @@ func (e *Engine) handleStreamFS(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
+	defer e.inbound.startTransfer(r)()
 	controller := http.NewResponseController(w)
 	parent := r.Context()
 	if r.Method == "GET" {
@@ -809,7 +810,7 @@ func (e *Engine) openRemoteFSReader(ctx context.Context, h config.Host, remotePa
 		return nil, false, errOffline
 	}
 	req.Header.Set("Authorization", "Bearer "+h.Token)
-	req.Header.Set("X-Octact-Peer", e.store.Settings().NodeID)
+	setPeerHeaders(req, e.store.Settings())
 	start := time.Now()
 	res, path, err := pc.roundTrip(req, download)
 	if errors.Is(err, errAuth) {
@@ -847,7 +848,7 @@ func (e *Engine) pushRemoteFSStream(ctx context.Context, h config.Host, remotePa
 	}
 	req.Header.Set("Content-Type", "application/x-tar")
 	req.Header.Set("Authorization", "Bearer "+h.Token)
-	req.Header.Set("X-Octact-Peer", e.store.Settings().NodeID)
+	setPeerHeaders(req, e.store.Settings())
 	start := time.Now()
 	res, path, err := pc.roundTrip(req, upload)
 	if errors.Is(err, errAuth) {

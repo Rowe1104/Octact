@@ -2,8 +2,14 @@ package node
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"octact/core/internal/localapi"
+	"os"
+	"path/filepath"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"octact/core/internal/audit"
 	"octact/core/internal/config"
@@ -69,5 +75,60 @@ func TestDesktopActionsAndAudit(t *testing.T) {
 		if bytes.Contains(data, []byte(value)) {
 			t.Fatal("secret in audit")
 		}
+	}
+}
+
+func TestWindowShowScopeAndStop(t *testing.T) {
+	e, rt, _ := launch(t)
+	ctx := t.Context()
+	if _, err := rt.Call(ctx, "ui", "window_show", nil); err == nil || err.Error() != "ERR_HEADLESS_DISPLAY" {
+		t.Fatal(err)
+	}
+	if e.settingsPayload()["tray_supported"] != false {
+		t.Fatal("headless tray")
+	}
+	shutdown, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	if err := e.Stop(shutdown); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(e.dir, "runtime.json")); !os.IsNotExist(err) {
+		t.Fatalf("runtime retained: %v", err)
+	}
+	desk := New(fixture{}, e.dir, "test")
+	var calls atomic.Int32
+	desk.AttachWindow(func(context.Context) error { calls.Add(1); return nil }, func() bool { return true })
+	if err := desk.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer desk.Stop(ctx)
+	client, err := localapi.Client(fixture{}, e.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, source := range []string{"cli", "mcp", "", "peer", "UI"} {
+		if _, err := client.Call(ctx, source, "window_show", nil); err == nil {
+			t.Fatalf("allowed %q", source)
+		}
+	}
+	if isRemoteCallable("window_show") {
+		t.Fatal("remote window control")
+	}
+	if _, err := client.Call(ctx, "ui", "window_show", json.RawMessage(`{"host":"remote"}`)); err == nil {
+		t.Fatal("unexpected arguments")
+	}
+	if _, err := client.Call(ctx, "ui", "window_show", nil); err != nil || calls.Load() != 1 {
+		t.Fatal(err, calls.Load())
+	}
+	if !desk.CloseToTray() || desk.settingsPayload()["tray_supported"] != true {
+		t.Fatal("tray not reported")
+	}
+	for _, bad := range []string{`{"tray_supported":false}`, `{"close_behavior":"invalid"}`} {
+		if _, err := client.Call(ctx, "ui", "settings_update", json.RawMessage(bad)); err == nil {
+			t.Fatal(bad)
+		}
+	}
+	if _, err := client.Call(ctx, "ui", "settings_update", json.RawMessage(`{"close_behavior":"exit"}`)); err != nil || desk.CloseToTray() {
+		t.Fatal("exit not applied", err)
 	}
 }

@@ -52,13 +52,16 @@ type Engine struct {
 	dialer      *transport.PeerDialer
 	addr        string
 
-	boundConfig string
+	showWindow    func(context.Context) error
+	traySupported func() bool
+	boundConfig   string
 
 	mu        sync.Mutex
 	closing   bool
 	transfers sync.WaitGroup
 	sockets   map[net.Conn]struct{}
-	hijacked  map[net.Conn]struct{}
+	hijacked  map[net.Conn]net.Conn // peer to target
+	inbound   inboundTracker
 	cache     map[string]*peerClient
 	procs     map[string]*managedProc
 	ptys      map[string]*managedPTY
@@ -90,7 +93,7 @@ func New(native Native, dir, version string) *Engine {
 		done:     make(chan struct{}),
 		log:      audit.NewJournal(dir),
 		sockets:  make(map[net.Conn]struct{}),
-		hijacked: make(map[net.Conn]struct{}),
+		hijacked: make(map[net.Conn]net.Conn),
 		cache:    make(map[string]*peerClient),
 		procs:    make(map[string]*managedProc),
 		ptys:     make(map[string]*managedPTY),
@@ -283,6 +286,7 @@ func (e *Engine) Start(parent context.Context) error {
 	e.cancel = cancel
 	e.watchNetwork(ctx)
 	go e.reapBlocks(ctx)
+	go e.inbound.run(ctx)
 
 	// Pump LAN connections into the shared TLS server.
 	lanDone := make(chan struct{})
@@ -350,8 +354,8 @@ func (e *Engine) closeAllResources() {
 		tunnels = append(tunnels, t)
 	}
 	hijacked := make([]net.Conn, 0, len(e.hijacked))
-	for c := range e.hijacked {
-		hijacked = append(hijacked, c)
+	for c, target := range e.hijacked {
+		hijacked = append(hijacked, c, target)
 	}
 	e.mu.Unlock()
 
@@ -389,34 +393,23 @@ func (e *Engine) Stop(ctx context.Context) error {
 
 func (e *Engine) track(c net.Conn, state http.ConnState) {
 	e.mu.Lock()
-	defer e.mu.Unlock()
 	switch state {
 	case http.StateNew:
 		e.sockets[c] = struct{}{}
 	case http.StateClosed, http.StateHijacked:
 		delete(e.sockets, c)
 	}
-}
-
-func (e *Engine) trackHijacked(c net.Conn) func() {
-	e.mu.Lock()
-	if e.closing {
-		e.mu.Unlock()
-		_ = c.Close()
-		return func() {}
-	}
-	e.hijacked[c] = struct{}{}
 	e.mu.Unlock()
-	return func() {
-		e.mu.Lock()
-		delete(e.hijacked, c)
-		e.mu.Unlock()
-		_ = c.Close()
+	if state == http.StateClosed {
+		// A closed HTTP stream does not close its parent QUIC session.
+		e.inbound.closed(c)
 	}
 }
 
 func (e *Engine) resetToken() error {
+	e.inbound.mu.Lock()
 	if err := e.store.Update(func(c *config.Settings) { c.Token = config.Secret() }); err != nil {
+		e.inbound.mu.Unlock()
 		return err
 	}
 	e.mu.Lock()
@@ -424,10 +417,14 @@ func (e *Engine) resetToken() error {
 	for c := range e.sockets {
 		conns = append(conns, c)
 	}
-	for c := range e.hijacked {
-		conns = append(conns, c)
+	for c, target := range e.hijacked {
+		conns = append(conns, c, target)
 	}
 	e.mu.Unlock()
+	clear(e.inbound.peers)
+	clear(e.inbound.conns)
+	e.inbound.changed()
+	e.inbound.mu.Unlock()
 	for _, c := range conns {
 		_ = c.Close()
 	}
@@ -508,13 +505,18 @@ func (e *Engine) peerSource(r *http.Request) string {
 }
 
 func (e *Engine) handlePeer(w http.ResponseWriter, r *http.Request) {
-	stream, quicStream := r.Context().Value(peerConnKey{}).(*directStream)
+	conn, _ := r.Context().Value(peerConnKey{}).(net.Conn)
+	stream, quicStream := conn.(*directStream)
+	e.inbound.mu.Lock()
 	if !e.peerAuthorized(r) || quicStream && stream.peer != r.Header.Get("X-Octact-Peer") {
+		e.inbound.mu.Unlock()
 		e.log.Record(audit.DirectionInbound, e.peerSource(r), "local", "host_status", 0, "ERR_AUTH")
 		w.Header().Set("Connection", "close")
 		w.WriteHeader(http.StatusUnauthorized)
 		return
 	}
+	e.inbound.record(r, conn)
+	e.inbound.mu.Unlock()
 	if !quicStream && isControlPath(r.URL.Path) {
 		e.answerLinks(w, r)
 	}
@@ -704,7 +706,7 @@ func (e *Engine) probeStatus(parent context.Context, h config.Host, namedMCP boo
 		return Status{}, "", errOffline
 	}
 	req.Header.Set("Authorization", "Bearer "+h.Token)
-	req.Header.Set("X-Octact-Peer", e.store.Settings().NodeID)
+	setPeerHeaders(req, e.store.Settings())
 	paths := pc.order(statusProbe, time.Now())
 	for i, p := range paths {
 		if parent.Err() != nil || !time.Now().Before(deadline) {
@@ -817,7 +819,7 @@ func (e *Engine) callRemoteRPC(ctx context.Context, h config.Host, action string
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+h.Token)
-	req.Header.Set("X-Octact-Peer", e.store.Settings().NodeID)
+	setPeerHeaders(req, e.store.Settings())
 	start := time.Now()
 	res, path, err := pc.roundTrip(req, control)
 	if errors.Is(err, errAuth) {
@@ -934,9 +936,10 @@ type result = map[string]any
 
 func (e *Engine) settingsPayload() result {
 	c := e.store.Settings()
-	active := e.ActiveSessions()
+	inbound := e.InboundStatus()
 	return result{
-		"active_sessions":    active,
+		"active_sessions":    inbound.ActiveSessions,
+		"inbound_peers":      inbound.Peers,
 		"restart_required":   c.ListenAddr != e.boundConfig,
 		"default_relays":     config.DefaultRelayPeers,
 		"node_id":            c.NodeID,
@@ -950,6 +953,8 @@ func (e *Engine) settingsPayload() result {
 		"mesh_ip":            c.MeshIP(),
 		"relay_peers":        c.RelayPeers,
 		"theme":              c.Theme,
+		"close_behavior":     c.CloseBehavior,
+		"tray_supported":     e.traySupported != nil && e.traySupported(),
 	}
 }
 
@@ -1048,6 +1053,8 @@ func (e *Engine) dispatch(ctx context.Context, source, action string, data json.
 		}
 		return e.listHosts(ctx, source, a.Ping)
 
+	case "window_show":
+		return e.windowShow(ctx, source, data)
 	case "mesh_credentials", "hosts_update":
 		return e.desktopAction(source, action, data)
 
@@ -1164,12 +1171,13 @@ func (e *Engine) dispatch(ctx context.Context, source, action string, data json.
 			MeshName        *string  `json:"mesh_name"`
 			MeshSecret      *string  `json:"mesh_secret"`
 			RelayPeers      []string `json:"relay_peers"`
+			CloseBehavior   *string  `json:"close_behavior"`
 			Theme           *string  `json:"theme"`
 		}
 		if err := decodeStrict(data, &a); err != nil {
 			return nil, err
 		}
-		if a.Name == nil && a.ListenAddr == nil && a.EasyTierEnabled == nil && a.MeshName == nil && a.MeshSecret == nil && a.RelayPeers == nil && a.Theme == nil {
+		if a.Name == nil && a.ListenAddr == nil && a.EasyTierEnabled == nil && a.MeshName == nil && a.MeshSecret == nil && a.RelayPeers == nil && a.Theme == nil && a.CloseBehavior == nil {
 			return nil, protocol.ErrParams
 		}
 		before := e.store.Settings()
@@ -1191,6 +1199,9 @@ func (e *Engine) dispatch(ctx context.Context, source, action string, data json.
 			}
 			if a.RelayPeers != nil {
 				c.RelayPeers = a.RelayPeers
+			}
+			if a.CloseBehavior != nil {
+				c.CloseBehavior = *a.CloseBehavior
 			}
 			if a.Theme != nil {
 				c.Theme = *a.Theme

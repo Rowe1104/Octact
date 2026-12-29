@@ -1,3 +1,4 @@
+import { publishUpdate } from "./native.ts";
 import {
   groups,
   parse,
@@ -7,8 +8,38 @@ import {
   type Host,
   type Op,
   type Settings,
+  type UpdateStatus,
 } from "./schema.ts";
 function createDemo(): Call {
+  const idle: UpdateStatus = {
+    revision: 0,
+    current: "v0.3.0",
+    state: "idle",
+    installer_started: false,
+    immutable_unverified: false,
+    percent: 0,
+    downloaded_bytes: 0,
+    total_bytes: 0,
+    bytes_per_sec: 0,
+  };
+  let status = idle;
+  function push(change: Partial<UpdateStatus>) {
+    status = { ...status, ...change, revision: status.revision + 1 };
+    publishUpdate(status);
+    return status;
+  }
+  function advance() {
+    if (status.state !== "downloading") return;
+    const percent = Math.min(100, status.percent + 5);
+    push({
+      percent,
+      state: percent === 100 ? "ready" : "downloading",
+      downloaded_bytes: Math.round((status.total_bytes * percent) / 100),
+      bytes_per_sec: percent === 100 ? 0 : 4 * 1048576,
+    });
+    if (percent < 100) setTimeout(advance, 250);
+  }
+
   const clients = ["Orca", "Claude Code", "Codex", "Cursor", "Antigravity"].map(
     (name, i) => ({
       name,
@@ -140,9 +171,37 @@ function createDemo(): Call {
     listen_addr: "192.168.1.36:7680",
     configured_listen: "0.0.0.0:7680",
     theme: "dark",
+    close_behavior: "tray",
+    tray_supported: true,
     mesh_ip: "10.79.67.2",
     node_id: "demo-0",
     active_sessions: 2,
+    inbound_peers: [
+      {
+        peer_id: "45bc2fe1".repeat(8),
+        alias: "Build-01",
+        transport: "quic",
+        remote_addr: "192.0.2.42",
+        connected_at: new Date(Date.now() - 754000).toISOString(),
+        last_active_at: new Date().toISOString(),
+        last_action: "fs_transfer",
+        active_conns: 1,
+        active_tunnels: 0,
+        active_transfers: 1,
+      },
+      {
+        peer_id: "a31d09b4".repeat(8),
+        alias: "Vision-Lab",
+        transport: "easytier-relay",
+        remote_addr: "10.79.67.4",
+        connected_at: new Date(Date.now() - 183000).toISOString(),
+        last_active_at: new Date().toISOString(),
+        last_action: "gui_capture",
+        active_conns: 1,
+        active_tunnels: 1,
+        active_transfers: 0,
+      },
+    ],
     default_relays: ["tcp://relay.example:11010"],
     easytier_enabled: true,
     easytier_connected: true,
@@ -309,6 +368,8 @@ function createDemo(): Call {
       case "connection_code":
         return { code: "octact://connect?demo=" + generation };
       case "reset_token":
+        settings.inbound_peers = [];
+        settings.active_sessions = 0;
         generation++;
         return { ok: true };
       case "integration_status":
@@ -362,8 +423,32 @@ function createDemo(): Call {
                   .join("\n"),
         };
       }
-      case "check_update":
-        throw Error("演示模式无法检查更新");
+      case "update_status":
+        return status;
+      case "update_check": {
+        const start = push({ ...idle, state: "checking" });
+        setTimeout(() => {
+          if (status === start)
+            push({
+              state: "available",
+              latest: "v0.4.0",
+              asset_name: "Octact-desktop-v0.4.0-windows-amd64-Setup.exe",
+              total_bytes: 20 * 1048576,
+              sha256: "34bc907e".repeat(8),
+              release_notes: "改进桌面工作台与连接状态显示。",
+            });
+        }, 550);
+        return start;
+      }
+      case "update_download":
+        setTimeout(advance, 250);
+        return push({ state: "downloading" });
+      case "update_cancel":
+        return push({ state: "error", error_code: "ERR_CANCELLED" });
+      case "update_install":
+      case "update_open_dir":
+      case "open_release":
+        throw Error("演示模式不会启动外部程序");
       case "shutdown":
         throw Error("ERR_UNAVAILABLE");
     }

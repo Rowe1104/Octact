@@ -66,6 +66,7 @@ var webCallbacks = [4]uintptr{
 func (s *webSurface) StartupStage(value string) { s.stage.Store(value) }
 
 type webSurface struct {
+	tray                  notificationArea
 	frame                 *ports.WindowState
 	resources             string
 	stage                 atomic.Value
@@ -79,6 +80,7 @@ type webSurface struct {
 	received              bool
 	light                 bool
 	lastState             string
+	corners               windowCorners
 }
 
 func (s *webSurface) callback(f func(uintptr, *webCOM)) uintptr {
@@ -259,20 +261,20 @@ func (s *webSurface) Run(ctx context.Context, html []byte, receive func(string))
 	defer ole32.NewProc("CoUninitialize").Call()
 	s.StartupStage("window-create")
 	dpi := max(96, win("GetDpiForSystem"))
-	s.light = s.frame.Theme == "light" || s.frame.Theme == "system" && systemLight()
+	s.light = s.frame.Theme == "light" || s.frame.Theme == "system" && lightPreference("AppsUseLightTheme")
 	s.hwnd = workbenchWindow(uintptr(s.frame.Width)*dpi/96, uintptr(s.frame.Height)*dpi/96)
 	if s.hwnd == 0 {
 		return os.ErrPermission
 	}
 	defer win("DestroyWindow", s.hwnd)
-	defer context.AfterFunc(ctx, func() { win("PostMessageW", s.hwnd, 0x10, 0, 0) })()
+	defer context.AfterFunc(ctx, s.ForceQuit)()
 	s.StartupStage("window-frame")
 	restore := s.installFrame(func(m nativeMessage) bool {
 		switch m.kind {
 		case 5:
-			s.resize()
-			if s.received && m.wp != 1 {
-				s.captionState()
+			if m.wp != 1 { // Ignore SIZE_MINIMIZED's zero bounds.
+				s.syncCorners()
+				s.resize()
 			}
 		case 7:
 			if s.controller != nil {
@@ -287,20 +289,16 @@ func (s *webSurface) Run(ctx context.Context, html []byte, receive func(string))
 			default:
 			}
 			return true
-		case 0x10:
-			if ctx.Err() == nil && s.frame.Active() > 0 && box(s.hwnd, "仍有活动入站连接。退出 Octact 会中断远程任务，确认关闭？", 0x124) != 6 {
-				return true
-			}
-			s.savePlacement()
-			win("PostQuitMessage", 0)
-			return true
 		}
-		return false
+		return s.trayEvent(m)
 	})
 	if restore == nil {
 		return os.ErrPermission
 	}
 	defer restore()
+	s.tray.taskbarCreated = win("RegisterWindowMessageW", uintptr(unsafe.Pointer(wideText("TaskbarCreated"))))
+	s.refreshTray()
+	defer s.removeTray()
 	win("SetWindowPos", s.hwnd, 0, 0, 0, 0, 0, 0x37)
 	if s.frame.Maximized {
 		win("ShowWindow", s.hwnd, 3)
@@ -374,12 +372,12 @@ func (s *webSurface) Run(ctx context.Context, html []byte, receive func(string))
 
 func (s *webSurface) Configure(state *ports.WindowState) { s.frame = state }
 
-func systemLight() bool {
+func lightPreference(name string) bool {
 	var value uint32
 	size := uint32(4)
 	r, _, _ := syscall.NewLazyDLL("advapi32.dll").NewProc("RegGetValueW").Call(
 		uintptr(syscall.HKEY_CURRENT_USER), uintptr(unsafe.Pointer(wideText("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"))),
-		uintptr(unsafe.Pointer(wideText("AppsUseLightTheme"))), 16, 0, uintptr(unsafe.Pointer(&value)), uintptr(unsafe.Pointer(&size)))
+		uintptr(unsafe.Pointer(wideText(name))), 16, 0, uintptr(unsafe.Pointer(&value)), uintptr(unsafe.Pointer(&size)))
 	return r != 0 || value != 0
 }
 

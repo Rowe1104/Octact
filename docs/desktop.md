@@ -1,8 +1,14 @@
 # Octact 桌面指南
 
-Windows 从开始菜单打开 Octact 或双击安装目录的 `Octact.exe`。Linux 从应用菜单启动或运行 `/usr/lib/octact-desktop/octact desktop`，需要当前用户图形会话。桌面 deb 提供工作台、[图形操作组件](architecture/gui-helper.md)及相应的系统依赖声明。命令行与桌面共用用户目录。关窗会停止由该窗口启动的节点。有活动入站连接时需确认退出。每个实例在 window.json 中记住窗口大小和最大化状态，长时间运行的无头主机请安装 CLI 版，在 Windows 上运行 `.\octact-cli.exe serve`，在 Linux 上运行 `octact serve`。
+Windows 从开始菜单打开 Octact 或双击安装目录的 `Octact.exe`。Linux 从应用菜单启动或运行 `/usr/lib/octact-desktop/octact desktop`，需要当前用户图形会话、Python 3、PyGObject、GTK 4 和 WebKitGTK 6。桌面 deb 提供工作台、[图形操作组件](architecture/gui-helper.md)及相应的系统依赖声明。命令行与桌面共用用户目录。再次启动同一桌面实例会唤醒已有窗口。若实例由无头服务占用，请先停止该服务。每个实例在 window.json 中记住窗口大小和最大化状态，长时间运行的无头主机请安装 CLI 版，在 Windows 上运行 `.\octact-cli.exe serve`，在 Linux 上运行 `octact serve`。
 
 Windows 的命令行、服务和 MCP 使用 `octact-cli.exe`。下文命令中的 `octact` 在 Windows 上替换为 `.\octact-cli.exe`。Linux 桌面版使用 `/usr/lib/octact-desktop/octact`。Windows 安装目录保留两个 EXE 和 `resources`。其中 `runtime` 存放界面和 WebView2 加载器，`skills` 存放技能，`docs` 存放说明，`licenses` 存放许可与第三方通知，`metadata` 存放提交号及软件物料清单。
+
+## 关闭窗口和退出
+
+默认选择「最小化到系统托盘」。托盘可用时，点击关闭按钮或按 Alt+F4 会隐藏窗口，后台服务及现有连接继续运行。点击托盘图标或选择「打开 Octact」恢复窗口。图标上的状态点提示有入站连接，菜单显示连接数量。选择「退出 Octact」停止服务并释放资源，有活动入站连接时会先请求确认。
+
+在「设置 → 常规与外观」选择「直接退出 Octact」并保存，下次关窗即退出。Linux 桌面需要支持 StatusNotifier 的托盘宿主。未检测到宿主时，设置页会提示并禁用托盘选项，关窗直接退出。托盘宿主消失时，已隐藏的窗口会重新显示。
 
 ## 主机
 
@@ -25,6 +31,10 @@ Windows 的命令行、服务和 MCP 使用 `octact-cli.exe`。下文命令中�
 
 ## 设置
 
-外观默认跟随系统，也可固定为深色或浅色。点击主机页的 EasyTier 状态进入设置。各设备开启 EasyTier，填写相同网络名称和同网密钥并保存。可显式显示密钥或复制网络名与密钥，复制包含尚未保存的修改。生成新随机密钥后需保存并在其他成员同步更新。请关闭剪贴板同步并在使用后清理剪贴板。使用相同组网凭据后仍需添加主机并验证访问密钥。
+从侧栏底部进入设置主页面。外观默认跟随系统，也可固定为深色或浅色，选择后立即保存。本机别名、监听地址和组网配置修改后，离开本页前请点击底部的「保存设置」。切换页面会放弃未保存的修改。
+
+「版本与在线更新」显示当前版本和平台架构。手动检查后可查看新版本及发布说明，下载时可以取消。GitHub 元数据限流时会明确标注未复核发布不可变标志。校验通过后，Windows 可选择「立即安装并重启」，有入站连接时需先确认。Linux 可打开安装包目录并复制 apt 命令。详情见[升级与回退](development/updates.md)。
+
+点击主机页的 EasyTier 状态，直接定位到「跨网组网」。各设备开启 EasyTier，填写相同网络名称和同网密钥并保存。可显式显示密钥或复制网络名与密钥，复制包含尚未保存的修改。生成新随机密钥后需保存并在其他成员同步更新。请关闭剪贴板同步并在使用后清理剪贴板。使用相同组网凭据后仍需添加主机并验证访问密钥。
 
 自定义中继每行一个地址，如 tcp://relay.example:11010，支持 tcp、udp、wss、wg，最多 32 个。恢复默认公共节点后点击保存。默认监听 `0.0.0.0:7680`，仅在可信网络开放。监听地址变更后重启并重新取码。跨网行为见同目录的 `easytier.md`。出现端口占用先确认同一账户下是否已运行其他实例。

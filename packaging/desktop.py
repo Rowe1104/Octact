@@ -1,11 +1,8 @@
 """Build the desktop edition. Portable updater archives use release/bundle.py."""
 import argparse
-from contextlib import contextmanager
 import gzip
 import hashlib
 import json
-from io import BytesIO
-import struct
 import os
 from pathlib import Path
 import re
@@ -21,6 +18,7 @@ import zipfile
 sys.path.insert(0, str(Path(__file__).resolve().parent / "release"))
 from bundle import (WINDOWS_CLI, WINDOWS_GUI, desktop_member, staging_desktop, inventory,
                     skills, verify_desktop, verify_easytier, verify_x11)
+from icons import linux_icons, windows_resource, windows_source
 from version import checked_notes, clean, require
 
 SDK = "5ea526bbd728adda0da4d31219267e96460494a427e4894c4e09d9f320f4b9aa"
@@ -28,94 +26,6 @@ SDK = "5ea526bbd728adda0da4d31219267e96460494a427e4894c4e09d9f320f4b9aa"
 
 def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
-
-
-def windows_version(tag):
-    """RT_VERSION with the same numeric and printable version for both PE images."""
-    def align(data):
-        return data + bytes(-len(data) % 4)
-
-    def block(key, value=b"", children=b"", text=True):
-        data = align(bytes(6) + (key + "\0").encode("utf-16le")) + value
-        if children:
-            data = align(data) + children
-        return struct.pack("<HHH", len(data), len(value) // (2 if text else 1), text) + data[6:]
-
-    major, minor, patch = map(int, tag[1:].split("."))
-    require(max(major, minor, patch) <= 65535, "PE version overflow")
-    high, low = major << 16 | minor, patch << 16
-    fixed = struct.pack("<13I", 0xfeef04bd, 0x10000, high, low, high, low, 63, 0, 0x40004, 1, 0, 0, 0)
-    fields = b"".join(align(block(k, (v + "\0").encode("utf-16le"))) for k, v in (
-        ("ProductName", "Octact"), ("FileVersion", tag[1:]), ("ProductVersion", tag[1:])))
-    strings = block("StringFileInfo", children=block("040904B0", children=fields))
-    translation = block("Translation", struct.pack("<HH", 0x409, 1200), text=False)
-    return block("VS_VERSION_INFO", fixed, align(strings) + block("VarFileInfo", children=translation), False)
-
-
-def windows_resource(where, image, arch, tag=None):
-    # One deterministic COFF .rsrc section for the Go linker. Each icon
-    # and the icon group use a separate IMAGE_RESOURCE_DATA_ENTRY RVA.
-    machine, reloc = (0x8664, 3) if arch == "amd64" else (0xaa64, 2)
-    sizes = (16, 32, 48, 64, 128, 256)
-    icons, group = {}, bytearray(struct.pack("<HHH", 0, 1, len(sizes)))
-    for index, size in enumerate(sizes, 1):
-        buf = BytesIO()
-        image.resize((size, size)).save(buf, "PNG")
-        payload = buf.getvalue()
-        icons[index] = {0x409: payload}
-        group.extend(struct.pack("<BBBBHHIH", size % 256, size % 256, 0, 0, 1, 32, len(payload), index))
-    data, fixups = bytearray(), bytearray()
-
-    def insert(entries):
-        start = len(data)
-        data.extend(struct.pack("<14xH", len(entries)) + bytes(len(entries) * 8))
-        for i, (number, value) in enumerate(entries.items()):
-            offset = len(data)
-            if isinstance(value, dict):
-                insert(value)
-                offset |= 1 << 31
-            else:
-                fixups.extend(struct.pack("<IIH", offset, 0, reloc))
-                data.extend(struct.pack("<II8x", offset + 16, len(value)))
-                data.extend(value)
-                data.extend(bytes(-len(data) % 4))
-            struct.pack_into("<II", data, start + 16 + 8*i, number, offset)
-
-    resources = {3: icons, 14: {1: {0x409: group}}}
-    if tag:
-        resources[16] = {1: {0x409: windows_version(tag)}}
-    insert(resources)
-    header = struct.pack("<HHIIIHH", machine, 1, 0, 60 + len(data) + len(fixups), 1, 0, 0)
-    section = struct.pack("<8s8xIII4xH2xI", b".rsrc", len(data), 60, 60 + len(data),
-                          len(fixups) // 10, 0x40000040)
-    symbol = struct.pack("<8sIhHBBI", b".rsrc", 0, 1, 0, 3, 0, 4)
-    (where / "icon.syso").write_bytes(header + section + data + fixups + symbol)
-
-
-@contextmanager
-def windows_source(icon, env):
-    """Give each build its own module, including the linker's physical .syso inputs."""
-    # Ask Go for just this target's source closure, including embedded resources.
-    # Never copy an entire checkout (which can contain local state and output).
-    template = ('{{if and .Module .Module.Main}}'
-                '{{range .GoFiles}}{{$.Dir}}/{{.}}{{"\\n"}}{{end}}'
-                '{{range .EmbedFiles}}{{$.Dir}}/{{.}}{{"\\n"}}{{end}}{{end}}')
-    files = subprocess.check_output(
-        ["go", "list", "-deps", "-mod=readonly", "-buildvcs=false", "-f", template,
-         "./platform/windows", "./platform/windows/launcher"], env=env, encoding="utf-8")
-    with tempfile.TemporaryDirectory(prefix="octact-build-") as folder:
-        module = Path(folder)
-        checkout = Path.cwd().resolve()
-        for name in ["go.mod", "go.sum", *files.splitlines()]:
-            if not name:
-                continue
-            source = Path(name).resolve(strict=True)
-            target = module / source.relative_to(checkout)
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(source, target)
-        for package in ("platform/windows", "platform/windows/launcher"):
-            shutil.copyfile(icon, module / package / ("desktop_windows_" + env["GOARCH"] + ".syso"))
-        yield module
 
 
 def build_linux_helper(home, arch):
@@ -155,8 +65,6 @@ def build(args, root):
     shutil.copyfile("desktop/dist/workbench.html", html)
     if b"OCTACT_DOCUMENT_TOKEN" not in html.read_bytes():
         raise ValueError("run pnpm native first")
-    from PIL import Image
-    icon = Image.open("assets/brand/octact-app-icon.jpg")
     native = member("WebView2Loader.dll" if win else "workbench.py")
     if win:
         if not args.sdk or digest(args.sdk) != SDK:
@@ -166,7 +74,8 @@ def build(args, root):
             native.write_bytes(sdk.read("build/native/" + cpu + "/WebView2Loader.dll"))
             member("WebView2-LICENSE.txt").write_bytes(sdk.read("LICENSE.txt"))
     else:
-        icon.resize((256, 256)).save(home / "octact.png")
+        for name, data in linux_icons().items():
+            member(name).write_bytes(data)
         shutil.copyfile("platform/linux/helper/workbench.py", native)
         entry = Path("packaging/linux/Octact.desktop").read_bytes()
         if args.tag:
@@ -188,7 +97,7 @@ def build(args, root):
                        env=env, cwd=cwd)
 
     if win:
-        windows_resource(root, icon, arch, args.tag)
+        windows_resource(root, arch, args.tag, desktop=True)
         env["GOWORK"] = "off"
         with windows_source(root / "icon.syso", env) as module:
             compile_go("./platform/windows", binary, flags, module)

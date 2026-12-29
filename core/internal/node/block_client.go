@@ -30,7 +30,7 @@ func (b blockClient) request(ctx context.Context, method, op string, body []byte
 		return nil, lan, protocol.ErrParams
 	}
 	req.Header.Set("Authorization", "Bearer "+b.h.Token)
-	req.Header.Set("X-Octact-Peer", b.e.store.Settings().NodeID)
+	setPeerHeaders(req, b.e.store.Settings())
 	req.Header.Set(transferID, b.id)
 	if b.rate > 0 {
 		req.Header.Set(paceHeader, strconv.Itoa(b.rate))

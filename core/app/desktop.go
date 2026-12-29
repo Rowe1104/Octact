@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"octact/core/internal/config"
@@ -45,9 +46,15 @@ type Surface interface {
 	Run(context.Context, []byte, func(string)) error
 	Deliver(string)
 	Window(string)
+	// ForceQuit requests a real, graceful shutdown, including while hidden.
+	// The update installer calls this only after a successful handoff.
+	ForceQuit()
+	TraySupported() bool
+	SetInbound(peers, sessions int)
 }
 
 type document struct {
+	updates    *update.Manager
 	nonce      string
 	last       uint64
 	windowLast uint64
@@ -84,7 +91,7 @@ func (d *document) receive(ctx context.Context, s Surface, line string) {
 	d.last = n
 	url, _ := m["url"].(string)
 	op, local := strings.CutPrefix(url, "http://"+d.client.Addr+"/v2/")
-	check := url == "window:check-update"
+	updating := slices.Contains([]string{"window:update-status", "window:update-check", "window:update-download", "window:update-cancel", "window:update-install", "window:update-open-dir", "window:open-release"}, url)
 	argsObj, ok := m["args"].(p.Object)
 	reply := func(result json.RawMessage, err error) {
 		env := p.Object{"v": 1, "nonce": d.nonce, "id": id}
@@ -109,7 +116,7 @@ func (d *document) receive(ctx context.Context, s Surface, line string) {
 		s.Window("clipboard:" + string(data))
 		return
 	}
-	if !ok || !(check && len(argsObj) == 0 || local && op == "mcp" && len(argsObj) == 0 || local && slices.Contains([]string{
+	if !ok || !(updating && len(argsObj) == 0 || local && op == "mcp" && len(argsObj) == 0 || local && slices.Contains([]string{
 		"hosts_list", "host_status", "hosts_add", "hosts_delete", "connection_code", "reset_token",
 		"hosts_update", "mesh_credentials", "settings", "settings_update", "audit_query", "audit_export", "integration_status", "setup_apply", "setup_remove", "shutdown",
 	}, op)) {
@@ -124,6 +131,18 @@ func (d *document) receive(ctx context.Context, s Surface, line string) {
 	}
 	go func() {
 		defer func() { <-d.busy }()
+		if updating {
+			// The job belongs to the desktop lifetime. Only the snapshot reply
+			// travels on this request, independent of any network transfer.
+			result, err := d.updateAction(ctx, url)
+			if err != nil {
+				reply(nil, err)
+				return
+			}
+			data, err := json.Marshal(result)
+			reply(data, err)
+			return
+		}
 		raw, err := json.Marshal(argsObj)
 		if err != nil {
 			reply(nil, p.ErrParams)
@@ -131,21 +150,6 @@ func (d *document) receive(ctx context.Context, s Surface, line string) {
 		}
 		c, cancel := context.WithTimeout(ctx, 60*time.Second)
 		defer cancel()
-		if check {
-			updater, ok := d.host.(update.Host)
-			if !ok {
-				reply(nil, p.Code("ERR_UNAVAILABLE"))
-				return
-			}
-			var out, diag bytes.Buffer
-			if update.Desktop(c, updater, Version, []string{"check"}, &out, &diag) != 0 {
-				reply(nil, errors.New(strings.TrimSpace(diag.String())))
-				return
-			}
-			result, _ := json.Marshal(strings.TrimSpace(out.String()))
-			reply(result, nil)
-			return
-		}
 		// The verified document is deliberately offline. Only this native adapter
 		// can POST to the authenticated loopback runtime. Never follow a renderer URL.
 		if op == "mcp" {
@@ -158,6 +162,78 @@ func (d *document) receive(ctx context.Context, s Surface, line string) {
 		}
 		reply(res, err)
 	}()
+}
+
+func (d *document) updateAction(ctx context.Context, action string) (update.Status, error) {
+	m := d.updates
+	if m == nil {
+		return update.Status{}, p.Code("ERR_UNAVAILABLE")
+	}
+	status := m.Status()
+	var err error
+	switch action {
+	case "window:update-status":
+	case "window:update-check":
+		err = m.Check(ctx)
+	case "window:update-download":
+		err = m.Download(ctx)
+	case "window:update-cancel":
+		m.Cancel()
+	case "window:update-install":
+		system, _ := d.host.Target()
+		if system == "linux" {
+			if status.State != "ready" || status.Command == "" {
+				return status, p.ErrParams
+			}
+			return status, nil
+		}
+		err = m.Install(ctx)
+	case "window:update-open-dir", "window:open-release":
+		opener, ok := d.host.(ports.UpdateOpener)
+		if !ok {
+			return status, p.Code("ERR_UNAVAILABLE")
+		}
+		target := update.ReleasePage(status.Latest)
+		if action == "window:update-open-dir" {
+			target = status.Directory
+			if status.State != "ready" || !filepath.IsAbs(target) || target != filepath.Join(d.dir, "updates") || status.Path != filepath.Join(target, status.AssetName) {
+				return status, p.ErrParams
+			}
+			info, e := os.Lstat(target)
+			if e != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+				return status, p.Code("ERR_UPDATE_DISK")
+			}
+		}
+		if opener.OpenUpdateTarget(target) != nil {
+			return status, p.Code("ERR_UPDATE_OPEN")
+		}
+	default:
+		return status, p.ErrParams
+	}
+	if err != nil {
+		code, _, _ := strings.Cut(err.Error(), " · ")
+		return status, p.Code(code)
+	}
+	return m.Status(), nil
+}
+
+func (d *document) attachUpdates(ctx context.Context, s Surface) {
+	h, ok := d.host.(update.Host)
+	if !ok {
+		return
+	}
+	d.updates = update.NewManager(h, Version, filepath.Join(d.dir, "updates"), func(state update.Status) {
+		if ctx.Err() != nil {
+			return
+		}
+		data, err := json.Marshal(p.Object{"v": 1, "nonce": d.nonce, "event": "window:update", "result": state})
+		if err == nil {
+			s.Deliver(string(data))
+		}
+		if state.InstallerStarted {
+			s.ForceQuit()
+		}
+	})
 }
 
 // WebView downloads are disabled. Save only the server's export, with an
@@ -189,8 +265,47 @@ func DesktopDir() (string, error) {
 	return config.Home()
 }
 
-// Desktop opens the local v2 node engine on launch and shuts it down cleanly
-// within 2 seconds when the desktop window closes.
+// A cold second launch may race the lock holder publishing runtime.json.
+// Retry only discovery. Never replay the authenticated show operation.
+func wakeDesktop(ctx context.Context, h ports.Host, dir string, wait bool) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	for {
+		rt, running, err := localapi.Running(ctx, h, dir)
+		if err != nil {
+			return false, err
+		}
+		if running {
+			if fg, ok := h.(interface{ AllowForeground(int) }); ok && rt.PID > 0 {
+				fg.AllowForeground(rt.PID)
+			}
+			reply, err := rt.Call(ctx, "ui", "window_show", nil)
+			if err != nil {
+				if err.Error() == "ERR_HEADLESS_DISPLAY" {
+					return false, errors.New("当前实例正以无头服务模式运行，请先停止服务再启动工作台。ERR_HEADLESS_DISPLAY")
+				}
+				return false, err
+			}
+			var result struct {
+				OK bool `json:"ok"`
+			}
+			if json.Unmarshal(reply, &result) != nil || !result.OK {
+				return false, p.Code("ERR_LOCAL_API")
+			}
+			return true, nil
+		}
+		if !wait {
+			return false, nil
+		}
+		select {
+		case <-ctx.Done():
+			return false, ctx.Err()
+		case <-time.After(80 * time.Millisecond):
+		}
+	}
+}
+
+// Desktop shares the engine lifetime across window hides and restores.
 func Desktop(h ports.Host, s Surface, dir, folder string) (err error) {
 	html, e := VerifiedResource(filepath.Join(folder, "workbench.html"), DesktopHash)
 	if e != nil {
@@ -203,17 +318,43 @@ func Desktop(h ports.Host, s Surface, dir, folder string) (err error) {
 		}
 		defer lock.Close()
 	}
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := signalContext(h)
 	defer cancel()
 
+	if shown, err := wakeDesktop(ctx, h, dir, false); shown || err != nil {
+		return err
+	}
 	engine := node.New(h, dir, Version)
+	ready := make(chan struct{})
+	engine.AttachWindow(func(request context.Context) error {
+		select {
+		case <-ready:
+			if ctx.Err() != nil {
+				return p.Code("ERR_UNAVAILABLE")
+			}
+			s.Window("show")
+			return nil
+		case <-request.Done():
+			return p.Code("ERR_TIMEOUT")
+		case <-ctx.Done():
+			return p.Code("ERR_UNAVAILABLE")
+		}
+	}, s.TraySupported)
 	if e = engine.Start(ctx); e != nil {
+		if lock, ok := h.(interface{ InstanceBusy(error) bool }); ok && lock.InstanceBusy(e) {
+			_, err := wakeDesktop(ctx, h, dir, true)
+			return err
+		}
 		return e
 	}
+	var d document
 	defer func() {
 		cancel()
-		deadline, done := context.WithTimeout(context.Background(), 2*time.Second)
+		deadline, done := context.WithTimeout(context.Background(), 3*time.Second)
 		defer done()
+		if d.updates != nil {
+			err = errors.Join(err, d.updates.Close(deadline))
+		}
 		err = errors.Join(err, engine.Stop(deadline))
 	}()
 
@@ -223,13 +364,14 @@ func Desktop(h ports.Host, s Surface, dir, folder string) (err error) {
 	}
 	var random [32]byte
 	rand.Read(random[:])
-	d := document{
+	d = document{
 		nonce:  base64.RawURLEncoding.EncodeToString(random[:]),
 		busy:   make(chan struct{}, 16),
 		client: client,
 		host:   h,
 		dir:    dir,
 	}
+	d.attachUpdates(ctx, s)
 	html = bytes.ReplaceAll(html, []byte("OCTACT_DOCUMENT_TOKEN"), []byte(d.nonce))
 	if frame, ok := s.(interface{ Configure(*ports.WindowState) }); ok {
 		path := filepath.Join(dir, "window.json")
@@ -244,6 +386,7 @@ func Desktop(h ports.Host, s Surface, dir, folder string) (err error) {
 		if !state.Valid() {
 			state = ports.WindowState{Width: 1200, Height: 820}
 		}
+		state.Version, state.CloseToTray = Version, engine.CloseToTray
 		state.Theme, state.Active = engine.Theme(), engine.ActiveSessions
 		frame.Configure(&state)
 		defer func() {
@@ -265,5 +408,16 @@ func Desktop(h ports.Host, s Surface, dir, folder string) (err error) {
 		case <-ctx.Done():
 		}
 	}()
-	return s.Run(ctx, html, func(line string) { d.receive(ctx, s, line) })
+	// The first bridge call establishes that the native surface is ready.
+	watch := sync.OnceFunc(func() {
+		close(ready)
+		go engine.WatchInbound(ctx, func(state node.InboundStatus) {
+			s.SetInbound(len(state.Peers), state.ActiveSessions)
+			raw, err := json.Marshal(p.Object{"v": 1, "nonce": d.nonce, "event": "window:inbound", "result": state})
+			if err == nil && ctx.Err() == nil {
+				s.Deliver(string(raw))
+			}
+		})
+	})
+	return s.Run(ctx, html, func(line string) { watch(); d.receive(ctx, s, line) })
 }

@@ -10,6 +10,7 @@ import zipfile
 
 import bundle
 import installers
+import icons
 import publish
 import version
 
@@ -208,6 +209,48 @@ class Packaging(Scratch):
             bundle.desktop(dist)
 
 
+class WindowsFinish(unittest.TestCase):
+    def test_desktop_only(self):
+        script = Path(__file__).resolve().parents[1] / "windows/setup.iss"
+        text = script.read_text(encoding="utf-8")
+        # Mirror the edition-only ISPP conditionals, without invoking ISCC on Linux.
+        desktop, cli = [], []
+        branch = None
+        for line in text.splitlines():
+            if line == '#if Edition == "desktop"':
+                branch = desktop
+            elif line == "#else":
+                branch = cli
+            elif line == "#endif":
+                branch = None
+            elif branch is None:
+                desktop.append(line)
+                cli.append(line)
+            else:
+                branch.append(line)
+        for marker in ("CloseApplications=yes", "CloseApplicationsFilter=*.exe,*.dll",
+                       "wpFinished", "FinishOption('打开 Octact')", "FinishOption('添加桌面快捷方式')",
+                       "Result.Checked := True", "CurStep <> ssDone", "if WizardSilent then",
+                       "{param:OCTACT_RELAUNCH|0}", "if not IsAdmin then", "ExecAsOriginalUser(",
+                       "Elevated <> 0", "CreateProcessWithTokenW", "CreateShellLink(",
+                       r'Type: files; Name: "{userdesktop}\Octact.lnk"'):
+            self.assertIn(marker, "\n".join(desktop))
+            self.assertNotIn(marker, "\n".join(cli))
+        self.assertIn("CloseApplications=no", cli)
+        self.assertIn("RestartApplications=no", desktop)
+
+    def test_setup_readback(self):
+        info = installers.binding("desktop", "dev", "a"*40, "amd64")
+        header = b"MZ" + bytes(58) + (64).to_bytes(4, "little") + b"PE\0\0"
+        header += info.rsplit(" ", 1)[0].encode("utf-16le") + b"zlb\x1a"
+        data = header + json.dumps({"OctactInstaller": info, "files": [["Octact.exe", 3]]}).encode() + b"\nabc"
+        self.assertEqual(installers.read_setup(data, info), {"Octact.exe": b"abc"})
+        with self.assertRaises(ValueError):
+            installers.read_setup(data[:-1], info)
+        with self.assertRaises(ValueError):
+            installers.read_setup(data, info.replace("desktop", "cli"))
+
+
 class Catalog(Scratch):
     def test_installer_only(self):
         for arch in ("amd64", "arm64"):
@@ -215,6 +258,36 @@ class Catalog(Scratch):
                 files = {"octact": b"elf", "LICENSE": b"license"}
                 if kind == "desktop":
                     files.update({"helper/" + name: name.encode() for name in installers.GUI_FILES})
+                    # Fixture headers for the dependency-free release verifier.
+                    for size in (16, 24, 32, 48, 64, 128, 256, 512):
+                        files[f"hicolor/{size}x{size}/apps/octact.png"] = (
+                            b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR" + size.to_bytes(4, "big") * 2 + b"\x08\x06")
+                    files["hicolor/scalable/apps/octact.svg"] = (icons.BRAND / "octact-icon.svg").read_bytes()
+                    for name in icons.TRAY.values():
+                        files[name + ".png"] = (icons.BRAND / (name + ".png")).read_bytes()
+                    layout = installers.linux_files(files, kind)
+                    for key, value in files.items():
+                        if key.startswith("helper/"):
+                            self.assertEqual(layout["usr/libexec/octact/" + key.removeprefix("helper/")], value)
+                            continue
+                        prefix = "usr/share/icons/" if key.startswith("hicolor/") else "usr/lib/octact-desktop/"
+                        self.assertEqual(layout[prefix + key], value)
+                    self.assertIn(b"Icon=octact\nStartupWMClass=Octact\n",
+                                  layout["usr/share/applications/Octact.desktop"])
+                    path = "usr/share/icons/hicolor/16x16/apps/octact.png"
+                    for wrong in (b"bad", None):
+                        broken = layout.copy()
+                        if wrong:
+                            broken[path] = wrong
+                        else:
+                            del broken[path]
+                        with patch.object(installers, "linux_files", return_value=broken):
+                            bad = installers.deb(files, kind, "v1.2.3", arch)
+                        with self.assertRaises(ValueError):
+                            installers.read_deb(bad, kind, "v1.2.3", arch)
+                else:
+                    self.assertEqual(set(installers.linux_files(files, kind)),
+                                     {"usr/bin/octact", "usr/share/doc/octact-cli/LICENSE"})
                 blob = installers.deb(files, kind, "v1.2.3", arch)
                 self.assertEqual(installers.read_deb(blob, kind, "v1.2.3", arch), files)
                 with self.assertRaises(ValueError):

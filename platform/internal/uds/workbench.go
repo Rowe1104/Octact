@@ -20,6 +20,7 @@ import (
 // Surface drives the lightweight Python desktop workbench over private inherited pipes.
 type Surface struct {
 	frame        *ports.WindowState
+	tray, force  atomic.Bool
 	revealCancel atomic.Pointer[context.CancelFunc]
 	Exe, Dir     string
 	Args         []string
@@ -65,7 +66,9 @@ func send(f *os.File, b []byte) error {
 
 func (s *Surface) Configure(state *ports.WindowState) { s.frame = state }
 func (s *Surface) Run(ctx context.Context, html []byte, receive func(string)) error {
-	w, r, p, e := s.start(ctx, "view")
+	life, end := context.WithCancel(context.WithoutCancel(ctx))
+	defer end()
+	w, r, p, e := s.start(life, "view")
 	if e != nil {
 		return e
 	}
@@ -76,7 +79,12 @@ func (s *Surface) Run(ctx context.Context, html []byte, receive func(string)) er
 	if s.frame == nil {
 		s.frame = &ports.WindowState{Width: 1200, Height: 820}
 	}
-	frame, _ := json.Marshal(s.frame)
+	// A stalled helper must not keep the initial HTML pipe write alive on shutdown.
+	stopStartup := context.AfterFunc(ctx, end)
+	frame, _ := json.Marshal(struct {
+		*ports.WindowState
+		Version string `json:"Version,omitempty"`
+	}{s.frame, s.frame.Version})
 	if e = send(w, frame); e == nil {
 		e = send(w, html)
 	}
@@ -85,14 +93,30 @@ func (s *Surface) Run(ctx context.Context, html []byte, receive func(string)) er
 		_, _ = p.Wait()
 		return e
 	}
+	stopStartup()
+	// Allow GTK to unregister the status item and return placement first.
+	stop := context.AfterFunc(ctx, func() {
+		timer := time.AfterFunc(2*time.Second, end)
+		defer timer.Stop()
+		s.ForceQuit()
+		<-life.Done()
+	})
+	defer stop()
 	scan := bufio.NewScanner(r)
 	scan.Buffer(nil, 256<<10)
 	for scan.Scan() {
-		if scan.Text() == "closing" {
-			if s.frame.Active != nil && s.frame.Active() > 0 {
+		switch scan.Text() {
+		case "tray:on", "tray:off":
+			s.tray.Store(scan.Text() == "tray:on")
+			s.Deliver("window:" + scan.Text())
+			continue
+		case "closing", "exit":
+			if scan.Text() == "closing" && !s.force.Load() && s.TraySupported() && s.frame.CloseToTray != nil && s.frame.CloseToTray() {
+				s.Window("hide")
+			} else if !s.force.Load() && s.frame.Active != nil && s.frame.Active() > 0 {
 				s.Window("confirm")
 			} else {
-				s.Window("quit")
+				s.ForceQuit()
 			}
 			continue
 		}
@@ -121,6 +145,15 @@ func (s *Surface) Run(ctx context.Context, html []byte, receive func(string)) er
 	return errors.New("ERR_UNAVAILABLE · WebKit")
 }
 
+func (s *Surface) ForceQuit() {
+	if !s.force.Swap(true) {
+		s.Window("quit")
+	}
+}
+func (s *Surface) TraySupported() bool { return s.tray.Load() }
+func (s *Surface) SetInbound(peers, sessions int) {
+	s.Window(fmt.Sprintf("inbound:%d:%d", peers, sessions))
+}
 func (s *Surface) Window(action string) { _ = send(s.stdin, []byte("window:"+action)) }
 func (s *Surface) Deliver(value string) { _ = send(s.stdin, []byte(value)) }
 

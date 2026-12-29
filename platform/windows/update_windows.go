@@ -1,8 +1,13 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"io"
 	"os"
 	"path/filepath"
+	"regexp"
+	"runtime"
 	"syscall"
 	"unsafe"
 )
@@ -72,4 +77,62 @@ func (platform) UpdateDialog(body string, confirm bool) bool {
 		flags = 0x134
 	}
 	return win("MessageBoxW", 0, uintptr(unsafe.Pointer(text)), uintptr(unsafe.Pointer(title)), flags) == 6
+}
+
+var setupName = regexp.MustCompile("^Octact-desktop-v(0|[1-9][0-9]{0,17})([.](0|[1-9][0-9]{0,17})){2}-windows-" + runtime.GOARCH + "-Setup[.]exe$")
+
+func setupArgs(path string) []string {
+	return []string{path, "/SILENT", "/SP-", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS", "/OCTACT_RELAUNCH=1"}
+}
+
+// Deny replacement and writes during the final hash check and process creation.
+func (p platform) LaunchWindowsInstaller(path, expected string) error {
+	if !filepath.IsAbs(path) || !setupName.MatchString(filepath.Base(path)) {
+		return os.ErrInvalid
+	}
+	name, err := syscall.UTF16PtrFromString(path)
+	if err != nil {
+		return err
+	}
+	h, err := syscall.CreateFile(name, syscall.GENERIC_READ, syscall.FILE_SHARE_READ, nil, syscall.OPEN_EXISTING, syscall.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+	if err != nil {
+		return err
+	}
+	f := os.NewFile(uintptr(h), path)
+	defer f.Close()
+	if !p.UpdateSafe(f) {
+		return os.ErrInvalid
+	}
+	sum := sha256.New()
+	if _, err = io.Copy(sum, f); err != nil {
+		return err
+	}
+	if hex.EncodeToString(sum.Sum(nil)) != expected {
+		return os.ErrInvalid
+	}
+	null, err := os.OpenFile(os.DevNull, os.O_RDWR, 0)
+	if err != nil {
+		return err
+	}
+	defer null.Close()
+	const detachedProcess = 0x8
+	child, err := os.StartProcess(path, setupArgs(path), &os.ProcAttr{Dir: filepath.Dir(path), Files: []*os.File{null, null, null}, Sys: &syscall.SysProcAttr{CreationFlags: detachedProcess | syscall.CREATE_NEW_PROCESS_GROUP}})
+	if err != nil {
+		return err
+	}
+	// A successful launch must never be retried because handle release failed.
+	_ = child.Release()
+	return nil
+}
+
+func (platform) OpenUpdateTarget(target string) error {
+	name, err := syscall.UTF16PtrFromString(target)
+	if err != nil {
+		return err
+	}
+	result, _, _ := syscall.NewLazyDLL("shell32.dll").NewProc("ShellExecuteW").Call(0, uintptr(unsafe.Pointer(wideText("open"))), uintptr(unsafe.Pointer(name)), 0, 0, 1)
+	if result <= 32 {
+		return os.ErrInvalid
+	}
+	return nil
 }
