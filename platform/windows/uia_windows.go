@@ -91,11 +91,36 @@ func (o *automation) ref(w ports.Window, el ports.Element) string {
 }
 
 var controlRoles = []string{"button", "calendar", "checkbox", "select", "input", "link", "image", "list_item", "list", "menu", "menu_bar", "menu_item", "progress", "radio", "scrollbar", "slider", "spinner", "status", "tab", "tab_item", "text", "toolbar", "tooltip", "tree", "tree_item", "custom", "group", "thumb", "data_grid", "data_item", "document", "split_button", "window", "pane", "header", "header_item", "table", "title_bar", "separator", "zoom", "app_bar"}
-var patterns = []struct {
+
+type patternSpec struct {
 	name string
 	id   uintptr
-}{
-	{"select", 10010}, {"toggle", 10015}, {"invoke", 10000}, {"expand", 10005}, {"scroll_into_view", 10017}, {"set_value", 10002},
+	iid  syscall.GUID
+}
+
+var valuePattern = patternSpec{"set_value", 10002, syscall.GUID{Data1: 0xa94cd8b1, Data2: 0x0844, Data3: 0x4cd6, Data4: [8]byte{0x9d, 0x2d, 0x64, 0x05, 0x37, 0xab, 0x39, 0xe9}}}
+
+var patterns = []patternSpec{
+	{"select", 10010, syscall.GUID{Data1: 0xa8efa66a, Data2: 0x0fda, Data3: 0x421a, Data4: [8]byte{0x91, 0x94, 0x38, 0x02, 0x1f, 0x35, 0x78, 0xea}}},
+	{"toggle", 10015, syscall.GUID{Data1: 0x94cf8058, Data2: 0x9b8d, Data3: 0x4ab9, Data4: [8]byte{0x8b, 0xfd, 0x4c, 0xd0, 0xa3, 0x3c, 0x8c, 0x70}}},
+	{"invoke", 10000, syscall.GUID{Data1: 0xfb377fbe, Data2: 0x8ea6, Data3: 0x46d5, Data4: [8]byte{0x9c, 0x73, 0x64, 0x99, 0x64, 0x2d, 0x30, 0x59}}},
+	{"expand", 10005, syscall.GUID{Data1: 0x619be086, Data2: 0x1f4e, Data3: 0x4ee4, Data4: [8]byte{0xba, 0xfa, 0x21, 0x01, 0x28, 0x73, 0x87, 0x30}}},
+	{"scroll_into_view", 10017, syscall.GUID{Data1: 0xb488300f, Data2: 0xd015, Data3: 0x4f19, Data4: [8]byte{0x9c, 0x29, 0xbb, 0x59, 0x5e, 0x36, 0x45, 0xef}}},
+	valuePattern,
+}
+
+// GetCurrentPatternAs and GetCachedPatternAs return the requested interface.
+// The untyped methods only promise IUnknown, whose vtable may differ.
+func (o *automation) pattern(spec patternSpec, cached bool) *automation {
+	slot := 14
+	if cached {
+		slot = 15
+	}
+	var pat *automation
+	if !o.call(slot, spec.id, uintptr(unsafe.Pointer(&spec.iid)), uintptr(unsafe.Pointer(&pat))) {
+		return nil
+	}
+	return pat
 }
 
 func (o *automation) describe(w ports.Window, c winRect, parent string) (ports.Element, ports.GUIError) {
@@ -122,7 +147,7 @@ func (o *automation) describe(w ports.Window, c winRect, parent string) (ports.E
 		el.Actions = append(el.Actions, "focus")
 	}
 	for _, spec := range patterns {
-		pat := o.get(17, spec.id) // GetCachedPattern
+		pat := o.pattern(spec, true)
 		if pat == nil {
 			continue
 		}
@@ -299,6 +324,23 @@ func automationTree(ctx context.Context, w ports.Window, a *ports.Action, gate f
 		if target == nil {
 			return nil, staleGUI
 		}
+		if a.Action == "type_text" {
+			// Do not walk the tree or enumerate windows again between the
+			// last focus sample and SendInput. The provider itself may block.
+			ready := func() ports.GUIError {
+				if ctx.Err() != nil {
+					return "ERR_CANCELLED"
+				}
+				if win("GetForegroundWindow") != h {
+					return "ERR_WINDOW_NOT_FOCUSED"
+				}
+				if inputHeld() {
+					return "ERR_BUSY"
+				}
+				return ""
+			}
+			return nil, target.typeText(*a, gate, ready, sendInput)
+		}
 		return nil, target.act(*a, gate)
 	}
 	return out, ""
@@ -308,12 +350,6 @@ func (o *automation) act(a ports.Action, gate func() ports.GUIError) ports.GUIEr
 	el := a.Target
 	if o.number(28) != 1 || o.number(35) != 0 || o.number(38) != 0 {
 		return staleGUI
-	}
-	if a.Action == "type_text" {
-		if o.number(26) != 1 || el.Value == nil || !slices.Contains(el.Actions, "set_value") {
-			return staleGUI
-		}
-		return ""
 	}
 	method := a.Action
 	if method == "click" {
@@ -347,7 +383,7 @@ func (o *automation) act(a ports.Action, gate func() ports.GUIError) ports.GUIEr
 		if spec.name != method && !(method == "collapse" && spec.name == "expand") {
 			continue
 		}
-		pat := o.get(16, spec.id)
+		pat := o.pattern(spec, false)
 		if pat == nil {
 			return staleGUI
 		}
@@ -410,4 +446,32 @@ func (o *automation) act(a ports.Action, gate func() ports.GUIError) ports.GUIEr
 		return ""
 	}
 	return unavailableGUI
+}
+
+// Keep the original receiver alive on this COM thread through the final
+// check. Never reacquire a different focused element or move focus here.
+func (o *automation) typeText(a ports.Action, gate, ready func() ports.GUIError, send func([]winInput) int) ports.GUIError {
+	if a.Target.Value == nil || !slices.Contains(a.Target.Actions, "set_value") || o.number(26) != 1 {
+		return staleGUI
+	}
+	batch, code := keyboard(a)
+	if code != "" {
+		return code
+	}
+	pat := o.pattern(valuePattern, false)
+	if pat == nil {
+		return staleGUI
+	}
+	defer pat.release()
+	if code := gate(); code != "" {
+		return code
+	}
+	if pat.number(5) != 0 || o.number(28) != 1 || o.number(35) != 0 || o.number(38) != 0 || o.number(26) != 1 {
+		return staleGUI
+	}
+	if code := ready(); code != "" {
+		return code
+	}
+	a.Report.Method = "send_input"
+	return sendBatch(send, batch)
 }

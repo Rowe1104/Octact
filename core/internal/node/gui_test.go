@@ -310,3 +310,59 @@ func TestPointerGuidanceThroughPeerAndLoopback(t *testing.T) {
 		}
 	}
 }
+
+type changingWindowDesktop struct {
+	testDesktop
+	current ports.Window
+	change  func(*ports.Window)
+}
+
+func (d *changingWindowDesktop) Windows(context.Context, string) ([]ports.Window, ports.GUIError) {
+	return []ports.Window{d.current}, ""
+}
+
+func (d *changingWindowDesktop) Controls(_ context.Context, w ports.Window) ([]ports.Element, ports.GUIError) {
+	if w != d.current {
+		return nil, "ERR_ELEMENT_STALE"
+	}
+	d.reads++
+	if d.reads == 1 {
+		d.change(&d.current)
+		return nil, ""
+	}
+	return []ports.Element{{Name: "完成"}}, ""
+}
+
+func TestGUIWaitRefreshesPinnedWindow(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		change   func(*ports.Window)
+		replaced bool
+	}{
+		{"title", func(w *ports.Window) { w.Title = "已加载" }, false},
+		{"resize", func(w *ports.Window) { w.Client.Width++ }, false},
+		{"pid", func(w *ports.Window) { w.PID++ }, true},
+		{"session", func(w *ports.Window) { w.Session = "next" }, true},
+		{"id", func(w *ports.Window) { w.Title = w.ID; w.ID = "other" }, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := &changingWindowDesktop{current: ports.Window{ID: "app", PID: 5, Session: "test", Title: "加载中"}, change: tc.change}
+			e := New(testGUIHost{d: d}, t.TempDir(), "test")
+			e.ctx = t.Context()
+			out, err := e.handleGUIWait(t.Context(), []byte(`{"window":"加载中","text":"完成","timeout_ms":2000}`))
+			if tc.replaced {
+				if err != ports.GUIError("ERR_WINDOW_NOT_FOUND") || d.reads != 1 {
+					t.Fatal(out, err, d.reads)
+				}
+				return
+			}
+			if err != nil || d.reads != 2 {
+				t.Fatal(err, d.reads)
+			}
+			window := out.(result)["window"].(result)
+			if window["title"] != d.current.Title || window["client_physical"] != d.current.Client {
+				t.Fatal(window)
+			}
+		})
+	}
+}

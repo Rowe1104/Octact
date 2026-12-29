@@ -72,3 +72,17 @@ func TestForegroundIdle(t *testing.T) {
 		t.Fatal("invalid idle interval")
 	}
 }
+
+func TestCapturedBlackFrame(t *testing.T) {
+	raw := make([]byte, 8)
+	im, code := capturedFrame(raw, 2, 1, true)
+	if code != "" || im == nil {
+		t.Fatal(code)
+	}
+	if r, g, b, a := im.At(1, 0).RGBA(); r|g|b != 0 || a != 0xffff {
+		t.Fatal(r, g, b, a)
+	}
+	if failed, code := capturedFrame(raw, 2, 1, false); failed != nil || code != invalidFrame {
+		t.Fatal(failed, code)
+	}
+}

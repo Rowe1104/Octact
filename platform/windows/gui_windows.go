@@ -380,16 +380,27 @@ func (g *nativeGUI) Windows(ctx context.Context, generation string) ([]ports.Win
 }
 func handleID(id string) uintptr { h, _ := strconv.ParseUint(id, 10, 64); return uintptr(h) }
 func targetWindow(w ports.Window) (uintptr, ports.GUIError) {
+	return checkTargetWindow(w, false)
+}
+
+func checkTargetWindow(w ports.Window, dragging bool) (uintptr, ports.GUIError) {
 	h := handleID(w.ID)
 	current, e := windowOf(h, w.Session)
-	if e != "" || !sameInputTarget(w, current) {
+	if e != "" || !matchesTarget(w, current, dragging) {
 		return 0, noWindow
 	}
 	return h, ""
 }
 func sameInputTarget(w, current ports.Window) bool {
-	return current.ID == w.ID && current.PID == w.PID && current.Physical == w.Physical &&
-		current.Scale == w.Scale && current.Client == w.Client && current.Title == w.Title
+	return matchesTarget(w, current, false)
+}
+
+// A stroke may add a dirty marker to the title. Only after the button
+// press has been confirmed may that presentation change be ignored.
+func matchesTarget(w, current ports.Window, dragging bool) bool {
+	return current.Session == w.Session && current.ID == w.ID && current.PID == w.PID && current.Physical == w.Physical &&
+		current.Scale == w.Scale && current.Client == w.Client && current.Minimized == w.Minimized &&
+		(dragging || current.Title == w.Title)
 }
 
 func clientRect(h uintptr) (winRect, bool) {
@@ -483,23 +494,23 @@ func capturePixels(h uintptr, r ports.Rect) (image.Image, ports.GUIError) {
 	defer gdiCall("SelectObject", mem, old)
 	raw := unsafe.Slice(pixels, width*height*4)
 	clear(raw)
+	var captured bool
 	if h == 0 {
 		// SRCCOPY | CAPTUREBLT from the virtual screen, including negative origins.
-		if gdiCall("BitBlt", mem, 0, 0, uintptr(width), uintptr(height), dc, uintptr(r.X), uintptr(r.Y), 0x40cc0020) == 0 {
-			return nil, invalidFrame
-		}
-	} else if win("PrintWindow", h, mem, 2) == 0 {
+		captured = gdiCall("BitBlt", mem, 0, 0, uintptr(width), uintptr(height), dc, uintptr(r.X), uintptr(r.Y), 0x40cc0020) != 0
+	} else {
+		captured = win("PrintWindow", h, mem, 2) != 0
+	}
+	return capturedFrame(raw, width, height, captured && gdiCall("GdiFlush") != 0)
+}
+
+func capturedFrame(raw []byte, width, height int, captured bool) (image.Image, ports.GUIError) {
+	if !captured {
 		return nil, invalidFrame
 	}
-	gdiCall("GdiFlush")
 	im := image.NewRGBA(image.Rect(0, 0, width, height))
-	var lit byte
 	for i := 0; i < len(raw); i += 4 {
-		lit |= raw[i] | raw[i+1] | raw[i+2]
 		im.Pix[i], im.Pix[i+1], im.Pix[i+2], im.Pix[i+3] = raw[i+2], raw[i+1], raw[i], 255
-	}
-	if lit == 0 {
-		return nil, invalidFrame
 	}
 	return im, ""
 }

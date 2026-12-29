@@ -222,18 +222,6 @@ func (e *Engine) handleGUIWait(ctx context.Context, data json.RawMessage) (any, 
 		return result{"window": windowPayload(w), "focus_within": true, "idle_ms": idle, "foreground_ready": true, "activation_outcome": "unknown"}, nil
 	}
 	var w ports.Window
-	if req.Title == "" {
-		w, err = e.resolveWindow(ctx, d, req.Window)
-		if ctx.Err() != nil {
-			return nil, waitError(ctx)
-		}
-		if err != nil {
-			return nil, err
-		}
-		if req.PID != 0 && w.PID != req.PID {
-			return nil, ports.GUIError("ERR_WINDOW_NOT_FOUND")
-		}
-	}
 	needle := strings.ToLower(req.Text + req.Enabled + req.Title)
 	for {
 		if ctx.Err() != nil {
@@ -244,6 +232,24 @@ func (e *Engine) handleGUIWait(ctx context.Context, data json.RawMessage) (any, 
 		if req.Title != "" {
 			w, code = matchingWindow(ctx, d, req.PID, needle)
 		} else {
+			// Resolve a title only once. Refresh metadata by ID on subsequent
+			// polls, without following a replacement window or a new session.
+			selector := req.Window
+			if w.ID != "" {
+				selector = w.ID
+			}
+			current, err := e.resolveWindow(ctx, d, selector)
+			if ctx.Err() != nil {
+				return nil, waitError(ctx)
+			}
+			if err != nil {
+				return nil, err
+			}
+			if current.ID == "" || (req.PID != 0 && current.PID != req.PID) ||
+				(w.ID != "" && (current.ID != w.ID || current.PID != w.PID || current.Session != w.Session)) {
+				return nil, ports.GUIError("ERR_WINDOW_NOT_FOUND")
+			}
+			w = current
 			var items []ports.Element
 			items, code = d.Controls(ctx, w)
 			for _, el := range items {

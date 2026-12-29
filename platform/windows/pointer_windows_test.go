@@ -52,7 +52,10 @@ func TestPointActionGate(t *testing.T) {
 							}
 							return screen, true
 						},
-						gate: func() ports.GUIError {
+						gate: func(down bool) ports.GUIError {
+							if down {
+								t.Fatal("button not held")
+							}
 							if moves != 0 && tc.name == "capture_or_focus_changed" {
 								return "ERR_WINDOW_NOT_FOCUSED"
 							}

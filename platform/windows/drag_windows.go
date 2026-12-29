@@ -49,7 +49,7 @@ func pointerHit(h uintptr, p cursorPoint) bool {
 }
 
 type pointerIO struct {
-	gate    func() ports.GUIError
+	gate    func(bool) ports.GUIError
 	screen  func() winRect
 	clip    func() (winRect, bool)
 	hit     func(cursorPoint) bool
@@ -59,7 +59,7 @@ type pointerIO struct {
 	send    func([]winInput) int
 }
 
-func windowsPointer(h uintptr, gate func() ports.GUIError) pointerIO {
+func windowsPointer(h uintptr, gate func(bool) ports.GUIError) pointerIO {
 	return pointerIO{
 		gate: gate, screen: virtualDesktop, send: sendInput, busy: inputHeld,
 		clip: func() (winRect, bool) {
@@ -169,8 +169,8 @@ func (io pointerIO) observe(ctx context.Context, from, to cursorPoint, pressed, 
 	}
 }
 
-func (io pointerIO) check(screen winRect, at cursorPoint) ports.GUIError {
-	if e := io.gate(); e != "" {
+func (io pointerIO) check(screen winRect, at cursorPoint, down bool) ports.GUIError {
+	if e := io.gate(down); e != "" {
 		return e
 	}
 	if io.screen() != screen {
@@ -275,7 +275,7 @@ func runPointer(ctx context.Context, io pointerIO, client winRect, a ports.Actio
 		}
 		phase = "move"
 		obs = pointerObservation{}
-		if e := io.check(screen, at); e != "" {
+		if e := io.check(screen, at, down); e != "" {
 			return e
 		}
 		from, ok := io.cursor()
@@ -309,7 +309,7 @@ func runPointer(ctx context.Context, io pointerIO, client winRect, a ports.Actio
 		}
 		// Check again after the move: a hover may change capture or open a popup.
 		phase = "hit"
-		if e := io.check(screen, at); e != "" {
+		if e := io.check(screen, at, down); e != "" {
 			return e
 		}
 		actual, ok := io.cursor()

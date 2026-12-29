@@ -57,6 +57,9 @@ func TestDragConfirmation(t *testing.T) {
 		moves, downs, ups int
 	}{
 		{"normal", "", 3, 1, 1},
+		{"title-after-down", "", 3, 1, 1},
+		{"title-before-down", noWindow, 1, 0, 0},
+		{"pid-after-down", unknown, 1, 1, 1},
 		{"async", "", 3, 1, 1},
 		{"clipped", "ERR_POINTER_CLIPPED", 0, 0, 0},
 		{"immobile", "ERR_POINTER_MISMATCH", 1, 0, 0},
@@ -92,8 +95,19 @@ func TestDragConfirmation(t *testing.T) {
 				var pressed bool
 				io := pointerIO{
 					busy: func() bool { return false },
-					gate: func() ports.GUIError {
+					gate: func(down bool) ports.GUIError {
+						before := ports.Window{ID: "42", PID: 5, Title: "canvas"}
+						current := before
+						if downs > 0 && tc.name == "title-after-down" || moves > 0 && tc.name == "title-before-down" {
+							current.Title += "*"
+						}
+						if downs > 0 && tc.name == "pid-after-down" {
+							current.PID++
+						}
 						if downs > 0 && tc.name == "client-changed" {
+							current.Client.Width++
+						}
+						if !matchesTarget(before, current, down) {
 							return noWindow
 						}
 						return ""

@@ -156,8 +156,8 @@ func inputHeld() bool {
 	return false
 }
 
-func physicalInput(ctx context.Context, h uintptr, a ports.Action, gate func() ports.GUIError) ports.GUIError {
-	if e := gate(); e != "" {
+func physicalInput(ctx context.Context, h uintptr, a ports.Action, gate func(bool) ports.GUIError) ports.GUIError {
+	if e := gate(false); e != "" {
 		return e
 	}
 	if inputHeld() {
@@ -165,12 +165,12 @@ func physicalInput(ctx context.Context, h uintptr, a ports.Action, gate func() p
 	}
 	a.Report.Method = "send_input"
 	switch a.Action {
-	case "press_key", "hotkey", "type_text":
+	case "press_key", "hotkey":
 		batch, e := keyboard(a)
 		if e != "" {
 			return e
 		}
-		if e = gate(); e != "" {
+		if e = gate(false); e != "" {
 			return e
 		}
 		return sendBatch(sendInput, batch)
@@ -318,11 +318,11 @@ func (g *nativeGUI) Act(ctx context.Context, w ports.Window, a ports.Action) err
 		return nil
 	}
 	foreground := a.Ref == "" || a.Action == "focus" || a.Action == "type_text"
-	gate := func() ports.GUIError {
+	check := func(dragging bool) ports.GUIError {
 		if e := g.check(ctx, w.Session); e != "" {
 			return e
 		}
-		if _, e := targetWindow(w); e != "" {
+		if _, e := checkTargetWindow(w, dragging); e != "" {
 			return e
 		}
 		if w.Minimized || win("IsWindowEnabled", h) == 0 {
@@ -339,6 +339,7 @@ func (g *nativeGUI) Act(ctx context.Context, w ports.Window, a ports.Action) err
 		}
 		return ""
 	}
+	gate := func() ports.GUIError { return check(false) }
 	if e := gate(); e != "" {
 		return e
 	}
@@ -374,11 +375,9 @@ func (g *nativeGUI) Act(ctx context.Context, w ports.Window, a ports.Action) err
 		if _, e := automationTree(ctx, w, &a, gate); e != "" {
 			return e
 		}
-		if a.Action != "type_text" {
-			return nil
-		}
+		return nil
 	}
-	if e := physicalInput(ctx, h, a, gate); e != "" {
+	if e := physicalInput(ctx, h, a, check); e != "" {
 		return e
 	}
 	return nil
