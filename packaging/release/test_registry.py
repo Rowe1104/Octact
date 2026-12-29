@@ -8,6 +8,15 @@ from version import REPO, STABLE
 
 
 class Registry(unittest.TestCase):
+    def test_publication_checks_live_main_before_release(self):
+        path = Path(__file__).resolve().parents[2] / ".github/workflows/publish-mcp.yml"
+        steps = path.read_text(encoding="utf-8").split("\n      - ")
+        gate, = [step for step in steps if "git rev-parse" in step]
+        self.assertIn("if: ${{ !inputs.dry_run }}", gate)
+        check = 'test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"'
+        self.assertLess(gate.index("git rev-parse"), gate.index(check))
+        self.assertLess(gate.index(check), gate.index("/releases/tags/"))
+
     def test_manual_installation(self):
         root = Path(__file__).resolve().parents[2]
         data = json.loads((root / "server.json").read_bytes().decode(), object_pairs_hook=unique)
