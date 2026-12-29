@@ -228,6 +228,21 @@ class Packaging(Scratch):
 
 
 class WindowsFinish(unittest.TestCase):
+    def test_only_compiler_copy_has_utf8_bom(self):
+        source = Path("packaging/windows/setup.iss")
+        original = source.read_bytes()
+        self.assertFalse(original.startswith(b"\xef\xbb\xbf"))
+
+        def compile_setup(args, *, cwd, check):
+            data = (cwd / args[-1]).read_bytes()
+            self.assertEqual(data, b"\xef\xbb\xbf" + original)
+            self.assertIn("启动 Octact", data.decode("utf-8-sig"))
+
+        with patch.dict(os.environ, ISCC="ISCC"), patch.object(subprocess, "run", side_effect=compile_setup) as run:
+            installers.windows(Path("Setup.exe"), {"Octact.exe": b"exe"}, "desktop", "dev", "a"*40, "amd64")
+            run.assert_called_once()
+        self.assertEqual(source.read_bytes(), original)
+
     def test_desktop_only(self):
         script = Path(__file__).resolve().parents[1] / "windows/setup.iss"
         text = script.read_text(encoding="utf-8")

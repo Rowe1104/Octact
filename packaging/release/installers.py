@@ -1,4 +1,5 @@
 """Native installer formats. Read back payloads without executing downloaded code."""
+from codecs import BOM_UTF8
 import gzip
 from io import BytesIO
 import json
@@ -48,7 +49,9 @@ def windows(path, payload, kind, tag, sha, arch):
                           separators=(",", ":")).encode() + b"\n"
     with tempfile.TemporaryDirectory() as temp:
         work = Path(temp)
-        shutil.copyfile("packaging/windows/setup.iss", work / "setup.iss")
+        # Mark only the compiler input as UTF-8 regardless of the runner's code page.
+        source = Path("packaging/windows/setup.iss").read_bytes()
+        (work / "setup.iss").write_bytes(BOM_UTF8 + source)
         files = {"resources/metadata/INSTALL.json": manifest}
         files.update({windows_path(kind, k): v for k, v in payload.items()})
         require(len(files) == len(payload) + 1, "installer path collision")

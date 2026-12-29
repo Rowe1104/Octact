@@ -62,6 +62,27 @@ esac""")
         self.install("--dry-run", cpu="i686", success=False)
         self.assertFalse((self.root / "requests").exists())
 
+    def test_missing_dependencies_stop_before_latest_lookup(self):
+        # Hide system tools, including any real sudo, even on a developer machine.
+        (self.root / "sudo").unlink()
+        for tool in ("sha256sum", "awk", "mktemp", "dpkg"):
+            self.stub(tool, "exit 90")
+        for method, missing in (("tar", "tar"), ("deb", "sudo")):
+            with self.subTest(method=method):
+                result = subprocess.run(["sh", "-c", 'PATH="$PWD"; . ./install.sh', "test", "--method", method],
+                                        cwd=self.root, env=dict(os.environ, CPU="x86_64"),
+                                        capture_output=True, text=True, timeout=20)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn(f"Octact: {missing} required", result.stderr)
+                self.assertFalse((self.root / "requests").exists())
+
+    def test_deb_as_root_needs_no_sudo(self):
+        self.stub("id", "echo 0")
+        self.stub("sudo", "exit 90")
+        self.stub("dpkg", 'test "$1" = -i && cp "$2" deb-installed')
+        self.install("--method", "deb", cpu="arm64")
+        self.assertEqual((self.root / "deb-installed").read_bytes(), b"deb")
+
     def test_tar_latest(self):
         self.install("--method", "tar")
         binary = self.root / ".local/bin/octact"
