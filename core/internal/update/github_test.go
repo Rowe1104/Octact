@@ -69,12 +69,18 @@ func TestRelease(t *testing.T) {
 		t.Fatal("terminal escape")
 	}
 }
+func latestRedirect(tag string) *http.Response {
+	return &http.Response{StatusCode: 302, Header: http.Header{"Location": {tagURL + tag}}, Body: http.NoBody}
+}
 func TestInstallerDownload(t *testing.T) {
 	r, blobs := fixture("v1.0.0", []byte("installer"))
 	client := github()
 	client.Transport = transport(func(req *http.Request) (*http.Response, error) {
 		b := blobs[strings.TrimPrefix(req.URL.String(), downloads+r.Tag+"/")]
-		if req.URL.String() == latest {
+		if req.URL.String() == releases+"latest" {
+			return latestRedirect(r.Tag), nil
+		}
+		if req.URL.String() == tagsAPI+r.Tag {
 			b, _ = json.Marshal(r)
 		}
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(b))}, nil
@@ -176,7 +182,7 @@ func TestRedirect(t *testing.T) {
 	}
 	good := "https://release-assets.githubusercontent.com/github-production-release-asset/123/abcd-123?sig=xyz"
 	via := []*http.Request{mk(downloads + "v1.0.0/" + sums)}
-	if redirect(mk(good), via) != nil {
+	if redirect(mk(good), via) != nil || redirect(mk(strings.Replace(good, "release-assets.", "objects.", 1)), via) != nil {
 		t.Fatal("CDN")
 	}
 	for _, bad := range []string{strings.Replace(good, "https", "http", 1), strings.Replace(good, ".com/", ".com.evil/", 1), strings.Replace(good, "//", "//user@", 1), good + "#test", "https://release-assets.githubusercontent.com/other", latest} {

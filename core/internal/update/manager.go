@@ -1,0 +1,191 @@
+package update
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+
+	"octact/core/ports"
+)
+
+// Status is a value snapshot. Installer paths are local-only and never
+// accepted back as inputs from the renderer.
+type Status struct {
+	InstallerStarted    bool   `json:"installer_started"`
+	State               string `json:"state"`
+	Current             string `json:"current"`
+	Latest              string `json:"latest,omitempty"`
+	ReleaseNotes        string `json:"release_notes,omitempty"`
+	AssetName           string `json:"asset_name,omitempty"`
+	SHA256              string `json:"sha256,omitempty"`
+	ImmutableUnverified bool   `json:"immutable_unverified"`
+	RateLimitReset      int64  `json:"rate_limit_reset,omitempty"`
+	DownloadedBytes     int64  `json:"downloaded_bytes"`
+	TotalBytes          int64  `json:"total_bytes"`
+	Percent             int    `json:"percent"`
+	BytesPerSec         int64  `json:"bytes_per_sec"`
+	Path                string `json:"path,omitempty"`
+	Directory           string `json:"directory,omitempty"`
+	Command             string `json:"command,omitempty"`
+	ErrorCode           string `json:"error_code,omitempty"`
+	Message             string `json:"message,omitempty"`
+}
+
+type Manager struct {
+	mu       sync.Mutex
+	status   Status
+	cancel   context.CancelFunc
+	notify   func(Status)
+	dir      string
+	lookup   lookup
+	launcher ports.WindowsInstaller
+}
+
+func NewManager(host Host, current, updatesDir string, notify func(Status)) *Manager {
+	system, arch := host.Target()
+	launcher, _ := host.(ports.WindowsInstaller)
+	return &Manager{status: Status{State: "idle", Current: current}, dir: updatesDir, notify: notify, launcher: launcher,
+		lookup: lookup{client: githubFor(host), kind: "desktop", system: system, arch: arch}}
+}
+
+func (m *Manager) Status() Status {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.status
+}
+
+// Each action accepts at most one job. Completion and throttled progress
+// are delivered outside the lock. Use the desktop lifecycle as parent.
+func (m *Manager) Check(ctx context.Context) error    { return m.start(ctx, "checking") }
+func (m *Manager) Download(ctx context.Context) error { return m.start(ctx, "downloading") }
+func (m *Manager) Install(ctx context.Context) error  { return m.start(ctx, "installing") }
+
+func (m *Manager) Cancel() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.cancel != nil && m.status.State != "installing" {
+		m.cancel()
+	}
+}
+
+func (m *Manager) start(ctx context.Context, action string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s := m.status
+	if m.cancel != nil || s.State == "installing" {
+		return errBusy
+	}
+	switch action {
+	case "checking":
+		s = Status{Current: s.Current}
+	case "downloading":
+		if s.State != "available" {
+			return errInvalid
+		}
+	case "installing":
+		if s.State != "ready" || m.lookup.system != "windows" || m.launcher == nil {
+			return errInvalid
+		}
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	m.cancel = cancel
+	s.State = action
+	m.status = s
+	go m.run(ctx, s)
+	return nil
+}
+
+func (m *Manager) emit(s Status) {
+	if m.notify != nil {
+		m.notify(s)
+	}
+}
+
+func (m *Manager) run(ctx context.Context, s Status) {
+	m.emit(s)
+	var err error
+	switch s.State {
+	case "checking":
+		s, err = m.lookup.check(ctx, s.Current, false)
+	case "downloading":
+		progress := func(n, total, speed int64) {
+			s.DownloadedBytes = n
+			s.TotalBytes = total
+			s.BytesPerSec = speed
+			if total > 0 {
+				s.Percent = int(min(99, n*100/total))
+			}
+			m.mu.Lock()
+			m.status = s
+			m.mu.Unlock()
+			m.emit(s)
+		}
+		var path string
+		path, err = saveInstaller(ctx, m.lookup.client, m.dir, s, true, progress)
+		if err == nil {
+			var info os.FileInfo
+			info, err = os.Stat(path)
+			if err == nil {
+				s.State = "ready"
+				s.Path = path
+				s.Directory = filepath.Dir(path)
+				s.TotalBytes = info.Size()
+				s.DownloadedBytes = s.TotalBytes
+				s.Percent = 100
+				if m.lookup.system == "linux" {
+					s.Command = "sudo apt install ./" + s.AssetName
+				}
+				if s.ImmutableUnverified {
+					s.Message = "已通过 SHA-256 校验，" + unverified
+				}
+			} else {
+				err = errDisk
+			}
+		}
+	case "installing":
+		// Only InstallerStarted, not the initial installing notification,
+		// is permission for the host to exit.
+		err = m.launch(ctx, s)
+		s.InstallerStarted = err == nil
+	}
+	m.lookup.client.CloseIdleConnections()
+	s.BytesPerSec = 0
+	if err != nil {
+		var limited limitError
+		if errors.As(err, &limited) {
+			s.RateLimitReset = limited.reset
+			err = errLimited
+		}
+		s.State = "error"
+		s.ErrorCode, s.Message, _ = strings.Cut(err.Error(), " · ")
+	}
+	m.mu.Lock()
+	m.cancel()
+	m.cancel = nil
+	m.status = s
+	m.mu.Unlock()
+	m.emit(s)
+}
+
+func (m *Manager) launch(ctx context.Context, s Status) error {
+	expected := desktopName(s.Latest, "windows", m.lookup.arch)
+	if !tagPattern.MatchString(s.Latest) || s.AssetName != expected || !filepath.IsAbs(s.Path) || filepath.Base(s.Path) != expected {
+		return errInvalid
+	}
+	if _, err := verifyFile(ctx, s.Path, s); err != nil {
+		return err
+	}
+	if ctx.Err() != nil {
+		return errCancel
+	}
+	if err := m.launcher.LaunchWindowsInstaller(s.Path, s.SHA256); err != nil {
+		if errors.Is(err, os.ErrInvalid) {
+			return errHash
+		}
+		return errLaunch
+	}
+	return nil
+}

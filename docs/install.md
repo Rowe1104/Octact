@@ -11,6 +11,14 @@
   桌面版静默安装不会创建或覆盖桌面快捷方式。仅显式传入 `/OCTACT_RELAUNCH=1` 时，静默安装成功后才尝试以普通用户身份启动桌面版。升级前请保存工作，安装器可能关闭占用文件的进程，不自动重启 CLI。
 - Debian/Ubuntu 运行 `sudo apt install ./Octact-desktop-v0.3.0-linux-amd64.deb` 或 `sudo apt install ./Octact-cli-v0.3.0-linux-amd64.deb`，请换成实际文件名。桌面版依赖 Python 3、PyGObject、GTK 4 和 WebKitGTK 6，从应用菜单打开 Octact，或运行 `/usr/lib/octact-desktop/octact desktop`。CLI 独立版在 `/usr/bin/octact`，无图形依赖。用 `sudo apt remove octact-desktop` 或 `sudo apt remove octact-cli` 分别卸载。
 
+## 在线检查与下载
+
+运行 `octact update check` 检查正式版本，或用 `octact update download <已存在的目录>` 下载本机对应的安装包。命令行保留同名文件，下载后由你手动安装。只从 Octact 官方 GitHub Release 获取文件。检查会先读取最新正式版链接，当前版本相同或更高时无需调用 GitHub API。
+
+发现新版本后会检查发布状态、`SHA256SUMS` 和本机安装包。GitHub API 限流时，程序直接从发布页下载校验清单，并提示无法复核发布的不可变标志。此时 SHA-256 验证只能说明文件与该次获取的清单一致。若需确认发布不可变，请等限流解除后重新检查。
+
+更新请求优先使用环境代理和 `NO_PROXY` 例外。Windows 还会按请求读取系统代理设置，切换系统代理后可直接重试。
+
 ## 启动
 
 Windows 命令中的 `octact` 请改用安装目录中的 `.\octact-cli.exe`，Linux 桌面版使用 `/usr/lib/octact-desktop/octact`，Linux CLI 版使用 `octact`。无头运行用 `octact serve`，另开终端运行 `octact version` 和 `octact hosts code`。脚本和 MCP 使用实际绝对路径。

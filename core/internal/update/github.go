@@ -13,14 +13,16 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
-	"path/filepath"
+	"net/url"
 	"regexp"
 	"runtime"
 	"strings"
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"golang.org/x/net/http/httpproxy"
+	"octact/core/ports"
 )
 
 const (
@@ -109,7 +111,13 @@ func (r release) catalog() (map[string]asset, error) {
 func (r release) validateAssets(expected map[string]bool) (map[string]asset, error) {
 	items := map[string]asset{}
 	for _, a := range r.Assets {
-		if !expected[a.Name] || a.State != "uploaded" || a.Size <= 0 || a.Size > maxArchive || a.Name == sums && a.Size > 4096 || a.URL != downloads+r.Tag+"/"+a.Name || !strings.HasPrefix(a.Digest, "sha256:") || !hashPattern.MatchString(a.Digest[7:]) {
+		if !expected[a.Name] {
+			if _, duplicate := items[a.Name]; duplicate {
+				return nil, errInvalid
+			}
+			continue
+		}
+		if a.State != "uploaded" || a.Size <= 0 || a.Size > maxArchive || a.Name == sums && a.Size > maxSums || a.URL != downloads+r.Tag+"/"+a.Name || !strings.HasPrefix(a.Digest, "sha256:") || !hashPattern.MatchString(a.Digest[7:]) {
 			return nil, errInvalid
 		}
 		delete(expected, a.Name)
@@ -137,60 +145,54 @@ func notes(body string) string {
 
 func redirect(req *http.Request, via []*http.Request) error {
 	u := req.URL
-	if len(via) != 1 || !strings.HasPrefix(via[0].URL.String(), downloads) || u.Scheme != "https" || u.Host != "release-assets.githubusercontent.com" || u.User != nil || u.Fragment != "" || !cdnPath.MatchString(u.EscapedPath()) {
+	if len(via) != 1 || !strings.HasPrefix(via[0].URL.String(), downloads) || u.Scheme != "https" || (u.Host != "release-assets.githubusercontent.com" && u.Host != "objects.githubusercontent.com") || u.User != nil || u.Fragment != "" || !cdnPath.MatchString(u.EscapedPath()) {
 		return errInvalid
 	}
 	req.Header.Del("Referer")
 	return nil
 }
 
-func github() *http.Client {
-	return &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12}, DisableCompression: true, MaxResponseHeaderBytes: 64 << 10, ResponseHeaderTimeout: 15 * time.Second, TLSHandshakeTimeout: 10 * time.Second}, Timeout: 3 * time.Minute, CheckRedirect: redirect}
+func github() *http.Client { return githubFor(nil) }
+
+func proxyFor(system ports.UpdateProxy) func(*http.Request) (*url.URL, error) {
+	return func(r *http.Request) (*url.URL, error) {
+		proxy, err := http.ProxyFromEnvironment(r)
+		if err != nil {
+			return nil, errProxy
+		}
+		if proxy != nil || system == nil {
+			return proxy, nil
+		}
+		// A nil environment result can also mean an explicit NO_PROXY bypass.
+		env := httpproxy.FromEnvironment()
+		env.HTTPSProxy = "http://proxy.invalid"
+		env.HTTPProxy = env.HTTPSProxy
+		if probe, _ := env.ProxyFunc()(r.URL); probe == nil {
+			return nil, nil
+		}
+		proxy, err = system.UpdateProxy(r.Context(), r.URL)
+		if err != nil {
+			return nil, errProxy
+		}
+		return proxy, nil
+	}
+}
+
+func githubFor(host any) *http.Client {
+	system, _ := host.(ports.UpdateProxy)
+	return &http.Client{Transport: &http.Transport{Proxy: proxyFor(system), TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12}, DisableCompression: true, MaxResponseHeaderBytes: 64 << 10, ResponseHeaderTimeout: 15 * time.Second, TLSHandshakeTimeout: 10 * time.Second}, Timeout: 3 * time.Minute, CheckRedirect: redirect}
 }
 
 func get(ctx context.Context, c *http.Client, url string, max int64) ([]byte, error) {
-	req, e := http.NewRequestWithContext(ctx, "GET", url, nil)
-	if e != nil {
-		return nil, errInvalid
-	}
-	req.Header.Set("User-Agent", "Octact")
-	resp, e := c.Do(req)
-	if e != nil {
-		if errors.Is(e, errInvalid) {
-			return nil, errInvalid
-		}
-		if ctx.Err() != nil || errors.Is(e, context.DeadlineExceeded) {
-			return nil, errTimedOut
-		}
-		return nil, errOffline
-	}
-	defer resp.Body.Close()
-	switch resp.StatusCode {
-	case 403, 429:
+	res, err := request(ctx, c, url, "")
+	if errors.Is(err, errLimited) {
 		return nil, errLimited
-	case 404:
-		if url == latest {
-			return nil, errAbsent
-		}
-		return nil, errInvalid
-	case 200:
-	default:
-		return nil, errOffline
 	}
-	if resp.ContentLength > max || resp.Header.Get("Content-Encoding") != "" {
-		return nil, errInvalid
+	if err != nil {
+		return nil, err
 	}
-	b, e := io.ReadAll(io.LimitReader(resp.Body, max+1))
-	if e != nil {
-		if ctx.Err() != nil || errors.Is(e, context.DeadlineExceeded) {
-			return nil, errTimedOut
-		}
-		return nil, errOffline
-	}
-	if int64(len(b)) > max {
-		return nil, errInvalid
-	}
-	return b, nil
+	defer res.Body.Close()
+	return readMetadata(ctx, res, max)
 }
 
 func check(ctx context.Context, c *http.Client) (release, error) {
@@ -269,7 +271,7 @@ func parse(b []byte) (map[string]string, error) {
 	return fields, nil
 }
 
-// Neither edition ever unpacks or executes a downloaded installer.
+// The legacy text commands never launch an installer.
 func Desktop(ctx context.Context, h Host, current string, args []string, out, diag io.Writer) int {
 	return installerCommand(ctx, h, current, "desktop", args, out, diag)
 }
@@ -282,7 +284,7 @@ func installerCommand(ctx context.Context, h Host, current, kind string, args []
 		fmt.Fprintln(diag, "ERR_UPDATE_INVALID · 请用 "+program(runtime.GOOS)+" update check 或 update download <目录>，由系统安装程序完成升级")
 		return 50
 	}
-	c := github()
+	c := githubFor(h)
 	defer c.CloseIdleConnections()
 	system, arch := h.Target()
 	msg, err := installerUpdate(ctx, c, current, system, arch, kind, dir)
@@ -295,44 +297,27 @@ func installerCommand(ctx context.Context, h Host, current, kind string, args []
 }
 
 func installerUpdate(ctx context.Context, c *http.Client, current, system, arch, kind, dir string) (string, error) {
-	stable, err := check(ctx, c)
+	q := lookup{client: c, kind: kind, system: system, arch: arch}
+	status, err := q.check(ctx, current, dir != "")
 	if err != nil {
 		return "", err
 	}
-	name := installerName(kind, stable.Tag, system, arch)
-	items, err := stable.catalog()
-	if err != nil {
-		return "", err
-	}
-	item, ok := items[name]
-	if !ok {
-		return "", errAbsent
-	}
-	if current != "dev" {
-		cmp, e := compare(current, stable.Tag)
-		if e != nil || cmp > 0 {
-			return "", errInvalid
-		}
-		if cmp == 0 && dir == "" {
-			return "已是最新版本 " + current, nil
-		}
+	if status.State == "ahead" || status.State == "up_to_date" {
+		return status.Message, nil
 	}
 	if dir != "" {
-		data, err := fetchNamed(ctx, c, stable, name)
+		path, err := saveInstaller(ctx, c, dir, status, false, nil)
 		if err != nil {
 			return "", err
 		}
-		path := filepath.Join(dir, name)
-		file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-		if err != nil {
-			return "", err
-		}
-		_, err = file.Write(data)
-		if err = errors.Join(err, file.Close()); err != nil {
-			return "", err
-		}
-		return "已校验安装包，请手动安装 " + path + "\n" + item.Digest, nil
+		return "已校验安装包，请手动安装 " + path + "\nsha256:" + status.SHA256 + notice(status), nil
 	}
-	return "安装包 " + stable.Tag + " · 请核对 SHA256SUMS 并运行安装程序\n" + name + "\n" + item.Digest +
-		"\nhttps://github.com/Rowe1104/Octact/releases/tag/" + stable.Tag, nil
+	return "安装包 " + status.Latest + " · 请核对 SHA256SUMS 并运行安装程序\n" + status.AssetName + "\nsha256:" + status.SHA256 + "\n" + tagURL + status.Latest + notice(status), nil
+}
+
+func notice(s Status) string {
+	if s.ImmutableUnverified {
+		return "\n" + s.Message
+	}
+	return ""
 }
