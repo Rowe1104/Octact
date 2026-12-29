@@ -72,6 +72,17 @@ function App() {
       pushed.current = status;
       save((current) => current && { ...current, ...status });
     });
+    // Linux can gain or lose a StatusNotifier host during this session.
+    function trayChanged(event: MessageEvent) {
+      if (
+        event.origin !== location.origin ||
+        event.source !== window ||
+        !["window:tray:on", "window:tray:off"].includes(event.data)
+      )
+        return;
+      void poll();
+    }
+    window.addEventListener("message", trayChanged);
     void poll();
     void refresh();
     const timer = setInterval(() => {
@@ -80,6 +91,7 @@ function App() {
     return () => {
       closed = true;
       unsubscribe();
+      window.removeEventListener("message", trayChanged);
       clearInterval(timer);
     };
   }, []);

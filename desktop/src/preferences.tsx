@@ -4,6 +4,7 @@ import type { Settings } from "./bridge/schema.ts";
 import { address, label, relays } from "./validation.ts";
 
 type Draft = {
+  close: Settings["close_behavior"];
   name: string;
   listen: string;
   mesh: boolean;
@@ -47,6 +48,7 @@ export function SettingsPage({
   }, [section]);
 
   const {
+    close = cfg.close_behavior,
     name = cfg.name,
     listen = cfg.configured_listen,
     mesh = cfg.easytier_enabled,
@@ -57,6 +59,8 @@ export function SettingsPage({
   const { peers, error: invalid } = relays(relay);
   // Live status polls and immediate theme changes must not overwrite edits.
   const patch = {
+    ...(close !== cfg.close_behavior &&
+      (close === "exit" || cfg.tray_supported) && { close_behavior: close }),
     ...(name !== cfg.name && { name }),
     ...(listen !== cfg.configured_listen && { listen_addr: listen }),
     ...(mesh !== cfg.easytier_enabled && { easytier_enabled: mesh }),
@@ -111,23 +115,48 @@ export function SettingsPage({
             <Icon name="settings" size={19} />
             常规与外观
           </h2>
-          <div className="between">
-            <b>外观主题</b>
-            <div className="segment" role="group" aria-label="外观主题">
-              {["system", "dark", "light"].map((t, i) => (
-                <button
-                  type="button"
-                  key={t}
-                  aria-pressed={cfg.theme === t}
-                  onClick={() => {
-                    if (cfg.theme !== t) changeTheme(t);
-                  }}
-                >
-                  {["跟随系统", "深色", "浅色"][i]}
-                </button>
-              ))}
+          <div className="settings-options">
+            <div className="between">
+              <b>外观主题</b>
+              <div className="segment" role="group" aria-label="外观主题">
+                {["system", "dark", "light"].map((t, i) => (
+                  <button
+                    type="button"
+                    key={t}
+                    aria-pressed={cfg.theme === t}
+                    onClick={() => {
+                      if (cfg.theme !== t) changeTheme(t);
+                    }}
+                  >
+                    {["跟随系统", "深色", "浅色"][i]}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="between">
+              <b>关闭窗口行为</b>
+              <div className="segment" role="group" aria-label="关闭窗口行为">
+                {(["tray", "exit"] as const).map((value) => (
+                  <button
+                    type="button"
+                    key={value}
+                    disabled={value === "tray" && !cfg.tray_supported}
+                    aria-pressed={
+                      (cfg.tray_supported ? close : "exit") === value
+                    }
+                    onClick={() => edit({ ...draft, close: value })}
+                  >
+                    {value === "tray" ? "最小化到系统托盘" : "直接退出 Octact"}
+                  </button>
+                ))}
+              </div>
             </div>
           </div>
+          {!cfg.tray_supported && (
+            <small className="tray-note" role="status">
+              当前桌面环境未检测到系统托盘，关闭窗口将直接退出
+            </small>
+          )}
           <div className="settings-pair">
             <label>
               本机别名
@@ -149,7 +178,6 @@ export function SettingsPage({
           {cfg.restart_required && (
             <small>监听地址已更新，重启 Octact 后生效</small>
           )}
-          {/* 关闭窗口行为在托盘能力接入后作为独立一行添加。 */}
         </section>
         <section
           className="panel mesh"

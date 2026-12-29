@@ -1,8 +1,10 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"runtime"
+	"syscall"
 
 	"octact/core/app"
 )
@@ -23,3 +25,6 @@ func runMain() int {
 	}
 	return app.Run(platform{}, os.Args[1:], os.Stdout, os.Stderr)
 }
+
+func (platform) TerminationSignal() os.Signal { return syscall.SIGTERM }
+func (platform) InstanceBusy(err error) bool  { return errors.Is(err, syscall.Errno(32)) }

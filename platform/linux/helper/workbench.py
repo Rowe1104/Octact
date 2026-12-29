@@ -9,7 +9,7 @@ try:
     import gi
     gi.require_version("Gtk", "4.0")
     gi.require_version("Gdk", "4.0")
-    from gi.repository import Gdk, GLib, Gtk
+    from gi.repository import Gdk, GLib, Gtk, Gio
 except (ImportError, ValueError):
     sys.exit("ERR_UNAVAILABLE · GTK4 / PyGObject")
 
@@ -157,6 +157,189 @@ def frameless(web):
     window.add_controller(keys)
 
 
+class StatusItem:
+    """StatusNotifierItem and dbusmenu on the GTK main loop, no daemon."""
+    item = "org.kde.StatusNotifierItem"
+    menu = "com.canonical.dbusmenu"
+    watcher = "org.kde.StatusNotifierWatcher"
+    xml = """<node>
+    <interface name="org.kde.StatusNotifierItem">
+      <property name="Category" type="s" access="read"/>
+      <property name="Id" type="s" access="read"/>
+      <property name="Title" type="s" access="read"/>
+      <property name="Status" type="s" access="read"/>
+      <property name="WindowId" type="u" access="read"/>
+      <property name="IconName" type="s" access="read"/>
+      <property name="IconPixmap" type="a(iiay)" access="read"/>
+      <property name="ToolTip" type="(sa(iiay)ss)" access="read"/>
+      <property name="Menu" type="o" access="read"/>
+      <property name="ItemIsMenu" type="b" access="read"/>
+      <method name="Activate"><arg type="i"/><arg type="i"/></method>
+      <method name="SecondaryActivate"><arg type="i"/><arg type="i"/></method>
+      <method name="ContextMenu"><arg type="i"/><arg type="i"/></method>
+      <signal name="NewIcon"/><signal name="NewToolTip"/>
+    </interface>
+    <interface name="com.canonical.dbusmenu">
+      <property name="Version" type="u" access="read"/>
+      <property name="TextDirection" type="s" access="read"/>
+      <property name="Status" type="s" access="read"/>
+      <property name="IconThemePath" type="as" access="read"/>
+      <method name="GetLayout"><arg type="i"/><arg type="i"/><arg type="as"/>
+        <arg direction="out" type="u"/><arg direction="out" type="(ia{sv}av)"/></method>
+      <method name="GetGroupProperties"><arg type="ai"/><arg type="as"/>
+        <arg direction="out" type="a(ia{sv})"/></method>
+      <method name="GetProperty"><arg type="i"/><arg type="s"/><arg direction="out" type="v"/></method>
+      <method name="Event"><arg type="i"/><arg type="s"/><arg type="v"/><arg type="u"/></method>
+      <method name="AboutToShow"><arg type="i"/><arg direction="out" type="b"/></method>
+      <signal name="LayoutUpdated"><arg type="u"/><arg type="i"/></signal>
+    </interface></node>"""
+
+    def __init__(self, version):
+        self.version = version
+        self.enabled = self.light = False
+        self.revision = 1
+        self.peers = self.sessions = 0
+        self.exports = []
+        self.generation = 0
+        self.bus = None
+
+    def start(self):
+        try:
+            gi.require_version("GdkPixbuf", "2.0")
+            from gi.repository import GdkPixbuf
+            self.icons = {}
+            for background in ("dark", "light"):
+                for suffix in ("", "-active"):
+                    name = "octact-tray-" + background + suffix + ".png"
+                    image = GdkPixbuf.Pixbuf.new_from_file(os.path.join(os.path.dirname(__file__), name))
+                    if (image.get_width(), image.get_height(), image.get_n_channels()) != (128, 128, 4):
+                        raise ValueError(name)
+                    # SNI pixels are ARGB in network order, GdkPixbuf is RGBA.
+                    rgba = image.get_pixels()
+                    argb = bytearray(len(rgba))
+                    for i in range(4):
+                        argb[i::4] = rgba[(i - 1) % 4::4]
+                    self.icons[background == "light", bool(suffix)] = [(128, 128, bytes(argb))]
+            self.bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+            info = Gio.DBusNodeInfo.new_for_xml(self.xml)
+            for path, interface in (("/StatusNotifierItem", self.item), ("/Menu", self.menu)):
+                self.exports.append(self.bus.register_object(path, info.lookup_interface(interface),
+                                                             self.call, self.get, None))
+            self.proxy = Gio.DBusProxy.new_sync(self.bus, Gio.DBusProxyFlags.DO_NOT_AUTO_START, None,
+                                               self.watcher, "/StatusNotifierWatcher", self.watcher, None)
+            self.proxy.connect("notify::g-name-owner", self.register)
+            self.proxy.connect("g-signal", self.host_changed)
+            self.bus.connect("closed", lambda *_: self.available(False))
+            self.register()
+        except (GLib.Error, ValueError, ImportError, OSError) as error:
+            print("Octact tray unavailable:", error, file=sys.stderr)
+            self.close()
+
+    def host_changed(self, _, sender, signal, params):
+        if signal == "StatusNotifierHostRegistered" and not self.enabled:
+            self.register(host_ready=True)
+        elif signal == "StatusNotifierHostUnregistered":
+            self.generation += 1
+            self.available(False)
+
+    def register(self, *_, host_ready=False):
+        self.generation += 1
+        generation = self.generation
+        self.available(False)
+        if not self.proxy.get_name_owner():
+            return
+        host = self.proxy.get_cached_property("IsStatusNotifierHostRegistered")
+        if not host_ready and host is not None and not host.unpack():
+            return
+
+        def registered(proxy, result, *_):
+            try:
+                proxy.call_finish(result)
+                if self.generation == generation:
+                    self.available(True)
+            except GLib.Error as error:
+                print("Octact tray registration failed:", error, file=sys.stderr)
+
+        self.proxy.call("RegisterStatusNotifierItem", GLib.Variant("(s)", ("/StatusNotifierItem",)),
+                        Gio.DBusCallFlags.NONE, 3000, None, registered, None)
+
+    def available(self, value):
+        if value != self.enabled:
+            self.enabled = value
+            emit("tray:on" if value else "tray:off")
+            if not value and not window.get_visible():
+                window.present()
+
+    def close(self):
+        self.generation += 1
+        for handle in self.exports:
+            self.bus.unregister_object(handle)
+        self.exports.clear()
+        self.enabled = False
+
+    def update(self, peers, sessions, light):
+        if (peers, sessions, light) == (self.peers, self.sessions, self.light):
+            return
+        self.peers, self.sessions, self.light = peers, sessions, light
+        self.revision += 1
+        if self.enabled:
+            try:
+                for signal in ("NewIcon", "NewToolTip"):
+                    self.bus.emit_signal(None, "/StatusNotifierItem", self.item, signal, None)
+                self.bus.emit_signal(None, "/Menu", self.menu, "LayoutUpdated",
+                                     GLib.Variant("(ui)", (self.revision, 0)))
+            except GLib.Error:
+                self.available(False)
+
+    def status(self):
+        if self.peers:
+            return f"已被 {self.peers} 台设备连接"
+        return f"有 {self.sessions} 个活动连接" if self.sessions else "当前无远程连接"
+
+    def get(self, bus, sender, path, interface, key):
+        if interface == self.menu:
+            data = {"Version": ("u", 3), "TextDirection": ("s", "ltr"),
+                    "Status": ("s", "normal"), "IconThemePath": ("as", [])}
+        else:
+            data = {"Category": ("s", "ApplicationStatus"), "Id": ("s", "octact"),
+                    "Title": ("s", "Octact"), "Status": ("s", "Active"), "WindowId": ("u", 0),
+                    "IconName": ("s", ""), "Menu": ("o", "/Menu"), "ItemIsMenu": ("b", False),
+                    "IconPixmap": ("a(iiay)", self.icons[self.light, bool(self.peers or self.sessions)]),
+                    "ToolTip": ("(sa(iiay)ss)", ("", [], "Octact", self.status()))}
+        return GLib.Variant(*data[key])
+
+    def call(self, bus, sender, path, interface, method, args, invocation):
+        v = GLib.Variant
+        values = args.unpack()
+        result = None
+        if interface == self.item:
+            if method in ("Activate", "SecondaryActivate"):
+                window.unminimize()
+                window.present()
+        else:
+            rows = {0: {"children-display": v("s", "submenu")}}
+            for i, label in enumerate((f"Octact {self.version} · 服务运行中", self.status(), None,
+                                       "打开 Octact", None, "退出 Octact"), 1):
+                rows[i] = ({"label": v("s", label), "enabled": v("b", i in (4, 6))}
+                           if label else {"type": v("s", "separator")})
+            if method == "GetLayout":
+                root, depth, _ = values
+                children = [v("(ia{sv}av)", (i, props, [])) for i, props in rows.items() if i and not root and depth]
+                result = v("(u(ia{sv}av))", (self.revision, (root, rows.get(root, {}), children)))
+            elif method == "AboutToShow":
+                result = v("(b)", (False,))
+            elif method == "GetGroupProperties":
+                result = v("(a(ia{sv}))", ([(i, rows[i]) for i in values[0] or rows if i in rows],))
+            elif method == "GetProperty":
+                result = v("(v)", (rows.get(values[0], {}).get(values[1], v("s", "")),))
+            elif method == "Event" and values[1] == "clicked":
+                if values[0] == 4:
+                    window.present()
+                elif values[0] == 6:
+                    emit("exit")
+        invocation.return_value(result)
+
+
 def view():
     try:
         gi.require_version("WebKit", "6.0")
@@ -255,11 +438,14 @@ def view():
     shape()
     frameless(web)
     state = json.loads(line())
+    html = line()
+    tray = StatusItem(state.get("Version", ""))
+    tray.start()
     window.set_default_size(state["Width"], state["Height"])
     if state["Maximized"]:
         window.maximize()
     window.set_child(web)
-    web.load_bytes(GLib.Bytes.new(line().encode()), "text/html", "UTF-8", URL)
+    web.load_bytes(GLib.Bytes.new(html.encode()), "text/html", "UTF-8", URL)
     window.present()
 
     def post(text):
@@ -282,10 +468,26 @@ def view():
         if text.startswith("window:drag:"):
             drag[:] = map(int, text.split(":")[2:])
             return False
+        if text == "window:show":
+            window.unminimize()
+            window.present()
+            return False
+        if text == "window:hide":
+            # The watcher may have disappeared while the request was in flight.
+            if tray.enabled:
+                window.hide()
+            else:
+                window.present()
+            return False
+        if text.startswith("window:inbound:"):
+            peers, sessions = map(int, text.split(":")[2:])
+            tray.update(peers, sessions, tray.light)
+            return False
         if text == "window:quit":
             loop.quit()
             return False
         if text == "window:confirm":
+            window.present()
             if confirm is None:
                 confirm = Gtk.MessageDialog(transient_for=window, modal=True,
                     buttons=Gtk.ButtonsType.YES_NO, message_type=Gtk.MessageType.QUESTION,
@@ -317,6 +519,7 @@ def view():
         if text in ("window:light", "window:dark"):
             # Don't override GTK's system preference, which drives matchMedia.
             theme(text == "window:light")
+            tray.update(tray.peers, tray.sessions, text == "window:light")
         elif text in controls:
             controls[text]()
         else:
@@ -332,16 +535,18 @@ def view():
     window.connect("notify::maximized", resized)
     window.connect("notify::fullscreened", resized)
     listen(reply)
+    return tray
 
 
 if mode == "view":
-    view()
+    tray = view()
 elif mode == "info":
     panel(line())
 else:
     sys.exit(1)
 loop.run()
 if mode == "view":
+    tray.close()
     width, height = window.get_default_size()
     emit("closed:" + json.dumps({"Width": width, "Height": height,
                                  "Maximized": window.is_maximized()}))

@@ -125,6 +125,8 @@ function createDemo(): Call {
     listen_addr: "192.168.1.36:7680",
     configured_listen: "0.0.0.0:7680",
     theme: "dark",
+    close_behavior: "tray",
+    tray_supported: true,
     mesh_ip: "10.79.67.2",
     node_id: "demo-0",
     active_sessions: 2,

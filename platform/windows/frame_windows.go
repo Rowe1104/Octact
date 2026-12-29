@@ -19,7 +19,7 @@ const (
 
 var metricsForDPI = user.NewProc("GetSystemMetricsForDpi")
 
-func windowIcon(module, metric, dpi uintptr) uintptr {
+func loadShellIcon(module, id, metric, dpi uintptr) uintptr {
 	var size uintptr
 	if metricsForDPI.Find() == nil {
 		size, _, _ = metricsForDPI.Call(metric, dpi)
@@ -28,12 +28,12 @@ func windowIcon(module, metric, dpi uintptr) uintptr {
 		size = win("GetSystemMetrics", metric)
 	}
 	// IMAGE_ICON, LR_SHARED. USER32 owns the handles across DPI changes.
-	return win("LoadImageW", module, appIconID, 1, size, size, 0x8000)
+	return win("LoadImageW", module, id, 1, size, size, 0x8000)
 }
 
 func setWindowIcons(hwnd, module, dpi uintptr) {
 	for kind, metric := range [...]uintptr{smCXSmIcon, smCXIcon} {
-		if icon := windowIcon(module, metric, dpi); icon != 0 {
+		if icon := loadShellIcon(module, appIconID, metric, dpi); icon != 0 {
 			win("SendMessageW", hwnd, 0x80, uintptr(kind), icon) // WM_SETICON
 		}
 	}
@@ -57,8 +57,8 @@ func registerTopLevel(module uintptr, name *uint16) bool {
 	class.name = name
 	class.cursor = win("LoadCursorW", 0, 32512)
 	dpi := max(96, win("GetDpiForSystem"))
-	class.icon = windowIcon(module, smCXIcon, dpi)
-	class.smallIcon = windowIcon(module, smCXSmIcon, dpi)
+	class.icon = loadShellIcon(module, appIconID, smCXIcon, dpi)
+	class.smallIcon = loadShellIcon(module, appIconID, smCXSmIcon, dpi)
 	return win("RegisterClassExW", uintptr(unsafe.Pointer(&class))) != 0
 }
 
@@ -90,6 +90,8 @@ func enableCaption(settings *webCOM) bool {
 
 func (s *webSurface) Window(action string) {
 	switch action {
+	case "show":
+		win("PostMessageW", s.hwnd, trayShow, 0, 0)
 	case "light", "dark":
 		s.light = action == "light"
 		s.frameTheme()
@@ -284,6 +286,14 @@ func (s *webSurface) installFrame(handle func(nativeMessage) bool) func() {
 	move := kernel.NewProc("RtlMoveMemory")
 	proc := syscall.NewCallback(func(h, kind, wp, lp uintptr) uintptr {
 		switch kind {
+		case 0x11: // WM_QUERYENDSESSION
+			s.ForceQuit()
+			return 1
+		case 0x16: // WM_ENDSESSION
+			if wp != 0 {
+				s.ForceQuit()
+			}
+			return 0
 		case 0x83: // WM_NCCALCSIZE
 			if wp != 0 && win("IsZoomed", h) != 0 {
 				var info struct {
@@ -316,6 +326,7 @@ func (s *webSurface) installFrame(handle func(nativeMessage) bool) func() {
 		case 0x2e0: // WM_DPICHANGED
 			module, _, _ := kernel.NewProc("GetModuleHandleW").Call(0)
 			setWindowIcons(h, module, wp&0xffff)
+			s.refreshTray()
 			var r winRect
 			move.Call(uintptr(unsafe.Pointer(&r)), lp, unsafe.Sizeof(r))
 			win("SetWindowPos", h, 0, uintptr(r.l), uintptr(r.t), uintptr(r.r-r.l), uintptr(r.b-r.t), 0x14)

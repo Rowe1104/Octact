@@ -46,6 +46,11 @@ type Surface interface {
 	Run(context.Context, []byte, func(string)) error
 	Deliver(string)
 	Window(string)
+	// ForceQuit requests a real, graceful shutdown, including while hidden.
+	// The update installer calls this only after a successful handoff.
+	ForceQuit()
+	TraySupported() bool
+	SetInbound(peers, sessions int)
 }
 
 type document struct {
@@ -190,8 +195,47 @@ func DesktopDir() (string, error) {
 	return config.Home()
 }
 
-// Desktop opens the local v2 node engine on launch and shuts it down cleanly
-// within 2 seconds when the desktop window closes.
+// A cold second launch may race the lock holder publishing runtime.json.
+// Retry only discovery. Never replay the authenticated show operation.
+func wakeDesktop(ctx context.Context, h ports.Host, dir string, wait bool) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	for {
+		rt, running, err := localapi.Running(ctx, h, dir)
+		if err != nil {
+			return false, err
+		}
+		if running {
+			if fg, ok := h.(interface{ AllowForeground(int) }); ok && rt.PID > 0 {
+				fg.AllowForeground(rt.PID)
+			}
+			reply, err := rt.Call(ctx, "ui", "window_show", nil)
+			if err != nil {
+				if err.Error() == "ERR_HEADLESS_DISPLAY" {
+					return false, errors.New("当前实例正以无头服务模式运行，请先停止服务再启动工作台。ERR_HEADLESS_DISPLAY")
+				}
+				return false, err
+			}
+			var result struct {
+				OK bool `json:"ok"`
+			}
+			if json.Unmarshal(reply, &result) != nil || !result.OK {
+				return false, p.Code("ERR_LOCAL_API")
+			}
+			return true, nil
+		}
+		if !wait {
+			return false, nil
+		}
+		select {
+		case <-ctx.Done():
+			return false, ctx.Err()
+		case <-time.After(80 * time.Millisecond):
+		}
+	}
+}
+
+// Desktop shares the engine lifetime across window hides and restores.
 func Desktop(h ports.Host, s Surface, dir, folder string) (err error) {
 	html, e := VerifiedResource(filepath.Join(folder, "workbench.html"), DesktopHash)
 	if e != nil {
@@ -204,16 +248,38 @@ func Desktop(h ports.Host, s Surface, dir, folder string) (err error) {
 		}
 		defer lock.Close()
 	}
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := signalContext(h)
 	defer cancel()
 
+	if shown, err := wakeDesktop(ctx, h, dir, false); shown || err != nil {
+		return err
+	}
 	engine := node.New(h, dir, Version)
+	ready := make(chan struct{})
+	engine.AttachWindow(func(request context.Context) error {
+		select {
+		case <-ready:
+			if ctx.Err() != nil {
+				return p.Code("ERR_UNAVAILABLE")
+			}
+			s.Window("show")
+			return nil
+		case <-request.Done():
+			return p.Code("ERR_TIMEOUT")
+		case <-ctx.Done():
+			return p.Code("ERR_UNAVAILABLE")
+		}
+	}, s.TraySupported)
 	if e = engine.Start(ctx); e != nil {
+		if lock, ok := h.(interface{ InstanceBusy(error) bool }); ok && lock.InstanceBusy(e) {
+			_, err := wakeDesktop(ctx, h, dir, true)
+			return err
+		}
 		return e
 	}
 	defer func() {
 		cancel()
-		deadline, done := context.WithTimeout(context.Background(), 2*time.Second)
+		deadline, done := context.WithTimeout(context.Background(), 3*time.Second)
 		defer done()
 		err = errors.Join(err, engine.Stop(deadline))
 	}()
@@ -245,6 +311,7 @@ func Desktop(h ports.Host, s Surface, dir, folder string) (err error) {
 		if !state.Valid() {
 			state = ports.WindowState{Width: 1200, Height: 820}
 		}
+		state.Version, state.CloseToTray = Version, engine.CloseToTray
 		state.Theme, state.Active = engine.Theme(), engine.ActiveSessions
 		frame.Configure(&state)
 		defer func() {
@@ -268,7 +335,9 @@ func Desktop(h ports.Host, s Surface, dir, folder string) (err error) {
 	}()
 	// The first bridge call establishes that the native surface is ready.
 	watch := sync.OnceFunc(func() {
+		close(ready)
 		go engine.WatchInbound(ctx, func(state node.InboundStatus) {
+			s.SetInbound(len(state.Peers), state.ActiveSessions)
 			raw, err := json.Marshal(p.Object{"v": 1, "nonce": d.nonce, "event": "window:inbound", "result": state})
 			if err == nil && ctx.Err() == nil {
 				s.Deliver(string(raw))

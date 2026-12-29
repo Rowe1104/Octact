@@ -44,7 +44,7 @@ func Run(p ports.Platform, args []string, stdout, stderr io.Writer) int {
 		build.Methods = protocol.RuntimeMethods()
 		return octact.Run(build, args, stdout, stderr)
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	ctx, stop := signalContext(host)
 	defer stop()
 	if h, ok := host.(update.Host); ok {
 		if len(args) != 0 && args[0] == "update" {
@@ -80,4 +80,12 @@ func Execute(ctx context.Context, h ports.Host, args []string, in io.ReadCloser,
 		return 50
 	}
 	return 0
+}
+
+func signalContext(h ports.Host) (context.Context, context.CancelFunc) {
+	signals := []os.Signal{os.Interrupt}
+	if p, ok := h.(interface{ TerminationSignal() os.Signal }); ok {
+		signals = append(signals, p.TerminationSignal())
+	}
+	return signal.NotifyContext(context.Background(), signals...)
 }

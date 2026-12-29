@@ -1,6 +1,7 @@
 package node
 
 import (
+	"context"
 	"encoding/json"
 
 	"octact/core/internal/config"
@@ -41,4 +42,24 @@ func (e *Engine) ActiveSessions() int {
 	e.inbound.mu.Lock()
 	defer e.inbound.mu.Unlock()
 	return len(e.inbound.conns)
+}
+
+// AttachWindow is called before Start publishes the loopback endpoint.
+func (e *Engine) AttachWindow(show func(context.Context) error, supported func() bool) {
+	e.showWindow, e.traySupported = show, supported
+}
+
+func (e *Engine) CloseToTray() bool { return e.store.Settings().CloseBehavior == "tray" }
+
+func (e *Engine) windowShow(ctx context.Context, source string, data json.RawMessage) (any, error) {
+	if source != "ui" || decodeStrict(data, &struct{}{}) != nil {
+		return nil, protocol.ErrParams
+	}
+	if e.showWindow == nil {
+		return nil, protocol.Code("ERR_HEADLESS_DISPLAY")
+	}
+	if err := e.showWindow(ctx); err != nil {
+		return nil, err
+	}
+	return result{"ok": true}, nil
 }

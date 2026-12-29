@@ -51,7 +51,9 @@ type Engine struct {
 	dialer      *transport.PeerDialer
 	addr        string
 
-	boundConfig string
+	showWindow    func(context.Context) error
+	traySupported func() bool
+	boundConfig   string
 
 	mu        sync.Mutex
 	closing   bool
@@ -897,6 +899,8 @@ func (e *Engine) settingsPayload() result {
 		"mesh_ip":            c.MeshIP(),
 		"relay_peers":        c.RelayPeers,
 		"theme":              c.Theme,
+		"close_behavior":     c.CloseBehavior,
+		"tray_supported":     e.traySupported != nil && e.traySupported(),
 	}
 }
 
@@ -976,6 +980,8 @@ func (e *Engine) dispatch(ctx context.Context, source, action string, data json.
 		}
 		return e.listHosts(ctx, source, a.Ping)
 
+	case "window_show":
+		return e.windowShow(ctx, source, data)
 	case "mesh_credentials", "hosts_update":
 		return e.desktopAction(source, action, data)
 
@@ -1092,12 +1098,13 @@ func (e *Engine) dispatch(ctx context.Context, source, action string, data json.
 			MeshName        *string  `json:"mesh_name"`
 			MeshSecret      *string  `json:"mesh_secret"`
 			RelayPeers      []string `json:"relay_peers"`
+			CloseBehavior   *string  `json:"close_behavior"`
 			Theme           *string  `json:"theme"`
 		}
 		if err := decodeStrict(data, &a); err != nil {
 			return nil, err
 		}
-		if a.Name == nil && a.ListenAddr == nil && a.EasyTierEnabled == nil && a.MeshName == nil && a.MeshSecret == nil && a.RelayPeers == nil && a.Theme == nil {
+		if a.Name == nil && a.ListenAddr == nil && a.EasyTierEnabled == nil && a.MeshName == nil && a.MeshSecret == nil && a.RelayPeers == nil && a.Theme == nil && a.CloseBehavior == nil {
 			return nil, protocol.ErrParams
 		}
 		before := e.store.Settings()
@@ -1119,6 +1126,9 @@ func (e *Engine) dispatch(ctx context.Context, source, action string, data json.
 			}
 			if a.RelayPeers != nil {
 				c.RelayPeers = a.RelayPeers
+			}
+			if a.CloseBehavior != nil {
+				c.CloseBehavior = *a.CloseBehavior
 			}
 			if a.Theme != nil {
 				c.Theme = *a.Theme

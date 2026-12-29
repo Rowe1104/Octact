@@ -50,6 +50,15 @@ try {
         relay_peers: ["tcp://relay.example:11010"],
         default_relays: ["tcp://relay.example:11010"],
         theme: "dark",
+        close_behavior: "tray",
+        tray_supported: true,
+      };
+      window.setTray = (supported) => {
+        settings.tray_supported = supported;
+        window.postMessage(
+          supported ? "window:tray:on" : "window:tray:off",
+          location.origin,
+        );
       };
       const runtime = {
         addEventListener(_, listener) {
@@ -369,6 +378,44 @@ try {
           });
       }
     }
+    await page.setViewportSize({ width: 960, height: 640 });
+    const tray = page.getByRole("button", { name: "最小化到系统托盘" });
+    const exit = page.getByRole("button", { name: "直接退出 Octact" });
+    assert.equal(await tray.getAttribute("aria-pressed"), "true");
+    await exit.click();
+    assert.ok(await save.isEnabled());
+    await save.click();
+    await page.getByText("设置已同步").waitFor();
+    assert.deepEqual(
+      await page.evaluate(
+        () => window.events.filter((e) => e[0] === "settings_update").at(-1)[1],
+      ),
+      { close_behavior: "exit" },
+    );
+    await tray.click();
+    await save.click();
+    await page.getByText("设置已同步").waitFor();
+    await page.evaluate(() => window.setTray(false));
+    await page
+      .getByText("当前桌面环境未检测到系统托盘，关闭窗口将直接退出")
+      .waitFor();
+    assert.ok(await tray.isDisabled());
+    assert.ok(await save.isDisabled());
+    if (shell === "linux" && process.env.OCTACT_EVIDENCE) {
+      await page.setViewportSize({ width: 1280, height: 940 });
+      await page.locator(".scroll").evaluate((el) => {
+        el.scrollTop = 0;
+      });
+      await page.screenshot({
+        path: join(process.env.OCTACT_EVIDENCE, "settings-no-tray.png"),
+        animations: "disabled",
+      });
+    }
+    await page.evaluate(() => window.setTray(true));
+    await page
+      .locator('button[aria-pressed="true"]')
+      .filter({ hasText: "最小化到系统托盘" })
+      .waitFor();
     await page.setViewportSize({ width: 960, height: 640 });
     const alias = page.getByLabel("本机别名");
     await alias.fill("Lab-02");

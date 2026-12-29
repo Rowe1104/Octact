@@ -66,6 +66,8 @@ const settings = v.object({
   mesh_name: str,
   mesh_secret_set: bool,
   relay_peers: v.nullable(v.array(str)),
+  close_behavior: v.optional(v.picklist(["tray", "exit"]), "tray"),
+  tray_supported: v.optional(bool, false),
   theme: v.picklist(["system", "dark", "light"]),
   node_id: v.optional(str),
   mesh_ip: v.optional(str),

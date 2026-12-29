@@ -47,7 +47,19 @@ func TestSurfaceChild(t *testing.T) {
 	if frame["Width"] != width || frame["Height"] != height || frame["Maximized"] != maximized || read() != "fixture" {
 		os.Exit(5)
 	}
-	fmt.Println("closing")
+	if mode == "tray" {
+		fmt.Println("tray:on")
+		if read() != "window:tray:on" {
+			os.Exit(10)
+		}
+		fmt.Println("closing")
+		if read() != "window:hide" {
+			os.Exit(11)
+		}
+		fmt.Println("exit")
+	} else {
+		fmt.Println("closing")
+	}
 	if mode == "active" {
 		if read() != "window:confirm" {
 			os.Exit(6)
@@ -74,12 +86,13 @@ func TestSurfaceRequiresSuccessfulExit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, mode := range []string{"default", "normal", "active", "crash", "invalid"} {
+	for _, mode := range []string{"default", "normal", "tray", "active", "crash", "invalid"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 			defer cancel()
 			s := Surface{Exe: exe, Args: []string{"-test.run=^TestSurfaceChild$", "--", mode}}
 			frame := &ports.WindowState{Width: 960, Height: 640, Maximized: true, Theme: "dark"}
+			frame.CloseToTray = func() bool { return true }
 			calls := 0
 			if mode == "active" {
 				frame.Active = func() int {

@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -213,5 +214,59 @@ func TestAddCodeHandlesDuplicateNamesAndRefresh(t *testing.T) {
 	h, err := s.AddCode(c.Code("127.0.0.1:7681"), "")
 	if err != nil || h.Alias != second.Alias || len(s.Hosts()) != 2 || s.Hosts()[1].Token != c.Token {
 		t.Fatal("refresh", err)
+	}
+}
+
+func TestCloseBehavior(t *testing.T) {
+	fs := new(testFS)
+	dir := t.TempDir()
+	s, err := Open(fs, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Settings().CloseBehavior != "tray" {
+		t.Fatal("new default")
+	}
+	if s.Update(func(c *Settings) { c.CloseBehavior = "other" }) == nil {
+		t.Fatal("invalid behavior")
+	}
+	if err = s.Update(func(c *Settings) { c.CloseBehavior = "exit" }); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	s, err = Open(fs, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Settings().CloseBehavior != "exit" {
+		t.Fatal("not saved")
+	}
+	s.Close()
+	path := filepath.Join(dir, "config.json")
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var raw map[string]any
+	if err = json.Unmarshal(b, &raw); err != nil {
+		t.Fatal(err)
+	}
+	delete(raw, "close_behavior")
+	for _, legacy := range []bool{true, false} {
+		if !legacy {
+			raw["close_behavior"] = ""
+		}
+		b, _ = json.Marshal(raw)
+		if err = os.WriteFile(path, b, 0600); err != nil {
+			t.Fatal(err)
+		}
+		s, err = Open(fs, dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s.Settings().CloseBehavior != "tray" {
+			t.Fatal("legacy default")
+		}
+		s.Close()
 	}
 }
