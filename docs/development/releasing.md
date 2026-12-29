@@ -25,6 +25,14 @@
 
 校验表逐行列出其他十一份文件，按文件名排序，小写 SHA-256 与文件名之间为两个空格，LF 结尾。每个资产最多 96 MiB，校验表最多 4096 字节。Windows 由 Inno Setup 生成当前用户安装程序，Linux 提供 Debian 软件包和无图形依赖的 CLI 静态归档。桌面版安装五份可读的技能文档。两版都可通过 setup --skills-dir 导出内置技能。收集和只读复验时均校验安装包头、平台、版本、实际载荷、资源摘要、许可和 SBOM。源码包含本仓库提交、两份固定来源的 EasyTier 源码与[重建说明](../easytier.md)。
 
+## Linux CLI 安装演练
+
+从目标标签取回并审阅 [scripts/install.sh](../../scripts/install.sh)。先执行 `sh install.sh --version vX.Y.Z --dry-run` 检查选择，再去掉 `--dry-run` 安装。省略版本时通过 GitHub Latest 重定向锁定一次版本。早于提供静态包的版本只能使用其已有安装包。
+
+- `--method auto` 在有 Debian 标记和 dpkg 时选 deb，非 root 通过 sudo 执行 dpkg。其他环境或传入 `--prefix` 时选 tar。可显式传 `--method deb` 或 `--method tar`。
+- tar 默认写入当前用户的 `~/.local/bin/octact`，root 默认写入 `/usr/local/bin/octact`。可用 `--prefix /opt/octact` 指定安装到 `/opt/octact/bin/octact`。脚本不启动服务，不修改 PATH。手动安装的二进制需自行替换或移除。
+- 需要 curl、awk、sha256sum、mktemp 和相应解包工具。脚本只接受同一版本 SHA256SUMS 中唯一匹配的摘要，核对后才安装。摘要用于检查下载内容与该次清单的一致性。验收时用绝对路径执行 `octact version`，核对平台、版本和提交。
+
 ## 自动发布与权限
 
 [Octact publish](../../.github/workflows/publish.yml) 由候选工作流完成事件触发。两个任务均检出该事件对应的默认分支 SHA，禁用凭据持久化，不恢复缓存，也不运行候选中的代码。全仓库通过同一个并发组串行发布。只允许最高稳定标签，旧触发器不能覆盖新版本。
