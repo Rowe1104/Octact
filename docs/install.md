@@ -13,6 +13,12 @@
 
 需要 Linux 图形操作时，请在目标用户的已解锁图形会话中运行桌面版节点。桌面包与 CLI 可共存，检查正在运行的节点路径，避免复用已运行的无头实例。仅配置 MCP 即可调用，无需手工部署 Helper、其他 Agent 或 Skills。安装包不会自动开启 X11 授权或修改系统策略。限制见[图形组件说明](architecture/gui-helper.md)。
 
+## Linux 静态 CLI
+
+v0.3.0 发布时尚无静态归档。后续版本若在发布页列出 `Octact-cli-<tag>-linux-<arch>.tar.gz`，可用同版 `SHA256SUMS` 校验后解压，直接运行其中的 `octact`。静态 CLI 无图形依赖，Linux 目标机需要操作桌面时请安装桌面版。
+
+也可先审阅[安装脚本](../scripts/install.sh)，保存为 `install.sh` 后运行 `sh install.sh --dry-run` 查看安装计划。默认使用最新正式版，在有 dpkg 的 Debian 系统及其衍生版上选择 `.deb`，其他环境选择静态归档。指定版本、安装位置和校验方法见[发布指南](development/releasing.md)。
+
 ## 在线检查与下载
 
 运行 `octact update check` 检查正式版本，或用 `octact update download <已存在的目录>` 下载本机对应的安装包。命令行保留同名文件，下载后由你手动安装。只从 Octact 官方 GitHub Release 获取文件。检查会先读取最新正式版链接，当前版本相同或更高时无需调用 GitHub API。

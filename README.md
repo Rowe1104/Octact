@@ -41,7 +41,7 @@ Ask your agent to run a build on Linux, check the logs and inspect the result in
 | RustDesk / ToDesk | Help someone at a remote desktop | Interactive screen, keyboard and mouse |
 | Tailscale + SSH | Reach a shell across networks | Mesh network and SSH client |
 | Local-only MCP | Give an assistant tools on one machine | Local tool calls |
-| **Octact** | **Work across Windows and Linux by host alias** | **Desktop, headless CLI, 22 MCP tools and 5 built-in Skills** |
+| **Octact** | **Work across Windows and Linux by host alias** | **Desktop, headless CLI, 23 MCP tools and 5 optional Skills** |
 
 **MCP** lets an assistant query hosts, transfer files and operate available windows. The **CLI** lets you check the same machines yourself or script repeatable tasks. **Skills** guide the assistant through workflows such as checking a destination before a transfer and verifying it afterwards.
 
@@ -53,7 +53,7 @@ flowchart LR
   C <--> E["Linux peers"]
 ```
 
-Octact tries the LAN first and adapts to measured performance over the available paths, including [embedded EasyTier](docs/easytier.md). The static Linux CLI runs without graphical libraries. Window control requires an interactive session and sufficient permissions. Linux also needs a [verified GUI helper](docs/architecture/gui-helper.md).
+Octact tries the LAN first and adapts to measured performance over the available paths, including [embedded EasyTier](docs/easytier.md). The static Linux CLI runs without graphical libraries. Window control requires an interactive session and sufficient permissions. On Linux, run the desktop edition on the target in an unlocked session. It includes the [Computer Use helper](docs/architecture/gui-helper.md). The standalone Linux CLI cannot launch it.
 
 ## Quick start in three minutes
 
@@ -66,7 +66,7 @@ Choose **one** package per machine from [Releases](https://github.com/Rowe1104/O
 | Desktop | `Octact-desktop-<tag>-windows-<arch>-Setup.exe` | `Octact-desktop-<tag>-linux-<arch>.deb` |
 | CLI / Server | `Octact-cli-<tag>-windows-<arch>-Setup.exe` | `Octact-cli-<tag>-linux-<arch>.deb`<br>`Octact-cli-<tag>-linux-<arch>.tar.gz` (static) |
 
-The [Linux CLI installer](https://github.com/Rowe1104/Octact/blob/main/scripts/install.sh) selects a `.deb` on Debian or Ubuntu with dpkg and a static archive elsewhere. Review the script first. The archive requires a release that includes it. For v0.3.0 use the [packaged installers](docs/install.md).
+**v0.3.0 predates the static archive.** Use its [installers](docs/install.md) or choose a later release that lists the `.tar.gz` for your architecture. Review the [Linux CLI script](scripts/install.sh) first. It selects the latest stable release and uses a `.deb` on Debian-based systems with dpkg, or the static archive elsewhere.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/Rowe1104/Octact/main/scripts/install.sh | sh
@@ -76,7 +76,7 @@ curl -fsSL https://raw.githubusercontent.com/Rowe1104/Octact/main/scripts/instal
 
 Open Octact from the application menu or run `octact serve` on a headless machine. Keep the node running. Restrict the default listener (`0.0.0.0:7680`) to trusted networks.
 
-Commands below use the Linux CLI. For Linux Desktop use `/usr/lib/octact-desktop/octact`. On Windows run `.\octact-cli.exe` from the installation directory, including for `.\octact-cli.exe serve`.
+Examples assume `octact` is on your PATH. For a per-user static install, use `~/.local/bin/octact` if needed. Linux Desktop uses `/usr/lib/octact-desktop/octact`. On Windows run `.\octact-cli.exe` from the installation directory, including for `.\octact-cli.exe serve`.
 
 ### 2. Add your hosts
 
@@ -86,7 +86,9 @@ On a CLI controller, run `octact hosts add - --alias build-linux`, paste the cod
 
 ### 3. Connect an AI client
 
-**Guided setup.** Open **MCP & Skills** or run `octact setup --agent <client>`. The built-in targets are Orca (`orca`), Claude Code (`claude-code`), Codex (`codex`), Cursor (`cursor`) and Antigravity (`antigravity`).
+**Standard stdio MCP works on its own.** The five Skills are optional guides for the controller. For MCP alone, open **MCP & Skills → Quick Setup** and merge the [JSON or TOML snippet](docs/cli/SKILL.md) into your client's configuration. The target needs no Skills.
+
+**Guided setup** installs MCP and Skills together by default. Choose your client in **MCP & Skills** or run `octact setup --agent <client>`. The built-in targets are Orca (`orca`), Claude Code (`claude-code`), Codex (`codex`), Cursor (`cursor`) and Antigravity (`antigravity`).
 
 ```sh
 octact setup --list
@@ -115,7 +117,7 @@ Reload the client and try this read-only request with your own alias.
 ## MCP Tools
 
 <details>
-<summary>22 tools, 2 resources, 1 resource template, 3 prompts and 5 Skills</summary>
+<summary>Current main branch · 23 tools, 3 resources, 1 resource template, 4 prompts and 5 optional Skills</summary>
 
 | Task | Tool names |
 | --- | --- |
@@ -125,12 +127,14 @@ Reload the client and try this read-only request with your own alias.
 | Processes | `process_list`, `process_start`, `process_kill` |
 | Terminals | `pty_open`, `pty_io`, `pty_close` |
 | TCP forwarding | `tunnel_open`, `tunnel_list`, `tunnel_close` |
-| Desktop | `gui_windows`, `gui_snapshot`, `gui_capture`, `gui_act` |
+| Desktop | `gui_windows`, `gui_snapshot`, `gui_capture`, `gui_act`, `gui_wait` |
 | Audit | `audit_query` |
 
-**Resources** include `octact://hosts`, `octact://audit/recent` and the template `octact://host/{alias}/info`.
+**Computer Use** can inspect controls, capture a window or display, and interact with an authorized desktop. Use `gui_wait` to check readiness without sending input. On Windows, verify the window and process before requesting activation, then recheck focus. [Desktop requirements](docs/architecture/gui-helper.md)
 
-**Prompts** return instructions for `multi_host_health_check`, `remote_debug_service` and `cross_host_deploy`. Fetching a prompt does not run it.
+**Resources** include `octact://hosts`, `octact://audit/recent`, the read-only guide `octact://computer-use` and the template `octact://host/{alias}/info`.
+
+**Prompts** return instructions for `multi_host_health_check`, `remote_debug_service`, `cross_host_deploy` and `computer_use`. Fetching a prompt does not run it.
 
 | Built-in Skill | Use it to |
 | --- | --- |
@@ -138,7 +142,7 @@ Reload the client and try this read-only request with your own alias.
 | [octact-multi-host-dev](skills/octact-multi-host-dev/SKILL.md) | Distribute builds and tests |
 | [octact-remote-ops](skills/octact-remote-ops/SKILL.md) | Diagnose services and inspect logs |
 | [octact-file-transfer](skills/octact-file-transfer/SKILL.md) | Check paths and verify transfers |
-| [octact-gui-control](skills/octact-gui-control/SKILL.md) | Identify windows and verify actions |
+| [octact-computer-use](skills/octact-computer-use/SKILL.md) | Locate windows, operate controls and verify results |
 
 [Protocol and parameters](docs/architecture/protocol-and-mcp.md) · [CLI examples and removal](docs/cli/SKILL.md)
 
@@ -156,6 +160,7 @@ Reload the client and try this read-only request with your own alias.
 ## Roadmap
 
 - **Shipped in [v0.3.0](CHANGELOG.md)** · Protocol v2, multi-host MCP and Skills, desktop and CLI installers for all four targets, and resumable incremental transfers between compatible peers.
+- **On `main` since v0.3.0** · Expanded Computer Use, optional controller Skills, English and Simplified Chinese desktop UI, and static Linux CLI packaging.
 - **Planned** · Improve cross-network diagnostics and test connectivity and client configuration across more real environments. [Roadmap and acceptance criteria](docs/product/roadmap.md)
 
 ## Contributing

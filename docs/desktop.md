@@ -21,6 +21,8 @@ Windows 的命令行、服务和 MCP 使用 `octact-cli.exe`。下文命令中�
 
 标准 stdio MCP 可单独使用，Skills 是控制端的可选指南。只接入 MCP 时，在「快速接入」复制适合客户端的 MCP JSON 或 MCP TOML 片段并合入现有配置。一键安装默认同时接入 MCP 和 Skills。
 
+[查看 MCP 与 Skills 页面截图（深色主题）](https://github.com/Rowe1104/Octact/blob/main/assets/screenshots/desktop-mcp-dark.png)
+
 点击 Orca、Claude Code、Codex、Cursor 或 Antigravity 的名称可查看配置和技能目录。已接入 MCP 时可用「选装 Skills」添加指南。只有 Skills 时显示「补全安装」。全部一键接入仅处理已检测且配置可用的客户端，逐项报告结果和备份位置。请重载客户端。Orca 和 Antigravity 共用技能目录，单独移除时若另一客户端仍接入 Octact MCP，会保留共享技能。
 
 手动接入优先使用 stdio。快速接入提供可预览和复制的安装提示词、JSON 及 TOML。Windows 实际命令以片段中的绝对路径为准。试调 hosts_list 可切换概览和原始 JSON。查看工具、资源、提示和五个内置 Skills。验证时先请求「列出在线主机，只读检查目标系统信息」。出现配置冲突时核对备份及客户端自己的设置，勿覆盖其他服务。

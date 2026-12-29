@@ -41,7 +41,7 @@
 | RustDesk / ToDesk | 远程协助桌面用户 | 屏幕、键盘和鼠标 |
 | Tailscale + SSH | 跨网连接远程终端 | 组网工具与 SSH 客户端 |
 | 仅限本机的 MCP | 让助手调用本机工具 | 本地工具调用 |
-| **Octact** | **按别名在 Windows 与 Linux 之间协作** | **桌面、无头 CLI、22 个 MCP 工具与 5 个内置 Skills** |
+| **Octact** | **按别名在 Windows 与 Linux 之间协作** | **桌面、无头 CLI、23 个 MCP 工具与 5 个可选 Skills** |
 
 **MCP** 让助手查询主机、传输文件、操作可用窗口。你可以用 **CLI** 复核同一台机器的状态，或把重复操作写成脚本。**Skills** 指导助手完成多步任务，例如传输前核对目标路径，完成后再验证结果。
 
@@ -53,7 +53,7 @@ flowchart LR
   C <--> E["Linux 节点"]
 ```
 
-首次连接优先尝试局域网，随后根据实测表现，在局域网和[内嵌 EasyTier](docs/easytier.md) 等可用路径间自动选择。Linux 静态 CLI 无需图形库。操作窗口需要已登录的图形会话和相应权限，Linux 还需[通过校验的 GUI Helper](docs/architecture/gui-helper.md)。
+首次连接优先尝试局域网，随后根据实测表现，在局域网和[内嵌 EasyTier](docs/easytier.md) 等可用路径间自动选择。Linux 静态 CLI 无需图形库。操作窗口需要已登录的图形会话和相应权限。Linux 目标机需在已解锁的图形会话中运行桌面版，桌面包自带 [Computer Use Helper](docs/architecture/gui-helper.md)。独立 Linux CLI 无法启动该组件。
 
 ## 3 分钟开箱
 
@@ -66,7 +66,7 @@ flowchart LR
 | 桌面版 | `Octact-desktop-<tag>-windows-<arch>-Setup.exe` | `Octact-desktop-<tag>-linux-<arch>.deb` |
 | CLI / 无头服务 | `Octact-cli-<tag>-windows-<arch>-Setup.exe` | `Octact-cli-<tag>-linux-<arch>.deb`<br>`Octact-cli-<tag>-linux-<arch>.tar.gz`（静态） |
 
-[Linux CLI 安装脚本](https://github.com/Rowe1104/Octact/blob/main/scripts/install.sh)在有 dpkg 的 Debian 或 Ubuntu 上选择 `.deb`，其他环境选择静态压缩包。运行前请先查看脚本，并确认所选版本提供相应文件。v0.3.0 请使用[安装包](docs/install.md)。
+**v0.3.0 发布时尚无静态归档。** 请使用该版[安装包](docs/install.md)，或选择列出对应架构 `.tar.gz` 的后续正式版。运行前请先审阅 [Linux CLI 安装脚本](scripts/install.sh)。脚本默认选择最新正式版，在有 dpkg 的 Debian 及其衍生版上使用 `.deb`，其他环境使用静态归档。
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/Rowe1104/Octact/main/scripts/install.sh | sh
@@ -76,7 +76,7 @@ curl -fsSL https://raw.githubusercontent.com/Rowe1104/Octact/main/scripts/instal
 
 从应用菜单打开 Octact，无头机器运行 `octact serve`。保持节点运行，默认监听地址 `0.0.0.0:7680` 只对可信网络开放。
 
-下文以 Linux CLI 为例。Linux 桌面版将 `octact` 换成 `/usr/lib/octact-desktop/octact`。Windows 在安装目录使用 `.\octact-cli.exe`，例如 `.\octact-cli.exe serve`。
+示例假设 `octact` 已在 PATH 中。按当前用户安装静态版后，如找不到命令，可用 `~/.local/bin/octact`。Linux 桌面版使用 `/usr/lib/octact-desktop/octact`。Windows 在安装目录使用 `.\octact-cli.exe`，例如 `.\octact-cli.exe serve`。
 
 ### 2. 逐台添加主机
 
@@ -86,7 +86,9 @@ curl -fsSL https://raw.githubusercontent.com/Rowe1104/Octact/main/scripts/instal
 
 ### 3. 接入 AI 客户端
 
-**一键安装。** 打开「MCP & Skills」，或执行 `octact setup --agent <client>`。内置接入支持 Orca（`orca`）、Claude Code（`claude-code`）、Codex（`codex`）、Cursor（`cursor`）和 Antigravity（`antigravity`）。
+**标准 stdio MCP 可单独使用。** 五个 Skills 是控制端的可选操作指南，目标机无需安装。只接入 MCP 时，在「MCP & Skills → 快速接入」复制适合客户端的 [JSON 或 TOML 片段](docs/cli/SKILL.md)，合入现有配置。
+
+**一键安装**默认同时接入 MCP 和 Skills。在「MCP & Skills」选择客户端，或执行 `octact setup --agent <client>`。内置接入支持 Orca（`orca`）、Claude Code（`claude-code`）、Codex（`codex`）、Cursor（`cursor`）和 Antigravity（`antigravity`）。
 
 ```sh
 octact setup --list
@@ -115,7 +117,7 @@ octact setup --agent codex
 ## MCP 工具
 
 <details>
-<summary>22 个工具、2 项资源、1 个资源模板、3 个提示词和 5 个 Skills</summary>
+<summary>当前主干 · 23 个工具、3 项资源、1 个资源模板、4 个提示词和 5 个可选 Skills</summary>
 
 | 用途 | 工具名 |
 | --- | --- |
@@ -125,12 +127,14 @@ octact setup --agent codex
 | 进程 | `process_list`、`process_start`、`process_kill` |
 | 交互终端 | `pty_open`、`pty_io`、`pty_close` |
 | TCP 转发 | `tunnel_open`、`tunnel_list`、`tunnel_close` |
-| 图形桌面 | `gui_windows`、`gui_snapshot`、`gui_capture`、`gui_act` |
+| 图形桌面 | `gui_windows`、`gui_snapshot`、`gui_capture`、`gui_act`、`gui_wait` |
 | 审计 | `audit_query` |
 
-**资源**包括 `octact://hosts`、`octact://audit/recent` 和模板 `octact://host/{alias}/info`。
+**Computer Use** 可读取控件、截取窗口或显示器画面，并在授权范围内操作桌面。`gui_wait` 只读等待窗口或控件就绪，不发送输入。在 Windows 上请求激活窗口前，先核对窗口和进程，操作后再确认焦点。[图形会话要求](docs/architecture/gui-helper.md)
 
-**提示词**包括多机巡检 `multi_host_health_check`、服务排障 `remote_debug_service` 和跨机部署 `cross_host_deploy`。获取提示词不会执行操作。
+**资源**包括 `octact://hosts`、`octact://audit/recent`、只读指南 `octact://computer-use` 和模板 `octact://host/{alias}/info`。
+
+**提示词**包括多机巡检 `multi_host_health_check`、服务排障 `remote_debug_service`、跨机部署 `cross_host_deploy` 和桌面操作 `computer_use`。获取提示词不会执行操作。
 
 | 内置 Skill | 用途 |
 | --- | --- |
@@ -138,7 +142,7 @@ octact setup --agent codex
 | [octact-multi-host-dev](skills/octact-multi-host-dev/SKILL.md) | 分配多机构建和测试任务 |
 | [octact-remote-ops](skills/octact-remote-ops/SKILL.md) | 排查服务、检查日志 |
 | [octact-file-transfer](skills/octact-file-transfer/SKILL.md) | 核对路径、验证传输结果 |
-| [octact-gui-control](skills/octact-gui-control/SKILL.md) | 识别窗口、操作后复查 |
+| [octact-computer-use](skills/octact-computer-use/SKILL.md) | 定位窗口、操作控件并复核结果 |
 
 [协议与参数](docs/architecture/protocol-and-mcp.md) · [CLI 示例与撤回接入](docs/cli/SKILL.md)
 
@@ -156,6 +160,7 @@ octact setup --agent codex
 ## 路线图
 
 - **[v0.3.0 已交付](CHANGELOG.md)** · v2 协议、多机 MCP 与 Skills、四目标桌面和 CLI 安装包，以及兼容节点间的增量传输与断点续传。
+- **v0.3.0 之后已合入 `main`** · 扩展 Computer Use、控制端可选 Skills、桌面中英文切换与 Linux 静态 CLI 打包。
 - **规划中** · 改进跨网诊断，在更多真实环境中验证连通性和客户端配置兼容性。[路线图与验收条件](docs/product/roadmap.md)
 
 ## 参与贡献
