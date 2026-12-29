@@ -2,7 +2,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { connect, onUpdate } from "../src/bridge/native.ts";
 import { checkSetup, toolGroups, parse } from "../src/bridge/schema.ts";
-import { demo } from "../src/bridge/demo.ts";
+import { demo, createDemo } from "../src/bridge/demo.ts";
+import { getLocalePreference, setLocalePreference } from "../src/i18n.ts";
 
 const origin = "https://octact.invalid";
 function fixture() {
@@ -245,4 +246,78 @@ test("authenticated update events reject wrong origin, nonce and invalid progres
   reply({ result });
   assert.deepEqual(await status, result);
   handlers.pagehide();
+});
+
+test("demo audit events preserve host identity across host delete, add and locale changes", async () => {
+  const prev = getLocalePreference();
+  const isolated = createDemo();
+  try {
+    setLocalePreference("zh-CN");
+    const initial = await isolated("audit_query", {});
+    assert.equal(initial.length, 12);
+    const snapshot = initial.map(({ id, direction, source, host }) => ({
+      id,
+      direction,
+      source,
+      host,
+    }));
+
+    // Delete a remote host so hosts shrinks from 7 to 6 entries.
+    await isolated("hosts_delete", { node_id: "demo-1" });
+    const afterDelete = await isolated("audit_query", {});
+    assert.deepEqual(
+      afterDelete.map(({ id, direction, source, host }) => ({
+        id,
+        direction,
+        source,
+        host,
+      })),
+      snapshot,
+    );
+    const jsonl = await isolated("audit_export", { format: "jsonl" });
+    assert.equal(jsonl.content.split("\n").length, 12);
+    const csv = await isolated("audit_export", { format: "csv" });
+    assert.equal(csv.content.split("\n").length, 13);
+
+    // Add a new host and confirm historical events keep their original peers.
+    const added = await isolated("hosts_add", {
+      code: "demo",
+      alias: "Replacement-Host",
+    });
+    const afterAdd = await isolated("audit_query", {});
+    assert.deepEqual(
+      afterAdd.map(({ id, direction, source, host }) => ({
+        id,
+        direction,
+        source,
+        host,
+      })),
+      snapshot,
+    );
+    assert.ok(
+      afterAdd.every(
+        (e) =>
+          e.host !== added.node_id && e.source !== "remote:" + added.node_id,
+      ),
+    );
+
+    // Switching locale updates summaries without changing event identities.
+    setLocalePreference("en-US");
+    const english = await isolated("audit_query", {});
+    assert.deepEqual(
+      english.map(({ id, direction, source, host }) => ({
+        id,
+        direction,
+        source,
+        host,
+      })),
+      snapshot,
+    );
+    assert.equal(
+      english.find((e) => e.action === "exec")?.summary,
+      "Run command",
+    );
+  } finally {
+    setLocalePreference(prev);
+  }
 });

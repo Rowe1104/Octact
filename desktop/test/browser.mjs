@@ -68,15 +68,17 @@ try {
   page.on("console", (e) => {
     if (e.type() === "error") errors.push(e.text());
   });
-  await page.addInitScript(() =>
+  await page.addInitScript(() => {
+    if (!localStorage.getItem("octact.locale"))
+      localStorage.setItem("octact.locale", "zh-CN");
     Object.defineProperty(navigator, "clipboard", {
       value: {
         writeText: async (text) => {
           window.copied = text;
         },
       },
-    }),
-  );
+    });
+  });
   await page.goto(url, { timeout: 30000 });
   const button = (name) => page.getByRole("button", { name, exact: true });
   const click = (name) => button(name).click();
@@ -173,7 +175,10 @@ try {
   await page.setViewportSize({ width: 760, height: 460 });
   await shot("16-short-settings");
   await page.setViewportSize({ width: 1280, height: 900 });
-  await click("跟随系统");
+  await page
+    .getByRole("group", { name: "外观主题" })
+    .getByRole("button", { name: "跟随系统", exact: true })
+    .click();
   await page.emulateMedia({ colorScheme: "dark" });
   await page.locator("html:not(.light)").waitFor();
   await page.emulateMedia({ colorScheme: "light" });
@@ -257,6 +262,30 @@ try {
   await shot("08-audit");
   await page.getByText("执行命令").click();
   await shot("09-detail");
+  await page.evaluate(() => {
+    localStorage.setItem("octact.locale", "en-US");
+    window.dispatchEvent(
+      new StorageEvent("storage", {
+        key: "octact.locale",
+        newValue: "en-US",
+      }),
+    );
+  });
+  await page.locator('html[lang="en-US"]').waitFor();
+  await page.getByText("Run command", { exact: true }).waitFor();
+  assert.equal(await page.locator('button[aria-expanded="true"]').count(), 1);
+  await page.evaluate(() => {
+    localStorage.setItem("octact.locale", "zh-CN");
+    window.dispatchEvent(
+      new StorageEvent("storage", {
+        key: "octact.locale",
+        newValue: "zh-CN",
+      }),
+    );
+  });
+  await page.locator('html[lang="zh-CN"]').waitFor();
+  await page.getByText("执行命令", { exact: true }).waitFor();
+  assert.equal(await page.locator('button[aria-expanded="true"]').count(), 1);
   await click("查看原始 JSON");
   await shot("25-audit-json");
   await page.getByText("执行命令", { exact: true }).click();
@@ -340,9 +369,49 @@ try {
   }
   await page.getByText("连接第一台远程主机").waitFor();
   await shot("31-empty");
+  await page.getByTitle("设置", { exact: true }).click();
+  await click("English");
+  await page.locator('html[lang="en-US"]').waitFor();
+  assert.equal(await page.title(), "Octact · Settings");
+  assert.equal(
+    await page.evaluate(() => localStorage.getItem("octact.locale")),
+    "en-US",
+  );
+  await page.reload({ timeout: 30000 });
+  await page.getByText("Local service running").waitFor();
+  await page.locator('html[lang="en-US"]').waitFor();
+  assert.equal(await page.title(), "Octact · Hosts");
+  for (const [label, width, height] of [
+    ["en-100", 1280, 900],
+    ["en-125", 1024, 720],
+    ["en-150", 853, 600],
+    ["en-narrow", 720, 480],
+    ["en-phone", 390, 640],
+  ]) {
+    await page.setViewportSize({ width, height });
+    for (const title of ["Hosts", "MCP & Skills", "Audit", "Settings"]) {
+      await page.getByTitle(title, { exact: true }).click();
+      if (label === "en-100" && title === "MCP & Skills") {
+        await page.getByText("MCP Tools · 23", { exact: true }).waitFor();
+        const codexEn = page.locator(".client").filter({ hasText: "Codex" });
+        assert.match(
+          await codexEn.innerText(),
+          /MCP installed.*Skills optional/s,
+        );
+        await codexEn
+          .getByRole("button", { name: "Add Skills", exact: true })
+          .waitFor();
+      }
+      await shot(
+        label === "en-100"
+          ? "35-" + label + "-" + title.toLowerCase().replace(" & ", "-")
+          : "",
+      );
+    }
+  }
   assert.deepEqual([...errors, ...external, ...pageerrors], []);
   console.log(
-    "PASS themes, dialogs, actions, audit downloads, layout, console and network",
+    "PASS themes, languages, dialogs, actions, audit downloads, layout, console and network",
   );
 } finally {
   await context?.close();

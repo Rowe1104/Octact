@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { UpdatePanel, type Updater } from "./update.tsx";
-import { api, Copy, Icon, useAction } from "./common.tsx";
+import { api, Copy, Icon, useAction, useI18n } from "./common.tsx";
 import type { Settings } from "./bridge/schema.ts";
+import { LOCALE_PREFERENCES, type MessageKey } from "./i18n.ts";
 import { address, label, relays } from "./validation.ts";
 
 type Draft = {
@@ -13,6 +14,17 @@ type Draft = {
   secret: string;
   relay: string;
 };
+
+const languageOptionKeys: readonly MessageKey[] = [
+  "settings.languageSystem",
+  "settings.languageZhCN",
+  "settings.languageEnUS",
+];
+const themeOptionKeys: readonly MessageKey[] = [
+  "settings.themeSystem",
+  "settings.themeDark",
+  "settings.themeLight",
+];
 
 export function SettingsPage({
   updater,
@@ -33,6 +45,7 @@ export function SettingsPage({
   changing: boolean;
   update: (patch: Record<string, unknown>) => Promise<void>;
 }) {
+  const { locale, preference, setPreference, t } = useI18n();
   const [draft, edit] = useState<Partial<Draft>>({});
   const [visible, reveal] = useState(false),
     [stored, cache] = useState("");
@@ -58,7 +71,7 @@ export function SettingsPage({
     secret = "",
     relay = cfg.relay_peers?.join("\n") ?? "",
   } = draft;
-  const { peers, error: invalid } = relays(relay);
+  const { peers, error: invalid } = relays(relay, locale);
   // Live status polls and immediate theme changes must not overwrite edits.
   const patch = {
     ...(close !== cfg.close_behavior &&
@@ -75,14 +88,14 @@ export function SettingsPage({
   };
   const dirty = Object.keys(patch).length > 0;
   const issue = !label(name)
-    ? "本机别名无效"
+    ? t("settings.invalidAlias")
     : !address(listen, true)
-      ? "监听地址须为 IP:端口，如 0.0.0.0:7680"
+      ? t("settings.invalidListen")
       : mesh
         ? !label(network)
-          ? "网络名称无效"
+          ? t("settings.invalidNetwork")
           : secret && !label(secret)
-            ? "同网密钥无效"
+            ? t("settings.invalidSecret")
             : invalid
         : "";
   async function key() {
@@ -95,10 +108,10 @@ export function SettingsPage({
     clear();
   }
   const status = !cfg.easytier_enabled
-    ? "已关闭"
+    ? t("hosts.meshOff")
     : cfg.easytier_connected
-      ? "在线"
-      : "重连中";
+      ? t("hosts.meshOnline")
+      : t("hosts.meshReconnecting");
   return (
     <form
       className="prefs"
@@ -115,29 +128,58 @@ export function SettingsPage({
         <section className="panel">
           <h2>
             <Icon name="settings" size={19} />
-            常规与外观
+            {t("settings.generalHeading")}
           </h2>
           <div className="settings-options">
             <div className="between">
-              <b>外观主题</b>
-              <div className="segment" role="group" aria-label="外观主题">
-                {["system", "dark", "light"].map((t, i) => (
+              <b>{t("settings.themeLabel")}</b>
+              <div
+                className="segment"
+                role="group"
+                aria-label={t("settings.themeLabel")}
+              >
+                {["system", "dark", "light"].map((mode, i) => (
                   <button
                     type="button"
-                    key={t}
-                    aria-pressed={cfg.theme === t}
+                    key={mode}
+                    aria-pressed={cfg.theme === mode}
                     onClick={() => {
-                      if (cfg.theme !== t) changeTheme(t);
+                      if (cfg.theme !== mode) changeTheme(mode);
                     }}
                   >
-                    {["跟随系统", "深色", "浅色"][i]}
+                    {t(themeOptionKeys[i])}
                   </button>
                 ))}
               </div>
             </div>
             <div className="between">
-              <b>关闭窗口行为</b>
-              <div className="segment" role="group" aria-label="关闭窗口行为">
+              <b>{t("settings.languageLabel")}</b>
+              <div
+                className="segment"
+                role="group"
+                aria-label={t("settings.languageLabel")}
+              >
+                {LOCALE_PREFERENCES.map((pref, i) => (
+                  <button
+                    type="button"
+                    key={pref}
+                    aria-pressed={preference === pref}
+                    onClick={() => {
+                      if (preference !== pref) setPreference(pref);
+                    }}
+                  >
+                    {t(languageOptionKeys[i])}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="between">
+              <b>{t("settings.closeLabel")}</b>
+              <div
+                className="segment"
+                role="group"
+                aria-label={t("settings.closeLabel")}
+              >
                 {(["tray", "exit"] as const).map((value) => (
                   <button
                     type="button"
@@ -148,7 +190,9 @@ export function SettingsPage({
                     }
                     onClick={() => edit({ ...draft, close: value })}
                   >
-                    {value === "tray" ? "最小化到系统托盘" : "直接退出 Octact"}
+                    {value === "tray"
+                      ? t("settings.closeTray")
+                      : t("settings.closeExit")}
                   </button>
                 ))}
               </div>
@@ -156,12 +200,12 @@ export function SettingsPage({
           </div>
           {!cfg.tray_supported && (
             <small className="tray-note" role="status">
-              当前桌面环境未检测到系统托盘，关闭窗口将直接退出
+              {t("settings.noTrayNote")}
             </small>
           )}
           <div className="settings-pair">
             <label>
-              本机别名
+              {t("settings.localAlias")}
               <input
                 required
                 value={name}
@@ -169,7 +213,8 @@ export function SettingsPage({
               />
             </label>
             <label>
-              监听地址与端口 <small>重启生效</small>
+              {t("settings.listenAddr")}{" "}
+              <small>{t("settings.restartTag")}</small>
               <input
                 required
                 value={listen}
@@ -177,9 +222,7 @@ export function SettingsPage({
               />
             </label>
           </div>
-          {cfg.restart_required && (
-            <small>监听地址已更新，重启 Octact 后生效</small>
-          )}
+          {cfg.restart_required && <small>{t("hosts.restartRequired")}</small>}
         </section>
         <section
           className="panel mesh"
@@ -191,12 +234,12 @@ export function SettingsPage({
           <div className="between">
             <h2 id="mesh-heading">
               <Icon name="mesh" size={19} />
-              跨网组网（EasyTier）
+              {t("settings.meshHeading")}
             </h2>
             <input
               type="checkbox"
               role="switch"
-              aria-label="EasyTier 跨网"
+              aria-label={t("settings.meshSwitchAria")}
               checked={mesh}
               onChange={(e) => {
                 edit({ ...draft, mesh: e.target.checked });
@@ -213,16 +256,22 @@ export function SettingsPage({
               {status}
             </span>
             {cfg.easytier_enabled && (
-              <small>虚拟 IP　{cfg.mesh_ip || "—"}</small>
+              <small>
+                {t("settings.virtualIp")} {cfg.mesh_ip || "—"}
+              </small>
             )}
             {cfg.easytier_enabled !== mesh && (
-              <small>保存后{mesh ? "启用" : "关闭"}</small>
+              <small>
+                {mesh
+                  ? t("settings.saveToEnable")
+                  : t("settings.saveToDisable")}
+              </small>
             )}
           </div>
           <div className="mesh-fields" hidden={!mesh}>
             <div className="settings-pair">
               <label>
-                网络名称
+                {t("settings.networkName")}
                 <input
                   required={mesh}
                   value={network}
@@ -230,12 +279,12 @@ export function SettingsPage({
                 />
               </label>
               <label>
-                同网密钥
+                {t("settings.networkSecret")}
                 <input
                   autoComplete="new-password"
                   type={visible ? "text" : "password"}
                   value={secret || (visible ? stored : "")}
-                  placeholder="已设置，留空保留原密钥"
+                  placeholder={t("settings.secretPlaceholder")}
                   onChange={(e) => {
                     edit({ ...draft, secret: e.target.value });
                     cache("");
@@ -255,7 +304,7 @@ export function SettingsPage({
                   })
                 }
               >
-                {visible ? "隐藏" : "显示"}同网密钥
+                {visible ? t("settings.hideSecret") : t("settings.showSecret")}
               </button>
               <button
                 type="button"
@@ -272,25 +321,28 @@ export function SettingsPage({
                   reveal(false);
                 }}
               >
-                生成新随机密钥
+                {t("settings.generateKey")}
               </button>
               <Copy
-                label="复制组网凭据"
+                label={t("settings.copyCredentials")}
                 value={async () =>
-                  "网络名称 " + network + "\n同网密钥 " + (await key())
+                  t("settings.credentialsText", {
+                    network,
+                    secret: await key(),
+                  })
                 }
               />
               <small>
                 {secret || network !== cfg.mesh_name
-                  ? "复制当前草稿，保存后生效"
-                  : "请仅通过可信渠道分享"}
+                  ? t("settings.copyCredentialsDraft")
+                  : t("settings.copyCredentialsTrusted")}
               </small>
             </div>
             <label>
-              自定义中继
+              {t("settings.customRelays")}
               <textarea
                 rows={2}
-                placeholder="例如 tcp://host:11010，支持 tcp/udp/wss/wg，每行一个"
+                placeholder={t("settings.relaysPlaceholder")}
                 value={relay}
                 onChange={(e) => edit({ ...draft, relay: e.target.value })}
               />
@@ -303,7 +355,7 @@ export function SettingsPage({
                 edit({ ...draft, relay: cfg.default_relays!.join("\n") })
               }
             >
-              恢复默认公共节点
+              {t("settings.restoreRelays")}
             </button>
           </div>
         </section>
@@ -321,20 +373,20 @@ export function SettingsPage({
             <span role="alert">{issue}</span>
           ) : (
             <small role="status">
-              {dirty ? "有未保存的更改" : "设置已同步"}
+              {dirty ? t("settings.dirty") : t("settings.synced")}
             </small>
           )}
           <div className="row">
             {dirty && (
               <button type="button" disabled={busy || changing} onClick={reset}>
-                撤销更改
+                {t("settings.discard")}
               </button>
             )}
             <button
               className={dirty ? "primary" : "outline"}
               disabled={busy || changing || !dirty || !!issue}
             >
-              保存设置
+              {t("settings.save")}
             </button>
           </div>
         </div>
