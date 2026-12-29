@@ -8,16 +8,22 @@
 
 <p align="center"><strong>Every machine, within your AI agent's reach.</strong></p>
 
-English · [简体中文](README.zh-CN.md)　|　[Downloads](https://github.com/Rowe1104/Octact/releases/latest) · [Docs](docs/README.md) · [MCP Tools](#mcp-tools) · [Roadmap](#roadmap) · [Discussions](https://github.com/Rowe1104/Octact/discussions)
+<p align="center">
+  English · <a href="README.zh-CN.md">简体中文</a> &nbsp;|&nbsp;
+  <a href="https://github.com/Rowe1104/Octact/releases/latest">Downloads</a> · <a href="docs/README.md">Docs</a> · <a href="#mcp-tools">MCP Tools</a> · <a href="#roadmap">Roadmap</a> · <a href="https://github.com/Rowe1104/Octact/discussions">Discussions</a>
+</p>
 
-[![Latest release](https://img.shields.io/github/v/release/Rowe1104/Octact?label=release)](https://github.com/Rowe1104/Octact/releases/latest)
-[![Downloads](https://img.shields.io/github/downloads/Rowe1104/Octact/total)](https://github.com/Rowe1104/Octact/releases)
-[![CI](https://github.com/Rowe1104/Octact/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Rowe1104/Octact/actions/workflows/ci.yml)
-[![License Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)<br>
-[![Platforms Windows | Linux](https://img.shields.io/badge/platforms-Windows%20%7C%20Linux-4263eb)](docs/install.md)
-[![Go version](https://img.shields.io/github/go-mod/go-version/Rowe1104/Octact)](go.mod)
-[![MCP Compatible](https://img.shields.io/badge/MCP-compatible-087f5b)](docs/architecture/protocol-and-mcp.md)
-[![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/Rowe1104/Octact)
+<p align="center">
+  <a href="https://github.com/Rowe1104/Octact/releases/latest"><img src="https://img.shields.io/github/v/release/Rowe1104/Octact?label=release" alt="Latest release"></a>
+  <a href="https://github.com/Rowe1104/Octact/releases"><img src="https://img.shields.io/github/downloads/Rowe1104/Octact/total" alt="Downloads"></a>
+  <a href="https://github.com/Rowe1104/Octact/actions/workflows/ci.yml"><img src="https://github.com/Rowe1104/Octact/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue" alt="License Apache-2.0"></a>
+  <br>
+  <a href="docs/install.md"><img src="https://img.shields.io/badge/platforms-Windows%20%7C%20Linux-4263eb" alt="Platforms Windows | Linux"></a>
+  <a href="go.mod"><img src="https://img.shields.io/github/go-mod/go-version/Rowe1104/Octact" alt="Go version"></a>
+  <a href="docs/architecture/protocol-and-mcp.md"><img src="https://img.shields.io/badge/MCP-compatible-087f5b" alt="MCP Compatible"></a>
+  <a href="https://deepwiki.com/Rowe1104/Octact"><img src="https://deepwiki.com/badge.svg" alt="Ask DeepWiki"></a>
+</p>
 
 Ask your agent to run a build on Linux, check the logs and inspect the result in a Windows app. **Octact** gives your agent, desktop and terminal the same list of trusted machines. Each node can connect in either direction, with no Octact cloud account.
 

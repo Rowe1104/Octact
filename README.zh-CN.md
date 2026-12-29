@@ -8,16 +8,22 @@
 
 <p align="center"><strong>你的每一台电脑，皆在 AI Agent 触及之内。</strong></p>
 
-[English](README.md) · 简体中文　|　[下载](https://github.com/Rowe1104/Octact/releases/latest) · [文档](docs/README.md) · [MCP 工具](#mcp-工具) · [路线图](#路线图) · [讨论区](https://github.com/Rowe1104/Octact/discussions)
+<p align="center">
+  <a href="README.md">English</a> · 简体中文 &nbsp;|&nbsp;
+  <a href="https://github.com/Rowe1104/Octact/releases/latest">下载</a> · <a href="docs/README.md">文档</a> · <a href="#mcp-工具">MCP 工具</a> · <a href="#路线图">路线图</a> · <a href="https://github.com/Rowe1104/Octact/discussions">讨论区</a>
+</p>
 
-[![Latest release](https://img.shields.io/github/v/release/Rowe1104/Octact?label=release)](https://github.com/Rowe1104/Octact/releases/latest)
-[![Downloads](https://img.shields.io/github/downloads/Rowe1104/Octact/total)](https://github.com/Rowe1104/Octact/releases)
-[![CI](https://github.com/Rowe1104/Octact/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Rowe1104/Octact/actions/workflows/ci.yml)
-[![License Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)<br>
-[![Platforms Windows | Linux](https://img.shields.io/badge/platforms-Windows%20%7C%20Linux-4263eb)](docs/install.md)
-[![Go version](https://img.shields.io/github/go-mod/go-version/Rowe1104/Octact)](go.mod)
-[![MCP Compatible](https://img.shields.io/badge/MCP-compatible-087f5b)](docs/architecture/protocol-and-mcp.md)
-[![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/Rowe1104/Octact)
+<p align="center">
+  <a href="https://github.com/Rowe1104/Octact/releases/latest"><img src="https://img.shields.io/github/v/release/Rowe1104/Octact?label=release" alt="Latest release"></a>
+  <a href="https://github.com/Rowe1104/Octact/releases"><img src="https://img.shields.io/github/downloads/Rowe1104/Octact/total" alt="Downloads"></a>
+  <a href="https://github.com/Rowe1104/Octact/actions/workflows/ci.yml"><img src="https://github.com/Rowe1104/Octact/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue" alt="License Apache-2.0"></a>
+  <br>
+  <a href="docs/install.md"><img src="https://img.shields.io/badge/platforms-Windows%20%7C%20Linux-4263eb" alt="Platforms Windows | Linux"></a>
+  <a href="go.mod"><img src="https://img.shields.io/github/go-mod/go-version/Rowe1104/Octact" alt="Go version"></a>
+  <a href="docs/architecture/protocol-and-mcp.md"><img src="https://img.shields.io/badge/MCP-compatible-087f5b" alt="MCP Compatible"></a>
+  <a href="https://deepwiki.com/Rowe1104/Octact"><img src="https://deepwiki.com/badge.svg" alt="Ask DeepWiki"></a>
+</p>
 
 让 AI Agent 在 Linux 上构建项目、查看日志，再到 Windows 应用中检查结果。**Octact** 让 AI 客户端、桌面工作台和命令行共用一份可信主机列表。每台机器都能发起和接受连接，无需注册 Octact 云账号。
 
