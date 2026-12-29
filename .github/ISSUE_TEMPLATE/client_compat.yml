@@ -1,0 +1,66 @@
+name: 客户端或系统兼容性 / Client or OS compatibility
+description: 反馈 AI 客户端接入或系统兼容问题。Report AI client integration or OS compatibility issues.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        这里的内容会公开。安全问题请[私密报告](https://github.com/Rowe1104/Octact/security/advisories/new)。
+        This form is public. Use the private link above for security issues.
+  - type: input
+    id: version
+    attributes:
+      label: Octact 版本或提交 / Octact version or commit
+      description: 从 octact version 提取版本和修订号。Include only the version and revision from octact version.
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: 系统或发行版、版本与架构 / OS or distribution, version and architecture
+      description: 涉及多台主机时分别填写。List both ends for multi-host issues.
+      placeholder: Windows 11 amd64 → Ubuntu 24.04 arm64
+    validations:
+      required: true
+  - type: input
+    id: client
+    attributes:
+      label: AI 客户端与版本 / AI client and version
+      description: 仅涉及操作系统时填“不适用”。Enter N/A for OS-only issues.
+    validations:
+      required: true
+  - type: dropdown
+    id: integration
+    attributes:
+      label: 接入方式 / Integration method
+      options:
+        - 桌面一键接入 / Desktop setup
+        - 命令行接入 / octact setup
+        - 手动配置 / Manual stdio
+        - 本机认证 HTTP / Authenticated loopback HTTP
+        - 仅系统问题 / OS only
+        - 其他或不确定 / Other or unsure
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 最小复现步骤 / Minimal steps to reproduce
+      description: 使用虚构数据，注明安装方式和出错步骤。Use synthetic data and state how you installed Octact and which step failed.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: 预期与实际结果 / Expected and actual behavior
+      description: 可附脱敏错误码和上次正常版本。Include sanitized error codes and the last working version if known.
+    validations:
+      required: true
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: 公开前检查 / Before posting
+      options:
+        - label: 已移除连接码、令牌、密钥和真实地址。I removed connection codes, tokens, keys and real addresses.
+          required: true
+        - label: 未附原始日志、完整配置或客户数据，截图已脱敏。I excluded raw logs, full configs and customer data and redacted screenshots.
+          required: true

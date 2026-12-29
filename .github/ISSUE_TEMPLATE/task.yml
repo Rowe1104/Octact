@@ -1,5 +1,5 @@
-name: 功能或文档建议 / Feature or documentation request
-description: 说明目标、范围与验收条件。Describe the use case, scope and acceptance criteria.
+name: 工程任务 / Engineering task
+description: 供维护者与协作者规划工程任务。For maintainers and collaborators planning engineering work.
 body:
   - type: markdown
     attributes:
