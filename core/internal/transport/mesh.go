@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/netip"
 	"net/url"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -369,33 +370,58 @@ func (m *Mesh) Listen(port int) (net.Listener, error) {
 
 func (m *Mesh) warming() bool { return !m.opened.IsZero() && time.Since(m.opened) < 45*time.Second }
 
-func (m *Mesh) awaitTarget(parent context.Context, ip string) {
+func awaitTarget(ctx context.Context, ip string, list func(context.Context) ([]*et.Route, error)) bool {
 	a, err := netip.ParseAddr(ip)
 	if err != nil || !a.Is4() {
-		return
+		return false
 	}
 	v := a.As4()
 	want := binary.BigEndian.Uint32(v[:])
-	ctx, cancel := context.WithTimeout(parent, 1500*time.Millisecond)
-	defer cancel()
 	ticker := time.NewTicker(150 * time.Millisecond)
 	defer ticker.Stop()
 	for {
-		routes, err := m.node.ListRoute(ctx)
+		routes, err := list(ctx)
 		if err != nil {
-			return
+			return false
 		}
 		for _, route := range routes {
 			if route.GetIpv4Addr().GetAddress().GetAddr() == want {
-				return
+				return true
 			}
 		}
 		select {
 		case <-ctx.Done():
-			return
+			return false
 		case <-ticker.C:
 		}
 	}
+}
+
+// A named status probe may wait for the initial foreign client and its
+// target route. Neither a route nor a failed route lookup decides liveness.
+// Existing primary listeners are managed independently by runPrimary.
+func (s *MeshSupervisor) prepareStatus(ctx context.Context, h config.Host) error {
+	if s == nil || ctx.Err() != nil {
+		return p.ErrUnreachable
+	}
+	s.mu.Lock()
+	primary := s.cfg.MeshName == h.MeshName && s.cfg.MeshSecret == h.MeshSecret
+	s.mu.Unlock()
+	if primary {
+		return nil
+	}
+	start := time.Now()
+	m, err := s.getOrOpenClientMesh(ctx, h, h.MeshName+"\x00"+h.MeshSecret, nil)
+	opened := time.Now()
+	seen := false
+	if err == nil && m.warming() && m.node != nil {
+		seen = awaitTarget(ctx, h.MeshIP, m.node.ListRoute)
+	}
+	if os.Getenv("OCTACT_TRACE_STATUS") == "1" {
+		fmt.Fprintf(os.Stderr, "octact status open_ms=%d opened=%t route_ms=%d target_seen=%t\n",
+			opened.Sub(start).Milliseconds(), err == nil, time.Since(opened).Milliseconds(), seen)
+	}
+	return err
 }
 
 // Prime opens the foreign client without sending any peer request. Concurrent
@@ -426,7 +452,9 @@ func (m *Mesh) Dial(ctx context.Context, targetIP string, port int) (net.Conn, e
 	if m.warming() {
 		// Wait briefly for the target route. An absent or old management
 		// snapshot is not a hard veto on the actual virtual dial.
-		m.awaitTarget(dialCtx, targetIP)
+		wait, stop := context.WithTimeout(dialCtx, 1500*time.Millisecond)
+		awaitTarget(wait, targetIP, m.node.ListRoute)
+		stop()
 	}
 	for {
 		if dialCtx.Err() != nil {
@@ -871,6 +899,7 @@ func (s *MeshSupervisor) Close() {
 // PeerDialer prefers LAN direct with a 1.5s timeout and falls back seamlessly
 // to EasyTier cross-network mesh when LAN fails.
 type PeerDialer struct {
+	PrepareMesh func(context.Context, config.Host) error
 	LANTimeout  time.Duration
 	LANDial     func(ctx context.Context, addr string) (net.Conn, error)
 	MeshDial    func(ctx context.Context, h config.Host) (net.Conn, error)
@@ -879,6 +908,7 @@ type PeerDialer struct {
 
 func DefaultPeerDialer(sup *MeshSupervisor) *PeerDialer {
 	return &PeerDialer{
+		PrepareMesh: sup.prepareStatus,
 		LANTimeout:  LANDialTimeout,
 		MeshEnabled: func() bool { return sup != nil && sup.Enabled() },
 		LANDial: func(ctx context.Context, addr string) (net.Conn, error) {

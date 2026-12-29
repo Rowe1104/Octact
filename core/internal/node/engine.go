@@ -10,6 +10,7 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -692,10 +693,13 @@ var errAuth = errors.New("ERR_AUTH")
 var errOffline = errors.New("ERR_NODE_UNREACHABLE")
 
 func (e *Engine) remoteStatus(parent context.Context, h config.Host) (Status, string, error) {
-	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
-	defer cancel()
+	return e.probeStatus(parent, h, false)
+}
+
+func (e *Engine) probeStatus(parent context.Context, h config.Host, namedMCP bool) (Status, string, error) {
+	deadline := time.Now().Add(5 * time.Second)
 	pc := e.getPeerClient(h)
-	req, err := http.NewRequestWithContext(ctx, "GET", "https://"+h.LANAddr+"/v2/status", nil)
+	req, err := http.NewRequestWithContext(parent, "GET", "https://"+h.LANAddr+"/v2/status", nil)
 	if err != nil {
 		return Status{}, "", errOffline
 	}
@@ -703,8 +707,28 @@ func (e *Engine) remoteStatus(parent context.Context, h config.Host) (Status, st
 	req.Header.Set("X-Octact-Peer", e.store.Settings().NodeID)
 	paths := pc.order(statusProbe, time.Now())
 	for i, p := range paths {
-		trial := ctx
-		stop := func() {}
+		if parent.Err() != nil || !time.Now().Before(deadline) {
+			break
+		}
+		// Only charge the first foreign network join separately. LAN has
+		// already had its normal opportunity, and no request is replayed.
+		if namedMCP && p == mesh && e.dialer.PrepareMesh != nil && pc.coldMesh() {
+			start := time.Now()
+			join, cancel := context.WithTimeout(parent, meshPrimeBudget)
+			retire := context.AfterFunc(pc.dialCtx, cancel)
+			err := e.dialer.PrepareMesh(join, h)
+			retire()
+			cancel()
+			deadline = deadline.Add(time.Since(start))
+			if parent.Err() != nil || pc.dialCtx.Err() != nil {
+				break
+			}
+			if err != nil {
+				pc.failed(p, statusProbe, true)
+				continue
+			}
+		}
+		until := deadline
 		if i < len(paths)-1 {
 			// Leave the other candidate part of the original five-second budget.
 			budget := 2 * time.Second
@@ -717,8 +741,11 @@ func (e *Engine) remoteStatus(parent context.Context, h config.Host) (Status, st
 			if p == direct {
 				budget = 4 * time.Second
 			}
-			trial, stop = context.WithTimeout(ctx, budget)
+			if limit := time.Now().Add(budget); limit.Before(until) {
+				until = limit
+			}
 		}
+		trial, stop := context.WithDeadline(parent, until)
 		start := time.Now()
 		var local, remote netip.Addr
 		trial = httptrace.WithClientTrace(trial, &httptrace.ClientTrace{GotConn: func(info httptrace.GotConnInfo) {
@@ -726,6 +753,11 @@ func (e *Engine) remoteStatus(parent context.Context, h config.Host) (Status, st
 			remote = addrIP(info.Conn.RemoteAddr())
 		}})
 		res, used, err := pc.send(req.WithContext(trial), p)
+		if namedMCP && os.Getenv("OCTACT_TRACE_STATUS") == "1" {
+			// Do not log request metadata, addresses, credentials or error text.
+			fmt.Fprintf(os.Stderr, "octact status path=%s acquired=%t attempt_ms=%d\n",
+				p.String(), used, time.Since(start).Milliseconds())
+		}
 		if errors.Is(err, errAuth) {
 			stop()
 			return Status{}, "", errAuth
@@ -754,9 +786,6 @@ func (e *Engine) remoteStatus(parent context.Context, h config.Host) (Status, st
 			break
 		}
 		pc.failed(p, statusProbe, !used)
-		if ctx.Err() != nil {
-			break
-		}
 	}
 	return Status{}, "", errOffline
 }
@@ -963,7 +992,7 @@ func (e *Engine) dispatch(ctx context.Context, source, action string, data json.
 		if !isLocal {
 			direction, hostID = audit.DirectionOutbound, h.NodeID
 			if action == "host_status" {
-				st, _, serr := e.remoteStatus(ctx, h)
+				st, _, serr := e.probeStatus(ctx, h, source == "mcp")
 				return st, serr
 			}
 			return e.callRemoteRPC(ctx, h, action, stripHostField(data))

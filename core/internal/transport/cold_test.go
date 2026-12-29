@@ -6,7 +6,11 @@ import (
 	"net"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
+
+	et "github.com/easytier/easytier/easytier-go"
+	"github.com/easytier/easytier/easytier-go/proto/common"
 
 	"octact/core/internal/config"
 )
@@ -28,6 +32,61 @@ func TestRaceClosesLateSuccessfulSocket(t *testing.T) {
 	if _, err = peer.Read(make([]byte, 1)); err != io.EOF {
 		t.Fatal("late connection retained", err)
 	}
+}
+
+func TestPrepareStatusSharesOpening(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := NewMeshSupervisor(t.Context(), "local", nil)
+		defer s.Close()
+		var opens atomic.Int32
+		s.openFn = func(ctx context.Context, cfg MeshConfig) (*Mesh, error) {
+			opens.Add(1)
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(6 * time.Second):
+				return &Mesh{opened: time.Now(), dialFn: func(context.Context, string, int) (net.Conn, error) {
+					return nil, net.ErrClosed
+				}}, nil
+			}
+		}
+		s.StartClient(MeshConfig{Hostname: "test"})
+		d := DefaultPeerDialer(s)
+		h := config.Host{MeshIP: "10.79.67.2", MeshName: "group", MeshSecret: config.Secret()}
+		short, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		start := time.Now()
+		if d.PrepareMesh(short, h) == nil || time.Since(start) != time.Second {
+			t.Fatal("short waiter did not detach")
+		}
+		if err := d.PrepareMesh(t.Context(), h); err != nil || time.Since(start) != 6*time.Second {
+			t.Fatal("lost in-flight open", err)
+		}
+		if _, err := d.MeshDial(t.Context(), h); err != net.ErrClosed || opens.Load() != 1 {
+			t.Fatal("expected a real dial on the prepared mesh", err, opens.Load())
+		}
+	})
+}
+
+func TestAwaitTargetUsesExactRouteAndDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		list := func(context.Context) ([]*et.Route, error) {
+			ip := uint32(0x0a010203)
+			if time.Since(start) >= 6*time.Second {
+				ip++
+			}
+			return []*et.Route{{Ipv4Addr: &common.Ipv4Inet{Address: &common.Ipv4Addr{Addr: ip}}}}, nil
+		}
+		if !awaitTarget(ctx, "10.1.2.4", list) || time.Since(start) != 6*time.Second {
+			t.Fatal("did not wait for the requested target")
+		}
+		if awaitTarget(ctx, "10.1.2.5", list) || time.Since(start) != 10*time.Second {
+			t.Fatal("missing target ignored deadline")
+		}
+	})
 }
 
 func TestPrimeAndColdFailuresKeepOneInstance(t *testing.T) {
