@@ -71,7 +71,7 @@ func TestComputerUseStdio(t *testing.T) {
 				}
 			}
 			checkText("process_start", descriptions["process_start"], "visible=true", "visible_requested", "foreground=true", "foreground_requested", "gui_wait", "pid")
-			checkText("gui_act", descriptions["gui_act"], "activate once", "window ID", "pid", "stop input", "even after foreground_requested=true", "DPI", "ERR_WINDOW_NOT_FOCUSED", "returns zero")
+			checkText("gui_act", descriptions["gui_act"], "activate once", "window ID", "pid", "stop input", "even after foreground_requested=true", "DPI", "ERR_WINDOW_NOT_FOCUSED", "returns zero", "3.5 s", "ERR_OUTCOME_UNKNOWN", "never replay")
 			checkText("gui_windows", descriptions["gui_windows"], "has_display", "host", "pid", "window=id", "ERR_HEADLESS_DISPLAY")
 			checkText("gui_snapshot", descriptions["gui_snapshot"], "ref", "ERR_ELEMENT_STALE")
 			checkText("gui_capture", descriptions["gui_capture"], "pixels", "x,y")
@@ -130,6 +130,12 @@ func TestComputerUseStdio(t *testing.T) {
 }
 
 func TestActivationReadbackGuidance(t *testing.T) {
+	for _, stage := range []string{"window_pattern", "verify", "final_request"} {
+		msg := actionGuidance(ports.WithActivationStage(ports.GUIError("ERR_OUTCOME_UNKNOWN"), stage))
+		if !strings.HasPrefix(msg, stage+" ") || !strings.Contains(msg, "可能已改变") || !strings.Contains(msg, "停止输入") || !strings.Contains(msg, "勿重开") {
+			t.Fatal(msg)
+		}
+	}
 	for _, tc := range []struct{ stage, detail string }{
 		{"request", "目标未切换到前台"},
 		{"final_request", "目标未切换到前台"},

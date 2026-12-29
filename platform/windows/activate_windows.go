@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"runtime"
 	"syscall"
 	"time"
 	"unsafe"
@@ -9,7 +10,14 @@ import (
 	"octact/core/ports"
 )
 
-const notFocused ports.GUIError = "ERR_WINDOW_NOT_FOCUSED"
+const (
+	notFocused       ports.GUIError = "ERR_WINDOW_NOT_FOCUSED"
+	activationBudget                = 1500 * time.Millisecond
+	patternBudget                   = 3500 * time.Millisecond
+	// The synchronous setter took just over 2 s in isolation. Reserve
+	// 2.1 s for it and two 250 ms observation windows before dispatch.
+	minPatternRemaining = 2600 * time.Millisecond
+)
 
 type activationSample struct {
 	window    ports.Window
@@ -21,25 +29,65 @@ type activationSample struct {
 type activationIO struct {
 	sample           func() (activationSample, ports.GUIError)
 	restore, request func() bool
-	reapply          func(check func() ports.GUIError) ports.GUIError
+	// Call check exactly once immediately before the synchronous setter.
+	// A successful check is the last point at which we can decline delivery.
+	reapply func(check func() ports.GUIError) ports.GUIError
+}
+
+// The caller waits synchronously in COM. Keep the existing read-only Win32
+// checks running so a transient third window or popup cannot be overlooked
+// just because the original window is back when the setter returns.
+// Only the watcher calls read until the returned function joins it.
+func watchPattern(read func() ports.GUIError) func() ports.GUIError {
+	stop := make(chan struct{})
+	done := make(chan ports.GUIError, 1)
+	go func() {
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+		ticker := time.NewTicker(50 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stop:
+				done <- ""
+				return
+			case <-ticker.C:
+				if e := read(); e != "" {
+					done <- e
+					return
+				}
+			}
+		}
+	}()
+	return func() ports.GUIError {
+		close(stop)
+		return <-done
+	}
 }
 
 // One authorized recovery, never a wrapper around an input operation. A
 // changed foreground, including loss after a transient success, is terminal.
-func recoverForeground(ctx context.Context, before, target uintptr, io activationIO, report *ports.ActionReport) ports.GUIError {
+func recoverForeground(ctx context.Context, before, target uintptr, io activationIO, report *ports.ActionReport) (result ports.GUIError) {
 	report.ActivationStage = "target"
 	report.Method = "win32.GetForegroundWindow"
 	if before == 0 || target == 0 {
 		return foregroundChanged
 	}
-	ctx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
-	defer cancel()
-	deadline := func() ports.GUIError {
-		if ctx.Err() == context.DeadlineExceeded {
-			return "ERR_TIMEOUT"
+	start := time.Now()
+	limit := func(budget time.Duration) time.Time {
+		end := start.Add(budget)
+		if d, ok := ctx.Deadline(); ok && d.Before(end) {
+			return d
 		}
-		if ctx.Err() != nil {
+		return end
+	}
+	until := limit(activationBudget)
+	deadline := func() ports.GUIError {
+		if ctx.Err() == context.Canceled {
 			return "ERR_CANCELLED"
+		}
+		if ctx.Err() != nil || !time.Now().Before(until) {
+			return "ERR_TIMEOUT"
 		}
 		return ""
 	}
@@ -47,6 +95,7 @@ func recoverForeground(ctx context.Context, before, target uintptr, io activatio
 	// A restore may change geometry. Pin the resulting layout before the
 	// first foreground request and check every background sample thereafter.
 	var pinned *activationSample
+	submitted := false
 	seen := before == target
 	read := func() ports.GUIError {
 		if e := deadline(); e != "" {
@@ -54,18 +103,22 @@ func recoverForeground(ctx context.Context, before, target uintptr, io activatio
 		}
 		var e ports.GUIError
 		s, e = io.sample()
+		if d := deadline(); d != "" {
+			return d
+		}
 		if e != "" {
 			return e
 		}
-		if e = deadline(); e != "" {
-			return e
+		// Reasserting a maximized state must preserve the original layout,
+		// even on the first sample that reports the target in front.
+		if pinned != nil && (submitted || s.front != target) &&
+			(s.maximized != pinned.maximized || s.window.Minimized || !sameInputTarget(pinned.window, s.window)) {
+			return staleGUI
 		}
 		if s.front == target {
 			seen = true
 		} else if seen || s.front != before {
 			return foregroundChanged
-		} else if pinned != nil && (s.maximized != pinned.maximized || s.window.Minimized || !sameInputTarget(pinned.window, s.window)) {
-			return staleGUI
 		}
 		return ""
 	}
@@ -84,7 +137,7 @@ func recoverForeground(ctx context.Context, before, target uintptr, io activatio
 			select {
 			case <-ctx.Done():
 				return deadline()
-			case <-time.After(min(50*time.Millisecond, time.Until(end))):
+			case <-time.After(min(50*time.Millisecond, time.Until(end), time.Until(until))):
 			}
 		}
 	}
@@ -111,6 +164,7 @@ func recoverForeground(ctx context.Context, before, target uintptr, io activatio
 	if e := read(); e != "" {
 		return e
 	}
+	originallyMaximized := s.maximized && !s.window.Minimized
 	if s.window.Minimized {
 		report.ActivationStage = "restore"
 		report.Method = "win32.ShowWindowAsync"
@@ -134,6 +188,9 @@ func recoverForeground(ctx context.Context, before, target uintptr, io activatio
 		return verify()
 	}
 	request := func(stage string) ports.GUIError {
+		if e := deadline(); e != "" {
+			return e
+		}
 		report.ActivationStage = stage
 		report.Method = "win32.SetForegroundWindow"
 		// SetForegroundWindow has no documented denial reason. A zero
@@ -152,26 +209,75 @@ func recoverForeground(ctx context.Context, before, target uintptr, io activatio
 	}
 	// A second request requires a successful provider transition on the
 	// exact maximized window. Never normalize a snapped window or retry a denial.
-	if !layout.maximized {
+	if !originallyMaximized || !layout.maximized {
 		return notFocused
+	}
+	if e := deadline(); e != "" {
+		return e
 	}
 	report.ActivationStage = "window_pattern"
 	report.Method = "uia.WindowPattern"
-	if e := io.reapply(func() ports.GUIError {
+	until = limit(patternBudget)
+	if time.Until(until) < minPatternRemaining {
+		return "ERR_TIMEOUT"
+	}
+	// COM may take effect before it returns and cannot be abandoned on
+	// cancellation. Failures after submission cannot promise no effect.
+	defer func() {
+		if !submitted {
+			return
+		}
+		// Preserve a completed observation of an unchanged foreground.
+		unchanged := result == notFocused && !seen && report.ActivationStage == "final_request"
+		if deadline() == "" && (result == "" || unchanged) {
+			return
+		}
+		report.Activated = nil
+		report.Verification = "unverified"
+		report.Delivery = "unknown"
+		result = "ERR_OUTCOME_UNKNOWN"
+	}()
+	var join func() ports.GUIError
+	err := io.reapply(func() ports.GUIError {
 		if e := read(); e != "" {
 			return e
 		}
 		if seen {
 			return notFocused
 		}
-		return ""
-	}); e != "" {
-		if e == notFocused && seen {
-			return verify()
+		if time.Until(until) < minPatternRemaining {
+			return "ERR_TIMEOUT"
 		}
+		submitted = true
+		join = watchPattern(read)
+		return ""
+	})
+	if join != nil {
+		if e := join(); e != "" {
+			return e
+		}
+	}
+	if e := deadline(); e != "" {
 		return e
 	}
+	if err != "" {
+		if !submitted && err == notFocused && seen {
+			return verify()
+		}
+		return err
+	}
+	if !submitted {
+		return unavailableGUI
+	}
 	if e := observe(); e != "" {
+		return e
+	}
+	if seen {
+		return verify()
+	}
+	// The provider may have taken seconds. Revalidate immediately before
+	// the existing final request, and never redirect a changed foreground.
+	if e := read(); e != "" {
 		return e
 	}
 	if seen {
@@ -304,6 +410,11 @@ func reapplyMaximized(h uintptr, pid int, check func() ports.GUIError) ports.GUI
 		return e
 	}
 	defer uia.release()
+	// This client belongs only to this explicit activation and is never
+	// shared with tree reads or semantic actions.
+	if !uia.setAutoFocus(true) {
+		return unavailableGUI
+	}
 	root := uia.get(6, h)
 	if root == nil {
 		return unavailableGUI

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"testing/synctest"
@@ -10,6 +11,42 @@ import (
 
 	"octact/core/ports"
 )
+
+func TestAutoFocusReadback(t *testing.T) {
+	for _, tc := range []struct {
+		want, mismatch, putFails, getFails bool
+	}{
+		{}, {want: true}, {mismatch: true}, {want: true, mismatch: true},
+		{want: true, putFails: true}, {want: true, getFails: true}, {getFails: true},
+	} {
+		const fail = 0x80004005
+		o := &automation{table: new([84]uintptr)}
+		var put, get int
+		o.table[59] = syscall.NewCallback(func(_ *automation, mode uintptr) uintptr {
+			put++
+			if tc.putFails || (mode != 0) != tc.want {
+				return fail
+			}
+			return 0
+		})
+		o.table[58] = syscall.NewCallback(func(_ *automation, state *int32) uintptr {
+			get++
+			if tc.getFails {
+				return fail
+			}
+			if tc.want != tc.mismatch {
+				*state = 1
+			} else {
+				*state = 0
+			}
+			return 0
+		})
+		ok := o.setAutoFocus(tc.want)
+		if ok != (!tc.mismatch && !tc.putFails && !tc.getFails) || put != 1 || get > 1 || (get == 0) != tc.putFails {
+			t.Fatalf("%+v: ok=%v put=%d get=%d", tc, ok, put, get)
+		}
+	}
+}
 
 func TestReapplyWindowPatternInterface(t *testing.T) {
 	root := &automation{table: new([84]uintptr)}
@@ -86,7 +123,7 @@ func TestForegroundRecovery(t *testing.T) {
 		{"zero ordinary unchanged", "F", "request", notFocused},
 		{"zero delayed", "F", "verify", ""},
 		{"zero maximized provider", "FM", "verify", ""},
-		{"zero provider rejected", "FM", "window_pattern", foregroundDenied},
+		{"zero provider rejected", "FM", "window_pattern", "ERR_OUTCOME_UNKNOWN"},
 		{"zero focus missing", "F", "verify", notFocused},
 		{"zero focus changing", "F", "verify", notFocused},
 		{"zero switched", "F", "request", foregroundChanged},
@@ -95,13 +132,14 @@ func TestForegroundRecovery(t *testing.T) {
 		{"zero popup", "F", "request", "ERR_WINDOW_DISABLED"},
 		{"zero transient resize", "F", "request", staleGUI},
 		{"zero DPI before UIA", "F", "window_pattern", staleGUI},
-		{"zero DPI after UIA", "FM", "window_pattern", staleGUI},
+		{"zero DPI after UIA", "FM", "window_pattern", "ERR_OUTCOME_UNKNOWN"},
 		{"zero verify moved", "F", "verify", staleGUI},
 		{"zero provider delayed switch", "F", "verify", ""},
 		{"zero cancelled", "F", "request", "ERR_CANCELLED"},
 		{"zero short deadline", "F", "request", "ERR_TIMEOUT"},
-		{"pattern refused", "FM", "window_pattern", foregroundDenied},
+		{"pattern refused", "FM", "window_pattern", "ERR_OUTCOME_UNKNOWN"},
 		{"provider missing", "F", "window_pattern", unavailableGUI},
+		{"provider skipped check", "F", "window_pattern", unavailableGUI},
 		{"layout changed", "F", "window_pattern", staleGUI},
 		{"manual switch", "F", "request", foregroundChanged},
 		{"input", "F", "request", "ERR_BUSY"},
@@ -142,6 +180,12 @@ func TestForegroundRecovery(t *testing.T) {
 					elapsed := time.Since(start)
 					s := activationSample{front: before, focus: 81, maximized: true}
 					s.window = ports.Window{ID: "42", PID: 5, Client: ports.Rect{Width: 800, Height: 600}, Scale: 1}
+					// Keep the maximized layout pinned across the setter. A plain
+					// Win32 foreground transition can still refresh the layout.
+					if s.front == 42 || strings.Contains(tc.events, "M") {
+						s.window.Scale = 1.5
+						s.window.Client.Width = 1200
+					}
 					switch tc.name {
 					case "old ID", "locked", "higher integrity", "hung", "modal owner disabled":
 						return s, tc.want
@@ -239,6 +283,9 @@ func TestForegroundRecovery(t *testing.T) {
 						if tc.name == "provider missing" {
 							return unavailableGUI
 						}
+						if tc.name == "provider skipped check" {
+							return ""
+						}
 						if e := check(); e != "" {
 							return e
 						}
@@ -263,6 +310,155 @@ func TestForegroundRecovery(t *testing.T) {
 					"both zero delayed": 600, "final zero unchanged": 750, "zero maximized provider": 250,
 					"zero cancelled": 75, "zero short deadline": 85, "timeout": 750,
 				}[tc.name]; ok && time.Since(start) != want*time.Millisecond {
+					t.Fatal(time.Since(start))
+				}
+			})
+		})
+	}
+}
+
+func TestActivationDispatchBoundary(t *testing.T) {
+	const unknown ports.GUIError = "ERR_OUTCOME_UNKNOWN"
+	for _, tc := range []struct {
+		name      string
+		want      ports.GUIError
+		submitted bool
+	}{
+		{"delayed focus", "", true},
+		{"short caller", "ERR_TIMEOUT", false},
+		{"late preparation", "ERR_TIMEOUT", false},
+		{"cancel before", "ERR_CANCELLED", false},
+		{"cancel during", unknown, true},
+		{"cancel on return", unknown, true},
+		{"cancel while observing", unknown, true},
+		{"cancel on verify", unknown, true},
+		{"late success", unknown, true},
+		{"shorter caller elapsed", unknown, true},
+		{"third window", unknown, true},
+		{"transient third window", unknown, true},
+		{"transient popup", unknown, true},
+		{"transient focus loss", unknown, true},
+		{"user input", unknown, true},
+		{"popup", unknown, true},
+		{"session", unknown, true},
+		{"permission", unknown, true},
+		{"monitor changed", unknown, true},
+		{"focus changed", unknown, true},
+		{"no focus", unknown, true},
+		{"restored to maximized", notFocused, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				if tc.name == "short caller" || tc.name == "shorter caller elapsed" {
+					budget := 2800 * time.Millisecond
+					if tc.submitted {
+						budget = 3 * time.Second
+					}
+					var stop context.CancelFunc
+					ctx, stop = context.WithTimeout(ctx, budget)
+					defer stop()
+				}
+				var report ports.ActionReport
+				var restored bool
+				var sent atomic.Bool
+				var requests, setters int
+				start := time.Now()
+				io := activationIO{
+					restore: func() bool { restored = true; return true },
+					request: func() bool { requests++; return false },
+					sample: func() (activationSample, ports.GUIError) {
+						s := activationSample{front: 1, maximized: true, window: ports.Window{
+							ID: "42", PID: 5, Scale: 1.5, Physical: ports.Rect{X: -1928, Y: -8, Width: 1936, Height: 1048},
+							Client: ports.Rect{X: -1920, Y: 23, Width: 1920, Height: 1009},
+						}}
+						s.window.Minimized = tc.name == "restored to maximized" && !restored
+						if !sent.Load() {
+							return s, ""
+						}
+						s.front, s.focus, s.window.Foreground = 42, 81, true
+						switch tc.name {
+						case "third window":
+							s.front = 9
+						case "transient third window", "transient popup", "transient focus loss":
+							elapsed := time.Since(start)
+							if elapsed >= 500*time.Millisecond && elapsed < 700*time.Millisecond {
+								switch tc.name {
+								case "transient popup":
+									return s, "ERR_WINDOW_DISABLED"
+								case "transient third window":
+									s.front = 9
+								default:
+									s.front = 1
+								}
+							}
+						case "user input":
+							return s, "ERR_BUSY"
+						case "popup":
+							return s, "ERR_WINDOW_DISABLED"
+						case "session":
+							return s, noSession
+						case "permission":
+							return s, "ERR_UIPI_BLOCKED"
+						case "monitor changed":
+							s.window.Client.X = 0
+							s.window.Physical.X = -8
+							s.window.Scale = 1
+						case "cancel while observing":
+							s.front = 1
+						case "no focus":
+							s.focus = 0
+						case "focus changed":
+							if report.ActivationStage == "verify" {
+								s.focus++
+							}
+						case "cancel on verify":
+							if report.ActivationStage == "verify" {
+								cancel()
+							}
+						}
+						return s, ""
+					},
+					reapply: func(check func() ports.GUIError) ports.GUIError {
+						switch tc.name {
+						case "late preparation":
+							time.Sleep(700 * time.Millisecond)
+						case "cancel before":
+							cancel()
+						}
+						if e := check(); e != "" {
+							return e
+						}
+						sent.Store(true)
+						setters++
+						delay := 2013 * time.Millisecond
+						switch tc.name {
+						case "cancel during":
+							time.AfterFunc(100*time.Millisecond, cancel)
+						case "late success":
+							delay = 3300 * time.Millisecond
+						case "shorter caller elapsed":
+							delay = 2800 * time.Millisecond
+						}
+						time.Sleep(delay)
+						switch tc.name {
+						case "cancel on return":
+							cancel()
+						case "cancel while observing":
+							time.AfterFunc(20*time.Millisecond, cancel)
+						}
+						return ""
+					},
+				}
+				got := recoverForeground(ctx, 1, 42, io, &report)
+				if got != tc.want || requests != 1 || setters > 1 || sent.Load() != tc.submitted || (report.Activated != nil) != (got == "") || (report.Verification == "verified") != (got == "") {
+					t.Fatalf("got %q requests=%d setters=%d report=%+v", got, requests, setters, report)
+				}
+				if got == unknown && (report.Delivery != "unknown" || report.Verification != "unverified") {
+					t.Fatal(report)
+				}
+				if (tc.name == "delayed focus" || tc.name == "cancel during") && time.Since(start) != 2263*time.Millisecond {
 					t.Fatal(time.Since(start))
 				}
 			})

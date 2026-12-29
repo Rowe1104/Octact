@@ -260,7 +260,11 @@ func (s *server) callTool(ctx context.Context, name string, args object) object 
 	if err != nil {
 		content := []object{{"type": "text", "text": err.Error()}}
 		if name == "gui_act" {
-			if guidance := actionGuidance(err); guidance != "" {
+			guidance := actionGuidance(err)
+			if guidance == "" && args["action"] == "activate" && err.Error() == "ERR_OUTCOME_UNKNOWN" {
+				guidance = "激活结果不明，窗口或焦点可能已改变。停止输入，重新观察，勿重放。"
+			}
+			if guidance != "" {
 				content = append(content, object{"type": "text", "text": guidance})
 			}
 		}

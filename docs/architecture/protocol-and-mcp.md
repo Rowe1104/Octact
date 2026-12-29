@@ -41,9 +41,15 @@ octact v2 log_tail '{"host":"build-linux","path":"/srv/app/run.log","lines":20}'
 1. 用同一 host 的 host_status 和 gui_windows 核对桌面、记录原窗口。仅在用户要求打开时调用 `process_start {"host":"win","argv":["mspaint.exe"],"visible":true}`。visible 是可选布尔值，默认 false。true 只允许直接 argv，Windows 请求 SW_SHOWNOACTIVATE，控制台仍隐藏。托管作业的生命周期不变，根进程退出会终止作业内子进程。exec 和 pty_open 不支持此参数。
 2. 仅在用户明确要求打开后前台交互，且确认现场空闲时，改用 `process_start {"host":"win","argv":["mspaint.exe"],"visible":true,"foreground":true}`。两种启动方式只选一种。foreground 默认为 false，开启时必须显式传 host、visible=true 和直接 argv。目标端以 SW_SHOWNORMAL 请求应用正常显示并激活，不另行切换前台。控制端已解析的目标在节点间请求中记为 local，避免转发别名。目标端在启动和恢复挂起进程前检查交互桌面、前台和用户输入。最近 5 秒内有输入或检测到按住鼠标按钮或修饰键时返回 ERR_BUSY。此保护无法预知用户下一步，不能代替现场授权。
 3. process_id、pid、started_at 与 visible_requested=true 表示已请求可见启动。foreground_requested=true 也仅确认已请求前台。应用可能忽略显示要求、转交启动或复用窗口。对照前后列表，用实际 pid 调用 `gui_wait {"host":"win","pid":810,"window_title":"画图"}`，确认唯一新增窗口的 ID、PID 和标题，无法确定归属时停止输入。
-4. 用户明确授权前台交互且现场空闲时，若唯一核实的窗口仍在后台或最小化，即使 foreground_requested=true，也可执行一次 `gui_act {"host":"win","window":"42","pid":810,"action":"activate"}`。已有窗口也须明确授权。激活只接受精确 ID 和 PID，不接收标题、ref 或输入。Windows 仅还原最小化窗口。首次及末次 SetForegroundWindow 即使返回零也只读回查实际前台与焦点。约每 50 ms 采样，每段约 250 ms，共用 1.5 秒截止。零返回不提供权限结论。仅当原前台身份、窗口布局和空闲条件保持稳定、目标已最大化且 UIA WindowPattern 也确认时才尝试重申最大化。提供者成功受理后仍未切换且条件继续满足，才允许最后一次标准请求。普通和贴靠窗口不改尺寸。全程复核会话、归属、权限、用户输入和全局前台。明确的权限或提供者错误、用户输入、弹窗或前台切换到第三方均立即停止。
-5. verified=true、focus_within=true 和返回的 window 只确认回读时前台及焦点归属。重新枚举并检查几何、DPI、遮挡，使用 `gui_wait {"host":"win","window":"42","pid":810,"text":"画布"}` 和新快照确认控件与焦点，重算坐标。ERR_BUSY、ERR_FOREGROUND_DENIED、ERR_FOREGROUND_CHANGED、ERR_WINDOW_NOT_FOCUSED、ERR_WINDOW_DISABLED（可能有模态框）、超时或任何不确定情况立即停止。ERR_WINDOW_NOT_FOCUSED 在 request 或 final_request 阶段表示未观察到前台切换，在 verify 阶段表示已观察到目标前台但焦点或客户区未通过复核。错误首项仍为原码，可选 activation_stage 在 MCP 第二条文本中指明 target、restore、request、window_pattern、final_request 或 verify。失败不重开、不重复激活、不输入，不向弹窗转投原动作。
+4. 用户明确授权前台交互且现场空闲时，若唯一核实的窗口仍在后台或最小化，即使 foreground_requested=true，也可执行一次 `gui_act {"host":"win","window":"42","pid":810,"action":"activate"}`。已有窗口也须明确授权。激活只接受精确 ID 和 PID，不接收标题、ref 或输入。Windows 仅还原最小化窗口。首次及末次 SetForegroundWindow 即使返回零也要回查实际前台与焦点。零返回不提供权限结论。普通和贴靠窗口不改尺寸。
+5. verified=true、focus_within=true 和返回的 window 只确认回读时前台及焦点归属。重新枚举并检查几何、DPI、遮挡，使用 `gui_wait {"host":"win","window":"42","pid":810,"text":"画布"}` 和新快照确认控件与焦点，重算坐标。ERR_BUSY、ERR_FOREGROUND_DENIED、ERR_FOREGROUND_CHANGED、ERR_WINDOW_NOT_FOCUSED、ERR_WINDOW_DISABLED（可能有模态框）、超时或任何不确定情况立即停止。ERR_WINDOW_NOT_FOCUSED 在 request 或 final_request 阶段表示未观察到前台切换，在 verify 阶段表示已观察到目标前台但焦点或客户区未通过复核。错误首项仍为原码，可选 activation_stage 在 MCP 第二条文本中指明 target、restore、request、window_pattern、final_request 或 verify。重申发出后遇到取消、过期、提供者失败、焦点不稳或现场变化，返回 ERR_OUTCOME_UNKNOWN，已发出的请求可能已改变前台或焦点。断开或取消后可能收不到响应，先只读核对当前状态。失败不重开、不重复激活、不输入，不向弹窗转投原动作。
 6. 升级两端。旧节点拒绝未知参数（ERR_INVALID_PARAMS），不要删参数重发。无显示、会话不可用、锁屏、权限不足和不支持分别可见 ERR_HEADLESS_DISPLAY、ERR_SESSION_UNAVAILABLE、ERR_DESKTOP_LOCKED、ERR_OS_PERMISSION_REQUIRED 和 ERR_UNAVAILABLE。应用启动与激活是两次独立操作，等待或激活失败不会撤销启动。
+
+### Windows 激活的时间和副作用
+
+- 普通路径共用 1.5 秒预算，每段观察约 250 ms，每隔约 50 ms 复核。仅对最初已最大化且未最小化的窗口，在首次请求未切换、原前台身份、布局和空闲条件保持稳定时才进入 UIA 重申阶段。
+- 重申阶段使用一次性 UIA 客户端，开启并回读 AutoSetFocus，核对 WindowPattern 和现场后只重申当前最大化状态一次。读树和其他语义动作使用关闭自动聚焦的独立客户端。同步调用期间继续只读检查。出现用户活动、第三方前台、弹窗、权限或会话变化时不再投递。只有提供者成功返回、仍未切换且检查持续通过，才允许末次标准请求。
+- 进入重申阶段后，从恢复开始共用 3.5 秒预算，服从调用者更短截止。重申前剩余不足 2.6 秒时不调用 setter，返回 ERR_TIMEOUT。新版节点可通过可选的 X-Octact-Activation-Budget 请求头转交已知剩余时长，旧端忽略。传输有延迟，同步 COM 调用也可能在截止后才返回。取消不能撤销已发出的请求。
 
 ## GUI 参数和结果
 

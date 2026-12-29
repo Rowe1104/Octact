@@ -18,7 +18,7 @@ description: 通过 Octact MCP 在指定 Windows 或 Linux 主机定位应用、
 
 1. 先枚举并记录窗口。两端升级后用直接参数数组，例如 `process_start {"host":"win","argv":["mspaint.exe"],"visible":true}`。默认后台启动。若用户明确要求打开并前台操作且现场空闲，改用 `process_start {"host":"win","argv":["mspaint.exe"],"visible":true,"foreground":true}`，两种调用只选一种。必须显式指定 host。foreground_requested、visible_requested 和 pid 只确认启动请求，应用可能转交其他进程或复用窗口。不要用 shell、PTY 或脚本代替，也不要因等待或激活失败重开。
 2. 用返回的 pid 执行 `gui_wait {"host":"win","window_title":"画图","pid":810}`，对照启动前后的列表，确认唯一新增窗口的 ID、PID 和标题。归属不明或有多个候选时停止。
-3. 已获明确前台交互授权且现场空闲时，若窗口未在全局前台或已最小化，即使 foreground_requested=true，也可调用一次 `gui_act {"host":"win","window":"42","pid":810,"action":"activate"}`。已有窗口也须明确授权。目标端有界恢复不发送业务输入。要求 verified=true、window.foreground=true 和 focus_within=true。ERR_WINDOW_NOT_FOCUSED 在 request 或 final_request 阶段表示未观察到切换，在 verify 阶段表示前台已出现但焦点或客户区未通过复核。ERR_BUSY（含最近 5 秒有输入）、ERR_FOREGROUND_DENIED、ERR_FOREGROUND_CHANGED、ERR_WINDOW_DISABLED、超时或任何失败均停止，查看第二条阶段提示，不重开、不再激活、不输入。
+3. 已获明确前台交互授权且现场空闲时，若窗口未在全局前台或已最小化，即使 foreground_requested=true，也可调用一次 `gui_act {"host":"win","window":"42","pid":810,"action":"activate"}`。已有窗口也须明确授权。目标端不发送业务输入。仅对原本已最大化且布局稳定的窗口，恢复时可用独立 UIA 客户端自动聚焦一次。此路径总预算约 3.5 秒，同步系统调用可能更晚返回。取消、超时、断开或 ERR_OUTCOME_UNKNOWN 时，前台或焦点可能已改变。只读核对，切勿重放。要求 verified=true、window.foreground=true 和 focus_within=true。ERR_WINDOW_NOT_FOCUSED 在 request 或 final_request 阶段表示未观察到切换，在 verify 阶段表示前台已出现但焦点或客户区未通过复核。ERR_BUSY（含最近 5 秒有输入）、ERR_FOREGROUND_DENIED、ERR_FOREGROUND_CHANGED、ERR_WINDOW_DISABLED、超时或任何失败均停止，查看第二条阶段提示，不重开、不再激活、不输入。
 4. 重新枚举确认同一前台，核查弹窗和遮挡，用 `gui_wait {"host":"win","window":"42","pid":810,"text":"画布"}` 与新快照确认控件和焦点。按新客户区和 DPI 重算坐标，丢弃旧引用。焦点不能代替全局前台。不得把原操作转投弹窗。
 
 ## 从语义动作开始

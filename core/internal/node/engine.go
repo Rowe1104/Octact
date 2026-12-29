@@ -598,7 +598,8 @@ func (e *Engine) handlePeerRPC(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	execStart := time.Now()
-	ctx := r.Context()
+	ctx, cancel := localapi.WithActivationBudget(r.Context(), r.Header, action, data)
+	defer cancel()
 	// The bearer alone cannot establish the caller's snapshot identity.
 	if action == "gui_snapshot" && verifiedCaller(r) {
 		ctx = withSnapshotScope(ctx, source)
@@ -820,6 +821,7 @@ func (e *Engine) callRemoteRPC(ctx context.Context, h config.Host, action string
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+h.Token)
 	setPeerHeaders(req, e.store.Settings())
+	localapi.SetActivationBudget(req, action, body)
 	start := time.Now()
 	res, path, err := pc.roundTrip(req, control)
 	if errors.Is(err, errAuth) {

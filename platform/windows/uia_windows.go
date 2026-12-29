@@ -154,6 +154,17 @@ func (o *automation) describe(w ports.Window, c winRect, parent string) (ports.E
 	return el, ""
 }
 
+// AutoSetFocus belongs to this IUIAutomation2 instance. Always verify the
+// effective value before obtaining any element from the client.
+func (o *automation) setAutoFocus(enabled bool) bool {
+	var want uintptr
+	if enabled {
+		want = 1
+	}
+	var actual int32
+	return o.call(59, want) && o.call(58, uintptr(unsafe.Pointer(&actual))) && (actual != 0) == enabled
+}
+
 // Caller owns the COM apartment and releases the returned interface.
 func newAutomation(connection, transaction uintptr) (*automation, ports.GUIError) {
 	cls := syscall.GUID{Data1: 0xe22ad333, Data2: 0xb25f, Data3: 0x460c, Data4: [8]byte{0x83, 0xd0, 0x05, 0x81, 0x10, 0x73, 0x95, 0xc9}}
@@ -164,7 +175,7 @@ func newAutomation(connection, transaction uintptr) (*automation, ports.GUIError
 		return nil, unavailableGUI
 	}
 	// IUIAutomation2: avoid automatic focus and bound provider timeouts.
-	if !uia.call(59, 0) || !uia.call(61, connection) || !uia.call(63, transaction) {
+	if !uia.setAutoFocus(false) || !uia.call(61, connection) || !uia.call(63, transaction) {
 		uia.release()
 		return nil, unavailableGUI
 	}

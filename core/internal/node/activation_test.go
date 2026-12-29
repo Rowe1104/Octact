@@ -6,7 +6,9 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
+	"octact/core/internal/audit"
 	"octact/core/internal/mcp"
 	"octact/core/ports"
 )
@@ -15,6 +17,7 @@ type activationDesktop struct {
 	testDesktop
 	launched, active atomic.Bool
 	actions, inputs  atomic.Int32
+	shortDeadline    atomic.Bool
 }
 
 func (d *activationDesktop) Windows(context.Context, string) ([]ports.Window, ports.GUIError) {
@@ -24,14 +27,23 @@ func (d *activationDesktop) Windows(context.Context, string) ([]ports.Window, po
 	return []ports.Window{
 		{ID: "42", PID: 4242, Session: "test", Title: "Canvas", Foreground: d.active.Load()},
 		{ID: "43", PID: 5, Session: "test", Title: "Canvas"},
+		{ID: "45", PID: 6, Session: "test", Title: "Pending"},
 	}, ""
 }
-func (d *activationDesktop) Act(_ context.Context, w ports.Window, a ports.Action) error {
+func (d *activationDesktop) Act(ctx context.Context, w ports.Window, a ports.Action) error {
 	if a.Action != "activate" {
 		d.inputs.Add(1)
 		return ports.GUIError("ERR_INPUT_FAILED")
 	}
 	d.actions.Add(1)
+	if w.ID == "45" {
+		a.Report.ActivationStage = "window_pattern"
+		if until, ok := ctx.Deadline(); ok && time.Until(until) <= time.Second {
+			d.shortDeadline.Store(true)
+			return ports.GUIError("ERR_TIMEOUT")
+		}
+		return ports.GUIError("ERR_OUTCOME_UNKNOWN")
+	}
 	if w.ID == "43" {
 		a.Report.ActivationStage = "request"
 		return ports.GUIError("ERR_FOREGROUND_DENIED")
@@ -59,8 +71,8 @@ func (h *activationHost) StartProcess(req ports.ProcessRequest) (ports.ManagedPr
 func TestActivationViaMCPPeer(t *testing.T) {
 	d := new(activationDesktop)
 	h := &activationHost{testGUIHost: testGUIHost{d: d}}
-	_, target, _ := launchWithHost(t, h)
-	_, controller, _ := launch(t)
+	peer, target, _ := launchWithHost(t, h)
+	local, controller, _ := launch(t)
 	code := callJSON(t, target, "connection_code", map[string]any{})["code"]
 	callJSON(t, controller, "hosts_add", map[string]any{"alias": "lab", "code": code})
 	call := func(name, args, want string) string {
@@ -81,6 +93,9 @@ func TestActivationViaMCPPeer(t *testing.T) {
 			t.Fatal(string(raw))
 		}
 		if want == "ERR_FOREGROUND_DENIED" && (len(items) != 2 || !strings.HasPrefix(items[1].Text, "request ") || !strings.Contains(items[1].Text, "停止输入")) {
+			t.Fatal(string(raw))
+		}
+		if want == "ERR_OUTCOME_UNKNOWN" && (len(items) != 2 || !strings.HasPrefix(items[1].Text, "window_pattern ") || !strings.Contains(items[1].Text, "可能已改变")) {
 			t.Fatal(string(raw))
 		}
 		return items[0].Text
@@ -107,7 +122,20 @@ func TestActivationViaMCPPeer(t *testing.T) {
 	}
 	call("gui_wait", `,"window":"42","pid":4242,"text":"Red"`, "")
 	call("gui_act", `,"action":"activate","window":"43","pid":5`, "ERR_FOREGROUND_DENIED")
-	if h.starts.Load() != 1 || d.actions.Load() != 2 || d.inputs.Load() != 0 {
+	call("gui_act", `,"action":"activate","window":"45","pid":6`, "ERR_OUTCOME_UNKNOWN")
+	for _, engine := range []*Engine{local, peer} {
+		events, err := engine.log.Query(audit.Filter{Action: "gui_act"})
+		if err != nil || len(events) == 0 || events[0].ErrorCode != "ERR_OUTCOME_UNKNOWN" {
+			t.Fatal("missing unknown outcome audit", err)
+		}
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	_, err := controller.Call(ctx, "mcp", "gui_act", json.RawMessage(`{"host":"lab","action":"activate","window":"45","pid":6}`))
+	if err == nil || err.Error() != "ERR_TIMEOUT" || !d.shortDeadline.Load() {
+		t.Fatal("short activation budget lost", err)
+	}
+	if h.starts.Load() != 1 || d.actions.Load() != 4 || d.inputs.Load() != 0 {
 		t.Fatal("unexpected dispatch")
 	}
 }
