@@ -328,9 +328,8 @@ After review / 审阅脚本后执行
 sh install.sh --version {tag} --dry-run &&
   sh install.sh --version {tag}
 ```"""
-    parts = [intro]
-    if reviewed:
-        parts.append(reviewed)
+    # The updater shows only the first 2048 bytes. Keep migration advice first.
+    parts = [reviewed, intro] if reviewed else [intro]
     if marker:
         parts.append("<details><summary>Full Changelog / 完整提交记录</summary>\n\n"
                      + commits.strip() + "\n\n</details>")

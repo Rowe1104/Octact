@@ -89,6 +89,20 @@ class Actions(FakeGitHub):
         self.assertEqual(len(self.writes), len(self.assets) + 2)
         self.assertEqual(self.inspect.call_count, 1)
 
+    def test_reviewed_upgrade_notes_fit_client_preview(self):
+        log = Path(__file__).resolve().parents[2] / "CHANGELOG.md"
+        notes = log.read_text(encoding="utf-8").split("\n## v0.3.0\n", 1)[1].partition("\n## ")[0].strip()
+        reviewed = notes.partition(version.GENERATED)[0].strip()
+        source = f"[源码 {self.sha}](https://github.com/{version.REPO}/tree/{self.sha})"
+        body = publish.release_body("v0.3.0", self.sha, notes + "\n\n" + source)
+        # core/internal/update.notes limits its preview by UTF-8 bytes, not characters.
+        preview = body.encode()[:2048]
+        self.assertIn("MCP 客户端指向新目录中的 `octact-cli.exe`", reviewed)
+        self.assertIn("回退时恢复配套的旧程序、状态与客户端路径", reviewed)
+        self.assertIn(reviewed.encode(), preview)
+        self.assertTrue(body.startswith(reviewed + "\n\n" + source + "\n\n## Octact v0.3.0"))
+        self.assertLess(body.index("Choose a download"), body.index("<details>"))
+
     def test_bilingual_notes_and_replay(self):
         source = f"[源码 {self.sha}](https://github.com/{version.REPO}/tree/{self.sha})"
         row = "- 功能 · feat: 中文 ([12345678](https://github.com/Rowe1104/Octact/commit/12345678))"
