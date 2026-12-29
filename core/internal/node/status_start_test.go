@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"sync/atomic"
@@ -18,7 +19,7 @@ import (
 
 // Use the real status dispatcher, TLS pin and HTTP exchange, all inside the
 // virtual clock. Neither the LAN nor the mesh dial can leave the process.
-func statusFixture(t *testing.T) (*Engine, config.Host, func(context.Context, config.Host) (net.Conn, error)) {
+func statusFixture(t *testing.T, beforeBody ...func()) (*Engine, config.Host, func(context.Context, config.Host) (net.Conn, error)) {
 	t.Helper()
 	e := New(fixture{}, t.TempDir(), "test")
 	e.snapshot = func() string { return "" }
@@ -51,14 +52,81 @@ func statusFixture(t *testing.T) (*Engine, config.Host, func(context.Context, co
 				return
 			}
 			defer req.Body.Close()
+			// Drain TLS close_notify even while the response body is delayed.
+			// net.Pipe has no socket buffer.
+			go io.Copy(io.Discard, conn)
 			if req.Header.Get("Authorization") != "Bearer "+cfg.Token {
 				fmt.Fprint(conn, "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n")
 				return
 			}
 			body := fmt.Sprintf(`{"node_id":%q}`, cfg.NodeID)
-			fmt.Fprintf(conn, "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: %d\r\n\r\n%s", len(body), body)
+			fmt.Fprintf(conn, "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: %d\r\n\r\n", len(body))
+			for _, wait := range beforeBody {
+				wait()
+			}
+			fmt.Fprint(conn, body)
 		}()
 		return client, nil
+	}
+}
+
+func TestNamedStatusSharesColdDeadline(t *testing.T) {
+	// Opening times approximate the field observations. Completion after
+	// the previous cutoff is synthetic; an acquired connection is not proof
+	// that the peer will deliver a complete, authenticated response.
+	for _, tc := range []struct {
+		name                       string
+		join, connect, body, total int // virtual milliseconds
+		wantErr                    error
+	}{
+		{"route-seen", 8131, 6000, 300, 14431, nil},
+		{"late-open", 13000, 2500, 200, 15700, nil},
+		{"service-cold", 3560, 9000, 250, 12810, nil},
+		{"body-after-headers", 8857 + 1500, 4954, 250, 15561, nil},
+		{"body-over-deadline", 12000, 4954, 250, 17000, errOffline},
+		{"open-over-deadline", 18000, 0, 0, 17000, errOffline},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var responses atomic.Int32
+				done := make(chan struct{})
+				defer close(done)
+				e, h, dial := statusFixture(t, func() {
+					responses.Add(1)
+					select {
+					case <-time.After(time.Duration(tc.body) * time.Millisecond):
+					case <-done:
+					}
+				})
+				wait := func(ctx context.Context, ms int) error {
+					select {
+					case <-ctx.Done():
+						return ctx.Err()
+					case <-time.After(time.Duration(ms) * time.Millisecond):
+						return nil
+					}
+				}
+				e.dialer.PrepareMesh = func(ctx context.Context, _ config.Host) (bool, error) {
+					return true, wait(ctx, tc.join)
+				}
+				e.dialer.MeshDial = func(ctx context.Context, target config.Host) (net.Conn, error) {
+					if err := wait(ctx, tc.connect); err != nil {
+						return nil, err
+					}
+					return dial(ctx, target)
+				}
+				start := time.Now()
+				v, err := e.dispatch(t.Context(), "mcp", "host_status", []byte(`{"host":"lab"}`))
+				elapsed := time.Since(start)
+				t.Logf("elapsed=%v responses=%d err=%v", elapsed, responses.Load(), err)
+				if elapsed != time.Duration(tc.total)*time.Millisecond || err != tc.wantErr || err == nil && v.(Status).NodeID != h.NodeID {
+					t.Fatal("unexpected cold status")
+				}
+				if tc.connect > 0 && responses.Load() != 1 {
+					t.Fatal("missing or replayed request")
+				}
+			})
+		})
 	}
 }
 
@@ -69,13 +137,13 @@ func TestNamedStatusColdMesh(t *testing.T) {
 		ready := start.Add(7 * time.Second)
 		var dials atomic.Int32
 		var joins int
-		e.dialer.PrepareMesh = func(ctx context.Context, target config.Host) error {
+		e.dialer.PrepareMesh = func(ctx context.Context, target config.Host) (bool, error) {
 			joins++
 			select {
 			case <-ctx.Done():
-				return ctx.Err()
+				return false, ctx.Err()
 			case <-time.After(time.Until(ready)):
-				return nil
+				return true, nil
 			}
 		}
 		e.dialer.MeshDial = func(ctx context.Context, target config.Host) (net.Conn, error) {
@@ -111,14 +179,14 @@ func TestNamedStatusIsolationAndCancellation(t *testing.T) {
 		}
 		start := time.Now()
 		joining := make(chan struct{})
-		e.dialer.PrepareMesh = func(ctx context.Context, h config.Host) error {
+		e.dialer.PrepareMesh = func(ctx context.Context, h config.Host) (bool, error) {
 			if h.NodeID != slow.NodeID {
 				t.Error("unexpected mesh preparation")
-				return net.ErrClosed
+				return false, net.ErrClosed
 			}
 			close(joining)
 			<-ctx.Done()
-			return ctx.Err()
+			return false, ctx.Err()
 		}
 		e.dialer.LANDial = func(ctx context.Context, addr string) (net.Conn, error) {
 			if addr == fast.LANAddr {
@@ -154,10 +222,14 @@ func TestNamedStatusLimits(t *testing.T) {
 		e, h, dial := statusFixture(t)
 		e.dialer.LANDial = nil
 		var joins int
-		e.dialer.PrepareMesh = func(ctx context.Context, _ config.Host) error {
+		e.dialer.PrepareMesh = func(ctx context.Context, _ config.Host) (bool, error) {
 			joins++
-			<-ctx.Done() // No target route. Still let a real dial decide.
-			return nil
+			select {
+			case <-ctx.Done():
+				return false, ctx.Err()
+			case <-time.After(1500 * time.Millisecond):
+				return true, nil // No target route. Still let a real dial decide.
+			}
 		}
 		var dials atomic.Int32
 		e.dialer.MeshDial = func(ctx context.Context, target config.Host) (net.Conn, error) {
@@ -197,9 +269,9 @@ func TestNamedStatusLimits(t *testing.T) {
 func TestNamedStatusDoesNotPrepareOnOtherProbesOrLANAuthFailure(t *testing.T) {
 	e, h, _ := adaptivePair(t, nil)
 	h.Alias = "lab"
-	e.dialer.PrepareMesh = func(context.Context, config.Host) error {
+	e.dialer.PrepareMesh = func(context.Context, config.Host) (bool, error) {
 		t.Fatal("unexpected join")
-		return nil
+		return false, nil
 	}
 	lanDial := e.dialer.LANDial
 	e.dialer.LANDial = func(context.Context, string) (net.Conn, error) { return nil, net.ErrClosed }

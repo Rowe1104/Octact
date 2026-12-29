@@ -697,7 +697,7 @@ func (e *Engine) remoteStatus(parent context.Context, h config.Host) (Status, st
 }
 
 func (e *Engine) probeStatus(parent context.Context, h config.Host, namedMCP bool) (Status, string, error) {
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(transport.StatusProbeTimeout)
 	pc := e.getPeerClient(h)
 	req, err := http.NewRequestWithContext(parent, "GET", "https://"+h.LANAddr+"/v2/status", nil)
 	if err != nil {
@@ -709,24 +709,6 @@ func (e *Engine) probeStatus(parent context.Context, h config.Host, namedMCP boo
 	for i, p := range paths {
 		if parent.Err() != nil || !time.Now().Before(deadline) {
 			break
-		}
-		// Only charge the first foreign network join separately. LAN has
-		// already had its normal opportunity, and no request is replayed.
-		if namedMCP && p == mesh && e.dialer.PrepareMesh != nil && pc.coldMesh() {
-			start := time.Now()
-			join, cancel := context.WithTimeout(parent, meshPrimeBudget)
-			retire := context.AfterFunc(pc.dialCtx, cancel)
-			err := e.dialer.PrepareMesh(join, h)
-			retire()
-			cancel()
-			deadline = deadline.Add(time.Since(start))
-			if parent.Err() != nil || pc.dialCtx.Err() != nil {
-				break
-			}
-			if err != nil {
-				pc.failed(p, statusProbe, true)
-				continue
-			}
 		}
 		until := deadline
 		if i < len(paths)-1 {
@@ -745,7 +727,33 @@ func (e *Engine) probeStatus(parent context.Context, h config.Host, namedMCP boo
 				until = limit
 			}
 		}
+		// Only the initial foreign mesh attempt can borrow the prime budget.
+		// Share one cutoff across opening, virtual dial, TLS and the full body.
+		// Keep the normal slot for any other candidate.
+		pathStart := time.Now()
+		prepared := false
+		if namedMCP && p == mesh && e.dialer.PrepareMesh != nil && pc.coldMesh() {
+			join, cancel := context.WithDeadline(parent, until.Add(meshPrimeBudget))
+			retire := context.AfterFunc(pc.dialCtx, cancel)
+			prepared, err = e.dialer.PrepareMesh(join, h)
+			retire()
+			cancel()
+			if parent.Err() != nil || pc.dialCtx.Err() != nil {
+				break
+			}
+			if err != nil {
+				deadline = deadline.Add(min(time.Since(pathStart), meshPrimeBudget))
+				pc.failed(p, statusProbe, true)
+				continue
+			}
+			if prepared {
+				until = until.Add(meshPrimeBudget)
+			}
+		}
 		trial, stop := context.WithDeadline(parent, until)
+		if prepared {
+			trial = transport.WithPreparedStatus(trial)
+		}
 		start := time.Now()
 		var local, remote netip.Addr
 		trial = httptrace.WithClientTrace(trial, &httptrace.ClientTrace{GotConn: func(info httptrace.GotConnInfo) {
@@ -753,7 +761,8 @@ func (e *Engine) probeStatus(parent context.Context, h config.Host, namedMCP boo
 			remote = addrIP(info.Conn.RemoteAddr())
 		}})
 		res, used, err := pc.send(req.WithContext(trial), p)
-		if namedMCP && os.Getenv("OCTACT_TRACE_STATUS") == "1" {
+		trace := namedMCP && os.Getenv("OCTACT_TRACE_STATUS") == "1"
+		if trace {
 			// Do not log request metadata, addresses, credentials or error text.
 			fmt.Fprintf(os.Stderr, "octact status path=%s acquired=%t attempt_ms=%d\n",
 				p.String(), used, time.Since(start).Milliseconds())
@@ -763,14 +772,21 @@ func (e *Engine) probeStatus(parent context.Context, h config.Host, namedMCP boo
 			return Status{}, "", errAuth
 		}
 		if err == nil {
+			bodyStart := time.Now()
 			data, readErr := io.ReadAll(io.LimitReader(res.Body, 16384))
 			res.Body.Close()
 			var status Status
-			if readErr == nil && len(data) < 16384 && res.StatusCode == http.StatusOK && json.Unmarshal(data, &status) == nil {
+			valid := readErr == nil && len(data) < 16384 && res.StatusCode == http.StatusOK && json.Unmarshal(data, &status) == nil
+			if trace {
+				fmt.Fprintf(os.Stderr, "octact status body_ms=%d decoded=%t expired=%t\n",
+					time.Since(bodyStart).Milliseconds(), valid, trial.Err() != nil)
+			}
+			if valid && status.NodeID != h.NodeID {
 				stop()
-				if status.NodeID != h.NodeID {
-					return Status{}, "", errAuth
-				}
+				return Status{}, "", errAuth
+			}
+			if valid && trial.Err() == nil {
+				stop()
 				pc.success(p, statusProbe, time.Since(start), 0)
 				if res.Header.Get(featureHeader) == "direct-1 blocks-1" {
 					pc.blocks.Store(true)
@@ -784,6 +800,9 @@ func (e *Engine) probeStatus(parent context.Context, h config.Host, namedMCP boo
 		stop()
 		if parent.Err() != nil {
 			break
+		}
+		if prepared {
+			deadline = deadline.Add(min(time.Since(pathStart), meshPrimeBudget))
 		}
 		pc.failed(p, statusProbe, !used)
 	}

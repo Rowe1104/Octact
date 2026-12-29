@@ -56,10 +56,10 @@ func TestPrepareStatusSharesOpening(t *testing.T) {
 		short, cancel := context.WithTimeout(t.Context(), time.Second)
 		defer cancel()
 		start := time.Now()
-		if d.PrepareMesh(short, h) == nil || time.Since(start) != time.Second {
+		if cold, err := d.PrepareMesh(short, h); cold || err == nil || time.Since(start) != time.Second {
 			t.Fatal("short waiter did not detach")
 		}
-		if err := d.PrepareMesh(t.Context(), h); err != nil || time.Since(start) != 6*time.Second {
+		if cold, err := d.PrepareMesh(t.Context(), h); !cold || err != nil || time.Since(start) != 6*time.Second {
 			t.Fatal("lost in-flight open", err)
 		}
 		if _, err := d.MeshDial(t.Context(), h); err != net.ErrClosed || opens.Load() != 1 {
@@ -85,6 +85,61 @@ func TestAwaitTargetUsesExactRouteAndDeadline(t *testing.T) {
 		}
 		if awaitTarget(ctx, "10.1.2.5", list) || time.Since(start) != 10*time.Second {
 			t.Fatal("missing target ignored deadline")
+		}
+	})
+}
+
+// A deliberately empty routing table and timed-out virtual TCP attempts.
+// No WASM instance, relay or real socket is opened.
+type statusMeshNode struct {
+	*et.Instance
+	queries, dials int
+}
+
+func (n *statusMeshNode) ListRoute(context.Context) ([]*et.Route, error) {
+	n.queries++
+	return nil, nil
+}
+
+func (n *statusMeshNode) Dial(ctx context.Context, _, _ string) (net.Conn, error) {
+	n.dials++
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func TestPreparedStatusDialUsesOneRouteWaitAndOriginalDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := NewMeshSupervisor(t.Context(), "local", nil)
+		defer s.Close()
+		node := new(statusMeshNode)
+		m := &Mesh{node: node, opened: time.Now()}
+		s.openFn = func(context.Context, MeshConfig) (*Mesh, error) { return m, nil }
+		s.StartClient(MeshConfig{Hostname: "test"})
+		h := config.Host{MeshIP: "10.79.67.1", MeshName: "group", MeshSecret: config.Secret()}
+		start := time.Now()
+		ctx, cancel := context.WithTimeout(t.Context(), 13*time.Second)
+		defer cancel()
+		if cold, err := s.prepareStatus(ctx, h); !cold || err != nil || time.Since(start) != routeWait {
+			t.Fatal("unbounded route observation", cold, err, time.Since(start))
+		}
+		queries := node.queries
+		// net/http detaches the request deadline when creating its dial context.
+		dial := context.WithoutCancel(WithPreparedStatus(ctx))
+		if _, err := s.DialMesh(dial, h); err == nil || time.Since(start) != 13*time.Second || node.queries != queries || node.dials < 4 {
+			t.Fatal("wrong dial budget or repeated route wait", err, time.Since(start), node.queries, node.dials)
+		}
+		short, stop := context.WithTimeout(t.Context(), 4*time.Second)
+		defer stop()
+		if _, err := s.prepareStatus(short, h); err != nil || node.queries != queries {
+			t.Fatal("short deadline spent on route observation", err)
+		}
+		m.opened = time.Now().Add(-time.Minute)
+		if cold, err := s.prepareStatus(t.Context(), h); cold || err != nil {
+			t.Fatal("mature mesh marked cold", cold, err)
+		}
+		start = time.Now()
+		if _, err := m.Dial(t.Context(), h.MeshIP, VirtualPort); err == nil || time.Since(start) != meshDialTimeout {
+			t.Fatal("standard dial budget changed", err, time.Since(start))
 		}
 	})
 }
