@@ -8,11 +8,12 @@ import os
 import re
 import stat
 import subprocess
+import time
 import zipfile
 
 import bundle
 from bundle import TARGETS, digest, filename, sums, unique
-from version import REPO, STABLE, checked_notes, git, require
+from version import REPO, STABLE, checked_notes, git, planned_notes, require
 
 OWNER = REPO.split("/")[0]
 OWNER_ID = 57236132
@@ -28,8 +29,13 @@ CHECKS = {
 }
 
 
+# The publisher removes its step token from the process environment before
+# invoking Git or reading archives. Only the GitHub API client needs it.
+actions_token = None
+
+
 def api(path, method="GET", payload=None, *, binary=False):
-    """Use gh's own login. Fixed absolute endpoints also avoid custom API host settings."""
+    """Use fixed github.com endpoints. Never retry a write with uncertain status."""
     upload = isinstance(payload, bytes)
     host = "uploads" if upload else "api"
     suffix = path if path == "/user" else "/repos/" + REPO + path
@@ -39,10 +45,18 @@ def api(path, method="GET", payload=None, *, binary=False):
         mime = "application/octet-stream" if upload else "application/json"
         payload = payload if upload else json.dumps(payload).encode()
         cmd += ["--input", "-", "-H", "Content-Type: " + mime, "-H", f"Content-Length: {len(payload)}"]
-    result = subprocess.run(cmd, input=payload, capture_output=True, timeout=180)
+    env = {**os.environ, "GH_TOKEN": actions_token} if actions_token else None
+    for delay in ((0, 2, 5) if method == "GET" else (0,)):
+        if delay:
+            time.sleep(delay)
+        try:
+            result = subprocess.run(cmd, input=payload, capture_output=True, timeout=180, env=env)
+        except subprocess.TimeoutExpired:
+            continue
+        if result.returncode == 0:
+            return result.stdout if binary else json.loads(result.stdout, object_pairs_hook=unique)
     # gh errors and redirects can contain private URLs. Do not echo headers or stderr.
-    require(result.returncode == 0, f"gh {method} {path} failed, inspect remote state before retrying")
-    return result.stdout if binary else json.loads(result.stdout, object_pairs_hook=unique)
+    raise ValueError(f"gh {method} {path} failed, inspect remote state before retrying")
 
 
 def owner(user):
@@ -93,7 +107,11 @@ def ci(env):
             env["GITHUB_REF"] == "refs/tags/" + tag and env["GITHUB_EVENT_NAME"] == "push" and
             env["GITHUB_ACTOR_ID"] == str(OWNER_ID) and env["GITHUB_TRIGGERING_ACTOR"] == OWNER and
             env["GITHUB_WORKFLOW_REF"] == f"{REPO}/{WORKFLOW}@refs/tags/{tag}", "untrusted tag push")
-    checked_notes(tag, sha)
+    require(env["GITHUB_REF_PROTECTED"] == "true" and env["GITHUB_WORKFLOW_SHA"] == sha
+            and env["GITHUB_REPOSITORY_ID"] == str(REPO_ID), "unprotected tag or wrong workflow")
+    published, existing = history(tag)
+    require(not existing, "tag already has a release")
+    planned_notes(tag, sha, published)
     main_ci(sha)
     check_ref(tag, sha)
 
@@ -174,7 +192,7 @@ class Candidate:
                 "invalid candidate artifact")
         return item["id"], item["digest"], item["size_in_bytes"]
 
-    def download(self, artifact):
+    def download(self, artifact, *, inspect_payload=True):
         artifact_id, checksum, size = artifact
         data = api(f"/actions/artifacts/{artifact_id}/zip", binary=True)
         require(len(data) == size and checksum == "sha256:" + digest(data), "artifact ZIP changed")
@@ -187,12 +205,14 @@ class Candidate:
             for entry in members:
                 name = entry.filename
                 require(name == entry.orig_filename and name in names | {"SHA256SUMS"} and name not in files
-                        and entry.file_size > 0 and stat.S_IFMT(entry.external_attr >> 16) in (0, stat.S_IFREG),
+                        and 0 < entry.file_size <= (4096 if name == "SHA256SUMS" else 96 << 20)
+                        and stat.S_IFMT(entry.external_attr >> 16) in (0, stat.S_IFREG),
                         "unexpected candidate entry")
                 files[name] = src.read(entry)
         require(digest(files["SHA256SUMS"]) == self.checksum and
                 sums({k: files[k] for k in names}) == files["SHA256SUMS"], "unreviewed or altered packages")
-        bundle.verify_release(files, self.tag, self.sha)
+        if inspect_payload:
+            bundle.verify_release(files, self.tag, self.sha)
         return files
 
 
@@ -202,27 +222,39 @@ def gate(candidate):
     main_ci(candidate.sha)
     check_ref(candidate.tag, candidate.sha)
     require(api("/immutable-releases")["enabled"] is True, "immutable releases required")
+    _, existing = history(candidate.tag)
+    require(not existing or existing["draft"] is True, "already published release")
+    return artifact, existing["id"] if existing else None
+
+
+def history(tag):
     refs = api("/git/matching-refs/tags/v")
     tags = [ref["ref"].removeprefix("refs/tags/") for ref in refs]
     stable = {tuple(map(int, m.groups())): t for t in tags if (m := STABLE.fullmatch(t))}
-    require(stable and stable[max(stable)] == candidate.tag, "not latest stable tag")
-    rid = None
+    require(stable and stable[max(stable)] == tag, "not latest stable tag")
+    published = set()
+    existing = None
     page = 1
     while True:
         rows = api(f"/releases?per_page=100&page={page}")
         for row in rows:
-            if row["tag_name"] == candidate.tag:
-                require(rid is None and row["draft"], "ambiguous or already published release")
-                rid = row["id"]
+            name = row["tag_name"]
+            if name == tag:
+                require(existing is None, "ambiguous release")
+                existing = row
+            elif STABLE.fullmatch(name) and not row["draft"] and not row["prerelease"]:
+                require(name in tags and name not in published and row["immutable"] is True,
+                        "missing tag, duplicate or mutable previous release")
+                published.add(name)
         if len(rows) < 100:
-            return artifact, rid
+            return published, existing
         page += 1
 
 
-def validate(rid, metadata, assets):
+def validate(rid, metadata, assets, author=owner):
     draft = api(f"/releases/{rid}")
-    require(draft["id"] == rid and owner(draft["author"]) and
-            all(draft[key] == value for key, value in metadata.items()), "release metadata mismatch")
+    require(draft["id"] == rid and author(draft["author"]) and
+            all(draft.get(key) == value for key, value in metadata.items()), "release metadata mismatch")
     items = api(f"/releases/{rid}/assets?per_page=100")
     seen = set()
     for item in items:
@@ -238,16 +270,31 @@ def release(mode, candidate, notes, draft_id=None):
     require(mode in ("preview", "draft", "publish"), "unknown operation")
     artifact, rid = gate(candidate)
     assets = candidate.download(artifact)
+    metadata = release_metadata(candidate, artifact, notes)
+    rid = complete_draft(mode, rid, metadata, assets, lambda: gate(candidate), artifact, owner)
+    if mode == "preview":
+        return
+    if mode == "draft":
+        print("Verified draft", rid)
+        return
+    require(rid and rid == draft_id, "wrong draft")
+    publish_draft(candidate, rid, metadata, assets, owner)
+
+
+def release_metadata(candidate, artifact, notes):
     binding = f"<!-- {candidate.name} artifact={artifact[0]} {artifact[1]} -->"
     tag = candidate.tag
-    metadata = {"tag_name": tag, "target_commitish": candidate.sha, "name": "Octact " + tag,
-                "body": notes + "\n\n" + binding, "draft": True, "prerelease": False}
+    return {"tag_name": tag, "target_commitish": candidate.sha, "name": "Octact " + tag,
+            "body": notes + "\n\n" + binding, "draft": True, "prerelease": False}
+
+
+def complete_draft(mode, rid, metadata, assets, recheck, artifact, author):
     attempted = set()
     while True:
-        require(gate(candidate) == (artifact, rid), "candidate or release changed")
-        missing = validate(rid, metadata, assets) if rid else set(assets)
+        require(recheck() == (artifact, rid), "candidate or release changed")
+        missing = validate(rid, metadata, assets, author) if rid else set(assets)
         if mode == "preview":
-            print(tag, rid, "missing", sorted(missing), metadata["body"])
+            print(metadata["tag_name"], rid, "missing", sorted(missing), metadata["body"])
             return
         if not missing:
             break
@@ -259,17 +306,23 @@ def release(mode, candidate, notes, draft_id=None):
             rid = api("/releases", "POST", metadata)["id"]
         else:
             api(f"/releases/{rid}/assets?name={name}", "POST", assets[name])
-    if mode == "draft":
-        print("Verified draft", rid)
-        return
-    require(rid and rid == draft_id, "wrong draft")
+    return rid
+
+
+def publish_draft(candidate, rid, metadata, assets, author):
     api(f"/releases/{rid}", "PATCH", {"draft": False, "make_latest": "true"})
+    verify_publication(candidate, rid, metadata, assets, author)
+
+
+def verify_publication(candidate, rid, metadata, assets, author):
+    tag = candidate.tag
     check_ref(tag, candidate.sha)
-    require(not validate(rid, {**metadata, "draft": False, "immutable": True}, assets), "incomplete publication")
+    require(not validate(rid, {**metadata, "draft": False, "immutable": True}, assets, author),
+            "incomplete publication")
     latest = api("/releases/latest")
     require(latest["immutable"] is True and latest["tag_name"] == tag and latest["id"] == rid,
             "unexpected latest, stop distribution")
-    print(f"Verified https://github.com/{REPO}/releases/tag/{tag}")
+    print(f"Verified Release metadata https://github.com/{REPO}/releases/tag/{tag}")
 
 
 def main():

@@ -1,14 +1,17 @@
-# 单一稳定版本发布
+# 稳定标签自动发布
 
-## 准备
+**推送正式标签即启动公开发布。** 维护者须在推送前取得打标签和公开发布两项授权，审定版本、变更说明、许可、安装与实机验收结果。流程无需中途批准、本机发布程序、PAT 或额外服务。普通分支推送、PR、预发布标签和标签删除均不触发正式发布。
 
-1. 维护者审定版本、变更说明、对应源码与许可。根目录 CHANGELOG.md 顶部必须为 `## vX.Y.Z` 和非空说明。`python packaging/release/version.py` 可按提交历史建议版本，`--write` 会改写草稿，须人工复核。正式版本取已审核的稳定标签，各段使用规范十进制且不超过 65535。
-2. 核对受保护 main 的完整提交和成功 push CI。必需任务为 `checks` 及四个 `native`，精确名称见 [CHECKS](../../packaging/release/publish.py)。分支保护和不可变发布设置由维护者在仓库单独核对。确认 Windows、Linux 两种架构的实机和安装验收。
-3. 取得明确授权后，由仓库所有者在该 main 提交创建并推送唯一轻量标签 `vX.Y.Z`。[Release 工作流](../../.github/workflows/release.yml)只读，执行校验和候选构建，不持有发布写权限。
+## 发版前
 
-## 生成候选
+1. 仓库所有者核对默认分支为受保护的 main，正式标签规则禁止更新和删除，Settings 中已开启不可变发布。内置令牌没有[管理读取权限](https://docs.github.com/en/rest/repos/repos#check-if-immutable-releases-are-enabled-for-a-repository)，无法在公开前查询该设置。工作流核验历史正式版不可变，公开后检查新版本的 `immutable`。历史状态不能保证当前开关仍开启。
+2. 从完整远端历史和**已公开的稳定 Release** 推导版本。根目录 CHANGELOG.md 保留历史原文，顶部为 `## vX.Y.Z` 和非空说明。使用 [version.py](../../packaging/release/version.py) 核对生成的提交记录。每段是无前导零的十进制整数，最大 65535。首版为 v0.1.0，后续按非合并提交的最高变更级别递增，破坏性变更升主版本，feat 升次版本，fix、perf、revert 升补丁。单纯流程调整用 `ci(release): ...`，不新增发布项。
+3. 本地离线建议默认考虑全部已合并标签。存在未发布或已撤销的标签时，在独立副本中核实远端 Release 和标签，向 `--published` 列出全部已公开的稳定版本。例如 `python -B packaging/release/version.py --published v0.1.0 v0.2.0`。需要更新说明时加 `--write`，审阅后合入主干。Actions 自动分页读取正式版，排除草稿、预发布和本次标签，检查版本、历史和生成段完全一致。不要复用或移动旧标签。
+4. 等待目标 main 提交的 push CI 成功，须有 `checks` 和四个 [native 任务](../../packaging/release/publish.py)。所有者在该提交上新建并单独推送一个受保护的轻量标签 `vX.Y.Z`。发布期间让 main 保持在该 SHA，避免同时发布多个版本。
 
-四台原生 runner 各生产 CLI 和桌面安装包。只上传 dist/installers 中的 Setup.exe 和 .deb，内部 ZIP 与 tar.gz 不作为产品分发。汇总只接受同一仓库、提交、标签、run ID 和 attempt 的四份产物，并核对 GitHub artifact 摘要。失败后先排查原因，需要重新生成候选时完整重跑，避免混用不同轮次的文件。
+## 从标签到候选
+
+[Octact release candidate](../../.github/workflows/release.yml) 只读，限定官方仓库、所有者及其重跑、创建事件、受保护标签、当前 main 和成功的同 SHA CI。校验通过后运行公共检查与四个原生任务。每个 runner 生成 CLI 和桌面安装包，只收集 dist/installers 中的 Setup.exe 和 .deb。汇总限定同仓库、SHA、标签、run ID、attempt 的四个 artifact，校验摘要、成员和载荷。候选保留 7 天。
 
 候选共 **10 个文件**。`<tag>` 含 v，`<arch>` 分别取 amd64 和 arm64。
 
@@ -19,19 +22,24 @@
 | `Octact-source-<tag>.zip` | 1 |
 | `SHA256SUMS` | 1 |
 
-校验表逐行列出其他九份文件，按文件名排序，小写 SHA-256 与文件名之间为两个空格，LF 结尾。每个资产最多 96 MiB，校验表最多 4096 字节。Windows 由 Inno Setup 生成当前用户安装程序，Linux 提供 Debian 软件包。桌面版安装五份可读的技能文档。两版都可通过 setup --skills-dir 导出内置技能。收集和本地发布前均校验安装包头、平台、版本、实际载荷、资源摘要、许可和 SBOM。源码包含本仓库提交、两份固定来源的 EasyTier 源码与[重建说明](../easytier.md)。
+校验表逐行列出其他九份文件，按文件名排序，小写 SHA-256 与文件名之间为两个空格，LF 结尾。每个资产最多 96 MiB，校验表最多 4096 字节。Windows 由 Inno Setup 生成当前用户安装程序，Linux 提供 Debian 软件包。桌面版安装五份可读的技能文档。两版都可通过 setup --skills-dir 导出内置技能。收集和只读复验时均校验安装包头、平台、版本、实际载荷、资源摘要、许可和 SBOM。源码包含本仓库提交、两份固定来源的 EasyTier 源码与[重建说明](../easytier.md)。
 
-## 审核与发布
+## 自动发布与权限
 
-从运行摘要记录 tag、完整 SHA、run ID、attempt 和 **SHA256SUMS 文件本身**的 SHA-256。解开候选 artifact，在目录内执行 `sha256sum -c SHA256SUMS`。核对程序版本、凭据保护、真实桌面、跨机操作、升级和回滚。候选保留 7 天。
+[Octact publish](../../.github/workflows/publish.yml) 由候选工作流完成事件触发。两个任务均检出该事件对应的默认分支 SHA，禁用凭据持久化，不恢复缓存，也不运行候选中的代码。全仓库通过同一个并发组串行发布。只允许最高稳定标签，旧触发器不能覆盖新版本。
 
-在完整、干净、HEAD 位于对应提交且已有本地标签的官方仓库副本，用仓库所有者的本机 gh 登录。不设置 GH_TOKEN、GITHUB_TOKEN 或调试输出。以下 Bash 变量替换为已核准记录。
+- `verify` 只有 contents 和 actions 读取权限。[Actions 入口](../../packaging/release/actions_publish.py) 通过 API 复验候选工作流路径、ID、仓库、所有者、七项任务、提交和轮次，下载唯一候选，校验 ZIP、清单和全部载荷。只输出 artifact ID 和 SHA-256。
+- `publish` 单独获得 `contents: write` 与 `actions: read`，仅脚本步骤显式接收内置令牌。再次验证来源和候选绑定后，在内存中核对 ZIP 和九项校验和。凭据只交给固定 GitHub API 的 gh 子进程。旧本机入口仍限制为所有者本机身份，禁止在 Actions 使用，不能接管机器人草稿。
+- 每次写入前复查主干、CI、标签、候选和同名发布。由 github-actions[bot] 创建唯一草稿，正文含审核说明、源码 SHA 和候选绑定。逐个核对名称、上传状态、长度、摘要。全部吻合后仅一次切换为正式版和 Latest。随后检查标签、不可变属性、正文、Latest 和匿名可见的资产目录，并从公开链接下载十个文件逐字节比对。
 
-```sh
-args=(--tag "$TAG" --sha "$SHA" --run "$RUN" --attempt "$ATTEMPT" --sums "$SUMS_DIGEST")
-python3 -B packaging/release/publish.py preview "${args[@]}"
-```
+## 失败与恢复
 
-预览只读。获得草稿写入授权后才运行 `python3 -B packaging/release/publish.py draft "${args[@]}" --confirm`，核对返回的单个草稿 ID、说明和十个附件。上传中断先重新预览，来源一致时可补齐缺项。未知资产或摘要冲突要先排查。
+| 现象 | 处理 |
+| --- | --- |
+| 候选失败或混用轮次 | 查明原因，在没有同名草稿时完整重跑候选。仅重跑部分构建任务无法通过同一 attempt 检查。 |
+| 发布失败或写请求响应不明 | 先检查远端状态与两个运行摘要。在保留期内重跑原 **Octact publish**，保持原候选 run 和 attempt。相同来源、作者、正文及摘要的草稿只补缺项，公开版本只回验。 |
+| 草稿重名、残缺的 starter、额外文件、正文或摘要冲突、候选过期 | 停止并交维护者核查。自动化不删除草稿或附件，不混用新旧构建，不改规则或标签。任何清理须单独授权。 |
+| main 已移动、版本错误、最新标签变化 | 停止并重新评估发布计划。不要强推、回移或重建已存在的标签。 |
+| 已公开但回验失败 | 立即停止分发并检查公开页面和下载。仅网络或可见性延迟时可按上文重跑发布回验。不可变版本不能原地替换，内容错误按新版本修复，客户端恢复见[升级与回滚](updates.md)。 |
 
-获得公开发布授权后才运行 `python3 -B packaging/release/publish.py publish "${args[@]}" --draft-id "$ID" --confirm`。脚本复核标签、main、候选、草稿和每个上传摘要，发布后回读 immutable 与 latest。若回读异常，先检查实际远端状态，不要重复发布或改写旧标签。
+[本地验证](build.md)使用临时 Git 仓库和模拟的 GitHub API，不创建真实远端标签、草稿或 Release。真实 Actions 令牌权限、原生安装和公开下载仍需在获授权的正式流程中验收。

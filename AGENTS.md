@@ -17,4 +17,4 @@
 1. 有远端先 fetch，默认以最新远端 main 建独立分支与工作树。指定基线的任务按指定提交开展。无远端记录本地 main，不自行绑定。
 2. Windows 临时目录、下载缓存、构建、测试和归档全部放非系统盘。严禁提交产物、临时脚本、日志、凭据、证书、主机记录、审计或本地数据库。
 3. 遵循 Conventional Commits。按[构建指南](docs/development/build.md)与[贡献规范](docs/development/guidelines.md)检查完整差异、编码、`git diff --check`、自动化测试和四目标构建。涉及 UI 要附脱敏实拍，明确区分交叉编译、原生执行与跨机验证。
-4. 未经维护者明确授权，不推送、不创建或合并 PR、不打标签、不发布 Release、不修改许可证。开 PR 的执行者跟进至可合并。单一稳定 tag 的候选生产、校验与发布见[发布指南](docs/development/releasing.md)。
+4. 未经维护者明确授权，不推送、不创建或合并 PR、不打标签、不发布 Release、不修改许可证。开 PR 的执行者跟进至可合并。正式标签会自动公开为 Latest，推送前必须同时取得打标签与发布授权。候选生产、校验与恢复见[发布指南](docs/development/releasing.md)。
