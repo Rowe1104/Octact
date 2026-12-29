@@ -252,3 +252,60 @@ func TestInstanceDirPreservedInMCPConfigs(t *testing.T) {
 		}
 	}
 }
+
+func TestComputerUseMigration(t *testing.T) {
+	const original = "---\nname: octact-gui-control\ndescription: 使用 Octact 枚举跨机窗口、定位控件、执行操作并核验截图。\n---\n\n" +
+		"# 桌面语义操作\n\n" +
+		"1. 通过 `host_status {\"host\":\"win\"}` 检查 has_display。无头 Linux 返回 ERR_HEADLESS_DISPLAY 时停止桌面操作，改用 `process_list {\"host\":\"linux\"}` 或命令诊断。锁屏或权限不足时报告原始错误。\n" +
+		"2. 用 `gui_windows {\"host\":\"win\"}` 确认标题与进程，取实际窗口 ID 替换示例。用 `gui_snapshot {\"host\":\"win\",\"window\":\"42\"}` 按角色、名称和 enabled 选择唯一控件。\n" +
+		"3. 优先用当前 ref 调用 `gui_act {\"host\":\"win\",\"window\":\"42\",\"action\":\"click\",\"ref\":\"save\"}`。遇到 ERR_ELEMENT_STALE 时重新获取控件树。仅在无法语义定位且确认坐标后才用 x 和 y。\n" +
+		"4. 用 `gui_capture {\"host\":\"win\",\"window\":\"42\"}` 核验预期变化，必要时再查控件树。结果不明时先核实状态，避免重复点击。\n"
+	if !managedLegacy([]byte(original)) {
+		t.Fatal("legacy fixture drift")
+	}
+	for _, tc := range []string{"upgrade", "modified", "collision", "remove"} {
+		t.Run(tc, func(t *testing.T) {
+			m := sandbox(t)
+			c := m.List()[2]
+			old := filepath.Join(c.SkillsDir, legacySkill, "SKILL.md")
+			dst := filepath.Join(c.SkillsDir, "octact-computer-use", "SKILL.md")
+			put(t, old, original)
+			extra := filepath.Join(filepath.Dir(old), "notes")
+			put(t, extra, "keep")
+			if tc == "modified" {
+				put(t, old, original+"个人修改")
+			}
+			if tc == "collision" {
+				put(t, dst, "mine")
+			}
+			for range 2 {
+				r, err := m.Change(Request{Agent: "codex", InstallSkills: true}, tc == "remove")
+				if err != nil || (r.Results[0].Error != "") != (tc == "collision") {
+					t.Fatal(r, err)
+				}
+			}
+			if tc == "collision" {
+				if get(t, dst) != "mine" || get(t, old) != original {
+					t.Fatal("collision overwritten")
+				}
+				return
+			}
+			if m.List()[2].SkillsInstalled != (tc != "remove") {
+				t.Fatal("detection")
+			}
+			if tc == "modified" {
+				if get(t, old) != original+"个人修改" {
+					t.Fatal("lost edits")
+				}
+			} else if exists(old) {
+				t.Fatal("old copy retained")
+			}
+			if get(t, extra) != "keep" {
+				t.Fatal("lost adjacent file")
+			}
+			if _, err := m.Change(Request{Agent: "codex"}, true); err != nil || exists(dst) {
+				t.Fatal(err)
+			}
+		})
+	}
+}

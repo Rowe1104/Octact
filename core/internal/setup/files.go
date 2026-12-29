@@ -2,6 +2,7 @@ package setup
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -108,37 +109,73 @@ func replace(path string, old, next []byte) (string, error) {
 	return backup, atomicWrite(path, next)
 }
 
+// The previous exporter used no ownership manifest. Only the exact
+// published bytes are evidence that this is the unedited v0.3.0 skill.
+const legacySkill = "octact-gui-control"
+const legacyDigest = "4a77c5d918b690f74b4ce25dcfe7349d9e94dcb5114ebbbdcee576b59bcc7024"
+
+func managedLegacy(data []byte) bool {
+	return fmt.Sprintf("%x", sha256.Sum256(data)) == legacyDigest
+}
+
+// Never remove a directory recursively. Recheck the file immediately
+// before removal and leave adjacent files and backups alone.
+func removeSkill(path string, expected []byte) error {
+	current, err := read(path)
+	if err != nil {
+		return err
+	}
+	if current == nil {
+		return nil
+	}
+	if !bytes.Equal(expected, current) {
+		return fmt.Errorf("skill changed during setup: %s", path)
+	}
+	if err = os.Remove(path); err != nil {
+		return err
+	}
+	folder := filepath.Dir(path)
+	if entries, e := os.ReadDir(folder); e == nil && len(entries) == 0 {
+		return os.Remove(folder)
+	}
+	return nil
+}
+
 func writeSkills(dir string, remove bool, r *Result) error {
 	var preserved error
 	for _, s := range skills.All() {
-		folder := filepath.Join(dir, s.Name)
-		path := filepath.Join(folder, "SKILL.md")
+		path := filepath.Join(dir, s.Name, "SKILL.md")
 		old, err := read(path)
 		if err != nil {
 			return err
 		}
-		if remove {
-			if old == nil {
-				continue
-			}
-			if string(old) != s.Content {
-				preserved = errors.Join(preserved, fmt.Errorf("preserved modified skill %s", path))
-				continue
-			}
-			if err = os.Remove(path); err != nil {
+		if old != nil && string(old) != s.Content {
+			preserved = errors.Join(preserved, fmt.Errorf("preserved modified skill %s", path))
+			continue
+		}
+		if remove && old != nil {
+			if err = removeSkill(path, old); err != nil {
 				return err
 			}
-			// A user may have added files. Only remove the now-empty directory.
-			if entries, e := os.ReadDir(folder); e == nil && len(entries) == 0 {
-				if err = os.Remove(folder); err != nil {
-					return err
-				}
-			}
-		} else if string(old) != s.Content {
-			if _, err = replace(path, old, []byte(s.Content)); err != nil {
+		} else if !remove && old == nil {
+			if _, err = replace(path, nil, []byte(s.Content)); err != nil {
 				return err
 			}
 			r.SkillsWritten++
+		}
+	}
+	// A conflicting destination must never cost the user their old copy.
+	if preserved != nil && !remove {
+		return preserved
+	}
+	path := filepath.Join(dir, legacySkill, "SKILL.md")
+	old, err := read(path)
+	if err != nil {
+		return err
+	}
+	if managedLegacy(old) {
+		if err = removeSkill(path, old); err != nil {
+			return err
 		}
 	}
 	return preserved

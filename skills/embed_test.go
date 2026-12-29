@@ -9,7 +9,7 @@ import (
 )
 
 func TestEmbeddedCatalog(t *testing.T) {
-	want := map[string]bool{"octact-remote-ops": true, "octact-multi-host-dev": true, "octact-file-transfer": true, "octact-gui-control": true, "octact-setup": true}
+	want := map[string]bool{"octact-remote-ops": true, "octact-multi-host-dev": true, "octact-file-transfer": true, "octact-computer-use": true, "octact-setup": true}
 	for _, s := range All() {
 		if !want[s.Name] || !utf8.ValidString(s.Content) || strings.ContainsAny(s.Content, "\r\ufeff\ufffd") || s.Title == "" || s.Description == "" {
 			t.Fatalf("invalid skill %s", s.Name)

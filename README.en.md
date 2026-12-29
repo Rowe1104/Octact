@@ -35,4 +35,4 @@ octact setup --list
 octact setup --agent codex
 ```
 
-[22 MCP tools, resources and prompts](docs/architecture/protocol-and-mcp.md) · [Desktop](docs/desktop.md) · [Updates and rollback](docs/development/updates.md) · [Build](docs/development/build.md) · [Apache-2.0](LICENSE)
+[23 MCP tools, resources and prompts](docs/architecture/protocol-and-mcp.md) · [Desktop](docs/desktop.md) · [Updates and rollback](docs/development/updates.md) · [Build](docs/development/build.md) · [Apache-2.0](LICENSE)

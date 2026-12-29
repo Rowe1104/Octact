@@ -90,6 +90,7 @@ def windows():
             require(w.path and pid > 0)
             key = str(pid) + "-" + w.path
             yield w, dict(Session=epoch, ID=key, PID=pid, Title=w.get_name() or "",
+                          Foreground=states.contains(Atspi.StateType.ACTIVE), Client=rect(r),
                           Elevated=False, Minimized=False, Logical=rect(r), Physical=rect(r), Scale=1)
 
 
@@ -112,10 +113,19 @@ def tree(parent, extent, prefix="", depth=0):
         kind = {Atspi.Role.PUSH_BUTTON:"button", Atspi.Role.ENTRY:"input",
                 Atspi.Role.TEXT:"text", Atspi.Role.LABEL:"text",
                 Atspi.Role.CHECK_BOX:"checkbox"}.get(role, "unknown")
-        yield node, dict(ID=node.path, Parent=prefix, Role=kind, Name=node.get_name() or "",
-                         Enabled=states.contains(Atspi.StateType.ENABLED),
-                         Bounds=dict(start=start, end=end))
-        yield from tree(node, extent, node.path, depth+1)
+        # Bind a path to this helper instance, process and presentation.
+        identity = (epoch, node.get_process_id(), node.path, prefix, kind, node.get_name(), start, end)
+        ref = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()[:32]
+        item = dict(ID=ref, Parent=prefix, Role=kind, Name=node.get_name() or "",
+                    Enabled=states.contains(Atspi.StateType.ENABLED),
+                    Bounds=dict(start=start, end=end))
+        if states.contains(Atspi.StateType.FOCUSED):
+            item["Focused"] = True
+        if kind == "input" and states.contains(Atspi.StateType.EDITABLE):
+            require(node.get_character_count() <= 16384, "ERR_LIMIT")
+            item["Value"] = node.get_text(0, -1)
+        yield node, item
+        yield from tree(node, extent, ref, depth+1)
 
 
 def portal_for(win, remote):
@@ -155,7 +165,7 @@ def call(method, p):
     win, info = match[0]
     bounds = win.get_extents(Atspi.CoordType.SCREEN)
     if method == "gui.snapshot":
-        return [v for _, v in tree(win, bounds)]
+        return [v for _, v in tree(win, bounds, info["ID"])]
     require(method in ("gui.act", "gui.capture"))
     if backend == "x11":
         xid = int(win.get_attributes().get("window-id", "0"), 0)
@@ -183,14 +193,16 @@ def call(method, p):
         if block_ms:
             require(st["IdleHint"] and time.monotonic()*1000-st["IdleSinceHintMonotonic"]/1000 >= block_ms, "ERR_BUSY")
     action = p["action"]
+    require(not action.get("Modifiers"))
     foreground()
     if action["Target"]:
-        node = next((n for n, v in tree(win, bounds) if v == action["Target"] and v["Enabled"]), None)
+        node = next((n for n, v in tree(win, bounds, info["ID"]) if v == action["Target"] and v["Enabled"]), None)
         require(node, "ERR_ELEMENT_STALE")
         foreground()
         if action["Action"] == "focus":
             return node.grab_focus()
         if action["Action"] == "set_value":
+            require(node.get_state_set().contains(Atspi.StateType.EDITABLE))
             return node.set_text_contents(action["Text"])
         require(action["Action"] == "click")
         for i in range(node.get_n_actions()):

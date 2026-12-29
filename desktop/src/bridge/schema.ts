@@ -193,7 +193,7 @@ export const groups = [
   ["进程", "process_list", "process_start", "process_kill"],
   ["终端", "pty_open", "pty_io", "pty_close"],
   ["转发", "tunnel_open", "tunnel_list", "tunnel_close"],
-  ["桌面", "gui_windows", "gui_snapshot", "gui_capture", "gui_act"],
+  ["桌面", "gui_windows", "gui_snapshot", "gui_capture", "gui_act", "gui_wait"],
   ["审计", "audit_query"],
 ];
 const categories = new Map(

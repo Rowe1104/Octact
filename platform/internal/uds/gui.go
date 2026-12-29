@@ -296,6 +296,16 @@ func (h *helper) Capture(ctx context.Context, w ports.Window) (v image.Image, e 
 	return
 }
 func (h *helper) Act(ctx context.Context, w ports.Window, a ports.Action) error {
+	// A v1 helper does not implement modifier chords, drag paths or
+	// secondary UIA actions. Do not let it interpret these as plain clicks.
+	if len(a.Modifiers) > 0 {
+		return unavailable
+	}
+	switch a.Action {
+	case "click", "right_click", "focus", "set_value":
+	default:
+		return unavailable
+	}
 	var ok bool
 	if err := h.call(ctx, "gui.act", w, object{"action": a, "block_ms": 0}, &ok, nil); err != nil {
 		return err

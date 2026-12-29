@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 	"unicode/utf8"
+
+	"octact/core/internal/protocol"
 )
 
 type CallFunc func(context.Context, string, string, json.RawMessage) (json.RawMessage, error)
@@ -27,7 +29,7 @@ func inventory() []toolSpec {
 	integer := func(lo, hi int64) object { return object{"type": "integer", "minimum": lo, "maximum": hi} }
 	choice := func(v ...string) object { return object{"type": "string", "enum": v} }
 	boolean := object{"type": "boolean"}
-	num := object{"type": "number"}
+	num := object{"type": "number", "minimum": 0, "maximum": 1, "description": "Normalized physical client coordinate (0..1)."}
 	argv := object{"type": "array", "items": text, "minItems": 1}
 	env := object{"type": "array", "minItems": 1, "items": str, "description": "Environment overrides, one KEY=value string per item."}
 	size := integer(1, 500)
@@ -70,9 +72,18 @@ func inventory() []toolSpec {
 		{"tunnel_list", "tunnels", "List active forwards owned by this node. 查看本机转发列表。", obj(object{"host": local})},
 		{"tunnel_close", "tunnels", "Close a local forward by tunnel ID. 按 ID 关闭本机转发。", obj(object{"host": local, "tunnel_id": str}, "tunnel_id")},
 		{"gui_windows", "desktop", "List windows and display geometry. 列出窗口 ID、标题和边界。", obj(object{})},
-		{"gui_snapshot", "desktop", "Inspect semantic controls and current refs. 获取窗口控件树和引用。", obj(object{"window": window})},
-		{"gui_capture", "desktop", "Capture a window as PNG for verification. 截图核验窗口状态。", obj(object{"window": window})},
-		{"gui_act", "desktop", "Operate a control by ref or point. Put modifiers before the last key. 操作控件、输入文本或发送按键。", obj(object{"window": window, "action": choice("click", "type_text", "press_key", "hotkey", "scroll", "focus", "set_value"), "ref": str, "x": num, "y": num, "text": text, "keys": object{"type": "array", "items": str, "minItems": 1}, "delta": integer(-2147483648, 2147483647)}, "action")},
+		{"gui_snapshot", "desktop", "Inspect controls and refresh references. 获取控件树和引用。", obj(object{"window": window})},
+		{"gui_capture", "desktop", "Capture a window (default foreground) OR visible display ID as PNG plus physical geometry. 截取窗口或显示器。", obj(object{"window": window, "display": str})},
+		{"gui_act", "desktop", "Use a fresh ref OR normalized client x,y. Drag path [x0,y0,x1,y1,...]. Hotkey keys [Ctrl,E]. Check verification after delivery. 操作控件、输入文本或发送按键。", obj(object{
+			"window": window, "pid": integer(1, 4294967295),
+			"modifiers": object{"type": "array", "items": str, "minItems": 1, "maxItems": 4},
+			"path":      object{"type": "array", "items": num, "minItems": 4, "maxItems": 256},
+			"action":    choice("click", "right_click", "double_click", "middle_click", "drag", "invoke", "select", "toggle", "expand", "collapse", "scroll_into_view", "type_text", "press_key", "hotkey", "scroll", "focus", "set_value"),
+			"ref":       str, "x": num, "y": num, "text": text, "keys": object{"type": "array", "items": str, "minItems": 1}, "delta": integer(-2147483648, 2147483647),
+		}, "window", "action")},
+		{"gui_wait", "desktop", "Wait on the target host for text or enabled name/value in a window, or window_title. Does not act. 等待控件或弹窗。", obj(object{
+			"window": window, "pid": integer(1, 4294967295), "text": str, "enabled": str, "window_title": str, "timeout_ms": integer(1, 30000),
+		})},
 		{"audit_query", "audit", "Filter the local audit by host, action or RFC3339 time. The default filter is local. 查询本机脱敏审计。", obj(object{"host": host, "direction": choice("local", "inbound", "outbound"), "action": str, "since": str, "until": str, "query": str, "limit": integer(1, 2000)})},
 	}
 }
@@ -192,20 +203,16 @@ func normalize(t *toolSpec, a object) bool {
 			delete(a, "rows")
 			delete(a, "cols")
 		}
+	case "gui_capture":
+		return a["display"] == nil || a["window"] == nil
+	case "gui_wait":
+		data, err := json.Marshal(a)
+		_, ok := protocol.ParseGUIWait(data)
+		return err == nil && ok
 	case "gui_act":
-		if (a["x"] == nil) != (a["y"] == nil) {
-			return false
-		}
-		switch a["action"] {
-		case "click":
-			return a["ref"] != nil || a["x"] != nil
-		case "hotkey", "press_key":
-			return a["keys"] != nil
-		case "scroll":
-			return a["delta"] != nil
-		case "type_text", "set_value":
-			return a["text"] != nil
-		}
+		data, err := json.Marshal(a)
+		_, ok := protocol.ParseGUIAction(data)
+		return err == nil && ok
 	}
 	return true
 }
@@ -222,10 +229,20 @@ func (s *server) callTool(ctx context.Context, name string, args object) object 
 	}
 	if name == "gui_capture" {
 		var img struct {
+			Mime string `json:"mime"`
 			Data string `json:"data_base64"`
 		}
 		if json.Unmarshal(reply, &img) == nil && img.Data != "" {
-			return object{"content": []object{{"type": "image", "mimeType": "image/png", "data": img.Data}}}
+			if img.Mime == "" {
+				img.Mime = "image/png"
+			}
+			var meta map[string]json.RawMessage
+			if err := json.Unmarshal(reply, &meta); err != nil {
+				return object{"isError": true, "content": []object{{"type": "text", "text": "ERR_PARSE"}}}
+			}
+			delete(meta, "data_base64")
+			info, _ := json.Marshal(meta)
+			return object{"content": []object{{"type": "image", "mimeType": img.Mime, "data": img.Data}, {"type": "text", "text": string(info)}}}
 		}
 	}
 	return object{"isError": false, "content": []object{{"type": "text", "text": string(reply)}}}

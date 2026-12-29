@@ -1,0 +1,87 @@
+package node
+
+import (
+	"context"
+	"encoding/json"
+	"image"
+	"testing"
+
+	"octact/core/ports"
+)
+
+type testGUIHost struct {
+	fixture
+	d ports.Desktop
+}
+
+func (testGUIHost) Desktop() string                     { return "windows" }
+func (h testGUIHost) GUI(context.Context) ports.Desktop { return h.d }
+
+type testDesktop struct {
+	ports.Desktop
+	calls int
+	reads int
+}
+
+func (d *testDesktop) Session(context.Context) (ports.SessionInfo, ports.GUIError) {
+	return ports.SessionInfo{Generation: "test", Displays: []ports.Display{{ID: "d0"}}}, ""
+}
+func (d *testDesktop) Windows(context.Context, string) ([]ports.Window, ports.GUIError) {
+	return []ports.Window{{ID: "1", PID: 5, Title: "sample 42", Session: "test"}, {ID: "2", PID: 6, Title: "sample", Foreground: true, Session: "test"}}, ""
+}
+func (d *testDesktop) Controls(_ context.Context, w ports.Window) ([]ports.Element, ports.GUIError) {
+	d.reads++
+	v := "中文 + 50%"
+	return []ports.Element{{ID: "a", Name: "Red", Enabled: d.reads > 1, Value: &v}, {ID: "b", Name: "Blue"}}, ""
+}
+func (d *testDesktop) Act(_ context.Context, w ports.Window, a ports.Action) error {
+	d.calls++
+	if a.Target == nil || a.Target.ID != "a" || w.ID != "2" {
+		return ports.GUIError("ERR_INPUT_FAILED")
+	}
+	return nil
+}
+func (d *testDesktop) CaptureDisplay(context.Context, ports.SessionInfo, ports.Display) (image.Image, ports.GUIError) {
+	return image.NewRGBA(image.Rect(0, 0, 3, 2)), ""
+}
+func TestGUIObservationAndDispatch(t *testing.T) {
+	ctx := t.Context()
+	d := new(testDesktop)
+	engine := New(testGUIHost{d: d}, t.TempDir(), "test")
+	engine.ctx = ctx
+	for _, tc := range []struct{ op, args, code string }{
+		{"gui_snapshot", `{"window":"sample"}`, "ERR_WINDOW_AMBIGUOUS"},
+		{"gui_snapshot", `{"window":"42"}`, "ERR_WINDOW_NOT_FOUND"},
+		{"gui_wait", `{"window":"2","pid":6,"enabled":"RED","timeout_ms":2000}`, ""},
+		{"gui_wait", `{"window":"2","text":"中文 +"}`, ""},
+		{"gui_wait", `{"window_title":"sample","pid":5}`, ""},
+		{"gui_wait", `{"window_title":"missing","timeout_ms":5}`, "ERR_TIMEOUT"},
+		{"gui_wait", `{"window":"2","enabled":"blue","timeout_ms":5}`, "ERR_TIMEOUT"},
+		{"gui_capture", `{"display":"d1"}`, "ERR_DISPLAY_NOT_FOUND"},
+		{"gui_capture", `{"window":"1","display":"d0"}`, "ERR_INVALID_PARAMS"},
+		{"gui_capture", `{"display":"d0"}`, ""},
+		{"gui_act", `{"action":"click","window":"2","pid":5,"ref":"a"}`, "ERR_WINDOW_NOT_FOUND"},
+		{"gui_act", `{"action":"click","window":"2","ref":"b"}`, "ERR_ELEMENT_STALE"},
+		{"gui_act", `{"action":"click","window":"2","ref":"old"}`, "ERR_ELEMENT_STALE"},
+		{"gui_act", `{"action":"click","window":"2","ref":"a"}`, ""},
+	} {
+		if !isRemoteCallable(tc.op) {
+			t.Fatal(tc.op)
+		}
+		out, err := engine.executeLocal(ctx, tc.op, json.RawMessage(tc.args))
+		if err != nil && err.Error() != tc.code || err == nil && tc.code != "" {
+			t.Errorf("%s %s: %v", tc.op, tc.args, err)
+		}
+		if err == nil && tc.op == "gui_act" && out.(result)["verified"] != false {
+			t.Error(out)
+		}
+	}
+	if d.calls != 1 {
+		t.Fatal(d.calls)
+	}
+	cancelCtx, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := engine.handleGUIWait(cancelCtx, []byte(`{"window_title":"sample"}`)); err == nil || err.Error() != "ERR_CANCELLED" {
+		t.Error(err)
+	}
+}

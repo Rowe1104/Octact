@@ -206,7 +206,7 @@ try {
   }
   await click("AI 安装提示词");
   await page.setViewportSize({ width: 1280, height: 900 });
-  await click("MCP Tools · 22");
+  await click("MCP Tools · 23");
   await click("hosts_list");
   await page.locator(".browser").evaluate((e) => e.scrollIntoView());
   await shot("20-tool");

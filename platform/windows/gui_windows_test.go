@@ -2,6 +2,8 @@ package main
 
 import (
 	"testing"
+
+	"octact/core/ports"
 )
 
 func TestWindowsGUIPlatformAdapter(t *testing.T) {
@@ -33,4 +35,34 @@ func TestWindowsGUIPlatformAdapter(t *testing.T) {
 		t.Fatalf("Windows failed: %s", gerr)
 	}
 	t.Logf("enumerated %d displays and %d windows", len(sess.Displays), len(wins))
+}
+
+func TestGUIPhysicalCoordinatesAndCleanup(t *testing.T) {
+	c := winRect{-1920, -300, -320, 900}
+	if x, y := screenPoint(c, ports.Point{X: 0.5, Y: 1}); x != -1120 || y != 899 {
+		t.Fatal(x, y)
+	}
+	path := []ports.Point{{}, {X: 0.3, Y: 0.6}, {X: 1, Y: 1}}
+	points := interpolate(path, c)
+	if len(points) < 100 || points[0] != path[0] || points[len(points)-1] != path[2] {
+		t.Fatal(len(points))
+	}
+	if interpolate(path, winRect{0, 0, 8000, 8000}) != nil {
+		t.Fatal("unbounded drag")
+	}
+	keys, code := keyboard(ports.Action{Action: "hotkey", Modifiers: []string{"Ctrl"}, Key: "e"})
+	if code != "" || len(keys) != 4 || keys[0].X != 17 || keys[1].X != 69 {
+		t.Fatal(keys)
+	}
+	if len(releases(keys)) != 0 {
+		t.Fatal("extra key up")
+	}
+	up := releases(append(keys[:1:1], winInput{Flags: 2}, winInput{Flags: 0xe001}))
+	if len(up) != 2 || up[0].Flags != 4 || up[1] != keyInput(17, 0, 2) {
+		t.Fatal(up)
+	}
+	text, code := keyboard(ports.Action{Action: "type_text", Text: "中🧭"})
+	if code != "" || len(text) != 6 || len(releases(text[:3])) != 1 {
+		t.Fatal(text)
+	}
 }

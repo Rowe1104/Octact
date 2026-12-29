@@ -35,4 +35,4 @@ octact setup --list
 octact setup --agent codex
 ```
 
-[22 个 MCP 工具、Resources 与 Prompts](docs/architecture/protocol-and-mcp.md) · [桌面指南](docs/desktop.md) · [升级与回滚](docs/development/updates.md) · [构建](docs/development/build.md) · [Apache-2.0](LICENSE)
+[23 个 MCP 工具、Resources 与 Prompts](docs/architecture/protocol-and-mcp.md) · [桌面指南](docs/desktop.md) · [升级与回滚](docs/development/updates.md) · [构建](docs/development/build.md) · [Apache-2.0](LICENSE)

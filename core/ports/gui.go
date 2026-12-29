@@ -18,6 +18,10 @@ type Desktop interface {
 	Act(context.Context, Window, Action) error
 }
 
+type DisplayCapturer interface {
+	CaptureDisplay(context.Context, SessionInfo, Display) (image.Image, GUIError)
+}
+
 type GUIError string
 
 func (e GUIError) Error() string { return string(e) }
@@ -56,6 +60,8 @@ type Window struct {
 	PID                 int
 	Title               string
 	Elevated, Minimized bool
+	Foreground          bool
+	Client              Rect
 	Logical, Physical   Rect
 	Scale               float64
 }
@@ -64,12 +70,24 @@ type Element struct {
 	ID, Parent, Role, Name string
 	Enabled                bool
 	Bounds                 Bounds
+	Actions                []string `json:",omitempty"`
+	Focused                bool     `json:",omitempty"`
+	Value                  *string  `json:",omitempty"`
+	State                  string   `json:",omitempty"`
+	AutomationID           string   `json:",omitempty"`
 }
 
 type Action struct {
 	Action, Ref, Text, Key string
 	Modifiers              []string
-	Point, From, To        Point
+	Point                  Point
+	Path                   []Point
+	Report                 *ActionReport `json:"-"`
 	Delta                  int
 	Target                 *Element
+}
+
+// Verification describes an observed postcondition, independently of dispatch.
+type ActionReport struct {
+	Delivery, Verification, Method string
 }

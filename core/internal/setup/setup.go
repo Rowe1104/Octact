@@ -125,7 +125,8 @@ func (m Manager) List() []Client {
 			c.Error = err.Error()
 		}
 		c.MCPInstalled = installed
-		c.SkillsInstalled = true
+		legacy, legacyErr := read(filepath.Join(c.SkillsDir, legacySkill, "SKILL.md"))
+		c.SkillsInstalled = legacyErr == nil && !managedLegacy(legacy)
 		for _, s := range skills.All() {
 			data, err := read(filepath.Join(c.SkillsDir, s.Name, "SKILL.md"))
 			if err != nil || string(data) != s.Content {

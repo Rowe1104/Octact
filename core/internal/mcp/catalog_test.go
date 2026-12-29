@@ -12,9 +12,9 @@ import (
 )
 
 func TestCatalogAndExamples(t *testing.T) {
-	names := strings.Fields("hosts_list host_status exec fs_list fs_read fs_write fs_transfer log_tail process_list process_start process_kill pty_open pty_io pty_close tunnel_open tunnel_list tunnel_close gui_windows gui_snapshot gui_capture gui_act audit_query")
+	names := strings.Fields("hosts_list host_status exec fs_list fs_read fs_write fs_transfer log_tail process_list process_start process_kill pty_open pty_io pty_close tunnel_open tunnel_list tunnel_close gui_windows gui_snapshot gui_capture gui_act gui_wait audit_query")
 	listed := lists["tools/list"]["tools"].([]object)
-	if len(listed) != 22 {
+	if len(listed) != 23 {
 		t.Fatal(len(listed))
 	}
 	for i, entry := range listed {
@@ -80,7 +80,7 @@ func TestRPC(t *testing.T) {
 	}
 	for method, key := range map[string]string{"resources/list": "resources", "resources/templates/list": "resourceTemplates", "prompts/list": "prompts", "tools/list": "tools"} {
 		entries := send(method, object{}, false)[key].([]any)
-		if len(entries) != map[string]int{"resources": 2, "resourceTemplates": 1, "prompts": 3, "tools": 22}[key] {
+		if len(entries) != map[string]int{"resources": 2, "resourceTemplates": 1, "prompts": 3, "tools": 23}[key] {
 			t.Error(method, entries)
 		}
 	}

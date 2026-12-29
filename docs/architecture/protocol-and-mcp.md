@@ -12,9 +12,9 @@ octact v2 host_status '{"host":"build-linux"}'
 octact v2 log_tail '{"host":"build-linux","path":"/srv/app/run.log","lines":20}'
 ```
 
-## 31 个基础操作
+## 32 个基础操作
 
-表内名称直接拼到 `/v2/`。**工具列同时是全部 22 个扁平 MCP 工具**。管理列只供本机 CLI 或桌面调用。`host` 可选本机 `local`、已保存的别名或节点 ID。写操作前明确指定目标。
+表内名称直接拼到 `/v2/`。**工具列同时是全部 23 个扁平 MCP 工具**。管理列只供本机 CLI 或桌面调用。`host` 可选本机 `local`、已保存的别名或节点 ID。写操作前明确指定目标。
 
 | 用途 | 工具 | 本机管理 | 关键参数与结果 |
 | --- | --- | --- | --- |
@@ -27,12 +27,23 @@ octact v2 log_tail '{"host":"build-linux","path":"/srv/app/run.log","lines":20}'
 | 进程 | `process_list`、`process_start`、`process_kill` | — | 查询 `filter`、`include_system`，启动用命令或参数数组，结束前核对 `pid_or_id` |
 | 交互终端 | `pty_open`、`pty_io`、`pty_close` | — | 记录 `pty_id`，用 `input`、行列尺寸、`wait_ms` 交互并显式关闭 |
 | TCP 转发 | `tunnel_open`、`tunnel_list`、`tunnel_close` | — | 目标 `remote_addr`，本机回环 `local_port`，结束传 `tunnel_id` |
-| 图形会话 | `gui_windows`、`gui_snapshot`、`gui_capture`、`gui_act` | — | 先枚举 `window`，读取控件或图像，再按 `action` 操作并复查 |
+| 图形会话 | `gui_windows`、`gui_snapshot`、`gui_capture`、`gui_act`、`gui_wait` | — | 先枚举 `window`，读取控件或图像，再按 `action` 操作并复查 |
 | 审计 | `audit_query` | `audit_export` | 按主机、方向、动作和时间过滤，导出 `format` 取 `jsonl` 或 `csv` |
 
-集成版另外提供 `/v2/setup_apply`（`agent`、`install_mcp`、`install_skills`）与 `/v2/setup_remove`（`agent`），以及 MCP 传输入口 `/v2/mcp`。合计 34 个通用路径。实际构建可用 `octact version` 查看登记项，MCP 参数以 `tools/list` 的 inputSchema 为准。
+集成版另外提供 `/v2/setup_apply`（`agent`、`install_mcp`、`install_skills`）与 `/v2/setup_remove`（`agent`），以及 MCP 传输入口 `/v2/mcp`。合计 35 个通用路径。实际构建可用 `octact version` 查看登记项，MCP 参数以 `tools/list` 的 inputSchema 为准。
 
 桌面另有两个本机鉴权入口，均要求显式的 UI 来源，不向 CLI、MCP 或远端提供。用户点击显示或复制时，`/v2/mesh_credentials` 以空对象取回网络名和同网密钥。常规 settings 仅提供密钥是否存在、默认中继、活动连接数和重启标记等非秘密信息。`/v2/hosts_update` 要求已有 node_id，并仅接受 alias 或同指纹的新 code 二者之一。两项操作都只审计动作与结果，不记录参数或响应。成功的 UI 本地 settings、integration_status、audit_query 读取不产生审计事件。桌面查询和导出均可传布尔值 only_failures、hide_probes，默认关闭。
+
+## GUI 参数和结果
+
+仅配置 MCP 即可从 tools/list 发现图形操作。目标节点在本机执行，远端无需安装 Skill。详见[平台约束](gui-helper.md)和[调用示例](../../skills/octact-computer-use/SKILL.md)。没有新增节点管理权限。升级两端后再使用新参数。
+
+- gui_windows 报告 backend、display_capture、displays 和 windows。window 使用 ID 或唯一标题子串，读取时缺省取前台窗口。gui_snapshot 返回 window 和 elements，引用绑定目标，内容可能随 UI 更新失效。
+- gui_wait 在目标端只读等待。传 window 和 text 或 enabled（二选一，按名称或值忽略大小写匹配子串），或只用 window_title 等唯一弹窗。可限定 pid。timeout_ms 为 1 到 30000，默认 5000。成功返回 window，控件匹配另含 elements。未满足返回 ERR_TIMEOUT。系统调用自身可能延迟返回。
+- gui_capture 接受 window 或 display，不能混用。MCP 返回图片和文本元数据，v2 以 data_base64 承载图片。保留 width、height、mime 和目标物理边界。窗口截图包括非客户区，操作坐标相对于 client_physical。
+- gui_act 必须明确 window，建议同时传 pid。语义 click、invoke、toggle、select、expand、collapse、scroll_into_view、focus、set_value 使用 ref。set_value 和 type_text 使用 text，后者依赖已聚焦的可编辑字段，可用 ref 约束。文本最多 16384 个 UTF-8 字节。press_key 和 hotkey 使用 keys，修饰键在前，支持单字符串组合如 ["ctrl+e"]。
+- 点位 click、double_click、right_click、middle_click 和 scroll 传 x、y，范围 0 到 1。scroll 加非零 delta。drag 传 path，按 x、y 交错给出 2 到 128 个点。点位和拖拽支持 modifiers 数组。Windows 对长路径插值，超过 512 个采样点拒绝。参数冲突返回 ERR_INVALID_PARAMS。
+- gui_act 的 ok 只代表投递。method 记录执行方式，delivery 表示前台、后台或未知。verification 取 verified、unchanged、mismatch、unverified，布尔 verified 只在确认指定属性时为真。没有通用的业务成功断言。审计只记录操作与错误，不记录文本、控件或截图。
 
 ## 节点间传输协商
 
@@ -75,9 +86,9 @@ octact v2 log_tail '{"host":"build-linux","path":"/srv/app/run.log","lines":20}'
 | `octact-multi-host-dev` | 在多台开发机之间分配任务和核对环境 |
 | `octact-remote-ops` | 执行命令，检查日志、进程、终端及转发 |
 | `octact-file-transfer` | 核实源和目的路径、传输与复核 |
-| `octact-gui-control` | 识别桌面窗口，操作后重新观察 |
+| `octact-computer-use` | 按主机定位窗口、操作控件与画布、等待并复核结果 |
 
-`octact setup --list` 查看检测结果与目标路径，`octact setup --agent codex` 安装，`octact setup --skills-dir <目录>` 单独导出。客户端 ID、撤回和手动配置见 [CLI 指南](../cli/SKILL.md)。
+`octact setup --list` 查看检测结果与目标路径，`octact setup --agent codex` 安装，`octact setup --skills-dir <目录>` 单独导出。升级按旧版精确摘要识别原技能，写入新技能后仅清理未改动的旧文件和空目录。自改文件保留，目标冲突需手工核对。客户端 ID、撤回和手动配置见 [CLI 指南](../cli/SKILL.md)。
 
 ## 错误处理
 

@@ -566,7 +566,7 @@ func isRemoteCallable(action string) bool {
 		"log_tail",
 		"process_list", "process_start", "process_kill",
 		"pty_open", "pty_io", "pty_close",
-		"gui_windows", "gui_snapshot", "gui_capture", "gui_act":
+		"gui_windows", "gui_snapshot", "gui_capture", "gui_act", "gui_wait":
 		return true
 	}
 	return false
@@ -1269,6 +1269,8 @@ func (e *Engine) executeLocal(ctx context.Context, action string, data json.RawM
 		return e.handleGUISnapshot(ctx, data)
 	case "gui_capture":
 		return e.handleGUICapture(ctx, data)
+	case "gui_wait":
+		return e.handleGUIWait(ctx, data)
 	case "gui_act":
 		return e.handleGUIAct(ctx, data)
 	default:

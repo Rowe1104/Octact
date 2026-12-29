@@ -31,7 +31,12 @@ function createDemo(): Call {
       "host_status",
     ],
     ["octact-file-transfer", "跨主机文件传输", "fs_list", "fs_transfer"],
-    ["octact-gui-control", "桌面窗口与控件检查", "gui_windows", "gui_snapshot"],
+    [
+      "octact-computer-use",
+      "跨主机桌面操作与验证",
+      "gui_windows",
+      "gui_snapshot",
+    ],
     ["octact-setup", "客户端安装与验证", "hosts_list", "host_status"],
     ["octact-remote-ops", "进程与日志排查", "process_list", "log_tail"],
   ].map(([name, description, list, detail]) => ({
