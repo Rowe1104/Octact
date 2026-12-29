@@ -51,6 +51,14 @@ octact v2 log_tail '{"host":"build-linux","path":"/srv/app/run.log","lines":20}'
 - 重申阶段使用一次性 UIA 客户端，开启并回读 AutoSetFocus，核对 WindowPattern 和现场后只重申当前最大化状态一次。读树和其他语义动作使用关闭自动聚焦的独立客户端。同步调用期间继续只读检查。出现用户活动、第三方前台、弹窗、权限或会话变化时不再投递。只有提供者成功返回、仍未切换且检查持续通过，才允许末次标准请求。
 - 进入重申阶段后，从恢复开始共用 3.5 秒预算，服从调用者更短截止。重申前剩余不足 2.6 秒时不调用 setter，返回 ERR_TIMEOUT。新版节点可通过可选的 X-Octact-Activation-Budget 请求头转交已知剩余时长，旧端忽略。传输有延迟，同步 COM 调用也可能在截止后才返回。取消不能撤销已发出的请求。
 
+### 激活后的只读条件
+
+仅 Windows 的 `gui_act activate` 在同步 UIA 重申已发出且正常返回、仅观测到一次新的最近输入时戳、目标已稳定进入全局前台且焦点归属正确、空闲未满 5 秒、其他保护均通过时，可在 `ERR_OUTCOME_UNKNOWN` 的 `window_pattern` 阶段附带一次性 `foreground_check`。原错误码、阶段和审计不变。它不标识输入来源。无引用时不得推测条件成立。取消、过期、失联、身份不明、检测到新的操作或其他保护失败时，不走此路径。
+
+沿用同一来源和主机，调用一次 `gui_wait`，提供精确十进制 `window`、`pid` 和返回的 32 位十六进制 `foreground_check`。仅可另带 timeout_ms，不能混用文本或标题条件。引用由目标节点临时保存，15 秒后失效，新的图形动作也会作废旧引用。身份验证和只读复核不授予权限。Linux 返回 ERR_UNAVAILABLE，旧版可能拒绝参数，不自动降级重试。
+
+复核不会申请前台、重发激活或输入。已在前台的同一窗口若尚未达到 5 秒空闲，则在本次调用内约每 50 ms 复核。若首次读取已经空闲，仍需取得连续稳定样本。窗口或焦点偏离、输入时戳再变、弹窗、菜单、捕获、会话、权限、几何、DPI 等异常均停止。成功返回最新 window、focus_within=true、idle_ms、foreground_ready=true 及 activation_outcome=unknown。就绪仅描述这次观察，不能替代原激活回执或下一次业务操作的授权和安全检查。
+
 ## GUI 参数和结果
 
 仅配置 MCP 即可从 tools/list 发现图形操作。目标节点在本机执行，远端无需安装 Skill。详见[平台约束](gui-helper.md)和[调用示例](../../skills/octact-computer-use/SKILL.md)。没有新增节点管理权限。升级两端后再使用新参数。

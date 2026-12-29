@@ -188,12 +188,39 @@ func (e *Engine) handleGUIWait(ctx context.Context, data json.RawMessage) (any, 
 	if !ok {
 		return nil, protocol.ErrParams
 	}
+	if req.ForegroundCheck != "" && e.native.Desktop() != "windows" {
+		return nil, protocol.ErrUnavailable
+	}
 	d, err := e.desktop()
 	if err != nil {
 		return nil, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(req.Timeout)*time.Millisecond)
 	defer cancel()
+	if req.ForegroundCheck != "" {
+		observer, ok := d.(ports.ForegroundObserver)
+		scope := snapshotScope(ctx)
+		if !ok || scope == "" {
+			return nil, protocol.ErrUnavailable
+		}
+		w, idle, code := observer.WaitForeground(ctx, scope, req.ForegroundCheck, req.Window, req.PID)
+		if ctx.Err() != nil {
+			return nil, waitError(ctx)
+		}
+		if code != "" {
+			return nil, code
+		}
+		if w.ID != req.Window || w.PID != req.PID || w.Client.Width <= 0 || w.Client.Height <= 0 || w.Scale <= 0 {
+			return nil, ports.GUIError("ERR_ELEMENT_STALE")
+		}
+		if !w.Foreground || w.Minimized {
+			return nil, ports.GUIError("ERR_WINDOW_NOT_FOCUSED")
+		}
+		if idle < 5000 {
+			return nil, protocol.ErrBusy
+		}
+		return result{"window": windowPayload(w), "focus_within": true, "idle_ms": idle, "foreground_ready": true, "activation_outcome": "unknown"}, nil
+	}
 	var w ports.Window
 	if req.Title == "" {
 		w, err = e.resolveWindow(ctx, d, req.Window)
@@ -340,7 +367,12 @@ func (e *Engine) handleGUIAct(ctx context.Context, data json.RawMessage) (respon
 	report := ports.ActionReport{Delivery: "unknown", Verification: "unverified", Method: "helper"}
 	if req.Action == "activate" {
 		report.ActivationStage = "target"
-		defer func() { err = ports.WithActivationStage(err, report.ActivationStage) }()
+		defer func() {
+			if ctx.Err() != nil || snapshotScope(ctx) == "" {
+				report.ForegroundCheck = ""
+			}
+			err = ports.WithActivationCheck(err, report.ActivationStage, report.ForegroundCheck)
+		}()
 	}
 	d, err := e.desktop()
 	if err != nil {
@@ -354,6 +386,9 @@ func (e *Engine) handleGUIAct(ctx context.Context, data json.RawMessage) (respon
 		return nil, ports.GUIError("ERR_WINDOW_NOT_FOUND")
 	}
 	act := ports.Action{Action: req.Action, Ref: req.Ref, Modifiers: req.Modifiers, Report: &report}
+	if req.Action == "activate" {
+		act.ObservationScope = snapshotScope(ctx)
+	}
 	if req.Text != nil {
 		act.Text = *req.Text
 	}

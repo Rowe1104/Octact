@@ -52,6 +52,7 @@ func perMonitor() bool {
 type nativeGUI struct {
 	instance     string
 	acting       atomic.Bool
+	pending      atomic.Pointer[foregroundCheck]
 	epoch        atomic.Uint64
 	active       atomic.Bool
 	disconnected atomic.Bool
@@ -79,6 +80,7 @@ func (g *nativeGUI) watch(ctx context.Context, ready chan struct{}) {
 	restore := subclass(h, func(msg nativeMessage) bool {
 		if msg.kind == 0x2b1 || msg.kind == 0x7e {
 			g.epoch.Add(1)
+			g.pending.Store(nil)
 			if msg.kind == 0x2b1 && (msg.wp == 2 || msg.wp == 4 || msg.wp == 6) {
 				g.disconnected.Store(true)
 			}
@@ -99,6 +101,7 @@ func (g *nativeGUI) watch(ctx context.Context, ready chan struct{}) {
 	g.epoch.Store(1)
 	g.active.Store(true)
 	defer g.active.Store(false)
+	defer g.pending.Store(nil)
 	close(ready)
 	tick := time.NewTicker(10 * time.Millisecond)
 	defer tick.Stop()
@@ -111,6 +114,11 @@ func (g *nativeGUI) watch(ctx context.Context, ready chan struct{}) {
 			for win("PeekMessageW", uintptr(unsafe.Pointer(&msg)), 0, 0, 0, 1) != 0 {
 
 				win("DispatchMessageW", uintptr(unsafe.Pointer(&msg)))
+			}
+			// Invalidate an outstanding check on observed loss of continuity
+			// between requests. This path never sends a window message.
+			if check := g.pending.Load(); check != nil && (!time.Now().Before(check.expires) || !check.stillCurrent()) {
+				g.pending.CompareAndSwap(check, nil)
 			}
 		}
 	}

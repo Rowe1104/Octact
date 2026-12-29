@@ -126,6 +126,16 @@ func TestRPC(t *testing.T) {
 		send("tools/call", object{"name": "gui_act", "arguments": bad}, true)
 	}
 	send("tools/call", object{"name": "gui_act", "arguments": object{"action": "activate", "window": "42", "pid": 810}}, false)
+	const check = "0123456789abcdef0123456789abcdef"
+	send("tools/call", object{"name": "gui_wait", "arguments": object{"window": "42", "pid": 810, "foreground_check": check}}, false)
+	for _, bad := range []object{
+		{"window": "Paint", "pid": 810, "foreground_check": check},
+		{"window": "42", "foreground_check": check},
+		{"window": "42", "pid": 810, "text": "x", "foreground_check": check},
+		{"window": "42", "pid": 810, "foreground_check": "untrusted"},
+	} {
+		send("tools/call", object{"name": "gui_wait", "arguments": bad}, true)
+	}
 	for _, bad := range []object{
 		{"argv": []string{"app"}, "visible": true, "foreground": true},
 		{"host": " ", "argv": []string{"app"}, "visible": true, "foreground": true},

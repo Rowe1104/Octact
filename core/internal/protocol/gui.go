@@ -1,6 +1,7 @@
 package protocol
 
 import (
+	"encoding/hex"
 	"encoding/json"
 	"slices"
 	"strconv"
@@ -113,13 +114,14 @@ func ParseGUIAction(data []byte) (GUIAction, bool) {
 }
 
 type GUIWait struct {
-	Host    string `json:"host"`
-	Window  string `json:"window"`
-	PID     int    `json:"pid"`
-	Text    string `json:"text"`
-	Enabled string `json:"enabled"`
-	Title   string `json:"window_title"`
-	Timeout int    `json:"timeout_ms"`
+	Host            string `json:"host"`
+	Window          string `json:"window"`
+	PID             int    `json:"pid"`
+	Text            string `json:"text"`
+	Enabled         string `json:"enabled"`
+	Title           string `json:"window_title"`
+	Timeout         int    `json:"timeout_ms"`
+	ForegroundCheck string `json:"foreground_check"`
 }
 
 func ParseGUIWait(data []byte) (GUIWait, bool) {
@@ -129,7 +131,7 @@ func ParseGUIWait(data []byte) (GUIWait, bool) {
 		return a, false
 	}
 	for k, v := range fields {
-		if v == nil || !slices.Contains([]string{"host", "window", "pid", "text", "enabled", "window_title", "timeout_ms"}, k) {
+		if v == nil || !slices.Contains([]string{"host", "window", "pid", "text", "enabled", "window_title", "timeout_ms", "foreground_check"}, k) {
 			return a, false
 		}
 		if str, ok := v.(string); ok && strings.TrimSpace(str) == "" {
@@ -141,6 +143,15 @@ func ParseGUIWait(data []byte) (GUIWait, bool) {
 	}
 	if a.Timeout < 1 || a.Timeout > 30000 || a.PID < 0 || a.PID > 4294967295 || fields["pid"] != nil && a.PID == 0 {
 		return a, false
+	}
+	if a.ForegroundCheck != "" {
+		id, err := strconv.ParseUint(a.Window, 10, 64)
+		if err != nil || id == 0 || strconv.FormatUint(id, 10) != a.Window || a.PID == 0 ||
+			len(a.ForegroundCheck) != 32 || a.Title != "" || a.Text != "" || a.Enabled != "" {
+			return a, false
+		}
+		_, err = hex.DecodeString(a.ForegroundCheck)
+		return a, err == nil
 	}
 	if a.Title != "" {
 		return a, a.Window == "" && a.Text == "" && a.Enabled == ""

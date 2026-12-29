@@ -600,8 +600,8 @@ func (e *Engine) handlePeerRPC(w http.ResponseWriter, r *http.Request) {
 	execStart := time.Now()
 	ctx, cancel := localapi.WithActivationBudget(r.Context(), r.Header, action, data)
 	defer cancel()
-	// The bearer alone cannot establish the caller's snapshot identity.
-	if action == "gui_snapshot" && verifiedCaller(r) {
+	// A bearer alone cannot establish the caller's observation scope.
+	if (action == "gui_snapshot" || action == "gui_act" || action == "gui_wait") && verifiedCaller(r) {
 		ctx = withSnapshotScope(ctx, source)
 	}
 	v, err := e.executeLocal(ctx, action, data)
@@ -1034,7 +1034,7 @@ func (e *Engine) dispatch(ctx context.Context, source, action string, data json.
 			}
 			return e.callRemoteRPC(ctx, h, action, body)
 		}
-		if action == "gui_snapshot" {
+		if action == "gui_snapshot" || action == "gui_act" || action == "gui_wait" {
 			switch source {
 			case "mcp", "cli", "ui":
 				ctx = withSnapshotScope(ctx, "local:"+source)

@@ -2,6 +2,29 @@ package protocol
 
 import "testing"
 
+func TestForegroundCheckParameters(t *testing.T) {
+	const ref = `"foreground_check":"0123456789abcdef0123456789abcdef"`
+	const pair = `"window":"42","pid":810`
+	for _, in := range []string{pair + "," + ref, pair + "," + ref + `,"timeout_ms":6000,"host":"lab"`} {
+		if _, ok := ParseGUIWait([]byte("{" + in + "}")); !ok {
+			t.Error(in)
+		}
+	}
+	for _, in := range []string{
+		ref, ref + `,"window":"42"`, ref + `,"window":"Paint","pid":810`,
+		ref + `,"window":"042","pid":810`, ref + `,"window":"0","pid":810`,
+		ref + `,"window":"42","pid":0`, pair + `,"foreground_check":true`,
+		pair + `,"foreground_check":"0123456789abcdef0123456789abcdez"`,
+		pair + `,"foreground_check":"xx"`, pair + "," + ref + `,"text":"ok"`,
+		pair + "," + ref + `,"window_title":"x"`, pair + "," + ref + `,"enabled":"x"`,
+		pair + "," + ref + `,"timeout_ms":0`, pair + "," + ref + "," + ref,
+	} {
+		if _, ok := ParseGUIWait([]byte("{" + in + "}")); ok {
+			t.Error(in)
+		}
+	}
+}
+
 func TestGUIParameters(t *testing.T) {
 	for _, test := range []struct {
 		fields string

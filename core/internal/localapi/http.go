@@ -32,6 +32,7 @@ import (
 type ActionError struct {
 	Code            string `json:"error_code"`
 	ActivationStage string `json:"activation_stage,omitempty"`
+	ForegroundCheck string `json:"foreground_check,omitempty"`
 	PointerReason   string `json:"pointer_reason,omitempty"`
 }
 
@@ -43,10 +44,13 @@ func ErrorResponse(err error) ActionError {
 	if detail, ok := err.(interface{ ActivationStage() string }); ok {
 		body.ActivationStage = detail.ActivationStage()
 	}
+	if detail, ok := err.(interface{ ForegroundCheck() string }); ok {
+		body.ForegroundCheck = detail.ForegroundCheck()
+	}
 	return body
 }
 func (body ActionError) Err() error {
-	return ports.WithActivationStage(ports.WithPointerReason(errors.New(body.Code), body.PointerReason), body.ActivationStage)
+	return ports.WithActivationCheck(ports.WithPointerReason(errors.New(body.Code), body.PointerReason), body.ActivationStage, body.ForegroundCheck)
 }
 
 type Runtime struct {

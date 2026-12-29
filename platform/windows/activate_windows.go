@@ -24,6 +24,9 @@ type activationSample struct {
 	front     uintptr
 	maximized bool
 	focus     uintptr
+	input     foregroundInput
+	cursor    cursorPoint
+	cursorOK  bool
 }
 
 type activationIO struct {
@@ -32,6 +35,8 @@ type activationIO struct {
 	// Call check exactly once immediately before the synchronous setter.
 	// A successful check is the last point at which we can decline delivery.
 	reapply func(check func() ports.GUIError) ports.GUIError
+	// Offer a separate observation, never a continuation of the action.
+	offer func(activationSample) string
 }
 
 // The caller waits synchronously in COM. Keep the existing read-only Win32
@@ -96,6 +101,7 @@ func recoverForeground(ctx context.Context, before, target uintptr, io activatio
 	// first foreground request and check every background sample thereafter.
 	var pinned *activationSample
 	submitted := false
+	var idle idleObservation
 	seen := before == target
 	read := func() ports.GUIError {
 		if e := deadline(); e != "" {
@@ -107,6 +113,9 @@ func recoverForeground(ctx context.Context, before, target uintptr, io activatio
 			return d
 		}
 		if e != "" {
+			return e
+		}
+		if e := idle.observe(s, before, target); e != "" {
 			return e
 		}
 		// Reasserting a maximized state must preserve the original layout,
@@ -235,6 +244,9 @@ func recoverForeground(ctx context.Context, before, target uintptr, io activatio
 		report.Activated = nil
 		report.Verification = "unverified"
 		report.Delivery = "unknown"
+		if deadline() != "" {
+			report.ForegroundCheck = ""
+		}
 		result = "ERR_OUTCOME_UNKNOWN"
 	}()
 	var join func() ports.GUIError
@@ -249,6 +261,9 @@ func recoverForeground(ctx context.Context, before, target uintptr, io activatio
 			return "ERR_TIMEOUT"
 		}
 		submitted = true
+		if io.offer != nil {
+			idle.arm(s)
+		}
 		join = watchPattern(read)
 		return ""
 	})
@@ -257,6 +272,7 @@ func recoverForeground(ctx context.Context, before, target uintptr, io activatio
 			return e
 		}
 	}
+	idle.watching = false
 	if e := deadline(); e != "" {
 		return e
 	}
@@ -271,6 +287,14 @@ func recoverForeground(ctx context.Context, before, target uintptr, io activatio
 	}
 	if e := observe(); e != "" {
 		return e
+	}
+	// A recent stamp during the setter already vetoed activation success
+	// and all further dispatch. Only collect evidence for an explicit wait.
+	if idle.pending {
+		if ready() && read() == "" && ready() && deadline() == "" {
+			report.ForegroundCheck = io.offer(s)
+		}
+		return "ERR_OUTCOME_UNKNOWN"
 	}
 	if seen {
 		return verify()
@@ -314,7 +338,7 @@ func activationBlocked(h uintptr) bool {
 
 // Bind the same top-level HWND, PID, desktop, thread and owner throughout.
 // Restoring a minimized window can legitimately change its bounds and DPI.
-func (g *nativeGUI) activate(ctx context.Context, w ports.Window, report *ports.ActionReport) ports.GUIError {
+func (g *nativeGUI) activate(ctx context.Context, w ports.Window, report *ports.ActionReport, scope string) ports.GUIError {
 	h := handleID(w.ID)
 	before := win("GetForegroundWindow")
 	beforePID := windowPID(before)
@@ -327,7 +351,7 @@ func (g *nativeGUI) activate(ctx context.Context, w ports.Window, report *ports.
 	if thread == 0 || owner != 0 && windowPID(owner) != uint32(w.PID) {
 		return noWindow
 	}
-	sample := func() (activationSample, ports.GUIError) {
+	sample := func(ctx context.Context) (activationSample, ports.GUIError) {
 		var s activationSample
 		if e := g.check(ctx, w.Session); e != "" {
 			return s, e
@@ -358,7 +382,7 @@ func (g *nativeGUI) activate(ctx context.Context, w ports.Window, report *ports.
 		if e != "" {
 			return s, e
 		}
-		if current.PID != w.PID || current.Title != w.Title {
+		if current.PID != w.PID || current.Title != w.Title || current.Elevated != w.Elevated {
 			return s, noWindow
 		}
 		s.window = current
@@ -368,7 +392,7 @@ func (g *nativeGUI) activate(ctx context.Context, w ports.Window, report *ports.
 		if !ok || state.active != s.front {
 			return s, foregroundChanged
 		}
-		if state.capture != 0 || state.menu != 0 || state.move != 0 {
+		if state.capture != 0 || state.menu != 0 || state.move != 0 || state.flags&0x1e != 0 {
 			return s, "ERR_BUSY"
 		}
 		if s.front == before && (beforePID == 0 || windowPID(before) != beforePID || win("GetWindowThreadProcessId", before, 0) != beforeThread) {
@@ -378,9 +402,10 @@ func (g *nativeGUI) activate(ctx context.Context, w ports.Window, report *ports.
 			s.focus = state.focus
 		}
 		s.window.Foreground = s.front == h
-		if e = foregroundReady(s.front); e != "" {
+		if s.input, e = foregroundStatus(s.front); e != "" {
 			return s, e
 		}
+		s.cursorOK = win("GetPhysicalCursorPos", uintptr(unsafe.Pointer(&s.cursor))) != 0
 		if activationBlocked(h) {
 			return s, "ERR_WINDOW_DISABLED"
 		}
@@ -389,11 +414,18 @@ func (g *nativeGUI) activate(ctx context.Context, w ports.Window, report *ports.
 		}
 		return s, ""
 	}
+	var identity windowIdentity
 	return recoverForeground(ctx, before, h, activationIO{
-		sample:  sample,
+		sample:  func() (activationSample, ports.GUIError) { return sample(ctx) },
 		restore: func() bool { return win("IsIconic", h) != 0 && win("ShowWindowAsync", h, 9) != 0 },
 		request: func() bool { return win("SetForegroundWindow", h) != 0 },
-		reapply: func(check func() ports.GUIError) ports.GUIError { return reapplyMaximized(h, w.PID, check) },
+		reapply: func(check func() ports.GUIError) ports.GUIError {
+			identity = identifyWindow(h, w.PID, thread)
+			return reapplyMaximized(h, w.PID, check)
+		},
+		offer: func(s activationSample) string {
+			return g.offerForeground(scope, s, identity, sample)
+		},
 	}, report)
 }
 

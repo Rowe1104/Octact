@@ -254,24 +254,47 @@ func inputIntegrity(pid int) ports.GUIError {
 	return ""
 }
 
-func foregroundReady(before uintptr) ports.GUIError {
-	if _, code := activeSession(); code != "" {
-		return code
-	}
+type foregroundInput struct {
+	now, last uint32
+	recent    bool
+}
+
+func readForegroundInput() (foregroundInput, ports.GUIError) {
 	var last struct{ Size, Tick uint32 }
 	last.Size = uint32(unsafe.Sizeof(last))
 	if win("GetLastInputInfo", uintptr(unsafe.Pointer(&last))) == 0 {
-		return deniedGUI
+		return foregroundInput{}, deniedGUI
 	}
 	now, _, _ := kernel.NewProc("GetTickCount").Call()
-	if !foregroundIdle(uint32(now), last.Tick) {
-		return "ERR_BUSY"
+	return foregroundInput{now: uint32(now), last: last.Tick, recent: !foregroundIdle(uint32(now), last.Tick)}, ""
+}
+
+// Keep a recent input timestamp distinct from held input and other
+// conflicts. Only a completed setter can offer a later, read-only check.
+func foregroundStatus(before uintptr) (foregroundInput, ports.GUIError) {
+	if _, code := activeSession(); code != "" {
+		return foregroundInput{}, code
+	}
+	input, code := readForegroundInput()
+	if code != "" {
+		return input, code
 	}
 	if inputHeld() || win("GetAsyncKeyState", 5)&0x8000 != 0 || win("GetAsyncKeyState", 6)&0x8000 != 0 {
-		return "ERR_BUSY"
+		return input, "ERR_BUSY"
 	}
 	if before == 0 || win("GetForegroundWindow") != before {
-		return foregroundChanged
+		return input, foregroundChanged
+	}
+	return input, ""
+}
+
+func foregroundReady(before uintptr) ports.GUIError {
+	input, e := foregroundStatus(before)
+	if e != "" {
+		return e
+	}
+	if input.recent {
+		return "ERR_BUSY"
 	}
 	return ""
 }
@@ -281,6 +304,7 @@ func (g *nativeGUI) Act(ctx context.Context, w ports.Window, a ports.Action) err
 		return ports.GUIError("ERR_BUSY")
 	}
 	defer g.acting.Store(false)
+	g.pending.Store(nil)
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	h := handleID(w.ID)
@@ -288,7 +312,7 @@ func (g *nativeGUI) Act(ctx context.Context, w ports.Window, a ports.Action) err
 		a.Report = &ports.ActionReport{Verification: "unverified"}
 	}
 	if a.Action == "activate" {
-		if code := g.activate(ctx, w, a.Report); code != "" {
+		if code := g.activate(ctx, w, a.Report, a.ObservationScope); code != "" {
 			return code
 		}
 		return nil

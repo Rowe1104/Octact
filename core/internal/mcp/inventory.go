@@ -105,6 +105,7 @@ func inventory() []toolSpec {
 		})},
 		{"gui_wait", "desktop", "Wait on the target host for text or enabled name/value in a window, or window_title. Does not act. 等待控件或弹窗。", obj(object{
 			"window": window, "pid": integer(1, 4294967295), "text": str, "enabled": str, "window_title": str, "timeout_ms": integer(1, 30000),
+			"foreground_check": object{"type": "string", "minLength": 32, "maxLength": 32, "pattern": "^[0-9a-fA-F]{32}$", "description": "Windows only. One-use reference from an eligible window_pattern error. Requires the same exact window ID and pid. Do not mix with text, enabled or window_title."},
 		})},
 		{"audit_query", "audit", "Filter the local audit by host, action or RFC3339 time. The default filter is local. 查询本机脱敏审计。", obj(object{"host": host, "direction": choice("local", "inbound", "outbound"), "action": str, "since": str, "until": str, "query": str, "limit": integer(1, 2000)})},
 	}

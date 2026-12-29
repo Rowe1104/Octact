@@ -2,6 +2,7 @@ package ports
 
 import (
 	"context"
+	"encoding/hex"
 	"image"
 )
 
@@ -20,6 +21,12 @@ type Desktop interface {
 
 type DisplayCapturer interface {
 	CaptureDisplay(context.Context, SessionInfo, Display) (image.Image, GUIError)
+}
+
+// ForegroundObserver only inspects the current state of a previously pinned
+// window. It must not activate, redirect, or send input.
+type ForegroundObserver interface {
+	WaitForeground(ctx context.Context, scope, ref, window string, pid int) (Window, uint32, GUIError)
 }
 
 type GUIError string
@@ -83,6 +90,7 @@ type Action struct {
 	Point                  Point
 	Path                   []Point
 	Report                 *ActionReport `json:"-"`
+	ObservationScope       string        `json:"-"`
 	Delta                  int
 	Target                 *Element
 }
@@ -93,6 +101,7 @@ type ActionReport struct {
 	PointerPathObserved            bool
 	PointerReason                  string
 	ActivationStage                string
+	ForegroundCheck                string
 	Activated                      *Window
 }
 
@@ -120,17 +129,30 @@ func WithPointerReason(err error, reason string) error {
 type activationFailure struct {
 	error
 	stage string
+	check string
 }
 
 func (e activationFailure) Unwrap() error           { return e.error }
 func (e activationFailure) ActivationStage() string { return e.stage }
+func (e activationFailure) ForegroundCheck() string { return e.check }
 
 // Only send stage names from this fixed vocabulary across a trust boundary.
 func WithActivationStage(err error, stage string) error {
+	return WithActivationCheck(err, stage, "")
+}
+
+// Never forward arbitrary peer text or offer a check for another failure.
+func WithActivationCheck(err error, stage, check string) error {
 	if err != nil {
 		switch stage {
 		case "target", "restore", "request", "window_pattern", "final_request", "verify":
-			return activationFailure{err, stage}
+			e := activationFailure{error: err, stage: stage}
+			if stage == "window_pattern" && err.Error() == "ERR_OUTCOME_UNKNOWN" && len(check) == 32 {
+				if _, invalid := hex.DecodeString(check); invalid == nil {
+					e.check = check
+				}
+			}
+			return e
 		}
 	}
 	return err

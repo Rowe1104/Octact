@@ -72,6 +72,10 @@ func TestComputerUseStdio(t *testing.T) {
 			}
 			checkText("process_start", descriptions["process_start"], "visible=true", "visible_requested", "foreground=true", "foreground_requested", "gui_wait", "pid")
 			checkText("gui_act", descriptions["gui_act"], "activate once", "window ID", "pid", "stop input", "even after foreground_requested=true", "DPI", "ERR_WINDOW_NOT_FOCUSED", "returns zero", "3.5 s", "ERR_OUTCOME_UNKNOWN", "never replay")
+			if Allowed("gui_wait") {
+				checkText("gui_wait", descriptions["gui_wait"], "foreground_check", "idle_ms >= 5000", "Linux", "never authorizes input")
+				checkText("init", init, "foreground_check")
+			}
 			checkText("gui_windows", descriptions["gui_windows"], "has_display", "host", "pid", "window=id", "ERR_HEADLESS_DISPLAY")
 			checkText("gui_snapshot", descriptions["gui_snapshot"], "ref", "ERR_ELEMENT_STALE")
 			checkText("gui_capture", descriptions["gui_capture"], "pixels", "x,y")
@@ -130,6 +134,24 @@ func TestComputerUseStdio(t *testing.T) {
 }
 
 func TestActivationReadbackGuidance(t *testing.T) {
+	const ref = "0123456789abcdef0123456789abcdef"
+	for _, tc := range []struct {
+		code, stage, check string
+		allow              bool
+	}{
+		{"ERR_OUTCOME_UNKNOWN", "window_pattern", ref, true},
+		{"ERR_OUTCOME_UNKNOWN", "window_pattern", "", false},
+		{"ERR_OUTCOME_UNKNOWN", "window_pattern", "untrusted", false},
+		{"ERR_OUTCOME_UNKNOWN", "verify", ref, false},
+		{"ERR_TIMEOUT", "window_pattern", ref, false},
+		{"ERR_CANCELLED", "window_pattern", ref, false},
+		{"ERR_BUSY", "window_pattern", ref, false},
+	} {
+		msg := actionGuidance(ports.WithActivationCheck(ports.GUIError(tc.code), tc.stage, tc.check))
+		if strings.Contains(msg, "foreground_check=") != tc.allow || strings.Contains(msg, "untrusted") || !strings.Contains(msg, "停止输入") {
+			t.Error(msg)
+		}
+	}
 	for _, stage := range []string{"window_pattern", "verify", "final_request"} {
 		msg := actionGuidance(ports.WithActivationStage(ports.GUIError("ERR_OUTCOME_UNKNOWN"), stage))
 		if !strings.HasPrefix(msg, stage+" ") || !strings.Contains(msg, "可能已改变") || !strings.Contains(msg, "停止输入") || !strings.Contains(msg, "勿重开") {

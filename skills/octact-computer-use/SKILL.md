@@ -21,6 +21,12 @@ description: 通过 Octact MCP 在指定 Windows 或 Linux 主机定位应用、
 3. 已获明确前台交互授权且现场空闲时，若窗口未在全局前台或已最小化，即使 foreground_requested=true，也可调用一次 `gui_act {"host":"win","window":"42","pid":810,"action":"activate"}`。已有窗口也须明确授权。目标端不发送业务输入。仅对原本已最大化且布局稳定的窗口，恢复时可用独立 UIA 客户端自动聚焦一次。此路径总预算约 3.5 秒，同步系统调用可能更晚返回。取消、超时、断开或 ERR_OUTCOME_UNKNOWN 时，前台或焦点可能已改变。只读核对，切勿重放。要求 verified=true、window.foreground=true 和 focus_within=true。ERR_WINDOW_NOT_FOCUSED 在 request 或 final_request 阶段表示未观察到切换，在 verify 阶段表示前台已出现但焦点或客户区未通过复核。ERR_BUSY（含最近 5 秒有输入）、ERR_FOREGROUND_DENIED、ERR_FOREGROUND_CHANGED、ERR_WINDOW_DISABLED、超时或任何失败均停止，查看第二条阶段提示，不重开、不再激活、不输入。
 4. 重新枚举确认同一前台，核查弹窗和遮挡，用 `gui_wait {"host":"win","window":"42","pid":810,"text":"画布"}` 与新快照确认控件和焦点。按新客户区和 DPI 重算坐标，丢弃旧引用。焦点不能代替全局前台。不得把原操作转投弹窗。
 
+## 激活结果不明时的只读复核（仅 Windows）
+
+- 保留原错误。只有第二条提示明确给出 foreground_check 且当前工具目录支持此字段时，才能在 15 秒内从同一客户端来源、同一主机发起一次只读复核。沿用原精确窗口 ID 和 PID。示例中的 32 位十六进制值必须换成该次返回的引用。
+- `gui_wait {"host":"win","window":"42","pid":810,"foreground_check":"0123456789abcdef0123456789abcdef","timeout_ms":6000}`。不混用 text、enabled 或 window_title。无需自行睡眠或轮询。没有引用、引用失效、超时或任何冲突都停止，不重放 activate，不自动接续输入。
+- 只有 foreground_ready、window.foreground、focus_within 均为 true 且 idle_ms 至少 5000，才说明采样时窗口稳定且已空闲。activation_outcome 仍是 unknown。复核不证明原请求已成功、不识别输入来源，也不授权新操作。业务输入必须另有明确授权，并在执行前重新确认身份、前台、焦点、弹窗、遮挡、控件和最新几何。Linux 不支持此条件。
+
 ## 从语义动作开始
 
 - 例如画图选色，确认“红色”支持 invoke 后调用 `gui_act {"host":"win","window":"42","pid":810,"action":"click","ref":"uia-red"}`。Windows 按 select、toggle、invoke 顺序选首个可用动作。要指定辅助动作，只用控件 actions 列出的方法，如 `gui_act {"host":"win","window":"42","action":"expand","ref":"uia-menu"}`，也可用 collapse 或 scroll_into_view。应用自身可能弹窗或前置。

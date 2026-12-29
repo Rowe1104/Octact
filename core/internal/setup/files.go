@@ -127,7 +127,8 @@ func managedPrevious(name string, data []byte) bool {
 		"6a35ce7ffe0a60dc8d489597d464633abe937b78801f4d885e44b4f9c2f74096", // 5834da52
 		"3677ad9d19d684076cd7ff268254405ce47e19d86ffa6027b76227d30597e896", // da1b711e
 		"345e72c4047d0ffe9667ec2302c32d7175a232f1e614221cfabf4cb4ada90d62", // 7850171a
-		"c8af6eebd9360a14f1bffd9ccce0a9e8728d9b05b45abe05b8c5a451d6edad7b": // 350580bd
+		"c8af6eebd9360a14f1bffd9ccce0a9e8728d9b05b45abe05b8c5a451d6edad7b", // 350580bd
+		"b6d4bff02bae7cdfc2d7945d879b705a758e273cfd5586c261872c64b04e85d1": // b4ecf137
 		return true
 	}
 	return false

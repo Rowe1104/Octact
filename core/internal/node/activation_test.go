@@ -18,6 +18,7 @@ type activationDesktop struct {
 	launched, active atomic.Bool
 	actions, inputs  atomic.Int32
 	shortDeadline    atomic.Bool
+	waitScope        atomic.Pointer[string]
 }
 
 func (d *activationDesktop) Windows(context.Context, string) ([]ports.Window, ports.GUIError) {
@@ -42,6 +43,8 @@ func (d *activationDesktop) Act(ctx context.Context, w ports.Window, a ports.Act
 			d.shortDeadline.Store(true)
 			return ports.GUIError("ERR_TIMEOUT")
 		}
+		a.Report.ForegroundCheck = mockForegroundRef
+		d.waitScope.Store(&a.ObservationScope)
 		return ports.GUIError("ERR_OUTCOME_UNKNOWN")
 	}
 	if w.ID == "43" {
@@ -55,6 +58,16 @@ func (d *activationDesktop) Act(ctx context.Context, w ports.Window, a ports.Act
 	a.Report.Verification = "verified"
 	a.Report.Delivery = "foreground"
 	return nil
+}
+
+const mockForegroundRef = "0123456789abcdef0123456789abcdef"
+
+func (d *activationDesktop) WaitForeground(_ context.Context, scope, ref, window string, pid int) (ports.Window, uint32, ports.GUIError) {
+	p := d.waitScope.Load()
+	if p == nil || scope != *p || scope == "" || ref != mockForegroundRef || pid != 6 || window != "45" || !d.waitScope.CompareAndSwap(p, nil) {
+		return ports.Window{}, 0, "ERR_ELEMENT_STALE"
+	}
+	return ports.Window{ID: "45", PID: 6, Foreground: true, Scale: 1.5, Client: ports.Rect{X: -1920, Y: 23, Width: 1920, Height: 1009}}, 5100, ""
 }
 
 type activationHost struct {
@@ -95,7 +108,7 @@ func TestActivationViaMCPPeer(t *testing.T) {
 		if want == "ERR_FOREGROUND_DENIED" && (len(items) != 2 || !strings.HasPrefix(items[1].Text, "request ") || !strings.Contains(items[1].Text, "停止输入")) {
 			t.Fatal(string(raw))
 		}
-		if want == "ERR_OUTCOME_UNKNOWN" && (len(items) != 2 || !strings.HasPrefix(items[1].Text, "window_pattern ") || !strings.Contains(items[1].Text, "可能已改变")) {
+		if want == "ERR_OUTCOME_UNKNOWN" && (len(items) != 2 || !strings.HasPrefix(items[1].Text, "window_pattern ") || !strings.Contains(items[1].Text, "foreground_check="+mockForegroundRef)) {
 			t.Fatal(string(raw))
 		}
 		return items[0].Text
@@ -123,10 +136,30 @@ func TestActivationViaMCPPeer(t *testing.T) {
 	call("gui_wait", `,"window":"42","pid":4242,"text":"Red"`, "")
 	call("gui_act", `,"action":"activate","window":"43","pid":5`, "ERR_FOREGROUND_DENIED")
 	call("gui_act", `,"action":"activate","window":"45","pid":6`, "ERR_OUTCOME_UNKNOWN")
+	const check = `,"window":"45","pid":6,"foreground_check":"` + mockForegroundRef + `"`
+	// A different origin must not use or invalidate the peer's observation.
+	if _, err := target.Call(t.Context(), "cli", "gui_wait", json.RawMessage(`{"host":"local"`+check+`}`)); err == nil || err.Error() != "ERR_ELEMENT_STALE" {
+		t.Fatal(err)
+	}
+	state := call("gui_wait", check, "")
+	for _, field := range []string{`"activation_outcome":"unknown"`, `"foreground_ready":true`, `"focus_within":true`, `"idle_ms":5100`, `"x":-1920`, `"foreground":true`} {
+		if !strings.Contains(state, field) || strings.Contains(state, `"verified"`) {
+			t.Fatal(state)
+		}
+	}
+	call("gui_wait", check, "ERR_ELEMENT_STALE")
 	for _, engine := range []*Engine{local, peer} {
 		events, err := engine.log.Query(audit.Filter{Action: "gui_act"})
 		if err != nil || len(events) == 0 || events[0].ErrorCode != "ERR_OUTCOME_UNKNOWN" {
 			t.Fatal("missing unknown outcome audit", err)
+		}
+		observations, err := engine.log.Query(audit.Filter{Action: "gui_wait"})
+		if err != nil || len(observations) < 2 || observations[1].ErrorCode != "" {
+			t.Fatal("missing read-only observation audit", err)
+		}
+		export, err := engine.log.Export(audit.Filter{}, "jsonl")
+		if err != nil || strings.Contains(export, mockForegroundRef) {
+			t.Fatal("reference in audit")
 		}
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
@@ -137,5 +170,16 @@ func TestActivationViaMCPPeer(t *testing.T) {
 	}
 	if h.starts.Load() != 1 || d.actions.Load() != 4 || d.inputs.Load() != 0 {
 		t.Fatal("unexpected dispatch")
+	}
+}
+
+func TestForegroundCheckUnsupported(t *testing.T) {
+	for _, h := range []Native{fixture{}, testGUIHost{d: new(testDesktop)}} {
+		e := New(h, t.TempDir(), "test")
+		e.ctx = t.Context()
+		_, err := e.handleGUIWait(withSnapshotScope(t.Context(), "local:mcp"), json.RawMessage(`{"window":"42","pid":810,"foreground_check":"`+mockForegroundRef+`"}`))
+		if err == nil || err.Error() != "ERR_UNAVAILABLE" {
+			t.Fatal("readback requires native Windows support", err)
+		}
 	}
 }
