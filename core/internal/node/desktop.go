@@ -38,7 +38,7 @@ func (e *Engine) desktopAction(source, action string, data json.RawMessage) (any
 func (e *Engine) Theme() string { return e.store.Settings().Theme }
 
 func (e *Engine) ActiveSessions() int {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	return len(e.sockets) + len(e.hijacked)
+	e.inbound.mu.Lock()
+	defer e.inbound.mu.Unlock()
+	return len(e.inbound.conns)
 }

@@ -768,6 +768,119 @@ tbody tr:has([aria-expanded]):hover,
   background: var(--teal);
   color: var(--green);
 }
+.hero .inbound,
+.nav-inbound {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.hero .inbound:not(.live) {
+  color: var(--muted);
+  background: var(--soft);
+}
+.nav-inbound {
+  white-space: nowrap;
+  color: var(--green);
+  font-size: 12px;
+  margin-left: auto;
+}
+.nav-inbound i {
+  background: currentColor;
+  width: 6px;
+  height: 6px;
+}
+nav button:has(.nav-inbound) {
+  min-width: 0;
+  gap: 5px;
+  padding-inline: 5px;
+}
+.nav-inbound + .count {
+  margin-left: 0;
+  padding-inline: 5px;
+}
+.inbound-list {
+  margin-top: 20px;
+}
+.inbound-list h2 {
+  margin-bottom: 6px;
+}
+.inbound-peer {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.5fr) auto;
+  gap: 12px;
+  align-items: center;
+  border-bottom: 1px solid var(--edge);
+  padding: 11px 0;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+.inbound-peer strong {
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.inbound-peer small {
+  display: block;
+  overflow-wrap: anywhere;
+  margin-top: 3px;
+}
+.inbound-peer .row {
+  gap: 5px;
+}
+.inbound-peer button {
+  color: var(--accent);
+  padding-inline: 6px;
+}
+@media (max-width: 1100px) {
+  nav button:has(.nav-inbound) {
+    padding-inline: 0;
+    flex-direction: column;
+    height: 58px;
+    gap: 4px;
+  }
+  .nav-inbound {
+    margin: 0;
+    font-size: 11px;
+    gap: 3px;
+  }
+}
+@media (max-width: 900px) {
+  .inbound-peer {
+    padding-block: 7px;
+    gap: 7px;
+    font-size: 13px;
+  }
+  .inbound-peer button {
+    padding: 3px;
+    gap: 4px;
+  }
+  .inbound-peer .tag {
+    padding-inline: 5px;
+    font-size: 11px;
+  }
+  .hero {
+    padding: 16px 18px;
+  }
+  .hero h2 {
+    margin-top: 4px;
+    font-size: 22px;
+  }
+  .facts {
+    margin-bottom: 10px;
+  }
+  .inbound-list {
+    margin-top: 13px;
+  }
+}
+@media (max-width: 620px) {
+  .inbound-peer {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .inbound-peer button {
+    justify-self: start;
+  }
+}
 .outbound {
   background: var(--wash);
   color: var(--accent);

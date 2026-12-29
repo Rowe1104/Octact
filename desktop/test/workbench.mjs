@@ -1,4 +1,5 @@
 // Exercise both native bindings without touching the user's clipboard or clients.
+import { join } from "node:path";
 import { readFileSync } from "node:fs";
 import { chromium } from "playwright-core";
 import assert from "node:assert/strict";
@@ -88,6 +89,7 @@ try {
           };
           const results = {
             hosts_list: [],
+            audit_query: [],
             mcp: {
               jsonrpc: "2.0",
               id: 1,
@@ -145,8 +147,94 @@ try {
     }, shell);
     await page.goto(address, { timeout: 30000 });
     await page.getByText("本机服务运行中").waitFor();
+    await page.getByText("暂无设备连入").waitFor();
+    const push = async (nonce, count) =>
+      page.evaluate(
+        ({ nonce, count }) => {
+          const peers = ["Build-01", ""].slice(0, count).map((alias, i) => ({
+            peer_id: (i ? "8ac310f2" : "ae19bc22").repeat(8),
+            alias,
+            transport: i ? "easytier-relay" : "quic",
+            remote_addr: i ? "10.79.67.4" : "192.0.2.22",
+            connected_at: new Date(Date.now() - 184000).toISOString(),
+            last_active_at: new Date().toISOString(),
+            last_action: i ? "gui_capture" : "fs_transfer",
+            active_conns: 1,
+            active_tunnels: i,
+            active_transfers: 1 - i,
+          }));
+          window.postMessage(
+            JSON.stringify({
+              v: 1,
+              nonce,
+              event: "window:inbound",
+              result: { inbound_peers: peers, active_sessions: count },
+            }),
+            location.origin,
+          );
+        },
+        { nonce, count },
+      );
+    await push("x".repeat(43), 1);
+    await page.evaluate(() => new Promise(requestAnimationFrame));
+    assert.equal(await page.locator(".inbound-peer").count(), 0);
+    await push("n".repeat(43), 2);
+    await page.getByText("已被 2 台设备连接").waitFor();
+    await page.getByText("被连接 2", { exact: true }).waitFor();
+    for (const label of [
+      "Build-01",
+      "8ac310f2",
+      "QUIC 直连",
+      "EasyTier 中继",
+      "文件传输",
+      "截取屏幕",
+      "传输 1",
+      "隧道 1",
+      "192.0.2.22",
+    ])
+      await page.locator(".inbound-peer").getByText(label).waitFor();
+    async function compact(theme) {
+      await page.setViewportSize({ width: 720, height: 480 });
+      assert.equal(
+        await page
+          .locator(".scroll")
+          .evaluate((el) => el.scrollWidth <= el.clientWidth),
+        true,
+      );
+      assert.equal(
+        await page.locator("aside").evaluate((el) => {
+          const badge = el.querySelector(".nav-inbound");
+          return (
+            badge.getBoundingClientRect().right <=
+            el.getBoundingClientRect().right
+          );
+        }),
+        true,
+      );
+      if (shell === "windows" && process.env.OCTACT_EVIDENCE)
+        await page.screenshot({
+          path: join(process.env.OCTACT_EVIDENCE, "compact-" + theme + ".png"),
+          animations: "disabled",
+        });
+      await page.setViewportSize({ width: 960, height: 640 });
+    }
+    await compact("dark");
+    await page.getByText("查看入站日志").first().click();
+    await page.waitForFunction(() =>
+      window.events.some(
+        ([op, args]) => op === "audit_query" && args.direction === "inbound",
+      ),
+    );
+    assert.equal(await page.getByLabel("方向").inputValue(), "inbound");
+    await page.getByText("被连接 2", { exact: true }).click();
     await page.getByTitle("切换浅色").click();
     await page.getByTitle("切换深色").waitFor();
+    await push("n".repeat(43), 2);
+    await page.getByText("已被 2 台设备连接").waitFor();
+    await compact("light");
+    await push("n".repeat(43), 0);
+    await page.getByText("暂无设备连入").waitFor();
+    assert.equal(await page.locator(".inbound-peer,.nav-inbound").count(), 0);
     await page.getByTitle("设置").click();
     await page.getByText("保存设置").click();
     await page.getByTitle("MCP & Skills").click();

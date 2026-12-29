@@ -1,4 +1,7 @@
+import { safeParse } from "valibot";
 import {
+  inboundStatus,
+  type InboundStatus,
   parse,
   results,
   type Call,
@@ -18,6 +21,13 @@ declare global {
   interface Window {
     octact?: Runtime;
   }
+}
+const subscribers = new Set<(status: InboundStatus) => void>();
+export function onInbound(listener: (status: InboundStatus) => void) {
+  subscribers.add(listener);
+  return () => {
+    subscribers.delete(listener);
+  };
 }
 type Finish = (err?: string, result?: unknown) => void;
 export function connect(
@@ -53,7 +63,14 @@ export function connect(
     } catch {
       return;
     }
-    if (m?.v === 1 && m.nonce === nonce && typeof m.id === "string")
+    if (closed || m?.v !== 1 || m.nonce !== nonce) return;
+    if (m.event === "window:inbound") {
+      const status = safeParse(inboundStatus, m.result);
+      if (status.success)
+        for (const listener of subscribers) listener(status.output);
+      return;
+    }
+    if (typeof m.id === "string")
       pending.get(m.id)?.(
         m.error ? m.error.code || "ERR_LOCAL_API" : undefined,
         m.result,

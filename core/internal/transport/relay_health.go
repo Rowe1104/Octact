@@ -11,6 +11,49 @@ import (
 	"octact/core/internal/config"
 )
 
+// InboundPath samples the primary virtual listener's routing table only for
+// display snapshots. Concurrent peers and file blocks share the five-second TTL.
+func (s *MeshSupervisor) InboundPath(ctx context.Context, address string) string {
+	const fallback = "easytier"
+	ip, err := netip.ParseAddr(address)
+	if err != nil || !ip.Is4() {
+		return fallback
+	}
+	dst := binary.BigEndian.Uint32(ip.AsSlice())
+	s.mu.Lock()
+	m := s.primary
+	if m == nil || m.node == nil {
+		s.mu.Unlock()
+		return fallback
+	}
+	if time.Now().After(m.routesUntil) {
+		m.routesUntil = time.Now().Add(5 * time.Second)
+		s.mu.Unlock()
+		check, cancel := context.WithTimeout(ctx, 300*time.Millisecond)
+		routes, err := m.node.ListRoute(check)
+		cancel()
+		paths := make(map[uint32]string)
+		if err == nil {
+			for _, route := range routes {
+				id := route.GetIpv4Addr().GetAddress().GetAddr()
+				if route.GetCost() == 1 {
+					paths[id] = "easytier-p2p"
+				} else if route.GetCost() > 1 {
+					paths[id] = "easytier-relay"
+				}
+			}
+		}
+		s.mu.Lock()
+		m.inboundRoutes = paths
+	}
+	path := m.inboundRoutes[dst]
+	s.mu.Unlock()
+	if path == "" {
+		return fallback
+	}
+	return path
+}
+
 type relaySample struct {
 	until   time.Time
 	blocked bool

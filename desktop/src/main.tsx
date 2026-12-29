@@ -1,7 +1,8 @@
 import { useEffect, useState, useRef } from "react";
 import { createRoot } from "react-dom/client";
 import { api, Brand, Btn, describe, Banner, Toast, native } from "./common.tsx";
-import type { Host, Settings } from "./bridge/schema.ts";
+import { onInbound } from "./bridge/native.ts";
+import type { Host, Settings, InboundStatus } from "./bridge/schema.ts";
 import { Preferences } from "./preferences.tsx";
 import { Home } from "./home.tsx";
 import { IntegrationPage } from "./integration.tsx";
@@ -15,6 +16,7 @@ const pages = {
 type Page = keyof typeof pages;
 function App() {
   const [page, go] = useState<Page>("hosts"),
+    [auditDirection, filterAudit] = useState(""),
     [settings, edit] = useState<"general" | "mesh">();
   const [cfg, save] = useState<Settings>(),
     [hosts, list] = useState<Host[]>([]);
@@ -27,6 +29,11 @@ function App() {
     );
   const [theme, preview] = useState(window.octact?.theme ?? "system"),
     [changing, toggle] = useState(false);
+  const pushed = useRef<InboundStatus | undefined>(undefined);
+  function acceptSettings(data: Settings, previous: InboundStatus | undefined) {
+    // A poll already in flight must not roll back a more recent native event.
+    save(previous === pushed.current ? data : { ...data, ...pushed.current });
+  }
   const epoch = useRef(0),
     revision = useRef(0);
   async function refresh(quiet = false) {
@@ -48,17 +55,22 @@ function App() {
   useEffect(() => {
     let closed = false;
     async function poll() {
-      const id = revision.current;
+      const id = revision.current,
+        previous = pushed.current;
       try {
         const data = await api("settings");
         if (!closed && id === revision.current) {
-          save(data);
+          acceptSettings(data, previous);
           fail("");
         }
       } catch (e) {
         if (!closed) fail(describe(e));
       }
     }
+    const unsubscribe = onInbound((status) => {
+      pushed.current = status;
+      save((current) => current && { ...current, ...status });
+    });
     void poll();
     void refresh();
     const timer = setInterval(() => {
@@ -66,6 +78,7 @@ function App() {
     }, 15000);
     return () => {
       closed = true;
+      unsubscribe();
       clearInterval(timer);
     };
   }, []);
@@ -93,13 +106,15 @@ function App() {
   const local = hosts.find((h) => h.connection === "local");
   async function update(patch: Record<string, unknown>) {
     revision.current++;
+    const previous = pushed.current;
     const next = await api("settings_update", patch);
     revision.current++;
-    save(next);
+    acceptSettings(next, previous);
     fail("");
     edit(undefined);
     void refresh(true);
   }
+  const inbound = cfg?.inbound_peers.length ?? 0;
   const mode = light ? "dark" : "light";
   return (
     <>
@@ -115,9 +130,19 @@ function App() {
               key={p}
               title={pages[p]}
               aria-current={page === p ? "page" : undefined}
-              onClick={() => go(p)}
+              aria-label={pages[p]}
+              onClick={() => {
+                filterAudit("");
+                go(p);
+              }}
             >
               <span>{pages[p]}</span>
+              {p === "hosts" && inbound > 0 && (
+                <small className="nav-inbound">
+                  <i />
+                  被连接 {inbound}
+                </small>
+              )}
               {p === "hosts" && (
                 <small className="count" aria-hidden>
                   {hosts.filter((h) => h !== local && h.online).length}
@@ -235,6 +260,10 @@ function App() {
             {page === "hosts" ? (
               <Home
                 updated={updated}
+                openInboundLog={() => {
+                  filterAudit("inbound");
+                  go("audit");
+                }}
                 local={local}
                 openMesh={() => edit("mesh")}
                 cfg={cfg}
@@ -246,7 +275,7 @@ function App() {
             ) : page === "mcp" ? (
               <IntegrationPage />
             ) : (
-              <AuditPage hosts={hosts} />
+              <AuditPage hosts={hosts} initialDirection={auditDirection} />
             )}
           </div>
         </div>

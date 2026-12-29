@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   api,
   Banner,
@@ -10,7 +10,7 @@ import {
   useAction,
 } from "./common.tsx";
 import { previewCode } from "./validation.ts";
-import type { Host, Settings } from "./bridge/schema.ts";
+import type { Host, Settings, InboundPeer } from "./bridge/schema.ts";
 function Network() {
   return (
     <svg className="network" viewBox="0 0 360 200" fill="none" aria-hidden>
@@ -61,7 +61,95 @@ function Network() {
   );
 }
 
+const paths = {
+  lan: "LAN",
+  quic: "QUIC 直连",
+  easytier: "EasyTier",
+  "easytier-p2p": "EasyTier P2P",
+  "easytier-relay": "EasyTier 中继",
+};
+const actions = new Map(
+  Object.entries({
+    host_status: "状态探测",
+    exec: "执行命令",
+    fs_transfer: "文件传输",
+    tunnel_open: "建立隧道",
+    direct: "协商直连",
+    fs_list: "列出目录",
+    fs_read: "读取文件",
+    fs_write: "写入文件",
+    log_tail: "读取日志",
+    process_list: "查看进程",
+    process_start: "启动进程",
+    process_kill: "结束进程",
+    pty_open: "打开终端",
+    pty_io: "终端交互",
+    pty_close: "关闭终端",
+    gui_windows: "查看窗口",
+    gui_capture: "截取屏幕",
+    gui_snapshot: "桌面快照",
+    gui_act: "桌面操作",
+  }),
+);
+function duration(since: string, now: number) {
+  const secs = Math.max(0, Math.floor((now - Date.parse(since)) / 1000));
+  const minutes = Math.floor(secs / 60);
+  if (minutes >= 60)
+    return Math.floor(minutes / 60) + " 小时 " + (minutes % 60) + " 分";
+  return minutes ? minutes + " 分 " + (secs % 60) + " 秒" : secs + " 秒";
+}
+function InboundList({
+  peers,
+  open,
+}: {
+  peers: InboundPeer[];
+  open: () => void;
+}) {
+  const [now, tick] = useState(Date.now);
+  useEffect(() => {
+    const timer = setInterval(() => tick(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  return (
+    <section className="inbound-list" aria-label="当前入站连接">
+      <h2>当前入站连接</h2>
+      {peers.map((p) => {
+        const short = p.peer_id.startsWith("unknown-")
+          ? "未知设备"
+          : p.peer_id.slice(0, 8);
+        return (
+          <div className="inbound-peer" key={p.peer_id}>
+            <div>
+              <strong title={p.alias || short}>{p.alias || short}</strong>
+              {p.alias && <small>{short}</small>}
+            </div>
+            <div>
+              <span className="tag">{paths[p.transport]}</span>
+              <small>{p.remote_addr}</small>
+            </div>
+            <div>
+              <div className="row">
+                {actions.get(p.last_action) ?? "其他请求"}
+                {p.active_tunnels > 0 && (
+                  <span className="tag">隧道 {p.active_tunnels}</span>
+                )}
+                {p.active_transfers > 0 && (
+                  <span className="tag">传输 {p.active_transfers}</span>
+                )}
+              </div>
+              <small>已连 {duration(p.connected_at, now)}</small>
+            </div>
+            <Btn icon="audit" onClick={open}>
+              查看入站日志
+            </Btn>
+          </div>
+        );
+      })}
+    </section>
+  );
+}
 type Props = {
+  openInboundLog: () => void;
   cfg?: Settings;
   local?: Host;
   hosts: Host[];
@@ -80,6 +168,7 @@ export function Home({
   refresh,
   updated,
   openMesh,
+  openInboundLog,
 }: Props) {
   const [dialog, show] = useState<string>(),
     [note, notify] = useState(""),
@@ -110,7 +199,7 @@ export function Home({
     close();
     void refresh();
   }
-  const active = cfg?.active_sessions ?? local?.status?.active_sessions ?? 0;
+  const peers = cfg?.inbound_peers ?? [];
   return (
     <>
       <Toolbar>
@@ -134,7 +223,17 @@ export function Home({
           <i className={online ? "online" : ""} />
           {online ? "本机服务运行中" : cfg ? "本机服务不可用" : "正在连接本机"}
           <small>{local?.status?.version}</small>
-          {active > 0 && <small>{active} 个入站连接</small>}
+          {online && (
+            <span
+              role="status"
+              className={"tag inbound" + (peers.length ? " live" : "")}
+            >
+              <Icon name="ping" size={14} />
+              {peers.length
+                ? "已被 " + peers.length + " 台设备连接"
+                : "暂无设备连入"}
+            </span>
+          )}
         </div>
         <h2>{cfg?.name || "—"}</h2>
         <div className="facts">
@@ -175,6 +274,9 @@ export function Home({
           </Btn>
         </div>
       </section>
+      {online && peers.length > 0 && (
+        <InboundList peers={peers} open={openInboundLog} />
+      )}
       <div className="between heading">
         <div>
           <h2>

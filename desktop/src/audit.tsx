@@ -32,14 +32,20 @@ function filter(
     }),
   };
 }
-export function AuditPage({ hosts }: { hosts: Host[] }) {
+export function AuditPage({
+  hosts,
+  initialDirection = "",
+}: {
+  hosts: Host[];
+  initialDirection?: string;
+}) {
   const [only, failures] = useState(false),
     [hide, probes] = useState(false),
     [rows, set] = useState<Audit[]>([]),
     [detail, open] = useState(""),
     [period, choose] = useState(1),
     [host, target] = useState(""),
-    [direction, select] = useState(""),
+    [direction, select] = useState(initialDirection),
     [query, search] = useState(""),
     [revision, refresh] = useState(0);
   const [loading, load] = useState(true),

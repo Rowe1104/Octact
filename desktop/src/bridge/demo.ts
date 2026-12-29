@@ -128,6 +128,32 @@ function createDemo(): Call {
     mesh_ip: "10.79.67.2",
     node_id: "demo-0",
     active_sessions: 2,
+    inbound_peers: [
+      {
+        peer_id: "45bc2fe1".repeat(8),
+        alias: "Build-01",
+        transport: "quic",
+        remote_addr: "192.0.2.42",
+        connected_at: new Date(Date.now() - 754000).toISOString(),
+        last_active_at: new Date().toISOString(),
+        last_action: "fs_transfer",
+        active_conns: 1,
+        active_tunnels: 0,
+        active_transfers: 1,
+      },
+      {
+        peer_id: "a31d09b4".repeat(8),
+        alias: "Vision-Lab",
+        transport: "easytier-relay",
+        remote_addr: "10.79.67.4",
+        connected_at: new Date(Date.now() - 183000).toISOString(),
+        last_active_at: new Date().toISOString(),
+        last_action: "gui_capture",
+        active_conns: 1,
+        active_tunnels: 1,
+        active_transfers: 0,
+      },
+    ],
     default_relays: ["tcp://relay.example:11010"],
     easytier_enabled: true,
     easytier_connected: true,
@@ -294,6 +320,8 @@ function createDemo(): Call {
       case "connection_code":
         return { code: "octact://connect?demo=" + generation };
       case "reset_token":
+        settings.inbound_peers = [];
+        settings.active_sessions = 0;
         generation++;
         return { ok: true };
       case "integration_status":

@@ -177,8 +177,9 @@ func (e *Engine) dialRemoteTunnel(ctx context.Context, h config.Host, remoteAddr
 	if err != nil {
 		return nil, nil, err
 	}
-	reqLine := fmt.Sprintf("POST /v2/stream/tunnel?addr=%s HTTP/1.1\r\nHost: %s\r\nAuthorization: Bearer %s\r\nX-Octact-Peer: %s\r\nConnection: Upgrade\r\nUpgrade: octact-tunnel\r\nContent-Length: 0\r\n\r\n",
-		url.QueryEscape(remoteAddr), h.LANAddr, h.Token, e.store.Settings().NodeID)
+	cfg := e.store.Settings()
+	reqLine := fmt.Sprintf("POST /v2/stream/tunnel?addr=%s HTTP/1.1\r\nHost: %s\r\nAuthorization: Bearer %s\r\nX-Octact-Peer: %s\r\nX-Octact-Peer-Name: %s\r\nConnection: Upgrade\r\nUpgrade: octact-tunnel\r\nContent-Length: 0\r\n\r\n",
+		url.QueryEscape(remoteAddr), h.LANAddr, h.Token, cfg.NodeID, cfg.Name)
 	_ = conn.SetDeadline(time.Now().Add(8 * time.Second))
 	if _, err := io.WriteString(conn, reqLine); err != nil {
 		_ = conn.Close()
@@ -197,6 +198,35 @@ func (e *Engine) dialRemoteTunnel(ctx context.Context, h config.Host, remoteAddr
 		return nil, nil, protocol.Code("ERR_TUNNEL_DIAL")
 	}
 	return conn, br, nil
+}
+
+// Hijacked sockets no longer receive StateClosed. Keep both ends for reset
+// and shutdown, but only the authenticated peer contributes a session.
+func (e *Engine) trackTunnel(peer, target net.Conn) func() {
+	t := &e.inbound
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	p := t.conns[sessionKey(peer)]
+	if e.closing || p == nil {
+		return nil
+	}
+	e.hijacked[peer] = target
+	p.ActiveTunnels++
+	t.changed()
+	return func() {
+		e.mu.Lock()
+		delete(e.hijacked, peer)
+		e.mu.Unlock()
+		t.mu.Lock()
+		p.ActiveTunnels--
+		p.LastActiveAt = time.Now().UTC()
+		p.idleSince = p.LastActiveAt
+		t.changed()
+		t.mu.Unlock()
+		t.closed(peer)
+	}
 }
 
 func (e *Engine) handleStreamTunnel(w http.ResponseWriter, r *http.Request) {
@@ -234,10 +264,14 @@ func (e *Engine) handleStreamTunnel(w http.ResponseWriter, r *http.Request) {
 		code = "ERR_IO"
 		return
 	}
-	releasePeer := e.trackHijacked(peerConn)
-	defer releasePeer()
-	releaseTarget := e.trackHijacked(targetConn)
-	defer releaseTarget()
+	defer peerConn.Close()
+	defer targetConn.Close()
+	release := e.trackTunnel(peerConn, targetConn)
+	if release == nil {
+		code = "ERR_CANCELLED"
+		return
+	}
+	defer release()
 
 	_ = peerConn.SetDeadline(time.Time{})
 	if _, err := rw.WriteString("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: octact-tunnel\r\n\r\n"); err != nil {

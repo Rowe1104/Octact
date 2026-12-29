@@ -31,7 +31,33 @@ const host = v.looseObject({
   status: v.optional(status),
   error_code: v.optional(str),
 });
+const count = v.pipe(num, v.integer(), v.minValue(0));
+const inboundPeer = v.object({
+  peer_id: str,
+  alias: str,
+  transport: v.picklist([
+    "lan",
+    "quic",
+    "easytier",
+    "easytier-p2p",
+    "easytier-relay",
+  ]),
+  remote_addr: str,
+  connected_at: v.pipe(str, v.isoTimestamp()),
+  last_active_at: v.pipe(str, v.isoTimestamp()),
+  last_action: str,
+  active_conns: count,
+  active_tunnels: count,
+  active_transfers: count,
+});
+export const inboundStatus = v.object({
+  inbound_peers: v.array(inboundPeer),
+  active_sessions: count,
+});
+export type InboundStatus = v.InferOutput<typeof inboundStatus>;
+export type InboundPeer = v.InferOutput<typeof inboundPeer>;
 const settings = v.object({
+  inbound_peers: v.optional(v.array(inboundPeer), []),
   name: str,
   listen_addr: str,
   configured_listen: str,

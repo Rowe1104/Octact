@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"octact/core/internal/config"
@@ -265,5 +266,14 @@ func Desktop(h ports.Host, s Surface, dir, folder string) (err error) {
 		case <-ctx.Done():
 		}
 	}()
-	return s.Run(ctx, html, func(line string) { d.receive(ctx, s, line) })
+	// The first bridge call establishes that the native surface is ready.
+	watch := sync.OnceFunc(func() {
+		go engine.WatchInbound(ctx, func(state node.InboundStatus) {
+			raw, err := json.Marshal(p.Object{"v": 1, "nonce": d.nonce, "event": "window:inbound", "result": state})
+			if err == nil && ctx.Err() == nil {
+				s.Deliver(string(raw))
+			}
+		})
+	})
+	return s.Run(ctx, html, func(line string) { watch(); d.receive(ctx, s, line) })
 }

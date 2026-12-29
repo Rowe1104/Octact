@@ -83,6 +83,7 @@ func (e *Engine) startSync(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer s.mu.Unlock()
+	s.endTransfer = e.inbound.startTransfer(r)
 	z := syncReply{ID: s.id}
 	link := s.link
 	if q.Download {
