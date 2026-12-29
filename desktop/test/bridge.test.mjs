@@ -109,6 +109,11 @@ test("catalog covers nine groups and 23 tools, five clients, skills and five pro
   assert.equal(data.clients.length, 5);
   assert.equal(data.ai_install_prompt.split("\n").length, 5);
   assert.equal(data.skills.length, 5);
+  assert.equal(data.resources.length, 4);
+  assert.equal(data.prompts.length, 4);
+  assert.ok(data.resources.some((r) => r.uri === "octact://computer-use"));
+  assert.ok(data.prompts.some((p) => p.name === "computer_use"));
+  assert.ok(data.skills.some((s) => s.name === "octact-computer-use"));
   assert.ok(data.skills.every((s) => s.content.startsWith("---")));
   const response = parse("integration_status", {
     ...data,

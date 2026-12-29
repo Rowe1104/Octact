@@ -75,6 +75,8 @@ octact v2 log_tail '{"host":"build-linux","path":"/srv/app/run.log","lines":20}'
 {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"hosts_list","arguments":{"ping":true}}}
 ```
 
+只配置 Octact MCP 即可使用桌面工具。initialize 和 tools/list 提供操作指导，不要求本地安装 Skills。静态资源 `octact://computer-use` 提供 GUI 参数说明和只读示例。`prompts/get` 选择 `computer_use` 时提供字符串 `host`、`window` 和 `goal`。读取指南或生成提示词均不访问桌面。当前目录共 3 个静态资源、1 个资源模板和 4 个提示词。本机 integration_status 将模板计入 4 条资源记录。
+
 用 `resources/list`、`resources/templates/list` 发现资源，`resources/read` 读取 `octact://hosts`、`octact://host/{alias}/info`（别名按 URL 路径段编码）和 `octact://audit/recent`（最近 50 条）。
 
 用 `prompts/list` 和 `prompts/get` 获取操作提示。`multi_host_health_check` 用于巡检，`remote_debug_service` 需要 `host`、`service_or_log`，`cross_host_deploy` 需要 `from_host`、`to_host`、`artifact_path`、`target_path`。获取提示不会直接执行命令。

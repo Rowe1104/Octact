@@ -103,6 +103,11 @@ function createDemo(): Call {
       })),
     ),
     resources: [
+      {
+        name: "computer_use",
+        uri: "octact://computer-use",
+        description: "桌面操作与核验示例",
+      },
       { name: "hosts", uri: "octact://hosts", description: "主机目录" },
       {
         name: "host_info",
@@ -123,6 +128,11 @@ function createDemo(): Call {
         arguments: [{ name: "host" }, { name: "service_or_log" }],
       },
       { name: "cross_host_deploy", description: "跨主机部署" },
+      {
+        name: "computer_use",
+        description: "定位窗口并验证操作结果",
+        arguments: [{ name: "host" }, { name: "window" }, { name: "goal" }],
+      },
     ],
   };
   const settings: Settings = {
