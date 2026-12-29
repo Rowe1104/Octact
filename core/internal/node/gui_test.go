@@ -4,8 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"image"
+	"strings"
+	"sync/atomic"
 	"testing"
 
+	"octact/core/internal/mcp"
 	"octact/core/ports"
 )
 
@@ -247,5 +250,63 @@ func TestDragObservationIsNotEffectVerification(t *testing.T) {
 	r := v.(result)
 	if r["pointer_path_observed"] != true || r["verified"] != false || r["verification"] != "unverified" {
 		t.Fatal(r)
+	}
+}
+
+type missedPointerDesktop struct {
+	testDesktop
+	attempts atomic.Int32
+}
+
+func (d *missedPointerDesktop) Act(_ context.Context, _ ports.Window, a ports.Action) error {
+	d.attempts.Add(1)
+	switch a.Action {
+	case "click":
+		a.Report.PointerReason = "stationary_timeout"
+	case "scroll":
+		a.Report.PointerReason = "off_target"
+	case "drag":
+		a.Report.PointerReason = "button_changed"
+		return ports.GUIError("ERR_OUTCOME_UNKNOWN")
+	case "middle_click":
+		a.Report.PointerReason = "untrusted diagnostic"
+	}
+	return ports.GUIError("ERR_POINTER_MISMATCH")
+}
+
+func TestPointerGuidanceThroughPeerAndLoopback(t *testing.T) {
+	d := new(missedPointerDesktop)
+	_, target, _ := launchWithHost(t, testGUIHost{d: d})
+	_, controller, _ := launch(t)
+	code := callJSON(t, target, "connection_code", map[string]any{})["code"]
+	callJSON(t, controller, "hosts_add", map[string]any{"alias": "test", "code": code})
+	for i, tc := range []struct{ args, code, reason string }{
+		{`"action":"click","x":0.1,"y":0.5`, "ERR_POINTER_MISMATCH", "stationary_timeout"},
+		{`"action":"scroll","x":0.1,"y":0.5,"delta":-120`, "ERR_POINTER_MISMATCH", "off_target"},
+		{`"action":"drag","path":[0.1,0.2,0.3,0.4]`, "ERR_OUTCOME_UNKNOWN", "button_changed"},
+		{`"action":"middle_click","x":0.1,"y":0.5`, "ERR_POINTER_MISMATCH", ""},
+		{`"action":"right_click","x":0.1,"y":0.5`, "ERR_POINTER_MISMATCH", ""},
+	} {
+		req := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"gui_act","arguments":{"host":"test","window":"2","pid":6,` + tc.args + `}}}`
+		raw := mcp.Respond(t.Context(), []byte(req), "test", controller.Call)
+		var reply struct {
+			Result struct {
+				IsError bool
+				Content []struct{ Text string }
+			}
+		}
+		if json.Unmarshal(raw, &reply) != nil || !reply.Result.IsError || len(reply.Result.Content) == 0 || reply.Result.Content[0].Text != tc.code {
+			t.Fatal(string(raw))
+		}
+		if tc.reason != "" {
+			if len(reply.Result.Content) != 2 || !strings.HasPrefix(reply.Result.Content[1].Text, tc.reason+" ") || !strings.Contains(reply.Result.Content[1].Text, "停止") {
+				t.Fatal(string(raw))
+			}
+		} else if len(reply.Result.Content) != 1 {
+			t.Fatal("unknown feedback forwarded")
+		}
+		if d.attempts.Load() != int32(i+1) {
+			t.Fatal("unexpected repeated action")
+		}
 	}
 }

@@ -90,14 +90,6 @@ func screenPoint(c winRect, p ports.Point) (int32, int32) {
 	// normalized coordinates by the physical extent applies DPI exactly once.
 	return min(c.r-1, c.l+int32(p.X*float64(c.r-c.l))), min(c.b-1, c.t+int32(p.Y*float64(c.b-c.t)))
 }
-func pointerMove(h uintptr, c winRect, p ports.Point) (winInput, ports.GUIError) {
-	x, y := screenPoint(c, p)
-	at := cursorPoint{x, y}
-	if !pointerHit(h, at) {
-		return winInput{}, staleGUI
-	}
-	return absoluteMove(virtualDesktop(), at)
-}
 
 // Return only releases for the prefix accepted by SendInput. Never release
 // an unrelated key when UIPI, a desktop switch or cancellation interrupts.
@@ -156,40 +148,23 @@ func interpolate(path []ports.Point, c winRect) []ports.Point {
 	return points
 }
 
-func physicalInput(ctx context.Context, h uintptr, a ports.Action, gate func() ports.GUIError) (result ports.GUIError) {
+func inputHeld() bool {
+	for _, key := range []uintptr{1, 2, 4, 16, 17, 18, 91, 92} {
+		if win("GetAsyncKeyState", key)&0x8000 != 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func physicalInput(ctx context.Context, h uintptr, a ports.Action, gate func() ports.GUIError) ports.GUIError {
 	if e := gate(); e != "" {
 		return e
 	}
-	for _, key := range []uintptr{1, 2, 4, 16, 17, 18, 91, 92} {
-		if win("GetAsyncKeyState", key)&0x8000 != 0 {
-			return "ERR_BUSY"
-		}
+	if inputHeld() {
+		return "ERR_BUSY"
 	}
 	a.Report.Method = "send_input"
-	if a.Action == "drag" {
-		c, ok := clientRect(h)
-		if !ok {
-			return noWindow
-		}
-		return runDrag(ctx, windowsDrag(h, gate), c, a)
-	}
-	var held []winInput
-	defer func() {
-		// Even after cancellation or a failed gate the pressed keys belong
-		// to this action. Release them before returning the uncertain outcome.
-		up := releases(held)
-		if sendInput(up) != len(up) || len(held) > 0 && result != "" {
-			result = "ERR_OUTCOME_UNKNOWN"
-		}
-	}()
-	send := func(batch []winInput) ports.GUIError {
-		n := sendInput(batch)
-		held = append(held, batch[:n]...)
-		if n != len(batch) {
-			return failedInput
-		}
-		return ""
-	}
 	switch a.Action {
 	case "press_key", "hotkey", "type_text":
 		batch, e := keyboard(a)
@@ -199,22 +174,34 @@ func physicalInput(ctx context.Context, h uintptr, a ports.Action, gate func() p
 		if e = gate(); e != "" {
 			return e
 		}
-		return send(batch)
+		return sendBatch(sendInput, batch)
 	}
 	c, ok := clientRect(h)
 	if !ok {
 		return noWindow
 	}
-	if e := gate(); e != "" {
-		return e
+	return runPointer(ctx, windowsPointer(h, gate), c, a)
+}
+
+// A partial batch may have delivered a button or modifier down.
+// Only release the accepted prefix; do not send the remaining action.
+func sendBatch(send func([]winInput) int, batch []winInput) ports.GUIError {
+	n := send(batch)
+	if n == len(batch) {
+		return ""
 	}
-	move, e := pointerMove(h, c, a.Point)
-	if e != "" {
-		return e
+	if n == 0 {
+		return failedInput
 	}
-	batch := []winInput{move}
+	if up := releases(batch[:n]); len(up) > 0 {
+		send(up)
+	}
+	return "ERR_OUTCOME_UNKNOWN"
+}
+
+func pointBatch(a ports.Action) []winInput {
 	mods := mouseModifiers(a.Modifiers)
-	batch = append(batch, mods...)
+	batch := mods
 	button := func(flags ...uint32) {
 		for _, f := range flags {
 			batch = append(batch, winInput{Flags: f})
@@ -232,9 +219,9 @@ func physicalInput(ctx context.Context, h uintptr, a ports.Action, gate func() p
 	case "scroll":
 		batch = append(batch, winInput{Flags: 0x800, Data: uint32(a.Delta)})
 	default:
-		return unavailableGUI
+		return nil
 	}
-	return send(append(batch, releases(mods)...))
+	return append(batch, releases(mods)...)
 }
 
 func mouseModifiers(names []string) []winInput {

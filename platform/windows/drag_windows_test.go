@@ -90,7 +90,8 @@ func TestDragConfirmation(t *testing.T) {
 				var cursor, prior cursorPoint
 				var moves, downs, ups, mods, reads int
 				var pressed bool
-				io := dragIO{
+				io := pointerIO{
+					busy: func() bool { return false },
 					gate: func() ports.GUIError {
 						if downs > 0 && tc.name == "client-changed" {
 							return noWindow
@@ -184,7 +185,7 @@ func TestDragConfirmation(t *testing.T) {
 					},
 				}
 				start := time.Now()
-				result := runDrag(ctx, io, client, a)
+				result := runPointer(ctx, io, client, a)
 				if result != tc.code || moves != tc.moves || downs != tc.downs || ups != tc.ups || mods != 0 || report.PointerPathObserved != (tc.code == "") || report.Verification != "unverified" || time.Since(start) > time.Second {
 					t.Fatalf("got %v moves=%d downs=%d ups=%d mods=%d report=%+v", result, moves, downs, ups, mods, report)
 				}
@@ -243,7 +244,7 @@ func TestPointerObservationClassification(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				io := dragIO{cursor: func() (cursorPoint, bool) { return tc.actual, !tc.failed }, pressed: func() bool { return tc.button }}
+				io := pointerIO{cursor: func() (cursorPoint, bool) { return tc.actual, !tc.failed }, pressed: func() bool { return tc.button }}
 				start := from
 				if tc.changing {
 					start = to

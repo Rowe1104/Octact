@@ -91,4 +91,26 @@ type Action struct {
 type ActionReport struct {
 	Delivery, Verification, Method string
 	PointerPathObserved            bool
+	PointerReason                  string
+}
+
+// Keep the stable error code (also used by audit) separate from a small,
+// non-sensitive observation. Never forward arbitrary peer text as a reason.
+type pointerFailure struct {
+	error
+	reason string
+}
+
+func (e pointerFailure) Unwrap() error         { return e.error }
+func (e pointerFailure) PointerReason() string { return e.reason }
+
+func WithPointerReason(err error, reason string) error {
+	if err == nil || err.Error() != "ERR_POINTER_MISMATCH" && err.Error() != "ERR_OUTCOME_UNKNOWN" {
+		return err
+	}
+	switch reason {
+	case "stationary_timeout", "off_target", "button_changed", "button_timeout", "late_sample", "position_changed", "unrepresentable":
+		return pointerFailure{err, reason}
+	}
+	return err
 }

@@ -258,7 +258,13 @@ func (s *server) callTool(ctx context.Context, name string, args object) object 
 	data, _ := json.Marshal(args)
 	reply, err := s.call(ctx, "mcp", name, data)
 	if err != nil {
-		return object{"isError": true, "content": []object{{"type": "text", "text": err.Error()}}}
+		content := []object{{"type": "text", "text": err.Error()}}
+		if name == "gui_act" {
+			if guidance := pointerGuidance(err); guidance != "" {
+				content = append(content, object{"type": "text", "text": guidance})
+			}
+		}
+		return object{"isError": true, "content": content}
 	}
 	if name == "gui_capture" {
 		var img struct {

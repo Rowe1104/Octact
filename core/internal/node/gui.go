@@ -383,7 +383,7 @@ func (e *Engine) handleGUIAct(ctx context.Context, data json.RawMessage) (any, e
 		}
 	}
 	if err := d.Act(ctx, w, act); err != nil {
-		return nil, err
+		return nil, ports.WithPointerReason(err, report.PointerReason)
 	}
 	out := result{"ok": true, "delivery": report.Delivery, "method": report.Method, "verification": report.Verification, "verified": report.Verification == "verified"}
 	if report.PointerPathObserved {

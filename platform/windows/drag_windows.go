@@ -29,8 +29,18 @@ func absoluteMove(screen winRect, at cursorPoint) (winInput, ports.GUIError) {
 	if !screen.contains(at) {
 		return winInput{}, staleGUI
 	}
-	scale := func(v, n int32) uint32 { return uint32((int64(v)*65536 + 32768) / int64(n)) }
-	return winInput{X: scale(at.x-screen.l, screen.r-screen.l), Y: scale(at.y-screen.t, screen.b-screen.t), Flags: absoluteMoveFlags}, ""
+	// Pixel centers are distinct up to 65536 pixels per axis. On wider
+	// virtual desktops reject an unrepresentable pixel before moving.
+	scale := func(v, n int64) (uint32, bool) {
+		q := (v*65536 + 32768) / n
+		return uint32(q), q*n/65536 == v
+	}
+	x, xok := scale(int64(at.x)-int64(screen.l), int64(screen.r)-int64(screen.l))
+	y, yok := scale(int64(at.y)-int64(screen.t), int64(screen.b)-int64(screen.t))
+	if !xok || !yok {
+		return winInput{}, "ERR_POINTER_MISMATCH"
+	}
+	return winInput{X: x, Y: y, Flags: absoluteMoveFlags}, ""
 }
 
 func pointerHit(h uintptr, p cursorPoint) bool {
@@ -38,19 +48,20 @@ func pointerHit(h uintptr, p cursorPoint) bool {
 	return hit != 0 && win("GetAncestor", hit, 2) == h && windowPID(hit) == windowPID(h) && win("IsWindowEnabled", hit) != 0
 }
 
-type dragIO struct {
+type pointerIO struct {
 	gate    func() ports.GUIError
 	screen  func() winRect
 	clip    func() (winRect, bool)
 	hit     func(cursorPoint) bool
 	cursor  func() (cursorPoint, bool)
 	pressed func() bool
+	busy    func() bool
 	send    func([]winInput) int
 }
 
-func windowsDrag(h uintptr, gate func() ports.GUIError) dragIO {
-	return dragIO{
-		gate: gate, screen: virtualDesktop, send: sendInput,
+func windowsPointer(h uintptr, gate func() ports.GUIError) pointerIO {
+	return pointerIO{
+		gate: gate, screen: virtualDesktop, send: sendInput, busy: inputHeld,
 		clip: func() (winRect, bool) {
 			var r winRect
 			ok := win("GetClipCursor", uintptr(unsafe.Pointer(&r))) != 0
@@ -111,7 +122,7 @@ func (o pointerObservation) String() string {
 
 // A move accepted by SendInput may still be pending or filtered. Only
 // observe the original point while waiting. Never inject another move.
-func (io dragIO) observe(ctx context.Context, from, to cursorPoint, pressed, changingButton bool, obs *pointerObservation) ports.GUIError {
+func (io pointerIO) observe(ctx context.Context, from, to cursorPoint, pressed, changingButton bool, obs *pointerObservation) ports.GUIError {
 	start := time.Now()
 	deadline := start.Add(80 * time.Millisecond)
 	*obs = pointerObservation{gap: "unknown", button: "unknown"}
@@ -134,6 +145,10 @@ func (io dragIO) observe(ctx context.Context, from, to cursorPoint, pressed, cha
 		}
 		switch {
 		case actual == to && button == pressed:
+			if !time.Now().Before(deadline) {
+				obs.status = "late_sample"
+				return "ERR_POINTER_MISMATCH"
+			}
 			obs.status = "matched"
 			return ""
 		case actual != from && actual != to:
@@ -159,7 +174,7 @@ func (io dragIO) observe(ctx context.Context, from, to cursorPoint, pressed, cha
 	}
 }
 
-func (io dragIO) check(screen winRect, at cursorPoint) ports.GUIError {
+func (io pointerIO) check(screen winRect, at cursorPoint) ports.GUIError {
 	if e := io.gate(); e != "" {
 		return e
 	}
@@ -179,8 +194,17 @@ func (io dragIO) check(screen winRect, at cursorPoint) ports.GUIError {
 	return ""
 }
 
-func runDrag(ctx context.Context, io dragIO, client winRect, a ports.Action) (result ports.GUIError) {
-	points := interpolate(a.Path, client)
+func runPointer(ctx context.Context, io pointerIO, client winRect, a ports.Action) (result ports.GUIError) {
+	var batch []winInput
+	points := []ports.Point{a.Point}
+	if a.Action == "drag" {
+		points = interpolate(a.Path, client)
+	} else {
+		batch = pointBatch(a)
+		if len(batch) == 0 {
+			return unavailableGUI
+		}
+	}
 	screen := io.screen()
 	phase := "preflight"
 	var obs pointerObservation
@@ -197,7 +221,10 @@ func runDrag(ctx context.Context, io dragIO, client winRect, a ports.Action) (re
 		if !released || (result != "" && len(held) > 0) {
 			result = "ERR_OUTCOME_UNKNOWN"
 		}
-		if os.Getenv("OCTACT_TRACE_POINTER") == "1" {
+		if reason == "ERR_POINTER_MISMATCH" {
+			a.Report.PointerReason = obs.status
+		}
+		if a.Action == "drag" && os.Getenv("OCTACT_TRACE_POINTER") == "1" {
 			if reason == "" {
 				reason = "OK"
 			}
@@ -217,6 +244,7 @@ func runDrag(ctx context.Context, io dragIO, client winRect, a ports.Action) (re
 		clipState = "restricted"
 	}
 	path := make([]cursorPoint, len(points))
+	moves := make([]winInput, len(points))
 	for i, p := range points {
 		if ctx.Err() != nil {
 			return "ERR_CANCELLED"
@@ -229,10 +257,18 @@ func runDrag(ctx context.Context, io dragIO, client winRect, a ports.Action) (re
 		if !clip.contains(at) {
 			return "ERR_POINTER_CLIPPED"
 		}
+		move, e := absoluteMove(screen, at)
+		if e != "" {
+			obs = pointerObservation{status: "unrepresentable", gap: "unknown", button: "unknown"}
+			return e
+		}
+		moves[i] = move
 		path[i] = at
 	}
-	mods := mouseModifiers(a.Modifiers)
-	press := append(mods, winInput{Flags: 2})
+	var press []winInput
+	if a.Action == "drag" {
+		press = append(mouseModifiers(a.Modifiers), winInput{Flags: 2})
+	}
 	for i, at := range path {
 		if i > 0 {
 			// Preserve the existing stroke cadence independently of confirmation.
@@ -251,17 +287,25 @@ func runDrag(ctx context.Context, io dragIO, client winRect, a ports.Action) (re
 		if !ok {
 			return deniedGUI
 		}
-		if i > 0 && from != path[i-1] || io.pressed() != down {
+		if io.pressed() != down {
+			obs.status = "button_changed"
+			obs.button = "mismatch"
+			obs.gap = "unknown"
 			return "ERR_POINTER_MISMATCH"
 		}
-		move, e := absoluteMove(screen, at)
-		if e != "" {
-			return e
+		if i > 0 && from != path[i-1] {
+			obs.status = "position_changed"
+			obs.gap = pointerGap(from, path[i-1])
+			obs.button = "match"
+			return "ERR_POINTER_MISMATCH"
+		}
+		if i == 0 && io.busy() {
+			return "ERR_BUSY"
 		}
 		if ctx.Err() != nil {
 			return "ERR_CANCELLED"
 		}
-		if io.send([]winInput{move}) != 1 {
+		if io.send(moves[i:i+1]) != 1 {
 			return failedInput
 		}
 		phase = "arrival"
@@ -277,11 +321,25 @@ func runDrag(ctx context.Context, io dragIO, client winRect, a ports.Action) (re
 		if !ok {
 			return deniedGUI
 		}
-		if actual != at || io.pressed() != down {
+		if io.pressed() != down {
+			obs.status = "button_changed"
+			obs.button = "mismatch"
 			return "ERR_POINTER_MISMATCH"
+		}
+		if actual != at {
+			obs.status = "position_changed"
+			obs.gap = pointerGap(actual, at)
+			return "ERR_POINTER_MISMATCH"
+		}
+		if i == 0 && io.busy() {
+			return "ERR_BUSY"
 		}
 		if ctx.Err() != nil {
 			return "ERR_CANCELLED"
+		}
+		if batch != nil {
+			// The movement-only phase cannot inject buttons or modifiers.
+			return sendBatch(io.send, batch)
 		}
 		if i == 0 {
 			phase = "press"

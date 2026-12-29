@@ -26,6 +26,23 @@ import (
 	"octact/core/ports"
 )
 
+// ActionError is shared by loopback and authenticated peer responses.
+type ActionError struct {
+	Code          string `json:"error_code"`
+	PointerReason string `json:"pointer_reason,omitempty"`
+}
+
+func ErrorResponse(err error) ActionError {
+	body := ActionError{Code: err.Error()}
+	if detail, ok := err.(interface{ PointerReason() string }); ok {
+		body.PointerReason = detail.PointerReason()
+	}
+	return body
+}
+func (body ActionError) Err() error {
+	return ports.WithPointerReason(errors.New(body.Code), body.PointerReason)
+}
+
 type Runtime struct {
 	Addr  string `json:"addr"`
 	Token string `json:"token"`
@@ -149,7 +166,7 @@ func Start(ctx context.Context, fs config.Files, dir, version string, call Dispa
 		v, err := call(ctx, source, action, data)
 		if err != nil {
 			w.WriteHeader(http.StatusBadRequest)
-			_ = json.NewEncoder(w).Encode(map[string]string{"error_code": err.Error()})
+			_ = json.NewEncoder(w).Encode(ErrorResponse(err))
 			return
 		}
 		_ = json.NewEncoder(w).Encode(v)
@@ -297,11 +314,9 @@ func (r Runtime) Call(ctx context.Context, source, action string, args json.RawM
 		return nil, errors.New("ERR_LOCAL_API")
 	}
 	if res.StatusCode != http.StatusOK {
-		var body struct {
-			Code string `json:"error_code"`
-		}
+		var body ActionError
 		if json.Unmarshal(data, &body) == nil && strings.HasPrefix(body.Code, "ERR_") {
-			return nil, errors.New(body.Code)
+			return nil, body.Err()
 		}
 		return nil, errors.New("ERR_LOCAL_API")
 	}

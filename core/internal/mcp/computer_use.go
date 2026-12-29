@@ -35,7 +35,7 @@ func describeGUI(specs []toolSpec) []toolSpec {
 		case "gui_act":
 			t.description = "Confirm host and window ID. For clicks use a fresh gui_snapshot ref or normalized client x,y in [0,1], never both. Prefer ref. Check foreground and focus before keyboard or pointer input. Hotkey keys put modifiers first. ok means delivery only. Verify the intended effect. On uncertainty or error inspect state, never blindly retry. 投递后核验。"
 			if props["path"] != nil {
-				t.description += " Pin pid. Drag uses path [x0,y0,x1,y1,...] (2-128 pairs, one stroke). Windows pointer_path_observed confirms sampled pointer positions only. Check pixels separately. Stop on ERR_POINTER_CLIPPED, ERR_POINTER_MISMATCH or unknown outcome. Scroll needs x,y and nonzero delta. On Windows use x,y for right_click, middle_click, double_click or modifier clicks (modifiers like [Shift]). For background input use click by ref or set_value with ref and text. type_text needs a focused editable receiver. Only with explicit permission for foreground interaction on Windows, request activate once with exact window ID and pid alone. Require verified=true, then recheck foreground and focus. On ERR_BUSY (including input within 5 seconds), ERR_FOREGROUND_DENIED, ERR_FOREGROUND_CHANGED or lost focus stop input. After a foreground launch request do not try activate as a fallback. Ask the user to select the target manually, then recheck. Never relaunch or force focus. Check method and delivery (foreground/background/unknown). Only verification=verified (verified=true) confirms the checked effect. For unverified, unchanged or mismatch use gui_wait or gui_snapshot."
+				t.description += " Pin pid. Drag uses path [x0,y0,x1,y1,...] (2-128 pairs, one stroke). Windows pointer_path_observed confirms sampled pointer positions only. Check pixels separately. Coordinate clicks and wheel events require confirmed arrival too. Stop on ERR_POINTER_CLIPPED, ERR_POINTER_MISMATCH or unknown outcome. Read any second error text before inspecting state. Never resend automatically. Scroll needs x,y and nonzero delta. On Windows use x,y for right_click, middle_click, double_click or modifier clicks (modifiers like [Shift]). For background input use click by ref or set_value with ref and text. type_text needs a focused editable receiver. Only with explicit permission for foreground interaction on Windows, request activate once with exact window ID and pid alone. Require verified=true, then recheck foreground and focus. On ERR_BUSY (including input within 5 seconds), ERR_FOREGROUND_DENIED, ERR_FOREGROUND_CHANGED or lost focus stop input. After a foreground launch request do not try activate as a fallback. Ask the user to select the target manually, then recheck. Never relaunch or force focus. Check method and delivery (foreground/background/unknown). Only verification=verified (verified=true) confirms the checked effect. For unverified, unchanged or mismatch use gui_wait or gui_snapshot."
 			}
 		case "gui_wait":
 			t.description = "Wait read-only on host instead of sleeping or polling. With window ID use text or enabled alone to match a name/value substring (enabled requires an enabled control). Or use window_title without window/text/enabled. Optional pid. timeout_ms defaults to 5000, max 30000. Check state on timeout before repeating any action. 等待控件或窗口。"
@@ -73,4 +73,37 @@ gui_wait {"host":"lab","window_title":"另存为"}
 `)
 	}
 	return b.String()
+}
+
+// The first MCP text item remains the legacy code. Derive the optional
+// second item locally, without rendering strings supplied by the target.
+func pointerGuidance(err error) string {
+	switch err.Error() {
+	case "ERR_POINTER_CLIPPED":
+		return "目标点超出当前光标活动范围。停止操作，核对目标窗口和显示器，勿修改系统限制。"
+	case "ERR_POINTER_MISMATCH", "ERR_OUTCOME_UNKNOWN":
+	default:
+		return ""
+	}
+	detail, ok := err.(interface{ PointerReason() string })
+	if !ok {
+		return ""
+	}
+	reason := detail.PointerReason()
+	message := map[string]string{
+		"stationary_timeout": "观察期内采样均在起点，无法确认移动是否延后生效。",
+		"off_target":         "光标落点偏离目标。核对显示器、缩放和客户区。",
+		"button_changed":     "鼠标按钮状态与预期不符。",
+		"button_timeout":     "未在时限内确认按钮状态。",
+		"late_sample":        "到位读数已超时，无法确认按时到达。",
+		"unrepresentable":    "当前虚拟桌面无法精确编码该像素。请重新核对目标区域。",
+		"position_changed":   "落点复核时位置已改变。",
+	}[reason]
+	if message == "" {
+		return ""
+	}
+	if err.Error() == "ERR_OUTCOME_UNKNOWN" {
+		return reason + " — " + message + "动作可能已部分生效。停止输入，检查目标状态，勿重放。"
+	}
+	return reason + " — " + message + "未发送本次点击、滚轮或拖拽按下事件。停止输入，重新观察，勿自动重试。"
 }
