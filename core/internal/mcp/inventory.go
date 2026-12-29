@@ -19,7 +19,7 @@ type toolSpec struct {
 }
 
 // Build both the protocol inventory and the enforcement rules from one allowlist.
-var tools = inventory()
+var tools = describeGUI(inventory())
 
 func inventory() []toolSpec {
 	text := object{"type": "string"}

@@ -80,7 +80,7 @@ func TestRPC(t *testing.T) {
 	}
 	for method, key := range map[string]string{"resources/list": "resources", "resources/templates/list": "resourceTemplates", "prompts/list": "prompts", "tools/list": "tools"} {
 		entries := send(method, object{}, false)[key].([]any)
-		if len(entries) != map[string]int{"resources": 2, "resourceTemplates": 1, "prompts": 3, "tools": 23}[key] {
+		if len(entries) != map[string]int{"resources": 3, "resourceTemplates": 1, "prompts": 4, "tools": 23}[key] {
 			t.Error(method, entries)
 		}
 	}
