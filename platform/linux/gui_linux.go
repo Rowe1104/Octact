@@ -8,7 +8,9 @@ import (
 	"octact/platform/internal/uds"
 )
 
-var helperSHA256 string
+// Only desktop builds receive all three digests. An ordinary CLI must
+// never inherit GUI privileges just because a desktop package is present.
+var helperSHA256, portalSHA256, x11SHA256 string
 
 func (h platform) GUI(ctx context.Context) ports.Desktop {
 	backend := h.Desktop()
@@ -27,5 +29,5 @@ func (h platform) GUI(ctx context.Context) ports.Desktop {
 	default:
 		return nil
 	}
-	return uds.GUI(ctx, "/usr/libexec/octact/gui-helper", helperSHA256, backend)
+	return uds.GUI(ctx, uds.GUIHashes{Helper: helperSHA256, Portal: portalSHA256, X11: x11SHA256}, backend)
 }

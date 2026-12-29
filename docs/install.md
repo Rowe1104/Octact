@@ -7,7 +7,9 @@
 下载同一 Release 的桌面或 CLI 安装包与 SHA256SUMS，核对文件名与完整 SHA-256。Windows 使用 PowerShell 的 `Get-FileHash -Algorithm SHA256 -LiteralPath <安装包路径>`，Linux 使用 `sha256sum <安装包路径>`。摘要不符时停止安装。跨旧版目录升级前先读[升级指南](development/updates.md)。
 
 - Windows 双击对应的 `-Setup.exe`，按当前用户安装。桌面版默认放在 `%LOCALAPPDATA%\Programs\Octact`，从开始菜单打开 Octact，或运行安装目录中的 `Octact.exe`。系统需有 WebView2 Runtime。CLI 独立版安装在 `%LOCALAPPDATA%\Programs\Octact CLI`。两版分别在系统“已安装的应用”中卸载，不写入 PATH，不安装服务。
-- Debian/Ubuntu 运行 `sudo apt install ./Octact-desktop-v0.3.0-linux-amd64.deb` 或 `sudo apt install ./Octact-cli-v0.3.0-linux-amd64.deb`，请换成实际文件名。桌面版依赖 Python 3、PyGObject、GTK 4 和 WebKitGTK 6，从应用菜单打开 Octact，或运行 `/usr/lib/octact-desktop/octact desktop`。CLI 独立版在 `/usr/bin/octact`，无图形依赖。用 `sudo apt remove octact-desktop` 或 `sudo apt remove octact-cli` 分别卸载。
+- Debian/Ubuntu 运行 `sudo apt install ./Octact-desktop-v0.3.0-linux-amd64.deb` 或 `sudo apt install ./Octact-cli-v0.3.0-linux-amd64.deb`，请换成实际文件名。桌面版随包提供 Computer Use Helper，apt 一并解析工作台、AT-SPI、X11 和 Wayland 所需依赖。安装后从应用菜单打开 Octact，或运行 `/usr/lib/octact-desktop/octact desktop`。CLI 独立版在 `/usr/bin/octact`，无图形依赖。用 `sudo apt remove octact-desktop` 或 `sudo apt remove octact-cli` 分别卸载。
+
+需要 Linux 图形操作时，请在目标用户的已解锁图形会话中运行桌面版节点。桌面包与 CLI 可共存，检查正在运行的节点路径，避免复用已运行的无头实例。仅配置 MCP 即可调用，无需手工部署 Helper、其他 Agent 或 Skills。安装包不会自动开启 X11 授权或修改系统策略。限制见[图形组件说明](architecture/gui-helper.md)。
 
 ## 启动
 

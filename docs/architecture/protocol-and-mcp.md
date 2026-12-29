@@ -91,7 +91,7 @@ octact v2 log_tail '{"host":"build-linux","path":"/srv/app/run.log","lines":20}'
 | `octact-file-transfer` | 核实源和目的路径、传输与复核 |
 | `octact-computer-use` | 按主机定位窗口、操作控件与画布、等待并复核结果 |
 
-`octact setup --list` 查看检测结果与目标路径，`octact setup --agent codex` 安装，`octact setup --skills-dir <目录>` 单独导出。升级按旧版精确摘要识别原技能，写入新技能后仅清理未改动的旧文件和空目录。自改文件保留，目标冲突需手工核对。客户端 ID、撤回和手动配置见 [CLI 指南](../cli/SKILL.md)。
+`octact setup --list` 查看检测结果与目标路径，`octact setup --agent codex` 安装，`octact setup --skills-dir <目录>` 单独导出。升级按精确摘要识别已分发的版本。同名旧版未经改动时先备份再替换。技能更名时先写新文件，再清理未改动的旧文件和空目录。自改文件保留，目标冲突需手工核对。客户端 ID、撤回和手动配置见 [CLI 指南](../cli/SKILL.md)。
 
 ## 错误处理
 

@@ -10,6 +10,7 @@ import zipfile
 
 import desktop
 import bundle
+import installers
 
 
 class Desktop(unittest.TestCase):
@@ -64,6 +65,43 @@ class Desktop(unittest.TestCase):
                     self.assertEqual(entries["Octact/skills/demo/SKILL.md"], b"skills/demo/SKILL.md")
                 with self.assertRaises(FileExistsError):
                     desktop.package(args)
+
+    def test_linux_gui_payload(self):
+        for arch, machine in (("amd64", 62), ("arm64", 183)):
+            # Synthetic ELF for offline tests. Native CI also loads the actual
+            # library from the installed layout of the target architecture.
+            header = b"\x7fELF\x02\x01\x01" + bytes(9) + struct.pack("<HH", 3, machine) + bytes(44)
+            helpers = {"helper/x11.so": header}
+            for name in ("gui-helper", "portal.py"):
+                helpers["helper/" + name] = (Path("platform/linux/helper") / name).read_bytes()
+            binary = b"|".join(bundle.digest(data).encode() for data in helpers.values())
+            payload = {"octact": binary, **helpers}
+            files = {"Octact/" + k: v for k, v in payload.items()}
+            bundle.verify_linux_helper(files, "Octact/octact", arch)
+            with self.assertRaises(ValueError):
+                bundle.verify_linux_helper(files, "Octact/octact", "arm64" if arch == "amd64" else "amd64")
+            for name in helpers:
+                with self.assertRaises(ValueError):
+                    bundle.verify_linux_helper({**files, "Octact/" + name: b"changed"}, "Octact/octact", arch)
+                with self.assertRaises(ValueError):
+                    installers.deb({k: v for k, v in payload.items() if k != name}, "desktop", "dev", arch)
+            deb = installers.deb(payload, "desktop", "dev", arch)
+            self.assertEqual(installers.read_deb(deb, "desktop", "dev", arch), payload)
+            installed = installers.linux_files(payload, "desktop")
+            for name in ("gui-helper", "portal.py", "x11.so"):
+                self.assertEqual(installed["usr/libexec/octact/" + name], helpers["helper/" + name])
+            mode = installers.file_mode
+            with patch.object(installers, "file_mode", lambda k: 0o644 if k.endswith("/gui-helper") else mode(k)):
+                wrong = installers.deb(payload, "desktop", "dev", arch)
+            with self.assertRaises(ValueError):
+                installers.read_deb(wrong, "desktop", "dev", arch)
+            self.assertNotIn("Depends:", installers.control("cli", "dev", arch).decode())
+            deps = installers.control("desktop", "dev", arch).decode()
+            for dep in ("gir1.2-atspi-2.0", "at-spi2-core", "python3-pil", "libxtst6",
+                        "gir1.2-gtk-4.0", "gir1.2-secret-1", "gstreamer1.0-pipewire"):
+                self.assertIn(dep, deps)
+            self.assertNotIn("-dev", deps)
+            self.assertNotIn("gtk-3.0", deps)
 
     def test_bad_revision_and_archive(self):
         with self.assertRaises(ValueError):

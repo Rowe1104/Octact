@@ -213,6 +213,8 @@ class Catalog(Scratch):
         for arch in ("amd64", "arm64"):
             for kind in ("cli", "desktop"):
                 files = {"octact": b"elf", "LICENSE": b"license"}
+                if kind == "desktop":
+                    files.update({"helper/" + name: name.encode() for name in installers.GUI_FILES})
                 blob = installers.deb(files, kind, "v1.2.3", arch)
                 self.assertEqual(installers.read_deb(blob, kind, "v1.2.3", arch), files)
                 with self.assertRaises(ValueError):

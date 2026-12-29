@@ -28,23 +28,29 @@ import (
 // Native Helper protocol over a private socketpair. Distribution sets a
 // fixed image digest at link time. No lookup via PATH or user preferences.
 type helper struct {
-	life               context.Context
-	path, pin, backend string
-	mu                 sync.Mutex
-	conn               *os.File
-	process            *os.Process
-	seq                uint32
-	failures           int
-	retry              time.Time
+	life     context.Context
+	pins     GUIHashes
+	backend  string
+	mu       sync.Mutex
+	conn     *os.File
+	process  *os.Process
+	seq      uint32
+	failures int
+	retry    time.Time
 }
 
 const unavailable ports.GUIError = "ERR_UNAVAILABLE"
 
-func GUI(ctx context.Context, path, pin, backend string) ports.Desktop {
-	if len(pin) != 64 || os.Geteuid() == 0 {
+const helperPath = "/usr/libexec/octact/gui-helper"
+
+// GUIHashes are build-time pins for the three desktop-only components.
+type GUIHashes struct{ Helper, Portal, X11 string }
+
+func GUI(ctx context.Context, pins GUIHashes, backend string) ports.Desktop {
+	if len(pins.Helper) != 64 || len(pins.Portal) != 64 || len(pins.X11) != 64 || os.Geteuid() == 0 || backend != "x11" && backend != "wayland" {
 		return nil
 	}
-	h := &helper{life: ctx, path: path, pin: pin, backend: backend}
+	h := &helper{life: ctx, pins: pins, backend: backend}
 	context.AfterFunc(ctx, func() { h.mu.Lock(); defer h.mu.Unlock(); h.stop() })
 	return h
 }
@@ -85,18 +91,38 @@ func trusted(path string) bool {
 		path = filepath.Dir(path)
 	}
 }
-func (h *helper) start() bool {
-	if h.life.Err() != nil || !trusted(h.path) {
+func verifiedFile(path, pin string, mode os.FileMode) bool {
+	if !trusted(path) {
 		return false
 	}
-	f, err := os.Open(h.path)
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Mode() != mode {
+		return false
+	}
+	f, err := os.Open(path)
 	if err != nil {
 		return false
 	}
 	hash := sha256.New()
 	_, err = io.Copy(hash, f)
 	f.Close()
-	if err != nil || fmt.Sprintf("%x", hash.Sum(nil)) != h.pin {
+	return err == nil && fmt.Sprintf("%x", hash.Sum(nil)) == pin
+}
+
+func validGUIHello(hello map[string]any, nonce, instance string, generation int) bool {
+	return len(hello) == 6 &&
+		hello["role"] == "gui" &&
+		hello["v"] == float64(1) &&
+		hello["nonce"] == nonce &&
+		hello["instance"] == instance &&
+		hello["op"] == "hello" &&
+		hello["generation"] == float64(generation)
+}
+
+func (h *helper) start() bool {
+	if h.life.Err() != nil || !verifiedFile(helperPath, h.pins.Helper, 0755) ||
+		!verifiedFile("/usr/libexec/octact/portal.py", h.pins.Portal, 0644) ||
+		!verifiedFile("/usr/libexec/octact/x11.so", h.pins.X11, 0644) {
 		return false
 	}
 	pair, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_STREAM, 0)
@@ -129,7 +155,7 @@ func (h *helper) start() bool {
 			env = append(env, key+"="+value)
 		}
 	}
-	h.process, err = os.StartProcess(h.path, []string{h.path}, &os.ProcAttr{Files: []*os.File{null, null, null, child, bootstrap}, Dir: "/", Env: env})
+	h.process, err = os.StartProcess(helperPath, []string{helperPath}, &os.ProcAttr{Files: []*os.File{null, null, null, child, bootstrap}, Dir: "/", Env: env})
 	if err != nil {
 		return false
 	}
@@ -145,7 +171,7 @@ func (h *helper) start() bool {
 		return false
 	}
 	var hello map[string]any
-	if !h.receive(1, 0, &hello) || len(hello) != 6 || hello["role"] != "gui" || hello["v"] != float64(1) || hello["nonce"] != nonce || hello["instance"] != instance || hello["op"] != "hello" || hello["generation"] != float64(h.failures+1) {
+	if !h.receive(1, 0, &hello) || !validGUIHello(hello, nonce, instance, h.failures+1) {
 		return false
 	}
 	hello["role"] = "daemon"

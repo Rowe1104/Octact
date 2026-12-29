@@ -36,4 +36,4 @@ description: 通过 Octact MCP 在指定 Windows 或 Linux 主机定位应用、
 
 - ok 表示调用已投递。看 delivery 和 method。verification 为 verified 只证明该属性回读通过，仍需确认任务结果。unchanged 表示属性未变，mismatch 表示不符，unverified 或字段缺失表示未证实。用新树、条件等待或前后截图验证。ERR_OUTCOME_UNKNOWN、输入失败、断线或超时都可能已生效，先查状态，禁止盲重试。
 - ERR_ELEMENT_STALE、ERR_WINDOW_NOT_FOUND 或 ERR_WINDOW_AMBIGUOUS 时重新定位。ERR_WINDOW_NOT_FOCUSED、ERR_BUSY 时停止前台操作，不自行抢焦点。ERR_CAPTURE_INVALID 时检查最小化、遮挡和渲染。ERR_INVALID_PARAMS 时核对 schema。
-- 无显示、锁屏、权限不足或能力不可用时保留错误码。标准 Linux 无头包不能驱动桌面。配置了可信 Helper 的会话才可能支持窗口树、语义点击、设值、焦点和受限截图或点击。不要假设能拖拽、发键或截整屏，不用命令模拟输入。
+- 无显示、锁屏、权限不足或能力不可用时保留错误码。Linux CLI 包不能驱动桌面。桌面 deb 已含受校验的 Helper，目标节点应使用 /usr/lib/octact-desktop/octact，在有效登录会话下使用 AT-SPI 窗口树、语义点击、设值和焦点。X11 需管理员预先授权。Wayland 截图和点位点击另需 Portal 授权和可信的窗口映射。不要假设能拖拽、发键或截整屏，不用命令模拟输入。

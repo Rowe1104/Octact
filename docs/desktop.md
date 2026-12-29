@@ -1,6 +1,6 @@
 # Octact 桌面指南
 
-Windows 从开始菜单打开 Octact 或双击安装目录的 `Octact.exe`。Linux 从应用菜单启动或运行 `/usr/lib/octact-desktop/octact desktop`，需要当前用户图形会话、Python 3、PyGObject、GTK 4 和 WebKitGTK 6。命令行与桌面共用用户目录。关窗会停止由该窗口启动的节点。有活动入站连接时需确认退出。每个实例在 window.json 中记住窗口大小和最大化状态，长时间运行的无头主机请安装 CLI 版，在 Windows 上运行 `.\octact-cli.exe serve`，在 Linux 上运行 `octact serve`。
+Windows 从开始菜单打开 Octact 或双击安装目录的 `Octact.exe`。Linux 从应用菜单启动或运行 `/usr/lib/octact-desktop/octact desktop`，需要当前用户图形会话。桌面 deb 提供工作台、[图形操作组件](architecture/gui-helper.md)及相应的系统依赖声明。命令行与桌面共用用户目录。关窗会停止由该窗口启动的节点。有活动入站连接时需确认退出。每个实例在 window.json 中记住窗口大小和最大化状态，长时间运行的无头主机请安装 CLI 版，在 Windows 上运行 `.\octact-cli.exe serve`，在 Linux 上运行 `octact serve`。
 
 Windows 的命令行、服务和 MCP 使用 `octact-cli.exe`。下文命令中的 `octact` 在 Windows 上替换为 `.\octact-cli.exe`。Linux 桌面版使用 `/usr/lib/octact-desktop/octact`。Windows 安装目录保留两个 EXE 和 `resources`。其中 `runtime` 存放界面和 WebView2 加载器，`skills` 存放技能，`docs` 存放说明，`licenses` 存放许可与第三方通知，`metadata` 存放提交号及软件物料清单。
 

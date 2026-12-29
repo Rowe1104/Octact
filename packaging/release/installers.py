@@ -82,9 +82,22 @@ def read_setup(data, info):
     return result
 
 
+# Files in the private desktop archive move to a fixed root-owned
+# directory in the deb. The headless package never owns these paths.
+GUI_PREFIX = "usr/libexec/octact/"
+GUI_FILES = ("gui-helper", "portal.py", "x11.so")
+DESKTOP_DEPS = (
+    "python3", "python3-gi", "gir1.2-gtk-4.0", "gir1.2-webkit-6.0",
+    "at-spi2-core", "gir1.2-atspi-2.0",
+    "libx11-6", "libxext6", "libxtst6", "libxss1", "python3-pil",
+    "xdg-desktop-portal", "gir1.2-secret-1", "gir1.2-gstreamer-1.0",
+    "gstreamer1.0-pipewire", "gstreamer1.0-plugins-base", "gstreamer1.0-plugins-good",
+)
+
+
 def control(kind, tag, arch):
     version = "0.0.0~dev" if tag == "dev" else tag[1:]
-    deps = "Depends: python3, python3-gi, gir1.2-gtk-4.0, gir1.2-webkit-6.0\n" if kind == "desktop" else ""
+    deps = "Depends: " + ", ".join(DESKTOP_DEPS) + "\n" if kind == "desktop" else ""
     return (f"Package: octact-{kind}\nVersion: {version}\nArchitecture: {arch}\n"
             "Maintainer: Octact maintainers <maintainers@example.invalid>\nSection: net\nPriority: optional\n"
             f"{deps}Description: Octact {kind} for private networks\n").encode()
@@ -94,11 +107,23 @@ def linux_files(payload, kind):
     if kind == "cli":
         return {("usr/bin/octact" if k == "octact" else "usr/share/doc/octact-cli/" + k): v
                 for k, v in payload.items()}
-    files = {"usr/lib/octact-desktop/" + k: v for k, v in payload.items()}
+    require(all("helper/" + name in payload for name in GUI_FILES), "missing desktop helper")
+    files = {}
+    for k, v in payload.items():
+        if k.startswith("helper/"):
+            name = k.removeprefix("helper/")
+            require(name in GUI_FILES, "unexpected helper file")
+            files[GUI_PREFIX + name] = v
+        else:
+            files["usr/lib/octact-desktop/" + k] = v
     files["usr/share/applications/Octact.desktop"] = (
         b"[Desktop Entry]\nType=Application\nName=Octact\nExec=/usr/lib/octact-desktop/octact desktop\n"
         b"Icon=/usr/lib/octact-desktop/octact.png\nTerminal=false\nCategories=Network;RemoteAccess;\n")
     return files
+
+
+def file_mode(path):
+    return 0o755 if path.endswith(("/octact", "/Octact.desktop")) or path == GUI_PREFIX + "gui-helper" else 0o644
 
 
 def tar(files):
@@ -110,7 +135,7 @@ def tar(files):
             out.addfile(item)
         for key, data in sorted(files.items()):
             item = tarfile.TarInfo("./" + key)
-            item.mode = 0o755 if key.endswith(("/octact", "/Octact.desktop")) else 0o644
+            item.mode = file_mode(key)
             item.size = len(data)
             out.addfile(item, BytesIO(data))
     return gzip.compress(buf.getvalue(), compresslevel=6, mtime=0)
@@ -156,7 +181,7 @@ def read_deb(data, kind, tag, arch):
                             and not entry.size and path not in directories and len(directories) < 64, "deb directory")
                     directories.add(path)
                     continue
-                mode = 0o755 if path.endswith(("/octact", "/Octact.desktop")) else 0o644
+                mode = file_mode(path)
                 require(entry.type == tarfile.REGTYPE and entry.name == "./" + path and path not in result
                         and entry.mode == mode and not entry.uid and not entry.gid and 0 < entry.size <= len(buf)
                         and not entry.pax_headers and len(result) < 65, "invalid deb entry")
@@ -172,6 +197,7 @@ def read_deb(data, kind, tag, arch):
     if kind == "desktop":
         prefix = "usr/lib/octact-desktop/"
         payload = {k[len(prefix):]: v for k, v in files.items() if k.startswith(prefix)}
+        payload.update({"helper/" + k[len(GUI_PREFIX):]: v for k, v in files.items() if k.startswith(GUI_PREFIX)})
     else:
         payload = {k.rsplit("/", 1)[-1]: v for k, v in files.items()}
     require(linux_files(payload, kind) == files, "deb layout")

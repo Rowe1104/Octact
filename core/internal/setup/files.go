@@ -114,6 +114,14 @@ func replace(path string, old, next []byte) (string, error) {
 const legacySkill = "octact-gui-control"
 const legacyDigest = "4a77c5d918b690f74b4ce25dcfe7349d9e94dcb5114ebbbdcee576b59bcc7024"
 
+// The pre-bundle computer-use guide had the same directory name.
+// Recognize only this immutable version for in-place upgrade or removal.
+const previousComputerUseDigest = "46d2d8bbf6c0d9ad8ad151cb0b6521da0f68336e2319388788229a695b6aed47"
+
+func managedPrevious(name string, data []byte) bool {
+	return name == "octact-computer-use" && fmt.Sprintf("%x", sha256.Sum256(data)) == previousComputerUseDigest
+}
+
 func managedLegacy(data []byte) bool {
 	return fmt.Sprintf("%x", sha256.Sum256(data)) == legacyDigest
 }
@@ -149,7 +157,7 @@ func writeSkills(dir string, remove bool, r *Result) error {
 		if err != nil {
 			return err
 		}
-		if old != nil && string(old) != s.Content {
+		if old != nil && string(old) != s.Content && !managedPrevious(s.Name, old) {
 			preserved = errors.Join(preserved, fmt.Errorf("preserved modified skill %s", path))
 			continue
 		}
@@ -157,8 +165,8 @@ func writeSkills(dir string, remove bool, r *Result) error {
 			if err = removeSkill(path, old); err != nil {
 				return err
 			}
-		} else if !remove && old == nil {
-			if _, err = replace(path, nil, []byte(s.Content)); err != nil {
+		} else if !remove && string(old) != s.Content {
+			if _, err = replace(path, old, []byte(s.Content)); err != nil {
 				return err
 			}
 			r.SkillsWritten++
