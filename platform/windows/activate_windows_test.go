@@ -3,12 +3,59 @@ package main
 import (
 	"context"
 	"strings"
+	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"octact/core/ports"
 )
+
+func TestReapplyWindowPatternInterface(t *testing.T) {
+	root := &automation{table: new([84]uintptr)}
+	pattern := &automation{table: new([84]uintptr)}
+	const noInterface = 0x80004002
+	var events string
+	var missing bool
+	root.table[16] = syscall.NewCallback(func(_ *automation, _ uintptr, _ **automation) uintptr {
+		events += "untyped"
+		return noInterface
+	})
+	root.table[14] = syscall.NewCallback(func(_ *automation, id uintptr, iid *syscall.GUID, out **automation) uintptr {
+		events += "Q"
+		want := syscall.GUID{Data1: 0x0faef453, Data2: 0x9208, Data3: 0x43ef, Data4: [8]byte{0xbb, 0xb2, 0x3b, 0x48, 0x51, 0x77, 0x86, 0x4f}}
+		if id != 10009 || iid == nil || *iid != want || missing {
+			return noInterface
+		}
+		*out = pattern
+		return 0
+	})
+	pattern.table[11] = syscall.NewCallback(func(_ *automation, state *int32) uintptr { events += "I"; *state = 2; return 0 })
+	pattern.table[10] = syscall.NewCallback(func(_ *automation, state *int32) uintptr { events += "V"; *state = 1; return 0 })
+	pattern.table[5] = syscall.NewCallback(func(_ *automation, state uintptr) uintptr {
+		events += "M"
+		if state != 1 {
+			return 0x80070057
+		}
+		return 0
+	})
+	pattern.table[2] = syscall.NewCallback(func(_ *automation) uintptr { events += "R"; return 0 })
+	for _, tc := range []struct {
+		missing    bool
+		gate, want ports.GUIError
+		order      string
+	}{
+		{false, "", "", "QIVCMR"},
+		{false, "ERR_BUSY", "ERR_BUSY", "QIVCR"},
+		{true, "", unavailableGUI, "Q"},
+	} {
+		events, missing = "", tc.missing
+		got := reapplyWindowPattern(root, func() ports.GUIError { events += "C"; return tc.gate })
+		if got != tc.want || events != tc.order {
+			t.Fatalf("missing=%t gate=%q: got %q, calls %q", missing, tc.gate, got, events)
+		}
+	}
+}
 
 // Fake time drives the same bounded recovery as Win32. Each letter is a
 // dispatch, never a sample: R restore, F foreground, M reapply maximized.

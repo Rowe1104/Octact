@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"syscall"
 	"time"
 	"unsafe"
 
@@ -312,8 +313,15 @@ func reapplyMaximized(h uintptr, pid int, check func() ports.GUIError) ports.GUI
 	if !root.call(36, uintptr(unsafe.Pointer(&native))) || native != h || root.number(20) != int32(pid) {
 		return noWindow
 	}
-	pattern := root.get(16, 10009)
-	if pattern == nil {
+	return reapplyWindowPattern(root, check)
+}
+
+func reapplyWindowPattern(root *automation, check func() ports.GUIError) ports.GUIError {
+	// GetCurrentPattern returns IUnknown. Request IUIAutomationWindowPattern
+	// explicitly before using its visual and interaction state slots.
+	iid := syscall.GUID{Data1: 0x0faef453, Data2: 0x9208, Data3: 0x43ef, Data4: [8]byte{0xbb, 0xb2, 0x3b, 0x48, 0x51, 0x77, 0x86, 0x4f}}
+	var pattern *automation
+	if !root.call(14, 10009, uintptr(unsafe.Pointer(&iid)), uintptr(unsafe.Pointer(&pattern))) || pattern == nil {
 		return unavailableGUI
 	}
 	defer pattern.release()
