@@ -7,6 +7,8 @@
 下载同一 Release 的桌面或 CLI 安装包与 SHA256SUMS，核对文件名与完整 SHA-256。Windows 使用 PowerShell 的 `Get-FileHash -Algorithm SHA256 -LiteralPath <安装包路径>`，Linux 使用 `sha256sum <安装包路径>`。摘要不符时停止安装。跨旧版目录升级前先读[升级指南](development/updates.md)。
 
 - Windows 双击对应的 `-Setup.exe`，按当前用户安装。桌面版默认放在 `%LOCALAPPDATA%\Programs\Octact`，从开始菜单打开 Octact，或运行安装目录中的 `Octact.exe`。系统需有 WebView2 Runtime。CLI 独立版安装在 `%LOCALAPPDATA%\Programs\Octact CLI`。两版分别在系统“已安装的应用”中卸载，不写入 PATH，不安装服务。
+  桌面版全新安装和覆盖安装的完成页均默认勾选“打开 Octact”和“添加桌面快捷方式”。点击“完成”后生效，卸载时移除桌面快捷方式。建议直接双击安装包。若手动提权安装且无法确认普通桌面用户身份，安装程序会跳过启动，请以普通用户从开始菜单打开。
+  桌面版静默安装不会创建或覆盖桌面快捷方式。仅显式传入 `/OCTACT_RELAUNCH=1` 时，静默安装成功后才尝试以普通用户身份启动桌面版。升级前请保存工作，安装器可能关闭占用文件的进程，不自动重启 CLI。
 - Debian/Ubuntu 运行 `sudo apt install ./Octact-desktop-v0.3.0-linux-amd64.deb` 或 `sudo apt install ./Octact-cli-v0.3.0-linux-amd64.deb`，请换成实际文件名。桌面版依赖 Python 3、PyGObject、GTK 4 和 WebKitGTK 6，从应用菜单打开 Octact，或运行 `/usr/lib/octact-desktop/octact desktop`。CLI 独立版在 `/usr/bin/octact`，无图形依赖。用 `sudo apt remove octact-desktop` 或 `sudo apt remove octact-cli` 分别卸载。
 
 ## 启动

@@ -209,6 +209,48 @@ class Packaging(Scratch):
             bundle.desktop(dist)
 
 
+class WindowsFinish(unittest.TestCase):
+    def test_desktop_only(self):
+        script = Path(__file__).resolve().parents[1] / "windows/setup.iss"
+        text = script.read_text(encoding="utf-8")
+        # Mirror the edition-only ISPP conditionals, without invoking ISCC on Linux.
+        desktop, cli = [], []
+        branch = None
+        for line in text.splitlines():
+            if line == '#if Edition == "desktop"':
+                branch = desktop
+            elif line == "#else":
+                branch = cli
+            elif line == "#endif":
+                branch = None
+            elif branch is None:
+                desktop.append(line)
+                cli.append(line)
+            else:
+                branch.append(line)
+        for marker in ("CloseApplications=yes", "CloseApplicationsFilter=*.exe,*.dll",
+                       "wpFinished", "FinishOption('打开 Octact')", "FinishOption('添加桌面快捷方式')",
+                       "Result.Checked := True", "CurStep <> ssDone", "if WizardSilent then",
+                       "{param:OCTACT_RELAUNCH|0}", "if not IsAdmin then", "ExecAsOriginalUser(",
+                       "Elevated <> 0", "CreateProcessWithTokenW", "CreateShellLink(",
+                       r'Type: files; Name: "{userdesktop}\Octact.lnk"'):
+            self.assertIn(marker, "\n".join(desktop))
+            self.assertNotIn(marker, "\n".join(cli))
+        self.assertIn("CloseApplications=no", cli)
+        self.assertIn("RestartApplications=no", desktop)
+
+    def test_setup_readback(self):
+        info = installers.binding("desktop", "dev", "a"*40, "amd64")
+        header = b"MZ" + bytes(58) + (64).to_bytes(4, "little") + b"PE\0\0"
+        header += info.rsplit(" ", 1)[0].encode("utf-16le") + b"zlb\x1a"
+        data = header + json.dumps({"OctactInstaller": info, "files": [["Octact.exe", 3]]}).encode() + b"\nabc"
+        self.assertEqual(installers.read_setup(data, info), {"Octact.exe": b"abc"})
+        with self.assertRaises(ValueError):
+            installers.read_setup(data[:-1], info)
+        with self.assertRaises(ValueError):
+            installers.read_setup(data, info.replace("desktop", "cli"))
+
+
 class Catalog(Scratch):
     def test_installer_only(self):
         for arch in ("amd64", "arm64"):
