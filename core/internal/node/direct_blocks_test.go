@@ -60,6 +60,14 @@ func TestQUICUpgradeAndBlocks(t *testing.T) {
 	if _, path, err := b.remoteStatus(t.Context(), back); err != nil || path != "quic" {
 		t.Fatalf("reverse status %s %v", path, err)
 	}
+	for _, client := range []*peerClient{pc, reverse} {
+		client.mu.Lock()
+		session := client.session
+		client.mu.Unlock()
+		if session == nil || addrIP(session.conn.LocalAddr()) != loop || addrIP(session.conn.RemoteAddr()) != loop {
+			t.Fatal("bound LAN candidate lost loopback endpoints")
+		}
+	}
 	root := t.TempDir()
 	for _, download := range []bool{false, true} {
 		raw := bytes.Repeat([]byte("传输与校验✨\n"), 100000)

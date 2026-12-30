@@ -16,6 +16,7 @@ func TestRouteRequest(t *testing.T) {
 		family, proto byte
 	}{
 		{"192.168.3.1:12567", "192.168.3.2:8090", false, unix.AF_INET, unix.IPPROTO_TCP},
+		{"192.168.3.1:3456", "192.168.3.2:4433", true, unix.AF_INET, unix.IPPROTO_UDP},
 		{"[fd12::1]:1234", "[fd12::2]:50000", true, unix.AF_INET6, unix.IPPROTO_UDP},
 	} {
 		l, r := netip.MustParseAddrPort(tc.local), netip.MustParseAddrPort(tc.remote)
