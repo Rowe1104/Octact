@@ -92,6 +92,7 @@ def read_setup(data, info):
 GUI_PREFIX = "usr/libexec/octact/"
 GUI_FILES = ("gui-helper", "portal.py", "x11.so")
 DESKTOP_DEPS = (
+    "libstdc++6", "libgcc-s1",
     "python3", "python3-gi", "gir1.2-gtk-4.0", "gir1.2-webkit-6.0",
     "at-spi2-core", "gir1.2-atspi-2.0",
     "libx11-6", "libxext6", "libxtst6", "libxss1", "python3-pil",
@@ -131,7 +132,7 @@ def linux_files(payload, kind):
 
 
 def file_mode(path):
-    return 0o755 if path.endswith(("/octact", "/Octact.desktop")) or path == GUI_PREFIX + "gui-helper" else 0o644
+    return 0o755 if path.endswith(("/octact", "/Octact.desktop", "/ocr/octact-ocr-helper")) or path == GUI_PREFIX + "gui-helper" else 0o644
 
 
 def tar(files):

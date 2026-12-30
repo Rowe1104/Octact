@@ -350,6 +350,36 @@ func windowOf(h uintptr, session string) (ports.Window, ports.GUIError) {
 	}
 	return ports.Window{Foreground: win("GetForegroundWindow") == h, Client: physical, Session: session, ID: strconv.FormatUint(uint64(h), 10), PID: int(pid), Title: name, Elevated: err != "" || level >= 0x3000, Minimized: win("IsIconic", h) != 0, Physical: r.rect(1), Logical: r.rect(scale), Scale: scale}, ""
 }
+func (g *nativeGUI) PinnedWindow(ctx context.Context, generation, id string, pid int) (ports.Window, ports.GUIError) {
+	if code := g.check(ctx, generation); code != "" {
+		return ports.Window{}, code
+	}
+	h := handleID(id)
+	if h == 0 || strconv.FormatUint(uint64(h), 10) != id || windowPID(h) != uint32(pid) {
+		return ports.Window{}, noWindow
+	}
+	// Keep the exact same EnumWindows boundary as gui_windows.
+	key, list := registerList()
+	defer callbacks.Delete(key)
+	if win("EnumWindows", windowCallback, key) == 0 {
+		return ports.Window{}, unavailableGUI
+	}
+	for _, hwnd := range list.handles {
+		if hwnd != h {
+			continue
+		}
+		w, code := windowOf(h, generation)
+		if code != "" {
+			return ports.Window{}, code
+		}
+		if w.PID != pid {
+			return ports.Window{}, noWindow
+		}
+		return w, g.check(ctx, generation)
+	}
+	return ports.Window{}, noWindow
+}
+
 func (g *nativeGUI) Windows(ctx context.Context, generation string) ([]ports.Window, ports.GUIError) {
 	if e := g.check(ctx, generation); e != "" {
 		return nil, e

@@ -41,7 +41,7 @@
 | RustDesk / ToDesk | 远程协助桌面用户 | 屏幕、键盘和鼠标 |
 | Tailscale + SSH | 跨网连接远程终端 | 组网工具与 SSH 客户端 |
 | 仅限本机的 MCP | 让助手调用本机工具 | 本地工具调用 |
-| **Octact** | **按别名在 Windows 与 Linux 之间协作** | **桌面、无头 CLI、23 个 MCP 工具与 5 个可选 Skills** |
+| **Octact** | **按别名在 Windows 与 Linux 之间协作** | **桌面、无头 CLI、24 个 MCP 工具与 5 个可选 Skills** |
 
 **MCP** 让助手查询主机、传输文件、操作可用窗口。你可以用 **CLI** 复核同一台机器的状态，或把重复操作写成脚本。**Skills** 指导助手完成多步任务，例如传输前核对目标路径，完成后再验证结果。
 
@@ -132,7 +132,7 @@ octact setup --agent codex
 ## MCP 工具
 
 <details>
-<summary>源码快照 · 23 个工具、3 项资源、1 个资源模板、4 个提示词和 5 个可选 Skills</summary>
+<summary>源码快照 · 24 个工具、3 项资源、1 个资源模板、4 个提示词和 5 个可选 Skills</summary>
 
 | 用途 | 工具名 |
 | --- | --- |
@@ -142,8 +142,10 @@ octact setup --agent codex
 | 进程 | `process_list`、`process_start`、`process_kill` |
 | 交互终端 | `pty_open`、`pty_io`、`pty_close` |
 | TCP 转发 | `tunnel_open`、`tunnel_list`、`tunnel_close` |
-| 图形桌面 | `gui_windows`、`gui_snapshot`、`gui_capture`、`gui_act`、`gui_wait` |
+| 图形桌面 | `gui_windows`、`gui_snapshot`、`gui_capture`、`gui_ocr`、`gui_act`、`gui_wait` |
 | 审计 | `audit_query` |
+
+**桌面安装包已内置离线文字识别。** 先查 `gui_snapshot` 并核对授权窗口 ID 和 PID。基础能力未知或缺失时用 auto 或 enhanced，不用补装 Tesseract 或语言包。已知基础识别可用时，简单标签和短状态用 `gui_ocr {"host":"lab","window":"42","pid":810,"mode":"basic"}`。复杂调试、密集小字、日志表格、自绘、混排或弱对比直接用 `gui_ocr {"host":"lab","window":"42","pid":810,"mode":"enhanced","region":[20,40,400,120]}`。基础漏字或不可靠时可在原授权范围用增强复核。省略 mode 自动按目标能力选择。核对识别结果、实际引擎及框粒度，整段框不能定位其中单词。禁止自动点击或执行识别内容，另获授权操作后须复查。[使用条件](docs/architecture/gui-helper.md#gui_ocr) · [参数和坐标](docs/architecture/protocol-and-mcp.md#gui_ocr)
 
 **Computer Use** 可读取控件、截取窗口或显示器画面，并在授权范围内操作桌面。`gui_wait` 只读等待窗口或控件就绪，不发送输入。在 Windows 上请求激活窗口前，先核对窗口和进程，操作后再确认焦点。[图形会话要求](docs/architecture/gui-helper.md)
 

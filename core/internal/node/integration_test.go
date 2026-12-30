@@ -49,7 +49,7 @@ func TestIntegrationContract(t *testing.T) {
 	if !strings.Contains(prompt, bin) || strings.Count(prompt, "\n") >= 5 || !json.Valid([]byte(status["mcp_json_snippet"].(string))) || !strings.Contains(status["mcp_toml_snippet"].(string), "[mcp_servers.octact]") {
 		t.Fatal(prompt)
 	}
-	for key, n := range map[string]int{"skills": 5, "clients": 5, "tools": 23, "prompts": 4, "resources": 4} {
+	for key, n := range map[string]int{"skills": 5, "clients": 5, "tools": 24, "prompts": 4, "resources": 4} {
 		entries := status[key].([]any)
 		if len(entries) != n {
 			t.Fatal(key, len(entries))

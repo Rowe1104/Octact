@@ -112,6 +112,7 @@ var summaries = map[string]string{
 	"tunnel_close":       "关闭端口转发",
 	"gui_windows":        "枚举桌面窗口",
 	"gui_snapshot":       "获取窗口控件树",
+	"gui_ocr":            "离线识别窗口文字",
 	"gui_capture":        "截取图形画面",
 	"gui_wait":           "等待图形界面条件",
 	"gui_act":            "执行桌面交互",

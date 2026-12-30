@@ -16,6 +16,7 @@ import zipfile
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "release"))
+import ocr
 from bundle import (WINDOWS_CLI, WINDOWS_GUI, desktop_member, staging_desktop, inventory,
                     skills, verify_desktop, verify_easytier, verify_x11)
 from icons import linux_icons, windows_resource, windows_source
@@ -81,11 +82,19 @@ def build(args, root):
         if args.tag:
             entry += f"\nX-Octact-Version={args.tag}\n".encode()
         (home / "Octact.desktop").write_bytes(entry)
+    runtime = ocr.build(args, root)
+    for key, data in runtime.items():
+        path = member("ocr/" + key)
+        path.write_bytes(data)
+        if not win and key == ocr.helper_name((system, arch)):
+            path.chmod(0o755)
+    ocr.smoke(member("ocr/models/keys.txt").parents[1], (system, arch))
     binary = home / (WINDOWS_CLI if win else "octact")
     flags = ("-s -w -X octact/core/app.revision=" + args.sha +
              " -X octact/core/app.modified=false -X octact/core/app.DesktopHash=" +
              digest(html) + " -X octact/core/app.NativeHash=" + digest(native))
 
+    flags += " -X octact/core/internal/node.ocrBundleHash=" + ocr.binding(runtime)
     if args.tag:
         flags += " -X octact/core/app.Version=" + args.tag
 
@@ -117,6 +126,7 @@ def build(args, root):
     if win:
         sbom["components"].append({"type": "library", "name": "Microsoft.Web.WebView2Loader",
                                    "version": "1.0.3537.50", "hashes": [{"alg": "SHA-256", "content": digest(native)}]})
+    sbom["components"].extend(ocr.components(runtime, (system, arch), args.sha))
     member("SBOM.json").write_bytes((json.dumps(sbom, indent=2) + "\n").encode())
     if subprocess.check_output(["go", "env", "GOHOSTOS"], text=True).strip() == system and \
             subprocess.check_output(["go", "env", "GOHOSTARCH"], text=True).strip() == arch:
@@ -153,7 +163,7 @@ def package(args):
             with archive.open("xb") as stream, gzip.GzipFile(fileobj=stream, mode="wb", mtime=0, filename="") as gz, tarfile.open(fileobj=gz, mode="w", format=tarfile.USTAR_FORMAT) as z:
                 for key in sorted(files):
                     info = z.gettarinfo(str(files[key]), key)
-                    info.mode = 0o755 if files[key].name in ("octact", "Octact.desktop", "gui-helper") else 0o644
+                    info.mode = 0o755 if files[key].name in ("octact", "Octact.desktop", "gui-helper", "octact-ocr-helper") else 0o644
                     info.uid = info.gid = info.mtime = 0
                     info.uname = info.gname = ""
                     with files[key].open("rb") as f:
@@ -171,6 +181,8 @@ if __name__ == "__main__":
     parser.add_argument("arch", choices=["amd64", "arm64"])
     parser.add_argument("out", type=Path)
     parser.add_argument("--tag", help="reviewed stable version, requires a clean complete checkout")
+    parser.add_argument("--ocr-cache", type=Path, help="directory of hash-pinned OCR build inputs")
+    parser.add_argument("--offline", action="store_true", help="require existing OCR build inputs")
     parser.add_argument("--sdk", type=Path)
     parser.add_argument("--sha", required=True)
     package(parser.parse_args())

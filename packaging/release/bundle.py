@@ -14,6 +14,7 @@ import tempfile
 import zipfile
 
 import installers
+import ocr
 from icons import LINUX_ICONS, windows_resource, windows_source
 
 from version import REPO, checked_notes, clean, require
@@ -34,7 +35,7 @@ def desktop_member(system, name):
     """Map a logical desktop member to its path below the Octact directory."""
     if system != "windows" or name in (WINDOWS_GUI, WINDOWS_CLI):
         return name
-    if name.startswith("skills/"):
+    if name.startswith(("skills/", "ocr/")):
         return "resources/" + name
     if name in ("workbench.html", "WebView2Loader.dll"):
         group = "runtime"
@@ -362,7 +363,7 @@ def unpack(data, system):
             if not win:
                 require(not entry.uid and not entry.gid, "invalid file owner")
                 require(entry.mode == (0o755 if name in ("octact", "Octact/octact", "Octact/Octact.desktop",
-                                                        "Octact/helper/gui-helper")
+                                                        "Octact/helper/gui-helper", "Octact/ocr/octact-ocr-helper")
                                        else 0o644), "invalid file mode")
             files[name] = src.read(entry) if win else src.extractfile(entry).read()
             left -= size
@@ -422,6 +423,8 @@ def verify_desktop_files(files, tag, sha, system, arch):
     native = "WebView2Loader.dll" if win else "workbench.py"
     expected = {binary, root + "SBOM.json"} | {root + n for n in ("LICENSE", "THIRD_PARTY_NOTICES.txt",
                 "REVISION", "GPL-3.0.txt", "README.md", "easytier.md", "workbench.html", native)}
+    target = (system, arch)
+    expected.update(root + "ocr/" + name for name in ocr.names(target))
     documents = {**skills(), "README.md": Path("docs/desktop.md").read_bytes(),
                  "easytier.md": Path("docs/easytier.md").read_bytes(), "REVISION": (sha + "\n").encode()}
     expected.update(root + name for name in documents)
@@ -445,6 +448,11 @@ def verify_desktop_files(files, tag, sha, system, arch):
     for name, content in documents.items():
         require(files.get(root + name) == content, "wrong desktop member " + name)
     components = verify_binary(files, root, tag, sha, system, arch)
+    runtime = {key: files[root + "ocr/" + key] for key in ocr.names(target)}
+    ocr.verify(runtime, target)
+    require(ocr.binding(runtime).encode() in files[binary], "OCR helper binding")
+    for item in ocr.components(runtime, target, sha):
+        require(components.get(item["name"]) == item, "OCR SBOM mismatch")
     if win:
         loader = components["Microsoft.Web.WebView2Loader"]
         require(loader["version"] == "1.0.3537.50" and loader["hashes"] ==

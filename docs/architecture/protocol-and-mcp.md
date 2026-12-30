@@ -20,7 +20,7 @@ octact v2 log_tail '{"host":"build-linux","path":"/srv/app/run.log","lines":20}'
 
 ## 32 个基础操作
 
-表内名称直接拼到 `/v2/`。**工具列同时是全部 23 个扁平 MCP 工具**。管理列只供本机 CLI 或桌面调用。`host` 可选本机 `local`、已保存的别名或节点 ID。写操作前明确指定目标。
+表内名称直接拼到 `/v2/`。**工具列同时是全部 24 个扁平 MCP 工具**。管理列只供本机 CLI 或桌面调用。`host` 可选本机 `local`、已保存的别名或节点 ID。写操作前明确指定目标。
 
 | 用途 | 工具 | 本机管理 | 关键参数与结果 |
 | --- | --- | --- | --- |
@@ -33,10 +33,10 @@ octact v2 log_tail '{"host":"build-linux","path":"/srv/app/run.log","lines":20}'
 | 进程 | `process_list`、`process_start`、`process_kill` | — | 查询 `filter`、`include_system`，启动用命令或参数数组，结束前核对 `pid_or_id` |
 | 交互终端 | `pty_open`、`pty_io`、`pty_close` | — | 记录 `pty_id`，用 `input`、行列尺寸、`wait_ms` 交互并显式关闭 |
 | TCP 转发 | `tunnel_open`、`tunnel_list`、`tunnel_close` | — | 目标 `remote_addr`，本机回环 `local_port`，结束传 `tunnel_id` |
-| 图形会话 | `gui_windows`、`gui_snapshot`、`gui_capture`、`gui_act`、`gui_wait` | — | 先枚举 `window`，读取控件或图像，再按 `action` 操作并复查 |
+| 图形会话 | `gui_windows`、`gui_snapshot`、`gui_capture`、`gui_ocr`、`gui_act`、`gui_wait` | — | 先枚举 `window`，读取控件或图像，再按 `action` 操作并复查 |
 | 审计 | `audit_query` | `audit_export` | 按主机、方向、动作和时间过滤，导出 `format` 取 `jsonl` 或 `csv` |
 
-集成版另外提供 `/v2/setup_apply`（`agent`、`install_mcp`、`install_skills`）与 `/v2/setup_remove`（`agent`），以及 MCP 传输入口 `/v2/mcp`。合计 35 个通用路径。实际构建可用 `octact version` 查看登记项，MCP 参数以 `tools/list` 的 inputSchema 为准。
+集成版另外提供 `/v2/setup_apply`（`agent`、`install_mcp`、`install_skills`）与 `/v2/setup_remove`（`agent`），以及 MCP 传输入口 `/v2/mcp`。合计 36 个通用路径。实际构建可用 `octact version` 查看登记项，MCP 参数以 `tools/list` 的 inputSchema 为准。
 
 桌面另有两个本机鉴权入口，均要求显式的 UI 来源，不向 CLI、MCP 或远端提供。用户点击显示或复制时，`/v2/mesh_credentials` 以空对象取回网络名和同网密钥。常规 settings 仅提供密钥是否存在、默认中继、活动连接数和重启标记等非秘密信息。`/v2/hosts_update` 要求已有 node_id，并仅接受 alias 或同指纹的新 code 二者之一。两项操作都只审计动作与结果，不记录参数或响应。成功的 UI 本地 settings、integration_status、audit_query 读取不产生审计事件。桌面查询和导出均可传布尔值 only_failures、hide_probes，默认关闭。
 
@@ -102,6 +102,7 @@ octact v2 log_tail '{"host":"build-linux","path":"/srv/app/run.log","lines":20}'
 - gui_windows 报告 backend、display_capture、displays 和 windows。window 使用 ID 或唯一标题子串，读取时缺省取前台窗口。gui_snapshot 返回 window 和 elements，引用绑定目标，内容可能随 UI 更新失效。query 按名称、角色、值或 automation_id 忽略大小写查子串并保留祖先，max_elements 限制为 1 到 10000。total 为过滤后的截断前计数，truncated 表示是否截断。
 - 在相同来源、窗口、进程、会话和筛选条件下传上次 snapshot_id 到 since 可请求增量。节点内存只保留最近 16 份、最长 120 秒的引用和摘要。未经身份验证的来源不给游标。delta 为真时先移除 removed 和 elements 中涉及的旧引用，再按 positions 的零基下标依次插入完整 elements。delta 为假时整体替换，fallback 为真表示请求的基线不可用。
 - gui_wait 在目标端只读等待。传 window 和 text 或 enabled（二选一，按名称或值忽略大小写匹配子串），或只用 window_title 等唯一弹窗。可限定 pid。timeout_ms 为 1 到 30000，默认 5000。成功返回 window，控件匹配另含 elements。未满足返回 ERR_TIMEOUT。系统调用自身可能延迟返回。
+- gui_ocr 要求精确窗口 ID 和 PID，在目标端离线读字和定位。见 [gui_ocr](#gui_ocr)。
 - gui_capture 接受 window 或 display，不能混用。MCP 返回图片和文本元数据，v2 以 data_base64 承载图片。保留 width、height、mime 和目标物理边界。format 默认 png，也支持 jpeg，只有后者可传 quality（1 到 100，默认 85）。max_edge 为 1 到 16384，只缩小不放大。scale_x 和 scale_y 表示对应轴图像像素与原始物理像素的比值，scale 是长边比值。窗口截图包括非客户区，操作坐标相对于 client_physical。
 - gui_act 必须明确 window，建议同时传 pid。语义 click、invoke、toggle、select、expand、collapse、scroll_into_view、focus、set_value 使用 ref。set_value 和 type_text 使用 text，后者依赖已聚焦的可编辑字段，可用 ref 约束。文本最多 16384 个 UTF-8 字节。press_key 和 hotkey 使用 keys，修饰键在前，支持单字符串组合如 ["ctrl+e"]。
 - 点位 click、double_click、right_click、middle_click 和 scroll 传 x、y，范围 0 到 1。scroll 加非零 delta。drag 传 path，按 x、y 交错给出 2 到 128 个点。点位和拖拽支持 modifiers 数组。Windows 对长路径插值，超过 512 个采样点拒绝。参数冲突返回 ERR_INVALID_PARAMS。
@@ -109,6 +110,20 @@ octact v2 log_tail '{"host":"build-linux","path":"/srv/app/run.log","lines":20}'
 - gui_act 失败时 MCP 第一条文本仍为原错误码。若节点有可用的指针观测，第二条文本附固定分类和建议。stationary_timeout 表示 80 毫秒观测内采样停在起点，off_target 为偏位，late_sample 为确认读数已过期，position_changed 为复查时位置改变，unrepresentable 为绝对坐标无法精确表示该像素，button_changed 和 button_timeout 为按键状态不符或超时。移动可能在返回之后才生效。ERR_OUTCOME_UNKNOWN 不能排除动作已部分执行。先停止输入并核对目标，不自动重放。旧节点没有分类时按原错误处理。
 - 在实际处理输入的隔离目标节点启动前设置 OCTACT_TRACE_POINTER=1，可在标准错误中读取本次拖拽的阶段、虚拟桌面几何是否变化、裁剪分类、已确认点数、按键投递、释放与错误类别。observation 区分停留原地超时、偏离目标、按钮状态异常、取消和读取失败。gap 仅为与目标最大轴向误差档，button 表示按钮状态与预期是否一致，wait_ms 是本次观测时长。不记录窗口标识、路径内容、实际光标坐标或其他应用内容。默认关闭。
 - gui_act 的 ok 只代表投递。method 记录执行方式，delivery 表示前台、后台或未知。verification 取 verified、unchanged、mismatch、unverified，布尔 verified 只在确认指定属性时为真。没有通用的业务成功断言。审计只记录操作与错误，不记录文本、控件或截图。
+
+### gui_ocr
+
+`gui_ocr {"host":"lab","window":"42","pid":810,"region":[20,40,400,120],"language":"zh-CN","max_edge":320,"timeout_ms":10000}`。先用同一 host 的 gui_windows 核对身份，再用 gui_snapshot 查找自绘文字。快照缺字且已获像素读取授权时才调用。无显示或授权失败时停止。沿用 v2 本机认证及节点 RPC，旧工具目录无此项，旧目标可能返回 ERR_UNKNOWN_METHOD，不转投其他引擎。
+
+- host 默认 local。window 必须精确匹配 ID，pid 必填。拒绝标题替代、整屏、文件、命令和任意引擎路径。language 默认 zh-CN（简中夹拉丁文字），可选 en-US。[安装要求](gui-helper.md#gui_ocr)。
+- region 为与未缩放 gui_capture 窗口帧左上角相对的物理像素 [左,上,宽,高]，含非客户区，左上非负，宽高为正，右下边界不包含。省略即整窗。先裁剪，再按 max_edge（可选 1 到 4096）只缩小不放大。整窗最多 24 × 2²⁰ 像素，识别图最多 8 × 2²⁰ 像素、长边 4096，另受引擎上限约束。基础最多 4096 词，增强最多 512 个候选段，最多 64 KiB UTF-8 正文，超限 ERR_LIMIT，不截断冒充完整结果。
+- 成功返回 engine、language（目标引擎所用语言）、window（省略标题）、region（x,y,width,height）、识别图 width、height、scale_x、scale_y、text、requested_language 和 granularity。基础模式 granularity=word，返回 words，旧端可能无粒度字段。text 按引擎顺序，以换行分行，连续汉字之间不加空格。分词不保证复原原始排版。空字符串及空数组表示未识别到文字。每词有从 1 开始的 line、text、相对识别图左上角的半开像素框 box（x,y,width,height）。仅引擎提供有效分数时带 confidence（0 到 100，非概率）。
+- mode 仅对本次调用有效。先 gui_snapshot。基础能力未知或缺失时直接用 auto 或 enhanced，不要求补装 Tesseract 或语言包。已知可用时清晰短标签或状态选 `gui_ocr {"host":"lab","window":"42","pid":810,"mode":"basic","region":[20,40,400,120]}`。复杂软件调试、密集小字、日志表格、自绘、混排或弱对比直接选 `gui_ocr {"host":"lab","window":"42","pid":810,"mode":"enhanced","region":[20,40,400,120]}`。基础漏字或不可靠可在相同授权范围用增强复核。
+- 省略即 auto。响应含 requested_mode、实际 mode、selection_reason。显式选择为 explicit，缺失或失败均返回原错误。auto 在 Windows 优先使用基础引擎（basic_available），仅在识别前发现缺少引擎或所需语言时选择内置增强（basic_unavailable）。Linux 桌面内置增强时直接使用它（bundled_default），避免依赖发行版语言数据。独立无增强包时只走基础能力。不会根据窗口面积推断复杂度，也不因结果为空、超时或识别失败重跑。旧端可能不支持 mode，拒绝时查版本，勿擅自换模式。
+- 增强识别返回 engine=PP-OCRv6_small，granularity=segment，仅返回 segments 数组。language=multilingual，requested_language 仍回显请求值或默认值，不保证只识别该语种。每项的 line 是输出段从 1 开始的顺序号，不推断多个段是否属于同一印刷行。text、box 和可选 point 均只描述完整段。不得按字符数推算局部位置。空 segments 是未识别到文字，不能解释为界面为空。调用方不能指定模型文件或路径。增强失败保留错误，不切换到基础。
+- confidence_kind=ctc_mean_0_100 表示 CTC 贪心去重并移除 blank 后的符号分数均值乘 100，低于 50 的段不输出。基础 Tesseract 用 tesseract_tsv_0_100，基础 Windows 无分数，分数不跨引擎比较。确认设备号、金额、I/1、O/0、下划线与小数点须查独立证据。即使只返回一个候选，也可能漏掉同名按钮。
+- 设 R 为 window.physical，C 为 window.client_physical。scale_x = width / region.width。框中心换算为 `x = (R.x + region.x + (box.x + box.width/2)/scale_x - C.x)/C.width`，y 用独立的 scale_y 同理。保留负屏幕原点，不重复乘 DPI 或补半像素。仅整个词框或段框在有效客户区内才给 point（gui_act 的归一化 x,y）。例如找到唯一 Order 后，复读同区并核对窗口、前台、焦点、遮挡和几何。只有单独获准且确认命中控件才可操作，之后用新快照或同区识别复核。不自动执行文字或用框代替控件引用。
+- timeout_ms 为 1 到 30000，默认 10000，覆盖目标端捕获与识别。ERR_TIMEOUT 或 ERR_CANCELLED 后同步系统调用可能晚返回，未释放时同节点其他 OCR 返回 ERR_BUSY。Windows 基础引擎取消只发一次请求，须确认 WinRT 已完成、已取消或失败才释放名额。取消失败、状态不可读或长时间运行时，单个工作线程退避到每秒检查一次，不另开任务。无法确认终态时该节点持续忙，退出节点才停止等待并拒绝新请求。无显示 ERR_HEADLESS_DISPLAY，锁屏或拒绝保留平台错误。窗口身份不符 ERR_WINDOW_NOT_FOUND，帧或几何失效 ERR_CAPTURE_INVALID，选区越界 ERR_INVALID_PARAMS，MCP 参数形状错误为 -32602。缺引擎或 Helper 返回 ERR_UNAVAILABLE，缺语言数据 ERR_OCR_LANGUAGE_MISSING。增强引擎在 OCR1 就绪后推理失败或管道中断返回 ERR_IO，丢弃该会话，不重试当前帧。解析和编码失败分别可返回 ERR_PARSE、ERR_ENCODING。
 
 ## 节点间传输协商
 

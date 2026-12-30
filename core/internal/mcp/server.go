@@ -346,7 +346,11 @@ func (s *server) start(parent context.Context, id any, file bool, run func(conte
 var lists = func() map[string]object {
 	var entries []object
 	for _, t := range tools {
-		entries = append(entries, object{"name": t.name, "description": t.description, "inputSchema": t.schema})
+		entry := object{"name": t.name, "description": t.description, "inputSchema": t.schema}
+		if t.name == "gui_ocr" {
+			entry["annotations"] = object{"readOnlyHint": true}
+		}
+		entries = append(entries, entry)
 	}
 	return map[string]object{
 		"tools/list": {"tools": entries}, "resources/list": {"resources": resources},

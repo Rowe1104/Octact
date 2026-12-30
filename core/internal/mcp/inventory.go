@@ -96,6 +96,13 @@ func inventory() []toolSpec {
 		{"gui_windows", "desktop", "List windows and display geometry. 列出窗口 ID、标题和边界。", obj(object{})},
 		{"gui_snapshot", "desktop", "Inspect controls and refresh references. 获取控件树和引用。", obj(object{"window": window, "query": str, "max_elements": integer(1, 10000), "since": str})},
 		{"gui_capture", "desktop", "Capture a window (default foreground) OR visible display ID as PNG/JPEG plus physical geometry. 截取窗口或显示器。", obj(object{"window": window, "display": str, "max_edge": integer(1, 16384), "format": choice("png", "jpeg"), "quality": integer(1, 100)})},
+		{"gui_ocr", "desktop", "Read text offline in a pinned window. 只读离线识别。", obj(object{
+			"window": object{"type": "string", "minLength": 1, "maxLength": 512, "description": "Exact window ID from gui_windows."}, "pid": integer(1, 4294967295),
+			"region":   object{"type": "array", "items": integer(0, 24<<20), "minItems": 4, "maxItems": 4, "description": "[left,top,width,height] in original window physical pixels, including frame. Positive size. Default whole window."},
+			"mode":     object{"type": "string", "enum": []string{"auto", "basic", "enhanced"}, "default": "auto", "description": "Per call. Simple clear labels: basic. Complex debugging or small mixed text: enhanced. Auto uses target capabilities."},
+			"language": object{"type": "string", "enum": []string{"zh-CN", "en-US"}, "default": "zh-CN", "description": "Basic OCR language. Enhanced OCR always uses the same multilingual model."},
+			"max_edge": integer(1, 4096), "timeout_ms": integer(1, 30000),
+		}, "window", "pid")},
 		{"gui_act", "desktop", "Use a fresh ref OR normalized client x,y. Drag path [x0,y0,x1,y1,...]. Hotkey keys [Ctrl,E]. Check verification after delivery. 操作控件、输入文本或发送按键。", guiAction(object{
 			"window": window, "pid": integer(1, 4294967295),
 			"modifiers": object{"type": "array", "items": str, "minItems": 1, "maxItems": 4},
@@ -237,6 +244,10 @@ func normalize(t *toolSpec, a object) bool {
 			delete(a, "rows")
 			delete(a, "cols")
 		}
+	case "gui_ocr":
+		data, err := json.Marshal(a)
+		_, ok := protocol.ParseGUIOCR(data)
+		return err == nil && ok
 	case "gui_capture":
 		return (a["display"] == nil || a["window"] == nil) && (a["quality"] == nil || a["format"] == "jpeg")
 	case "gui_wait":

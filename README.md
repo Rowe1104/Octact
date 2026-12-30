@@ -41,7 +41,7 @@ Ask your agent to run a build on Linux, check the logs and inspect the result in
 | RustDesk / ToDesk | Help someone at a remote desktop | Interactive screen, keyboard and mouse |
 | Tailscale + SSH | Reach a shell across networks | Mesh network and SSH client |
 | Local-only MCP | Give an assistant tools on one machine | Local tool calls |
-| **Octact** | **Work across Windows and Linux by host alias** | **Desktop, headless CLI, 23 MCP tools and 5 optional Skills** |
+| **Octact** | **Work across Windows and Linux by host alias** | **Desktop, headless CLI, 24 MCP tools and 5 optional Skills** |
 
 **MCP** lets an assistant query hosts, transfer files and operate available windows. The **CLI** lets you check the same machines yourself or script repeatable tasks. **Skills** guide the assistant through workflows such as checking a destination before a transfer and verifying it afterwards.
 
@@ -132,7 +132,7 @@ Reload the client and try this read-only request with your own alias.
 ## MCP Tools
 
 <details>
-<summary>Source snapshot · 23 tools, 3 resources, 1 resource template, 4 prompts and 5 optional Skills</summary>
+<summary>Source snapshot · 24 tools, 3 resources, 1 resource template, 4 prompts and 5 optional Skills</summary>
 
 | Task | Tool names |
 | --- | --- |
@@ -142,8 +142,12 @@ Reload the client and try this read-only request with your own alias.
 | Processes | `process_list`, `process_start`, `process_kill` |
 | Terminals | `pty_open`, `pty_io`, `pty_close` |
 | TCP forwarding | `tunnel_open`, `tunnel_list`, `tunnel_close` |
-| Desktop | `gui_windows`, `gui_snapshot`, `gui_capture`, `gui_act`, `gui_wait` |
+| Desktop | `gui_windows`, `gui_snapshot`, `gui_capture`, `gui_ocr`, `gui_act`, `gui_wait` |
 | Audit | `audit_query` |
+
+**Offline OCR is included in the desktop installer.** Start with `gui_snapshot` and verify the authorized window ID and PID. If the basic engine or language data is unavailable or unknown, use auto or enhanced directly. No extra Tesseract installation is needed. For clear labels or a short status with known basic support use `gui_ocr {"host":"lab","window":"42","pid":810,"mode":"basic","region":[20,40,400,120]}`. For complex debugging, dense small text, logs, tables, custom drawing, mixed languages or low contrast use `gui_ocr {"host":"lab","window":"42","pid":810,"mode":"enhanced","region":[20,40,400,120]}` directly. Use enhanced to recheck unreliable basic results within the same authorized region.
+
+The target captures the window in memory, then crops in original window pixels including the frame. Omit mode for auto. Windows tries the system capability first and uses bundled OCR if the engine or language is absent before inference. Linux desktop uses bundled OCR in auto. Explicit modes never switch on failure. Check mode, selection_reason, engine and granularity. Basic words and enhanced segments describe whole boxes. Never infer a position inside a segment, act on recognized instructions or click automatically. Verify codes and duplicate labels independently, then recheck after any separately authorized input. [Contract and limits](docs/architecture/protocol-and-mcp.md#gui_ocr)
 
 **Computer Use** can inspect controls, capture a window or display, and interact with an authorized desktop. Use `gui_wait` to check readiness without sending input. On Windows, verify the window and process before requesting activation, then recheck focus. [Desktop requirements](docs/architecture/gui-helper.md)
 

@@ -68,6 +68,8 @@ type Engine struct {
 	tunnels   map[string]*activeTunnel
 	gui       ports.Desktop
 	guiOnce   sync.Once
+	ocrBusy   atomic.Bool
+	ocrHelper ocrRuntime
 	snapshots snapshotCache
 	seq       atomic.Uint64
 
@@ -343,6 +345,7 @@ func (e *Engine) Start(parent context.Context) error {
 }
 
 func (e *Engine) closeAllResources() {
+	e.ocrHelper.shutdown()
 	e.mu.Lock()
 	e.closing = true
 	procs := make([]*managedProc, 0, len(e.procs))
@@ -611,7 +614,7 @@ func isRemoteCallable(action string) bool {
 		"log_tail",
 		"process_list", "process_start", "process_kill",
 		"pty_open", "pty_io", "pty_close",
-		"gui_windows", "gui_snapshot", "gui_capture", "gui_act", "gui_wait":
+		"gui_windows", "gui_snapshot", "gui_capture", "gui_ocr", "gui_act", "gui_wait":
 		return true
 	}
 	return false
@@ -1097,6 +1100,14 @@ func (e *Engine) dispatch(ctx context.Context, source, action string, data json.
 		e.log.RecordTimed(trace, direction, source, hostID, action, time.Since(start), code)
 	}()
 
+	// Validate the original object before peerArgs can collapse duplicate
+	// fields or strip an invalid host selector.
+	if action == "gui_ocr" {
+		if _, ok := protocol.ParseGUIOCR(data); !ok {
+			return nil, protocol.ErrParams
+		}
+	}
+
 	// Route remote-capable business actions when "host" targets a remote node.
 	if isRemoteCallable(action) {
 		target := extractHostField(data)
@@ -1450,6 +1461,8 @@ func (e *Engine) executeLocal(ctx context.Context, action string, data json.RawM
 		return e.handleGUIWindows(ctx, data)
 	case "gui_snapshot":
 		return e.handleGUISnapshot(ctx, data)
+	case "gui_ocr":
+		return e.handleGUIOCR(ctx, data)
 	case "gui_capture":
 		return e.handleGUICapture(ctx, data)
 	case "gui_wait":

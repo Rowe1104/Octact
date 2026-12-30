@@ -12,15 +12,18 @@ import (
 )
 
 func TestCatalogAndExamples(t *testing.T) {
-	names := strings.Fields("hosts_list host_status exec fs_list fs_read fs_write fs_transfer log_tail process_list process_start process_kill pty_open pty_io pty_close tunnel_open tunnel_list tunnel_close gui_windows gui_snapshot gui_capture gui_act gui_wait audit_query")
+	names := strings.Fields("hosts_list host_status exec fs_list fs_read fs_write fs_transfer log_tail process_list process_start process_kill pty_open pty_io pty_close tunnel_open tunnel_list tunnel_close gui_windows gui_snapshot gui_capture gui_ocr gui_act gui_wait audit_query")
 	listed := lists["tools/list"]["tools"].([]object)
-	if len(listed) != 23 {
+	if len(listed) != 24 {
 		t.Fatal(len(listed))
 	}
 	for i, entry := range listed {
 		schema := entry["inputSchema"].(object)
 		if entry["name"] != names[i] || schema["additionalProperties"] != false || schema["properties"].(object)["host"].(object)["default"] != "local" {
 			t.Fatal(entry)
+		}
+		if entry["name"] == "gui_ocr" && entry["annotations"].(object)["readOnlyHint"] != true {
+			t.Fatal("missing read-only hint")
 		}
 		for k, field := range schema["properties"].(object) {
 			if field.(object)["type"] == "object" {
@@ -47,6 +50,32 @@ func TestCatalogAndExamples(t *testing.T) {
 		if !used[n] {
 			t.Error("missing example", n)
 		}
+	}
+}
+
+func TestEmbeddedOCRExamplesPinSameTarget(t *testing.T) {
+	var modes []string
+	for _, skill := range skills.All() {
+		if skill.Name != "octact-computer-use" {
+			continue
+		}
+		for i, s := range strings.Split(skill.Content, "\x60") {
+			if i%2 == 0 {
+				continue
+			}
+			data, ok := strings.CutPrefix(s, "gui_ocr ")
+			if !ok {
+				continue
+			}
+			req, valid := protocol.ParseGUIOCR([]byte(data))
+			if !valid || req.Host != "win" || req.Window != "42" || req.PID != 810 {
+				t.Errorf("unexpected OCR example target: %s", s)
+			}
+			modes = append(modes, req.Mode)
+		}
+	}
+	if !reflect.DeepEqual(modes, []string{"basic", "enhanced", "auto"}) {
+		t.Fatal(modes)
 	}
 }
 
@@ -80,7 +109,7 @@ func TestRPC(t *testing.T) {
 	}
 	for method, key := range map[string]string{"resources/list": "resources", "resources/templates/list": "resourceTemplates", "prompts/list": "prompts", "tools/list": "tools"} {
 		entries := send(method, object{}, false)[key].([]any)
-		if len(entries) != map[string]int{"resources": 3, "resourceTemplates": 1, "prompts": 4, "tools": 23}[key] {
+		if len(entries) != map[string]int{"resources": 3, "resourceTemplates": 1, "prompts": 4, "tools": 24}[key] {
 			t.Error(method, entries)
 		}
 	}
@@ -126,6 +155,12 @@ func TestRPC(t *testing.T) {
 		send("tools/call", object{"name": "gui_act", "arguments": bad}, true)
 	}
 	send("tools/call", object{"name": "gui_act", "arguments": object{"action": "activate", "window": "42", "pid": 810}}, false)
+	for _, bad := range []object{
+		{"window": "42", "pid": 810, "mode": "cloud"}, {"window": "42", "pid": 810, "mode": nil}, {"window": "42"}, {"pid": 810}, {"pid": 810, "window": "42", "region": []int{0, 0, 1}}, {"pid": 810, "window": "42", "language": "auto"},
+		{"pid": 810, "window": "42", "file": "private.png"}, {"pid": 810, "window": "42", "timeout_ms": 0},
+	} {
+		send("tools/call", object{"name": "gui_ocr", "arguments": bad}, true)
+	}
 	const check = "0123456789abcdef0123456789abcdef"
 	send("tools/call", object{"name": "gui_wait", "arguments": object{"window": "42", "pid": 810, "foreground_check": check}}, false)
 	for _, bad := range []object{

@@ -33,6 +33,16 @@ func (b *captureBuffer) Write(p []byte) (int, error) {
 	return b.buf.Write(p)
 }
 
+func captureSize(w, h, edge int) (int, int) {
+	width, height := w, h
+	long := max(w, h)
+	if edge > 0 && edge < long {
+		width = max(1, (w*edge+long/2)/long)
+		height = max(1, (h*edge+long/2)/long)
+	}
+	return width, height
+}
+
 func captureResult(im image.Image, out result, opts CaptureOptions) (any, error) {
 	if opts.MaxEdge < 0 || opts.MaxEdge > 16384 || opts.Quality < 0 || opts.Quality > 100 ||
 		opts.Quality != 0 && opts.Format != "jpeg" || opts.Format != "" && opts.Format != "png" && opts.Format != "jpeg" {
@@ -47,12 +57,8 @@ func captureResult(im image.Image, out result, opts CaptureOptions) (any, error)
 	if w <= 0 || h <= 0 || w > maxCapturePixels/h {
 		return nil, protocol.ErrLimit
 	}
-	width, height := w, h
+	width, height := captureSize(w, h, opts.MaxEdge)
 	long := max(w, h)
-	if edge := opts.MaxEdge; edge > 0 && edge < long {
-		width = max(1, (w*edge+long/2)/long)
-		height = max(1, (h*edge+long/2)/long)
-	}
 	if width >= 1<<16 || height >= 1<<16 {
 		return nil, protocol.ErrLimit
 	}
