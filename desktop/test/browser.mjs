@@ -338,7 +338,9 @@ try {
   await click("移除配置");
   await click("确认移除");
   await cursor.getByText("一键配置").waitFor();
-  await click("批量配置 (1)");
+  assert.equal(await page.getByText(/批量配置/).count(), 0);
+  await cursor.getByText("一键配置").click();
+  await cursor.getByText("管理").waitFor();
   await page.getByText(/请重载客户端/).waitFor();
   assert.doesNotMatch(await page.locator(".banner").innerText(), /Antigravity/);
   await shot("33-install-result");

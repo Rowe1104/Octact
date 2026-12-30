@@ -67,22 +67,29 @@ function Disclosure({
 function Advanced({
   info,
   context,
+  toml,
+  select,
   clear,
 }: {
   info: Integration;
   context?: Client;
+  toml: boolean;
+  select: (toml: boolean) => void;
   clear: () => void;
 }) {
   const { t } = useI18n();
-  const [toml, select] = useState(context?.id === "codex");
+  const matches = context && toml === (context.id === "codex");
   const snippet = toml ? info.mcp_toml_snippet : info.mcp_json_snippet;
   const label = t(toml ? "integration.tabToml" : "integration.tabJson");
   return (
     <section className="quick stack" tabIndex={-1}>
-      {context && (
+      {matches && context.config_path && snippet && (
         <div className="between">
           <small>
-            {t("connect.merge", { name: context.name })} ·{" "}
+            {t(context.error ? "connect.fixFirst" : "connect.merge", {
+              name: context.name,
+              format: toml ? "TOML" : "JSON",
+            })}{" "}
             <code>{context.config_path}</code>
           </small>
           <Btn title={t("common.dismiss")} icon="close" onClick={clear} />
@@ -205,9 +212,48 @@ function Settings({
 }) {
   const { t } = useI18n();
   const [confirm, ask] = useState(false);
+  const removeButton = useRef<HTMLButtonElement>(null);
   const shared = info.clients.some(
     (other) => other.id !== c.id && other.skills_dir === c.skills_dir,
   );
+  if (confirm)
+    return (
+      <section
+        className="remove-question"
+        aria-label={t("integration.removeModalTitle")}
+      >
+        <div className="stack remove-note" tabIndex={0}>
+          <strong>{t("integration.removeModalBody", { name: c.name })}</strong>
+          <p>{t("connect.removeHint")}</p>
+          <code>{c.config_path}</code>
+          {shared && (
+            <p>
+              {t("integration.removeModalShared")} <code>{c.skills_dir}</code>
+            </p>
+          )}
+        </div>
+        <div className="actions">
+          <button
+            className="outline"
+            autoFocus
+            disabled={disabled}
+            onClick={() => {
+              ask(false);
+              requestAnimationFrame(() => removeButton.current?.focus());
+            }}
+          >
+            {t("common.cancel")}
+          </button>
+          <button
+            className="danger"
+            disabled={disabled}
+            onClick={() => change("remove")}
+          >
+            {t("integration.confirmRemove")}
+          </button>
+        </div>
+      </section>
+    );
   return (
     <>
       <small>{t("connect.localOnly")}</small>
@@ -236,77 +282,38 @@ function Settings({
           </span>
         </div>
       </div>
-      {c.detected ? (
-        <div className="row">
-          {c.mcp_installed && (
-            <button
-              disabled={disabled || confirm}
-              className="outline"
-              onClick={() => change("skills")}
-            >
-              {t(c.skills_installed ? "connect.update" : "connect.add")}
-            </button>
-          )}
+      <div className="row">
+        {c.mcp_installed && (
           <button
-            disabled={disabled || confirm}
+            disabled={disabled}
             className="outline"
-            onClick={() => change("configure")}
+            onClick={() => change("skills")}
           >
-            {t(c.mcp_installed ? "connect.reconfigure" : "connect.apply")}
+            {t(c.skills_installed ? "connect.update" : "connect.add")}
           </button>
-        </div>
-      ) : (
-        <small>{t("integration.notDetectedHint")}</small>
-      )}
+        )}
+        <button
+          disabled={disabled}
+          className="outline"
+          onClick={() => change("configure")}
+        >
+          {t(c.mcp_installed ? "connect.reconfigure" : "connect.apply")}
+        </button>
+      </div>
       {c.mcp_installed && (
         <section className="disconnect">
-          {confirm ? (
-            <div
-              className="stack"
-              role="group"
-              aria-label={t("integration.removeModalTitle")}
-            >
-              <strong>
-                {t("integration.removeModalBody", { name: c.name })}
-              </strong>
-              <p>{t("connect.removeHint")}</p>
-              {shared && (
-                <p>
-                  {t("integration.removeModalShared")}{" "}
-                  <code>{c.skills_dir}</code>
-                </p>
-              )}
-              <div className="actions">
-                <button
-                  className="outline"
-                  autoFocus
-                  disabled={disabled}
-                  onClick={() => ask(false)}
-                >
-                  {t("common.cancel")}
-                </button>
-                <button
-                  className="danger"
-                  disabled={disabled}
-                  onClick={() => change("remove")}
-                >
-                  {t("integration.confirmRemove")}
-                </button>
-              </div>
-            </div>
-          ) : (
-            <button
-              className="outline bad"
-              disabled={disabled}
-              onClick={() => ask(true)}
-            >
-              {t("connect.remove")}
-            </button>
-          )}
+          <button
+            ref={removeButton}
+            className="outline bad"
+            disabled={disabled}
+            onClick={() => ask(true)}
+          >
+            {t("connect.remove")}
+          </button>
         </section>
       )}
       <details className="technical">
-        <summary>{t("integration.showPaths")}</summary>
+        <summary>{t("integration.copyPaths")}</summary>
         <div className="row">
           <Copy label={t("integration.copyConfigPath")} value={c.config_path} />
           <Copy label={t("integration.copySkillsDir")} value={c.skills_dir} />
@@ -409,16 +416,21 @@ export function IntegrationPage({
     [readError, fail] = useState<{ raw: unknown }>(),
     [revision, refresh] = useState(0),
     [feedback, notify] = useState<Feedback>(),
-    [selected, select] = useState<{ id: string; repair: boolean }>(),
+    [selected, select] = useState<{
+      id: string;
+      name: string;
+      repair: boolean;
+    }>(),
     [preview, show] = useState(false),
     [others, expand] = useState(false),
     [advanced, open] = useState(false),
-    [target, point] = useState<string>();
+    [target, point] = useState<string>(),
+    [toml, setToml] = useState(false);
   const { busy: writing, run, error } = useAction();
   const listRef = useRef<HTMLElement>(null);
   const info = snapshot?.info;
   const busy = loading || writing;
-  const stale = !!readError || snapshot?.locale !== locale;
+  const stale = loading || !!readError || snapshot?.locale !== locale;
   const prompt = !stale ? info?.ai_install_prompt : undefined;
   const order = [...icons.keys()];
   const clients = [...(info?.clients ?? [])].sort(
@@ -435,7 +447,12 @@ export function IntegrationPage({
     fail(undefined);
     void api("integration_status", { locale })
       .then((info) => {
-        if (!ignore) set({ locale, info });
+        if (!ignore) {
+          set({ locale, info });
+          point((id) =>
+            info.clients.some((c) => c.id === id) ? id : undefined,
+          );
+        }
       })
       .catch((raw: unknown) => {
         if (!ignore) fail({ raw });
@@ -483,6 +500,7 @@ export function IntegrationPage({
   function goAdvanced(c: Client) {
     select(undefined);
     point(c.id);
+    setToml(c.id === "codex");
     open(true);
     requestAnimationFrame(() => {
       const el = document.querySelector<HTMLElement>(".quick");
@@ -501,14 +519,14 @@ export function IntegrationPage({
           ? "connect.manage"
           : "connect.apply";
     const manage = () => {
-      select({ id: c.id, repair: issue });
+      select({ id: c.id, name: c.name, repair: issue });
       if (issue) read();
     };
     return (
       <div key={c.id} className="client">
         <button
           className="client-name"
-          disabled={busy}
+          disabled={busy || stale}
           onClick={c.detected ? manage : () => goAdvanced(c)}
         >
           <Logo id={c.id} />
@@ -545,7 +563,7 @@ export function IntegrationPage({
           )}
           <button
             className="outline"
-            disabled={busy || (stale && eligible(c))}
+            disabled={busy || stale}
             onClick={
               !c.detected
                 ? () => goAdvanced(c)
@@ -601,7 +619,7 @@ export function IntegrationPage({
             >
               {t("common.refresh")}
             </Btn>
-            {!!batch.length && (
+            {!stale && batch.length >= 2 && (
               <button
                 className="outline"
                 disabled={busy || stale}
@@ -619,7 +637,7 @@ export function IntegrationPage({
           </div>
         )}
         {loading && <div role="status">{t("connect.refreshing")}</div>}
-        {!active && report}
+        {!selected && report}
         {info && !clients.length && (
           <div className="empty">{t("integration.noClients")}</div>
         )}
@@ -642,11 +660,13 @@ export function IntegrationPage({
               toggle={() => {
                 open(!advanced);
                 point(undefined);
+                setToml(false);
               }}
             />
-            {advanced && (
+            {advanced && !stale && (
               <Advanced
-                key={target}
+                toml={toml}
+                select={setToml}
                 info={info}
                 context={clients.find((c) => c.id === target)}
                 clear={() => point(undefined)}
@@ -655,20 +675,20 @@ export function IntegrationPage({
           </div>
         )}
       </section>
-      {active && info && (
+      {selected && info && (
         <Modal
           drawer
           title={
-            selected?.repair
-              ? t("connect.check", { name: active.name })
-              : active.name
+            selected.repair
+              ? t("connect.check", { name: selected.name })
+              : selected.name
           }
-          leading={<Logo id={active.id} />}
+          leading={<Logo id={selected.id} />}
           busy={busy}
           close={() => select(undefined)}
         >
           <div className="stack manage">
-            {loading ? (
+            {loading || (stale && !readError) ? (
               <div role="status">{t("connect.refreshing")}</div>
             ) : readError ? (
               <div role="alert">
@@ -677,7 +697,22 @@ export function IntegrationPage({
                   {t("connect.recheck")}
                 </Btn>
               </div>
-            ) : active.error && active.detected ? (
+            ) : !active?.detected ? (
+              <div role="status">
+                {t("integration.notDetectedHint")}
+                <Btn disabled={busy} icon="refresh" onClick={read}>
+                  {t("connect.recheck")}
+                </Btn>
+                {active && (
+                  <button
+                    className="outline"
+                    onClick={() => goAdvanced(active)}
+                  >
+                    {t("connect.advanced")}
+                  </button>
+                )}
+              </div>
+            ) : active.error ? (
               <Diagnostics
                 client={active}
                 advanced={() => goAdvanced(active)}
@@ -687,7 +722,7 @@ export function IntegrationPage({
               />
             ) : (
               <>
-                {selected?.repair && <small>{t("connect.verified")}</small>}
+                {selected.repair && <small>{t("connect.verified")}</small>}
                 <Settings
                   client={active}
                   info={info}

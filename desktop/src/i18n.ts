@@ -44,7 +44,8 @@ const zhCN = {
   "connect.others": "其他客户端 ({count})",
   "connect.advanced": "高级配置",
   "connect.shortAdvanced": "高级配置",
-  "connect.merge": "{name} 的配置文件",
+  "connect.merge": "将 {name} 的 {format} 片段合并到",
+  "connect.fixFirst": "请先解决 {name} 的配置问题，再将 {format} 片段合并到",
   "connect.advancedHint":
     "保留其他服务和自定义设置。手动保存后重载客户端，再刷新核对。复制不会修改配置。",
   "connect.localOnly": "仅显示本机配置，重载后生效。未检查客户端是否在线。",
@@ -244,7 +245,7 @@ const zhCN = {
   "integration.failed": "{name} · 失败 {error}",
   "integration.reloadHint": "请重载客户端使已写入的配置生效。",
   "integration.noClients": "当前版本未提供客户端检测信息",
-  "integration.showPaths": "查看配置路径",
+  "integration.copyPaths": "复制路径",
   "integration.sharedSkillsDir": "共享技能目录",
   "integration.actionAddSkills": "选装 Skills",
   "integration.notDetectedHint": "未检测到客户端，可手动配置。",
@@ -462,7 +463,9 @@ const enUS: Record<MessageKey, string> = {
   "connect.others": "Other clients ({count})",
   "connect.advanced": "Advanced configuration",
   "connect.shortAdvanced": "Advanced",
-  "connect.merge": "Configuration file for {name}",
+  "connect.merge": "Merge the {format} snippet for {name} into",
+  "connect.fixFirst":
+    "Resolve the {name} issue before merging the {format} snippet into",
   "connect.advancedHint":
     "Keep other servers and custom settings. After saving, reload the client and refresh to verify. Copying makes no changes.",
   "connect.localOnly":
@@ -671,7 +674,7 @@ const enUS: Record<MessageKey, string> = {
   "integration.reloadHint":
     "Reload your client to apply the updated configuration.",
   "integration.noClients": "Client detection is unavailable in this version",
-  "integration.showPaths": "Show config paths",
+  "integration.copyPaths": "Copy paths",
   "integration.sharedSkillsDir": "Shared skills dir",
   "integration.actionAddSkills": "Add Skills",
   "integration.notDetectedHint": "Client not detected. Configure manually.",

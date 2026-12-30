@@ -103,7 +103,7 @@ On a CLI controller, run `octact hosts add - --alias build-linux`, paste the cod
 
 **Configure in Octact** installs MCP and Skills together by default. Choose your client in **Connect AI** or run `octact setup --agent <client>`. The built-in targets are Orca (`orca`), Claude Code (`claude-code`), Codex (`codex`), Cursor (`cursor`) and Antigravity (`antigravity`).
 
-Batch setup skips undetected clients, existing MCP integrations and configuration issues. Check individual results and backup paths. If the outcome is unknown, refresh before retrying. Use **Manage** to inspect paths, add or update Skills, reconfigure or confirm removal. Shared guides are kept if needed by another integration. **Try repair** reads the configuration again and shows diagnostics. Back up and correct conflicting entries manually. Configured means the local MCP entry matches. Reload the client and verify with `hosts_list`.
+Batch setup appears when at least two clients qualify. It skips undetected clients, existing MCP integrations and configuration issues. Check individual results and backup paths. If the outcome is unknown, refresh before retrying. Use **Manage** to inspect paths, add or update Skills, reconfigure or confirm removal. Shared guides are kept if needed by another integration. **Try repair** reads the configuration again and shows diagnostics. Back up and correct conflicting entries manually. Configured means the local MCP entry matches. Reload the client and verify with `hosts_list`.
 
 ```sh
 octact setup --list

@@ -103,7 +103,7 @@ sh install.sh --version v0.4.0 --dry-run &&
 
 **在 Octact 中配置**默认同时接入 MCP 和 Skills。在「连接 AI」选择客户端，或执行 `octact setup --agent <client>`。内置接入支持 Orca（`orca`）、Claude Code（`claude-code`）、Codex（`codex`）、Cursor（`cursor`）和 Antigravity（`antigravity`）。
 
-批量配置跳过未检测到、已配置 MCP 及配置异常的客户端。逐项核对结果和备份。结果不明时先刷新。「管理」可查看路径、补装或更新 Skills、重新配置和确认移除。「尝试修复」会重新读取配置并给出诊断，冲突时请先备份再手动处理。已配置只表示本机 MCP 条目匹配，重载客户端后用 `hosts_list` 验证。
+至少两个客户端符合条件时显示批量配置，跳过未检测到、已配置 MCP 及配置异常的客户端。逐项核对结果和备份。结果不明时先刷新。「管理」可查看路径、补装或更新 Skills、重新配置和确认移除。「尝试修复」会重新读取配置并给出诊断，冲突时请先备份再手动处理。已配置只表示本机 MCP 条目匹配，重载客户端后用 `hosts_list` 验证。
 
 ```sh
 octact setup --list

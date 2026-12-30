@@ -1,5 +1,6 @@
 // Render the native document with controlled replies, including a partial write.
 // File system behavior is exercised independently in core/internal/setup.
+import { verifyTransitions } from "./connect-revision.mjs";
 import { chromium } from "playwright-core";
 import { readFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
@@ -83,6 +84,7 @@ try {
         }));
         let receive;
         window.changes = [];
+        window.clients = clients;
         window.chrome.webview = {
           addEventListener(_, f) {
             receive = f;
@@ -125,6 +127,19 @@ try {
                 percent: 0,
               });
             if (op === "hosts_list") return send([]);
+            if (op === "integration_status" && window.holdStatus) {
+              window.holdStatus = false;
+              window.failStatus = () =>
+                receive({
+                  data: JSON.stringify({
+                    v: 1,
+                    nonce: m.nonce,
+                    id: m.id,
+                    error: { code: "ERR_UNAVAILABLE" },
+                  }),
+                });
+              return;
+            }
             if (op === "integration_status")
               return send({
                 clients,
@@ -138,8 +153,12 @@ try {
             window.changes.push(m.args);
             const { agent } = m.args;
             const c = clients.find((c) => c.id === agent);
-            const failed = agent === "codex" && m.args.install_mcp;
-            c.mcp_installed = op === "setup_apply";
+            const failed =
+              agent === "codex" &&
+              m.args.install_mcp &&
+              window.rejectCodex !== false;
+            c.mcp_installed =
+              op === "setup_apply" && !(failed && window.rejectCodex);
             c.skills_installed = c.mcp_installed && !failed;
             setTimeout(
               () =>
@@ -307,6 +326,8 @@ try {
         agent: "orca",
       });
     }
+    if (width === 1194 && scale === 1 && theme === "dark")
+      await verifyTransitions(page, locale, shot);
     await page.close();
   }
   assert.deepEqual(failures, []);

@@ -229,3 +229,31 @@
     justify-content: end;
   }
 }
+
+/* Keep both choices in view while the explanatory text scrolls. */
+dialog.drawer .manage:has(.remove-question) {
+  display: flex;
+  flex-direction: column;
+  padding: 4px 4px 20px;
+}
+.remove-question {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 0;
+}
+.remove-note {
+  padding: 4px 8px 4px 4px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  outline-offset: -2px;
+}
+.remove-question .actions {
+  flex: none;
+  flex-wrap: wrap;
+  padding: 4px;
+}
+.remove-question .actions button:focus {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
