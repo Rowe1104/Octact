@@ -283,7 +283,7 @@ func wakeDesktop(ctx context.Context, h ports.Host, dir string, wait bool) (bool
 			if err != nil {
 				if err.Error() == "ERR_HEADLESS_DISPLAY" {
 					if ports.SystemLocale(h) == "en-US" {
-						return false, errors.New("This instance is running as a headless service. Stop the service before starting the workbench. ERR_HEADLESS_DISPLAY")
+						return false, errors.New("ERR_HEADLESS_DISPLAY · Stop the headless service for this instance before starting the workbench")
 					}
 					return false, errors.New("当前实例正以无头服务模式运行，请先停止服务再启动工作台。ERR_HEADLESS_DISPLAY")
 				}
