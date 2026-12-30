@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { readFileSync } from "node:fs";
 import { chromium } from "playwright-core";
 import assert from "node:assert/strict";
+import { verifyHostCardsNative } from "./host-card-workbench.mjs";
 const address = "https://octact.invalid/index.html";
 const html = readFileSync("dist/workbench.html", "utf8")
   .replaceAll("OCTACT_DOCUMENT_TOKEN", "n".repeat(43))
@@ -237,7 +238,7 @@ try {
                 error_code: "",
               },
             ],
-            audit_export: { path: "/example/octact-audit.jsonl" },
+            audit_export: { path: "/example/octact-audit." + m.args.format },
             mcp: {
               jsonrpc: "2.0",
               id: 1,
@@ -490,6 +491,7 @@ try {
     await page.locator('html[lang="zh-CN"]').waitFor();
     await page.getByText("查看原始 JSON").waitFor();
     await page.getByText("已保存至 /example/octact-audit.jsonl").waitFor();
+    await page.getByText("已保存至 /example/octact-audit.csv").waitFor();
     assert.equal(
       await page.evaluate(
         () =>
@@ -1135,6 +1137,14 @@ try {
     assert.deepEqual(afterCounts, initCounts);
     assert.deepEqual(initFailures, []);
     await initPage.close();
+    await verifyHostCardsNative(
+      browser,
+      html,
+      shell,
+      process.env.OCTACT_EVIDENCE
+        ? join(process.env.OCTACT_EVIDENCE, "native-cards")
+        : "",
+    );
     console.log(
       "PASS",
       shell,

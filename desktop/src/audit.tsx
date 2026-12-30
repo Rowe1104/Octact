@@ -8,12 +8,20 @@ import {
   describe,
   Icon,
   native,
-  useAction,
   useI18n,
 } from "./common.tsx";
+import {
+  BusyLabel,
+  BusyStatus,
+  Spinner,
+  useDelayedFlag,
+  useTaskRunner,
+} from "./feedback.tsx";
 import type { Audit, Host } from "./bridge/schema.ts";
 import type { MessageKey } from "./i18n.ts";
 
+const formats = ["jsonl", "csv"] as const;
+type Format = (typeof formats)[number];
 const directionKeys: Record<Audit["direction"], MessageKey> = {
   local: "audit.dirLocal",
   inbound: "audit.dirInbound",
@@ -62,9 +70,13 @@ export function AuditPage({
     [query, search] = useState(""),
     [revision, refresh] = useState(0);
   const [loading, load] = useState(true),
-    [message, notify] = useState(""),
+    [manualRefresh, setManualRefresh] = useState(false),
+    [paths, setPaths] = useState<Partial<Record<Format, string>>>({}),
     [error, fail] = useState<{ raw: unknown }>();
-  const { busy, run, error: exportError } = useAction();
+  const exportTasks = useTaskRunner();
+  const showLoading = useDelayedFlag(loading);
+  const mountedRef = useRef(true);
+  const prevQueryRef = useRef(query);
   // Reuse the same time bounds for export, excluding the query's own audit event.
   const applied = useMemo(
     () => ({
@@ -78,13 +90,20 @@ export function AuditPage({
   const querySeq = useRef(0);
   const lastLocale = useRef(locale);
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  useEffect(() => {
+    const queryChanged = prevQueryRef.current !== applied.query;
+    prevQueryRef.current = applied.query;
     appliedRef.current = applied;
     const seq = ++querySeq.current;
     let ignore = false;
     load(true);
     open("");
     fail(undefined);
-    notify("");
     const timer = setTimeout(
       () => {
         api("audit_query", applied)
@@ -98,10 +117,13 @@ export function AuditPage({
             }
           })
           .finally(() => {
-            if (!ignore && seq === querySeq.current) load(false);
+            if (!ignore && seq === querySeq.current) {
+              load(false);
+              setManualRefresh(false);
+            }
           });
       },
-      applied.query ? 300 : 0,
+      queryChanged && applied.query ? 300 : 0,
     );
     return () => {
       ignore = true;
@@ -143,13 +165,20 @@ export function AuditPage({
       return row.source.toUpperCase() + " → " + name(row.host);
     return row.source.toUpperCase() + " → " + localName;
   }
-  async function download(format: string) {
+  function clearExport(format: Format) {
+    setPaths((old) => ({ ...old, [format]: undefined }));
+    exportTasks.clearError(format);
+  }
+  async function download(format: Format) {
+    clearExport(format);
+    const snapshot = appliedRef.current;
     const report = await api("audit_export", {
-      ...applied,
+      ...snapshot,
       format,
     });
+    if (!mountedRef.current) return;
     if ("path" in report) {
-      notify(report.path);
+      setPaths((old) => ({ ...old, [format]: report.path }));
       return;
     }
     const a = document.createElement("a");
@@ -159,6 +188,12 @@ export function AuditPage({
     a.download = "octact-audit." + format;
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  }
+  function triggerRefresh() {
+    if (loading && manualRefresh) return;
+    load(true);
+    setManualRefresh(true);
+    refresh((r) => r + 1);
   }
   return (
     <>
@@ -191,15 +226,20 @@ export function AuditPage({
             />{" "}
             {t("audit.hideProbes")}
           </label>
-          <small>
-            {loading
-              ? t("audit.querying")
-              : t(
-                  rows.length === 1
-                    ? "audit.matchCountOne"
-                    : "audit.matchCountMany",
-                  { count: rows.length },
-                )}
+          <small className="audit-count" role="status">
+            {showLoading ? (
+              <>
+                <Spinner size={12} />
+                <span>{t("audit.querying")}</span>
+              </>
+            ) : loading && !rows.length ? null : (
+              t(
+                rows.length === 1
+                  ? "audit.matchCountOne"
+                  : "audit.matchCountMany",
+                { count: rows.length },
+              )
+            )}
           </small>
         </div>
       </div>
@@ -245,36 +285,86 @@ export function AuditPage({
           <Btn
             icon="refresh"
             title={t("audit.refresh")}
-            onClick={() => refresh(revision + 1)}
+            className={showLoading && manualRefresh ? "spin" : ""}
+            disabled={loading && manualRefresh}
+            aria-busy={(loading && manualRefresh) || undefined}
+            data-pending={(loading && manualRefresh) || undefined}
+            data-loading={(showLoading && manualRefresh) || undefined}
+            onClick={triggerRefresh}
           />
           <div className="row">
-            {["jsonl", "csv"].map((f) => (
-              <Btn
-                key={f}
-                className="outline"
-                icon="download"
-                disabled={busy || loading || !!error}
-                onClick={() => run(() => download(f))}
-              >
-                {t("audit.export", { format: f.toUpperCase() })}
-              </Btn>
-            ))}
+            {formats.map((f) => {
+              const pending = exportTasks.pending(f);
+              const exportLoading = exportTasks.loading(f);
+              return (
+                <button
+                  type="button"
+                  key={f}
+                  className="outline"
+                  disabled={pending || loading || !!error}
+                  aria-busy={pending || undefined}
+                  data-pending={pending || undefined}
+                  data-loading={exportLoading || undefined}
+                  onClick={() => void exportTasks.run(f, () => download(f))}
+                >
+                  <BusyLabel
+                    active={exportLoading}
+                    busy={
+                      <>
+                        <Spinner size={16} />
+                        <span>{t("audit.exporting")}</span>
+                      </>
+                    }
+                  >
+                    <Icon name="download" />
+                    <span>
+                      {t("audit.export", { format: f.toUpperCase() })}
+                    </span>
+                  </BusyLabel>
+                </button>
+              );
+            })}
           </div>
         </Toolbar>{" "}
       </div>
-      {message && (
-        <Banner close={() => notify("")}>
-          {t("audit.savedTo", { path: message })}{" "}
-          <Copy label={t("audit.copyPath")} value={message} />
-        </Banner>
-      )}
+      {formats.map((format) => {
+        const path = paths[format];
+        const failure = exportTasks.error(format);
+        if (!path && !failure) return null;
+        return (
+          <Banner
+            key={format}
+            alert={!!failure}
+            close={() => clearExport(format)}
+          >
+            <strong>{format.toUpperCase()}</strong>{" "}
+            {failure
+              ? describe(failure.raw, locale)
+              : path && (
+                  <>
+                    <span>{t("audit.savedTo", { path })}</span>{" "}
+                    <Copy
+                      key={path}
+                      label={format.toUpperCase() + " · " + t("audit.copyPath")}
+                      value={path}
+                    />
+                  </>
+                )}
+          </Banner>
+        );
+      })}
       {error && (
         <Banner alert close={() => fail(undefined)}>
-          {describe(error.raw, locale)}
+          {describe(error.raw, locale)}{" "}
+          <Btn icon="refresh" disabled={loading} onClick={triggerRefresh}>
+            {t("common.retry")}
+          </Btn>
         </Banner>
       )}
-      {exportError}
       <div className="panel ledger" aria-busy={loading}>
+        {rows.length > 0 && showLoading && (
+          <div className="oct-progress-line" aria-hidden="true" />
+        )}
         <table>
           <thead>
             <tr>
@@ -350,7 +440,11 @@ export function AuditPage({
         </table>
         {!rows.length && (
           <div className="empty">
-            {loading ? t("audit.loadingEmpty") : t("audit.noRecords")}
+            {showLoading ? (
+              <BusyStatus label={t("audit.loadingEmpty")} />
+            ) : (
+              !loading && t("audit.noRecords")
+            )}
           </div>
         )}
       </div>

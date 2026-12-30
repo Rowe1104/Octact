@@ -22,8 +22,8 @@ func TestQUICUpgradeAndBlocks(t *testing.T) {
 	if !found {
 		t.Fatal("missing saved target")
 	}
-	if _, _, err := a.remoteStatus(t.Context(), h); err != nil {
-		t.Fatal(err)
+	if st, path, err := a.remoteStatus(t.Context(), h); err != nil || path != "lan" || st.TransportProtocol != "tcp" || st.NetworkScope != "unknown" {
+		t.Fatalf("initial loopback status %s %+v %v", path, st.connectionInfo, err)
 	}
 	if _, err := b.store.AddCode(a.store.Settings().Code(a.addr), "caller"); err != nil {
 		t.Fatal(err)
@@ -45,8 +45,8 @@ func TestQUICUpgradeAndBlocks(t *testing.T) {
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
-	if _, path, err := a.remoteStatus(t.Context(), h); err != nil || path != "quic" {
-		t.Fatalf("status %s %v", path, err)
+	if st, path, err := a.remoteStatus(t.Context(), h); err != nil || path != "quic" || st.TransportProtocol != "quic" || st.NetworkScope != "unknown" {
+		t.Fatalf("upgraded loopback status %s %+v %v", path, st.connectionInfo, err)
 	}
 	for deadline := time.Now().Add(5 * time.Second); ; {
 		if paths := reverse.order(control, time.Now()); len(paths) > 0 && paths[0] == direct {
@@ -59,6 +59,14 @@ func TestQUICUpgradeAndBlocks(t *testing.T) {
 	}
 	if _, path, err := b.remoteStatus(t.Context(), back); err != nil || path != "quic" {
 		t.Fatalf("reverse status %s %v", path, err)
+	}
+	for _, client := range []*peerClient{pc, reverse} {
+		client.mu.Lock()
+		session := client.session
+		client.mu.Unlock()
+		if session == nil || addrIP(session.conn.LocalAddr()) != loop || addrIP(session.conn.RemoteAddr()) != loop {
+			t.Fatal("bound LAN candidate lost loopback endpoints")
+		}
 	}
 	root := t.TempDir()
 	for _, download := range []bool{false, true} {
@@ -87,6 +95,13 @@ func TestQUICUpgradeAndBlocks(t *testing.T) {
 		if err != nil || !bytes.Equal(raw, got) {
 			t.Fatal("bad file", err)
 		}
+	}
+	pc.mu.Lock()
+	session := pc.session
+	pc.mu.Unlock()
+	session.conn.CloseWithError(0, "test fallback")
+	if st, path, err := a.remoteStatus(t.Context(), h); err != nil || path != "lan" || st.TransportProtocol != "tcp" {
+		t.Fatalf("fallback status %s %+v %v", path, st.connectionInfo, err)
 	}
 }
 

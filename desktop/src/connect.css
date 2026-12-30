@@ -61,7 +61,16 @@
 .client:hover {
   background: var(--hover);
 }
-.client-name {
+/* A completed batch can leave fewer than two targets. Reserve only its
+   old footprint until the report is dismissed, never an actionable button. */
+.batch-space {
+  width: var(--action);
+}
+.client .client-name {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  min-width: 0;
+  text-align: left;
   padding: 0;
   border: 0;
   gap: 14px;

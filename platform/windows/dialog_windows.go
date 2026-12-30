@@ -57,7 +57,7 @@ func (lang uiLanguage) startupFailure(err error, stage string) string {
 }
 
 func launchWorkbench() int {
-	s := &webSurface{answers: make(chan string, 16)}
+	s := &webSurface{}
 	s.tray.language.Store(uint32(systemLanguage()))
 	s.StartupStage("session")
 	dir, e := app.DesktopDir()

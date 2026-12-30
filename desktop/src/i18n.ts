@@ -1,3 +1,5 @@
+import { feedbackEnUS, feedbackZhCN } from "./feedback-i18n.ts";
+
 export type LocalePreference = "system" | "zh-CN" | "en-US";
 export type Locale = "zh-CN" | "en-US";
 
@@ -168,6 +170,11 @@ const zhCN = {
   "hosts.statusAll": "全部状态",
   "hosts.statusOnline": "在线",
   "hosts.statusOffline": "离线",
+  "hosts.unverified": "待核实",
+  "hosts.previousProbe": "上次请求结束后可重新测速",
+  "hosts.localBusy": "本机繁忙，请重试 · ERR_BUSY",
+  "hosts.listObservation": "显示列表结果，本次测速未完成",
+  "hosts.localFailure": "本机接口异常，请重试 · ERR_LOCAL_API",
   "hosts.platformLabel": "平台",
   "hosts.platformAll": "全部平台",
   "hosts.emptyFiltered": "没有匹配的主机",
@@ -233,6 +240,23 @@ const zhCN = {
   "hosts.confirmAdd": "添加",
   "hosts.confirmReset": "确认重置",
   "hosts.confirmDelete": "确认删除",
+  "hosts.scopeLan": "LAN",
+  "hosts.scopeWan": "WAN",
+  "hosts.scopeUnknown": "未知",
+  "hosts.scopeTitle": "网络范围：{value}",
+  "hosts.protocolQuic": "QUIC",
+  "hosts.protocolTcp": "TCP",
+  "hosts.protocolTitle": "传输协议：{value}",
+  "hosts.routeTitle": "连接路径：{value}",
+  "hosts.latencyTitle": "往返延迟：{ms} ms",
+  "hosts.latencyUnavailable": "延迟暂缺",
+  "hosts.quickTest": "快捷测速",
+  "hosts.quickTestRetry": "重试测速",
+  "hosts.quickTestAria": "快捷测速 {alias}",
+  "hosts.quickTestRetryAria": "重试测速 {alias}",
+  "hosts.quickTestBusyAria": "正在测速 {alias}",
+  "hosts.testing": "测速中…",
+  "hosts.testSuccessNoLatency": "测试成功 · 延迟暂缺",
 
   "integration.redetect": "重新检测",
   "integration.mcpOptionalNote":
@@ -429,6 +453,7 @@ const zhCN = {
   "update.err.ERR_UPDATE_OPEN": "无法打开系统文件管理器或浏览器。",
   "update.err.fallback": "更新失败 · {code}",
   "update.err.unknown": "未知错误",
+  ...feedbackZhCN,
 } as const;
 
 export type MessageKey = keyof typeof zhCN;
@@ -594,6 +619,11 @@ const enUS: Record<MessageKey, string> = {
   "hosts.statusAll": "All statuses",
   "hosts.statusOnline": "Online",
   "hosts.statusOffline": "Offline",
+  "hosts.unverified": "Unverified",
+  "hosts.previousProbe": "Test again when the previous request finishes",
+  "hosts.localBusy": "Local service busy. Retry the test · ERR_BUSY",
+  "hosts.listObservation": "Showing list results. Test incomplete",
+  "hosts.localFailure": "Local API error. Retry the test · ERR_LOCAL_API",
   "hosts.platformLabel": "Platform",
   "hosts.platformAll": "All platforms",
   "hosts.emptyFiltered": "No matching hosts",
@@ -661,6 +691,23 @@ const enUS: Record<MessageKey, string> = {
   "hosts.confirmAdd": "Add",
   "hosts.confirmReset": "Reset key",
   "hosts.confirmDelete": "Remove",
+  "hosts.scopeLan": "LAN",
+  "hosts.scopeWan": "WAN",
+  "hosts.scopeUnknown": "Unknown",
+  "hosts.scopeTitle": "Network scope: {value}",
+  "hosts.protocolQuic": "QUIC",
+  "hosts.protocolTcp": "TCP",
+  "hosts.protocolTitle": "Transport protocol: {value}",
+  "hosts.routeTitle": "Connection path: {value}",
+  "hosts.latencyTitle": "Latency: {ms} ms",
+  "hosts.latencyUnavailable": "Latency unavailable",
+  "hosts.quickTest": "Quick connectivity test",
+  "hosts.quickTestRetry": "Retry connectivity test",
+  "hosts.quickTestAria": "Test connectivity for {alias}",
+  "hosts.quickTestRetryAria": "Retry connectivity test for {alias}",
+  "hosts.quickTestBusyAria": "Testing connectivity for {alias}",
+  "hosts.testing": "Testing…",
+  "hosts.testSuccessNoLatency": "Reachable · Latency unavailable",
 
   "integration.redetect": "Re-detect",
   "integration.mcpOptionalNote":
@@ -867,6 +914,7 @@ const enUS: Record<MessageKey, string> = {
   "update.err.ERR_UPDATE_OPEN": "Cannot open file manager or browser.",
   "update.err.fallback": "Update failed · {code}",
   "update.err.unknown": "Unknown error",
+  ...feedbackEnUS,
 };
 
 export const messages: Record<Locale, Record<MessageKey, string>> = {
@@ -943,6 +991,8 @@ export function formatMessage(
 
 const errorKeys: Record<string, MessageKey> = {
   ERR_AUTH: "error.ERR_AUTH",
+  ERR_BUSY: "error.ERR_BUSY",
+  ERR_CANCELLED: "error.ERR_CANCELLED",
   ERR_INVALID_PARAMS: "error.ERR_INVALID_PARAMS",
   ERR_INVALID_CONFIG: "error.ERR_INVALID_CONFIG",
   ERR_NODE_UNREACHABLE: "error.ERR_NODE_UNREACHABLE",

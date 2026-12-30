@@ -10,6 +10,12 @@ import {
   useAction,
   useI18n,
 } from "./common.tsx";
+import {
+  BusyButton,
+  BusyStatus,
+  Spinner,
+  useDelayedFlag,
+} from "./feedback.tsx";
 import type { Locale } from "./i18n.ts";
 import type { Integration } from "./bridge/schema.ts";
 import { Catalog } from "./catalog.tsx";
@@ -204,7 +210,11 @@ function Settings({
   info,
   disabled,
   change,
+  operation,
+  waiting,
 }: {
+  operation?: Operation;
+  waiting: boolean;
   client: Client;
   info: Integration;
   disabled: boolean;
@@ -244,13 +254,16 @@ function Settings({
           >
             {t("common.cancel")}
           </button>
-          <button
+          <BusyButton
+            pending={operation === "remove"}
+            loading={waiting && operation === "remove"}
+            busyLabel={t("integration.removing")}
             className="danger"
             disabled={disabled}
             onClick={() => change("remove")}
           >
             {t("integration.confirmRemove")}
-          </button>
+          </BusyButton>
         </div>
       </section>
     );
@@ -284,21 +297,27 @@ function Settings({
       </div>
       <div className="row">
         {c.mcp_installed && (
-          <button
+          <BusyButton
+            pending={operation === "skills"}
+            loading={waiting && operation === "skills"}
+            busyLabel={t("integration.updating")}
             disabled={disabled}
             className="outline"
             onClick={() => change("skills")}
           >
             {t(c.skills_installed ? "connect.update" : "connect.add")}
-          </button>
+          </BusyButton>
         )}
-        <button
+        <BusyButton
+          pending={operation === "configure"}
+          loading={waiting && operation === "configure"}
+          busyLabel={t("integration.installing")}
           disabled={disabled}
           className="outline"
           onClick={() => change("configure")}
         >
           {t(c.mcp_installed ? "connect.reconfigure" : "connect.apply")}
-        </button>
+        </BusyButton>
       </div>
       {c.mcp_installed && (
         <section className="disconnect">
@@ -326,7 +345,7 @@ function Settings({
 type Feedback = {
   items: Outcome[];
   op: Operation;
-  current?: string;
+  current?: Client;
   count: number;
 };
 function Report({
@@ -347,17 +366,19 @@ function Report({
   return (
     <>
       {current && (
-        <div className="row spin" role="status">
-          <Icon name="refresh" />
-          {t("connect.working", {
-            name: current,
-            index: items.length + 1,
-            count,
-          })}
+        <div className="row oct-batch-status" role="status">
+          <Spinner size={16} />
+          {count > 1
+            ? t("integration.installProgress", {
+                name: current.name,
+                current: items.length + 1,
+                total: count,
+              })
+            : t("connect.working", { name: current.name, index: 1, count })}
         </div>
       )}
       {items.length > 0 && (
-        <Banner alert={failed} close={close}>
+        <Banner alert={failed} close={current ? undefined : close}>
           {items.map(({ client, error, backup }) => {
             const name = client.name;
             const reason = error ? describe(error, locale) : "";
@@ -405,17 +426,56 @@ function Report({
   );
 }
 
+// Keep the write lock and the last outcome in the workbench. Visiting
+// another page must neither cancel a submitted batch nor allow a replay.
+export function useSetup() {
+  const action = useAction();
+  const [revision, refresh] = useState(0);
+  const [feedback, notify] = useState<Feedback>();
+  function change(list: Client[], op: Operation) {
+    return action.run(async () => {
+      const count = list.length;
+      const items = await configure(
+        list,
+        op,
+        ({ id: agent }) =>
+          op === "remove"
+            ? api("setup_remove", { agent })
+            : api("setup_apply", {
+                agent,
+                install_mcp: op === "configure",
+                install_skills: true,
+              }),
+        (current, _, items) => notify({ op, current, count, items }),
+      );
+      notify({ op, count, items });
+      refresh((n) => n + 1);
+    });
+  }
+  return {
+    action,
+    revision,
+    feedback,
+    change,
+    dismiss: () => notify(undefined),
+  };
+}
+
 export function IntegrationPage({
-  onWriting,
+  setup,
 }: {
-  onWriting: (busy: boolean) => void;
+  setup: ReturnType<typeof useSetup>;
 }) {
+  const { action, feedback, revision, dismiss } = setup;
   const { t, locale } = useI18n();
-  const [snapshot, set] = useState<{ locale: Locale; info: Integration }>(),
+  const [snapshot, set] = useState<{
+      locale: Locale;
+      info: Integration;
+      revision: number;
+    }>(),
     [loading, pending] = useState(true),
     [readError, fail] = useState<{ raw: unknown }>(),
-    [revision, refresh] = useState(0),
-    [feedback, notify] = useState<Feedback>(),
+    [attempt, refresh] = useState(0),
     [selected, select] = useState<{
       id: string;
       name: string;
@@ -426,11 +486,16 @@ export function IntegrationPage({
     [advanced, open] = useState(false),
     [target, point] = useState<string>(),
     [toml, setToml] = useState(false);
-  const { busy: writing, run, error } = useAction();
+  const { busy: writing, loading: showWrite, error } = action;
+  const showRead = useDelayedFlag(loading);
   const listRef = useRef<HTMLElement>(null);
   const info = snapshot?.info;
   const busy = loading || writing;
-  const stale = loading || !!readError || snapshot?.locale !== locale;
+  const stale =
+    loading ||
+    !!readError ||
+    snapshot?.locale !== locale ||
+    snapshot.revision !== revision;
   const prompt = !stale ? info?.ai_install_prompt : undefined;
   const order = [...icons.keys()];
   const clients = [...(info?.clients ?? [])].sort(
@@ -448,7 +513,7 @@ export function IntegrationPage({
     void api("integration_status", { locale })
       .then((info) => {
         if (!ignore) {
-          set({ locale, info });
+          set({ locale, info, revision });
           point((id) =>
             info.clients.some((c) => c.id === id) ? id : undefined,
           );
@@ -463,38 +528,19 @@ export function IntegrationPage({
     return () => {
       ignore = true;
     };
-  }, [revision, locale]);
+  }, [revision, locale, attempt]);
 
   function read() {
     pending(true);
     refresh((v) => v + 1);
   }
   function change(list: Client[], op: Operation) {
-    if (busy || stale || !list.length) return;
-    void run(async () => {
-      onWriting(true);
-      try {
-        const count = list.length;
-        const items = await configure(
-          list,
-          op,
-          ({ id: agent }) =>
-            op === "remove"
-              ? api("setup_remove", { agent })
-              : api("setup_apply", {
-                  agent,
-                  install_mcp: op === "configure",
-                  install_skills: true,
-                }),
-          (c, _, items) => notify({ op, current: c.name, count, items }),
-        );
-        notify({ op, count, items });
-        select(undefined);
-        listRef.current?.scrollIntoView({ block: "nearest" });
-        read();
-      } finally {
-        onWriting(false);
-      }
+    if (action.isBusy() || busy || stale || !list.length) return;
+    void setup.change(list, op).then(() => {
+      // The operation may have completed while a different page was open.
+      if (!listRef.current) return;
+      select(undefined);
+      listRef.current.scrollIntoView({ block: "nearest" });
     });
   }
   function goAdvanced(c: Client) {
@@ -508,7 +554,10 @@ export function IntegrationPage({
       el?.scrollIntoView({ block: "start" });
     });
   }
+  const batchBusy = writing && !!feedback && feedback.count > 1;
+  const showBatch = !stale && batch.length >= 2;
   function row(c: Client) {
+    const current = writing && !selected && feedback?.current?.id === c.id;
     const issue = c.detected && !!c.error;
     const add = c.detected && c.mcp_installed && !c.skills_installed && !issue;
     const label = !c.detected
@@ -553,15 +602,21 @@ export function IntegrationPage({
         </div>
         <div className="row">
           {add && (
-            <button
+            <BusyButton
+              pending={current}
+              loading={current && showWrite}
+              busyLabel={t("integration.installing")}
               className="outline"
               disabled={busy || stale}
               onClick={() => change([c], "skills")}
             >
               {t("connect.add")}
-            </button>
+            </BusyButton>
           )}
-          <button
+          <BusyButton
+            pending={current && !add}
+            loading={current && !add && showWrite}
+            busyLabel={t("integration.installing")}
             className="outline"
             disabled={busy || stale}
             onClick={
@@ -573,19 +628,20 @@ export function IntegrationPage({
             }
           >
             {t(label)}
-          </button>
+          </BusyButton>
         </div>
       </div>
     );
   }
 
-  const report = feedback && (feedback.current || !loading) && (
-    <Report
-      feedback={feedback}
-      latest={readError ? undefined : info}
-      close={() => notify(undefined)}
-    />
-  );
+  const report = feedback &&
+    (feedback.current ? showWrite : !stale || readError) && (
+      <Report
+        feedback={feedback}
+        latest={readError ? undefined : info}
+        close={dismiss}
+      />
+    );
   return (
     <>
       <section className="setup-heading" id="quick">
@@ -610,23 +666,33 @@ export function IntegrationPage({
             <Btn
               icon="refresh"
               title={t("integration.redetect")}
-              className={loading ? "spin" : ""}
+              aria-busy={loading || undefined}
+              data-pending={loading || undefined}
+              data-loading={showRead || undefined}
+              className={showRead ? "spin" : ""}
               disabled={busy}
               onClick={() => {
-                notify(undefined);
+                dismiss();
                 read();
               }}
             >
               {t("common.refresh")}
             </Btn>
-            {!stale && batch.length >= 2 && (
+            {showBatch ? (
               <button
                 className="outline"
+                aria-busy={batchBusy || undefined}
+                data-pending={batchBusy || undefined}
+                data-loading={(batchBusy && showWrite) || undefined}
                 disabled={busy || stale}
                 onClick={() => change(batch, "configure")}
               >
                 {t("connect.batch", { count: batch.length })}
               </button>
+            ) : (
+              (batch.length >= 2 || (feedback && feedback.count > 1)) && (
+                <span aria-hidden className="batch-space" />
+              )
             )}
           </div>
         </div>
@@ -636,7 +702,11 @@ export function IntegrationPage({
             {describe(readError.raw, locale)} {info && t("connect.old")}
           </div>
         )}
-        {loading && <div role="status">{t("connect.refreshing")}</div>}
+        {loading && !info && (
+          <div className="oct-panel-loading" aria-busy="true">
+            {showRead && <BusyStatus label={t("integration.loading")} />}
+          </div>
+        )}
         {!selected && report}
         {info && !clients.length && (
           <div className="empty">{t("integration.noClients")}</div>
@@ -689,7 +759,11 @@ export function IntegrationPage({
         >
           <div className="stack manage">
             {loading || (stale && !readError) ? (
-              <div role="status">{t("connect.refreshing")}</div>
+              <div aria-busy="true">
+                {showRead && (
+                  <BusyStatus label={t("integration.redetecting")} />
+                )}
+              </div>
             ) : readError ? (
               <div role="alert">
                 {describe(readError.raw, locale)}
@@ -725,6 +799,8 @@ export function IntegrationPage({
                 {selected.repair && <small>{t("connect.verified")}</small>}
                 <Settings
                   client={active}
+                  operation={writing ? feedback?.op : undefined}
+                  waiting={showWrite}
                   info={info}
                   disabled={busy || stale}
                   change={(op) => change([active], op)}

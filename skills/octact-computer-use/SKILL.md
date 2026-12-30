@@ -17,7 +17,7 @@ description: 通过 Octact MCP 在指定 Windows 或 Linux 主机定位应用、
 ## 仅在用户要求时打开 Windows 应用
 
 1. 先枚举并记录窗口。两端升级后用直接参数数组，例如 `process_start {"host":"win","argv":["mspaint.exe"],"visible":true}`。默认后台启动。若用户明确要求打开并前台操作且现场空闲，改用 `process_start {"host":"win","argv":["mspaint.exe"],"visible":true,"foreground":true}`，两种调用只选一种。必须显式指定 host。foreground_requested、visible_requested 和 pid 只确认启动请求，应用可能转交其他进程或复用窗口。不要用 shell、PTY 或脚本代替，也不要因等待或激活失败重开。
-2. 用返回的 pid 执行 `gui_wait {"host":"win","window_title":"画图","pid":810}`，对照启动前后的列表，确认唯一新增窗口的 ID、PID 和标题。归属不明或有多个候选时停止。
+2. 用返回的 pid 执行 `gui_wait {"host":"win","window_title":"画图","pid":810}`，对照启动前后的列表，跨 PID 核对新增窗口及已有窗口标题变化。PID 超时只说明条件未确认，浏览器可能复用其他进程。核实实际窗口的 ID、PID 和标题，归属不明或有多个候选时停止并报告阻塞。
 3. 已获明确前台交互授权且现场空闲时，若窗口未在全局前台或已最小化，即使 foreground_requested=true，也可调用一次 `gui_act {"host":"win","window":"42","pid":810,"action":"activate"}`。已有窗口也须明确授权。目标端不发送业务输入。仅对原本已最大化且布局稳定的窗口，恢复时可用独立 UIA 客户端自动聚焦一次。此路径总预算约 3.5 秒，同步系统调用可能更晚返回。取消、超时、断开或 ERR_OUTCOME_UNKNOWN 时，前台或焦点可能已改变。只读核对，切勿重放。要求 verified=true、window.foreground=true 和 focus_within=true。ERR_WINDOW_NOT_FOCUSED 在 request 或 final_request 阶段表示未观察到切换，在 verify 阶段表示前台已出现但焦点或客户区未通过复核。ERR_BUSY（含最近 5 秒有输入）、ERR_FOREGROUND_DENIED、ERR_FOREGROUND_CHANGED、ERR_WINDOW_DISABLED、超时或任何失败均停止，查看第二条阶段提示，不重开、不再激活、不输入。
 4. 重新枚举确认同一前台，核查弹窗和遮挡，用 `gui_wait {"host":"win","window":"42","pid":810,"text":"画布"}` 与新快照确认控件和焦点。按新客户区和 DPI 重算坐标，丢弃旧引用。焦点不能代替全局前台。不得把原操作转投弹窗。
 
@@ -32,6 +32,18 @@ description: 通过 Octact MCP 在指定 Windows 或 Linux 主机定位应用、
 - 例如画图选色，确认“红色”支持 invoke 后调用 `gui_act {"host":"win","window":"42","pid":810,"action":"click","ref":"uia-red"}`。Windows 按 select、toggle、invoke 顺序选首个可用动作。要指定辅助动作，只用控件 actions 列出的方法，如 `gui_act {"host":"win","window":"42","action":"expand","ref":"uia-menu"}`，也可用 collapse 或 scroll_into_view。应用自身可能弹窗或前置。
 - 在目标端等条件，避免反复跨机拉树。`gui_wait {"host":"win","window":"42","text":"颜色 1: 红色","timeout_ms":3000}` 匹配名称或值子串，核对返回的是主色控件。`gui_wait {"host":"win","window":"42","enabled":"确定","timeout_ms":2000}` 只返回可用匹配。超时后重新观察，别重发动作。
 - 覆盖字段用 `gui_act {"host":"win","window":"42","action":"set_value","ref":"uia-input","text":"示例 + 50%"}`。回读 value。确需插入时先核对前台窗口，`gui_act {"host":"win","window":"42","action":"focus","ref":"uia-input"}`，重读确认 focused 和可编辑，再 `gui_act {"host":"win","window":"42","action":"type_text","ref":"uia-current","text":"中文 ✓"}`。不使用剪贴板。键盘操作前再次确认焦点和弹窗，单键 `gui_act {"host":"win","window":"42","action":"press_key","keys":["Tab"]}`，组合键 `gui_act {"host":"win","window":"42","action":"hotkey","keys":["Ctrl","E"]}`。确认实际变化后再继续。
+
+- Windows 的 type_text 可省略 ref，但两次检查都须能确认同一唯一聚焦目标。多个元素报告聚焦会在发键前拒绝。阅读错误第二项，not_sent 表示本次未发送，unknown 或缺少说明时先核查结果，勿重放。重新获取并指定可编辑控件 ref，仍须核实焦点。
+
+## Windows 浏览器示例
+
+以下仅限已核实路径、获准前台操作且桌面空闲时。按观察结果逐步操作，替换示例别名、ID、PID 和 ref。
+
+1. 用 `gui_windows {"host":"lab"}` 记录基线。路径与 URL 分开传入 `process_start {"host":"lab","argv":["C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe","https://github.com/Rowe1104/Octact"],"visible":true,"foreground":true}`。process_created 仅确认创建进程。
+2. 用启动 PID 做 `gui_wait {"host":"lab","pid":810,"window_title":"Edge"}`。即使超时，也用 `gui_windows {"host":"lab"}` 跨 PID 检查新增窗口和已有窗口标题变化。若不能确认唯一归属，报告阻塞，勿重启或输入。
+3. 假定已核实的窗口为 42，实际 PID 为 720。用 `gui_snapshot {"host":"lab","window":"42"}` 核实 PID、标题和地址。目标已达即停止。
+4. 仅在仍需导航且获准修改该窗口时，确认地址栏可用、可写且身份唯一。用新 ref 执行 `gui_act {"host":"lab","window":"42","pid":720,"action":"set_value","ref":"uia-address","text":"https://github.com/Rowe1104/Octact"}`。verified=true 只确认写值，再用 `gui_snapshot {"host":"lab","window":"42"}` 回读。
+5. 仅在同一窗口仍在前台、地址正确、焦点确在地址栏且无弹窗时执行一次 `gui_act {"host":"lab","window":"42","pid":720,"action":"press_key","keys":["Enter"]}`。焦点不明就停。用 `gui_snapshot {"host":"lab","window":"42"}` 复查实际地址和页面标题，证据不足报告未验证。
 
 ## 像素与前台操作
 

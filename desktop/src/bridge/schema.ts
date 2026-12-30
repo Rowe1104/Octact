@@ -3,6 +3,10 @@ import { toolCategoryLabel, type Locale } from "../i18n.ts";
 const str = v.string(),
   bool = v.boolean(),
   num = v.number();
+const networkScope = v.picklist(["lan", "wan", "unknown"]);
+const transportProtocol = v.picklist(["quic", "tcp", "unknown"]);
+export type NetworkScope = v.InferOutput<typeof networkScope>;
+export type TransportProtocol = v.InferOutput<typeof transportProtocol>;
 const status = v.looseObject({
   name: str,
   os: str,
@@ -17,6 +21,10 @@ const status = v.looseObject({
   disk_bytes: v.optional(num),
   disk_free_bytes: v.optional(num),
   active_sessions: v.optional(num),
+  connection: v.optional(str),
+  latency_ms: v.optional(num),
+  network_scope: v.optional(networkScope),
+  transport_protocol: v.optional(transportProtocol),
 });
 const host = v.looseObject({
   node_id: str,
@@ -25,8 +33,10 @@ const host = v.looseObject({
   lan_addr: v.optional(str),
   mesh_ip: v.optional(str),
   online: bool,
-  connection: str,
-  latency_ms: num,
+  connection: v.optional(str, ""),
+  latency_ms: v.optional(num),
+  network_scope: v.optional(networkScope),
+  transport_protocol: v.optional(transportProtocol),
   os: v.optional(str),
   arch: v.optional(str),
   status: v.optional(status),
@@ -253,6 +263,7 @@ export type Op = keyof typeof results;
 export type Result<K extends Op> = v.InferOutput<(typeof results)[K]>;
 export type Settings = Result<"settings">;
 export type Host = Result<"hosts_list">[number];
+export type HostStatus = Result<"host_status">;
 export type Audit = Result<"audit_query">[number];
 export type Integration = Result<"integration_status">;
 export type Args = Record<string, unknown>;

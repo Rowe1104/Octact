@@ -2,12 +2,14 @@ import {
   useState,
   useRef,
   useEffect,
+  useLayoutEffect,
   type ReactNode,
   type ButtonHTMLAttributes,
 } from "react";
 import { createPortal } from "react-dom";
 import { demo } from "./bridge/demo.ts";
 import { connect } from "./bridge/native.ts";
+import { BusyLabel, Spinner, useDelayedFlag } from "./feedback.tsx";
 import { describeError, type Locale } from "./i18n.ts";
 import { useI18n } from "./use-i18n.ts";
 export const native = import.meta.env.MODE === "native";
@@ -43,6 +45,8 @@ const paths = {
     "M10.3 4a2 2 0 0 1 3.4 0l8 14a2 2 0 0 1-1.7 3H4a2 2 0 0 1-1.7-3zM12 9v4m0 4h.01",
   code: "m7 6-6 6 6 6m10-12 6 6-6 6M14 3l-4 18",
   book: "M12 6Q8 3 2 4v15q6-1 10 2 4-3 10-2V4q-6-1-10 2v15",
+  bolt: "M13 2 4 14h7l-1 8 9-12h-7l1-8z",
+  spinner: "M12 3a9 9 0 1 0 9 9",
 };
 export type IconName = keyof typeof paths;
 export function Icon({ name, size = 16 }: { name: IconName; size?: number }) {
@@ -125,13 +129,23 @@ export function Modal({
   const { t } = useI18n();
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => {
+    const previous =
+      document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
     const el = ref.current!;
     el.showModal();
-    return () => el.close();
+    return () => {
+      el.close();
+      if (previous && previous.isConnected) {
+        previous.focus({ preventScroll: true });
+      }
+    };
   }, []);
   return (
     <dialog
       aria-label={title}
+      aria-busy={busy || undefined}
       ref={ref}
       className={drawer ? "drawer" + (wide ? " wide" : "") : ""}
       onClick={(e) => {
@@ -181,25 +195,55 @@ export function Copy({
   const { t } = useI18n();
   const [state, set] = useState<"" | "copying" | "copied">(""),
     [manual, show] = useState("");
+  const busyRef = useRef(false);
+  const mountedRef = useRef(true);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const showSpinner = useDelayedFlag(state === "copying");
+
+  useLayoutEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (timerRef.current !== undefined) clearTimeout(timerRef.current);
+    };
+  }, []);
+
   async function copy() {
+    if (!value || busyRef.current) return;
+    busyRef.current = true;
+    if (timerRef.current !== undefined) {
+      clearTimeout(timerRef.current);
+      timerRef.current = undefined;
+    }
     set("copying");
     try {
-      const text = typeof value === "function" ? await value() : value!;
+      const text = typeof value === "function" ? await value() : value;
+      if (!mountedRef.current) return;
       try {
         if (native && document.documentElement.dataset.shell === "linux")
           await api("clipboard_write", { text });
         else await navigator.clipboard.writeText(text);
+        if (!mountedRef.current) return;
         set("copied");
-        setTimeout(() => set(""), 1800);
+        timerRef.current = setTimeout(() => {
+          timerRef.current = undefined;
+          if (mountedRef.current) set("");
+        }, 1800);
       } catch {
+        if (!mountedRef.current) return;
         show(text);
         set("");
       }
     } catch (e) {
-      set("");
-      toast({ raw: e });
+      if (mountedRef.current) {
+        set("");
+        toast({ raw: e });
+      }
+    } finally {
+      busyRef.current = false;
     }
   }
+  const active = state === "copied" || (state === "copying" && showSpinner);
   const statusLabel =
     state === "copying"
       ? t("common.copying")
@@ -208,15 +252,33 @@ export function Copy({
         : "";
   return (
     <>
-      <Btn
+      <button
+        type="button"
         aria-label={statusLabel || label}
+        aria-busy={state === "copying" || undefined}
+        data-pending={state === "copying" || undefined}
+        data-loading={showSpinner || undefined}
         disabled={!value || !!state}
         onClick={copy}
         className={primary ? "primary" : "outline"}
-        icon={state === "copied" ? "check" : "copy"}
       >
-        <span role="status">{statusLabel || label}</span>
-      </Btn>
+        <BusyLabel
+          active={active}
+          busy={
+            <>
+              {state === "copied" ? (
+                <Icon name="check" />
+              ) : (
+                <Spinner size={16} />
+              )}
+              <span role="status">{statusLabel}</span>
+            </>
+          }
+        >
+          <Icon name="copy" />
+          <span>{label}</span>
+        </BusyLabel>
+      </button>
       {manual && (
         <Modal title={t("common.clipboardManualTitle")} close={() => show("")}>
           <textarea
@@ -235,23 +297,35 @@ export function useAction() {
   const { locale } = useI18n();
   const [busy, set] = useState(false),
     [error, fail] = useState<{ raw: unknown }>();
-  const locked = useRef(false);
+  const busyRef = useRef(false);
+  const mountedRef = useRef(true);
+  const loading = useDelayedFlag(busy);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   async function run(action: () => Promise<void>) {
-    if (locked.current) return;
-    locked.current = true;
+    if (busyRef.current) return;
+    busyRef.current = true;
     set(true);
     fail(undefined);
     try {
       await action();
     } catch (e) {
-      fail({ raw: e });
+      if (mountedRef.current) fail({ raw: e });
     } finally {
-      locked.current = false;
-      set(false);
+      busyRef.current = false;
+      if (mountedRef.current) set(false);
     }
   }
   return {
     busy,
+    isBusy: () => busyRef.current,
+    loading,
     run,
     clear: () => fail(undefined),
     error: error && (
@@ -274,13 +348,15 @@ export function Banner({
 }: {
   alert?: boolean;
   children: ReactNode;
-  close: () => void;
+  close?: () => void;
 }) {
   const { t } = useI18n();
   return (
     <div className="banner between" role={alert ? "alert" : "status"}>
       <div>{children}</div>
-      <Btn icon="close" title={t("common.dismiss")} onClick={close} />
+      {close && (
+        <Btn icon="close" title={t("common.dismiss")} onClick={close} />
+      )}
     </div>
   );
 }

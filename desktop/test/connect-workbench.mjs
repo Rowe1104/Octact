@@ -287,7 +287,7 @@ try {
         b.click();
         b.click();
       });
-      await page.getByText(/正在处理/).waitFor();
+      await page.getByText("安装中 1/2 · Claude Code").waitFor();
       await shot("progress");
       await page.getByText(/ERR_SETUP_IO/).waitFor();
       await shot("partial");

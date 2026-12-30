@@ -61,6 +61,7 @@ func (s *webSurface) SetInbound(peers, sessions int) {
 }
 
 func (s *webSurface) ForceQuit() {
+	s.closeDeliveries()
 	if !s.tray.force.Swap(true) && s.hwnd != 0 {
 		win("PostMessageW", s.hwnd, trayQuit, 0, 0)
 	}

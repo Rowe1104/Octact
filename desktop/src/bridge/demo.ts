@@ -288,6 +288,23 @@ export function createDemo(): Call {
   const hosts: Host[] = names.map((alias, i) => {
     const os = i === 0 || i % 2 === 0 ? "windows" : "linux",
       arch = i === 3 ? "arm64" : "amd64";
+    const connection = [
+      "local",
+      "lan",
+      "quic",
+      "easytier",
+      "quic",
+      "easytier",
+      "",
+    ][i];
+    // Production EasyTier virtual TCP does not expose underlying physical route
+    // evidence, so EasyTier demo hosts report network_scope="unknown".
+    const network_scope = (
+      [undefined, "lan", "lan", "unknown", "wan", "unknown", undefined] as const
+    )[i];
+    const transport_protocol = (
+      [undefined, "tcp", "quic", "tcp", "quic", "tcp", undefined] as const
+    )[i];
     return {
       alias,
       node_id: "demo-" + i,
@@ -297,8 +314,10 @@ export function createDemo(): Call {
       mesh_ip: "10.79.67." + (2 + i),
       os,
       arch,
-      latency_ms: [0, 3, 6, 42, 2, 182, 0][i],
-      connection: i === 0 ? "local" : [3, 5].includes(i) ? "easytier" : "lan",
+      latency_ms: [0, 3, 6, 42, 24, 182, 0][i],
+      connection,
+      network_scope,
+      transport_protocol,
       status:
         i === 6
           ? undefined
@@ -421,8 +440,14 @@ export function createDemo(): Call {
       case "hosts_list":
         return hosts;
       case "host_status":
-        if (!peer?.online) throw Error("ERR_NODE_UNREACHABLE");
-        return peer.status;
+        if (!peer?.online || !peer.status) throw Error("ERR_NODE_UNREACHABLE");
+        return {
+          ...peer.status,
+          connection: peer.connection,
+          latency_ms: peer.latency_ms,
+          network_scope: peer.network_scope,
+          transport_protocol: peer.transport_protocol,
+        };
       case "hosts_delete":
         if (!peer || peer.alias === "local") throw Error("ERR_UNKNOWN_HOST");
         hosts.splice(hosts.indexOf(peer), 1);
@@ -432,12 +457,14 @@ export function createDemo(): Call {
         const alias = String(a.alias || "New-Host");
         if (hosts.some((h) => h.alias === alias))
           throw Error("ERR_INVALID_PARAMS");
-        const h = {
+        const h: Host = {
           ...hosts[0],
           alias,
           node_id: "new-" + alias,
           connection: "lan",
           latency_ms: 4,
+          network_scope: "lan",
+          transport_protocol: "tcp",
           status: { ...hosts[0].status!, name: alias },
         };
         hosts.push(h);

@@ -18,6 +18,7 @@ import (
 )
 
 var _ ports.Network = platform{}
+var _ ports.RouteObserver = platform{}
 var bestRoute2 = windows.NewLazySystemDLL("iphlpapi.dll").NewProc("GetBestRoute2")
 
 type outbound struct {
@@ -36,6 +37,41 @@ func socketAddress(ip netip.Addr) windows.RawSockaddrInet6 {
 		a.Addr = ip.As16()
 	}
 	return a
+}
+
+func routeIP(a *windows.RawSockaddrInet) netip.Addr {
+	switch a.Family {
+	case windows.AF_INET:
+		return netip.AddrFrom4((*windows.RawSockaddrInet4)(unsafe.Pointer(a)).Addr)
+	case windows.AF_INET6:
+		return netip.AddrFrom16((*windows.RawSockaddrInet6)(unsafe.Pointer(a)).Addr)
+	}
+	return netip.Addr{}
+}
+
+func physicalLink(link *windows.MibIfRow2) bool {
+	// HardwareInterface set, FilterInterface and EndPointInterface clear.
+	return link.InterfaceAndOperStatusFlags&0x83 == 1 && link.OperStatus == windows.IfOperStatusUp &&
+		(link.Type == 6 || link.Type == 71) // Ethernet or 802.11
+}
+
+func (platform) PhysicalRoute(local, remote netip.AddrPort, _ bool) (netip.Prefix, netip.Addr) {
+	// Unlike selectOutbound, do not force a physical interface. A VPN
+	// winning the normal route lookup must not look like a physical path.
+	src, dst := socketAddress(local.Addr()), socketAddress(remote.Addr())
+	var route windows.MibIpForwardRow2
+	var best windows.RawSockaddrInet
+	rc, _, _ := bestRoute2.Call(0, 0, 0, uintptr(unsafe.Pointer(&dst)), 0, uintptr(unsafe.Pointer(&route)), uintptr(unsafe.Pointer(&best)))
+	if rc != 0 || route.InterfaceIndex == 0 || route.Loopback != 0 || routeIP(&best) != local.Addr() {
+		return netip.Prefix{}, netip.Addr{}
+	}
+	link := windows.MibIfRow2{InterfaceLuid: route.InterfaceLuid}
+	addr := windows.MibUnicastIpAddressRow{InterfaceLuid: route.InterfaceLuid, Address: src}
+	if windows.GetIfEntry2Ex(windows.MibIfEntryNormal, &link) != nil || !physicalLink(&link) ||
+		windows.GetUnicastIpAddressEntry(&addr) != nil || addr.DadState != windows.IpDadStatePreferred {
+		return netip.Prefix{}, netip.Addr{}
+	}
+	return netip.PrefixFrom(local.Addr(), int(addr.OnLinkPrefixLength)), routeIP(&route.NextHop)
 }
 
 func selectOutbound(dst netip.Addr) (outbound, error) {

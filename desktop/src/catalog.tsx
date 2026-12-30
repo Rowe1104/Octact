@@ -1,5 +1,19 @@
-import { useState } from "react";
-import { api, Btn, Copy, Icon, Modal, useAction, useI18n } from "./common.tsx";
+import {
+  BusyLabel,
+  Spinner,
+  createRequestGate,
+  useTaskRunner,
+} from "./feedback.tsx";
+import { useState, useEffect, useRef } from "react";
+import {
+  api,
+  Banner,
+  Copy,
+  describe,
+  Icon,
+  Modal,
+  useI18n,
+} from "./common.tsx";
 
 import { Connection, Capacity } from "./home.tsx";
 import {
@@ -68,7 +82,18 @@ export function Catalog({ data }: { data: Integration }) {
     }>(),
     [raw, toggle] = useState(false),
     [tool, inspect] = useState("");
-  const { run, busy, error } = useAction();
+  const probeTasks = useTaskRunner();
+  const probeGate = useRef(createRequestGate());
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  const probePending = probeTasks.pending("probe");
+  const probeLoading = probeTasks.loading("probe");
+  const probeError = probeTasks.error("probe");
   const groups = toolGroups(data, locale);
   const selected = data.tools.find(
     (item) => typeof item !== "string" && item.name === tool,
@@ -84,37 +109,64 @@ export function Catalog({ data }: { data: Integration }) {
             t("integration.tabResourcesPrompts"),
             t("integration.tabSkills"),
           ].map((name, i) => (
-            <button key={i} aria-pressed={tab === i} onClick={() => select(i)}>
+            <button
+              key={i}
+              aria-pressed={tab === i}
+              onClick={() => {
+                if (i !== 0) probeGate.current.invalidate();
+                select(i);
+              }}
+            >
               {name}
             </button>
           ))}
         </div>
         {tab === 0 && (
-          <Btn
-            icon="play"
+          <button
+            type="button"
             className="outline"
-            disabled={busy}
-            onClick={() =>
-              run(async () => {
+            disabled={probePending}
+            aria-busy={probePending || undefined}
+            data-pending={probePending || undefined}
+            data-loading={probeLoading || undefined}
+            onClick={() => {
+              const ticket = probeGate.current.next();
+              void probeTasks.run("probe", async () => {
                 const { result } = await api("mcp");
                 const text = result.content[0].text;
                 if (result.isError) throw Error(text);
                 const json = JSON.parse(text);
                 const hosts = parse("hosts_list", json);
+                if (!mountedRef.current || !ticket.isCurrent()) return;
                 toggle(false);
                 open({
                   hosts,
                   title: "hosts_list",
                   text: JSON.stringify(json, null, 2),
                 });
-              })
-            }
+              });
+            }}
           >
-            {t("integration.probeHosts")}
-          </Btn>
+            <BusyLabel
+              active={probeLoading}
+              busy={
+                <>
+                  <Spinner size={16} />
+                  <span>{t("integration.probingHosts")}</span>
+                </>
+              }
+            >
+              <Icon name="play" />
+              <span>{t("integration.probeHosts")}</span>
+            </BusyLabel>
+          </button>
         )}
       </div>
-      {error}
+      {probeError && (
+        <Banner alert close={() => probeTasks.clearError("probe")}>
+          {describe(probeError.raw, locale)}
+        </Banner>
+      )}
       {tab === 0 ? (
         <div className="tools">
           {groups.map((g) => (

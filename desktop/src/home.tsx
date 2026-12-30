@@ -1,18 +1,35 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   api,
   Banner,
   Toolbar,
   Btn,
   Copy,
+  describe,
   Icon,
   Modal,
   useAction,
   useI18n,
 } from "./common.tsx";
+import {
+  BusyLabel,
+  BusyStatus,
+  createRequestGate,
+  Spinner,
+  useDelayedFlag,
+} from "./feedback.tsx";
 import type { MessageKey } from "./i18n.ts";
 import { previewCode } from "./validation.ts";
-import type { Host, Settings, InboundPeer } from "./bridge/schema.ts";
+import type { Settings, InboundPeer } from "./bridge/schema.ts";
+import { HostCard, HostConnection, HostTestButton } from "./host-card.tsx";
+import {
+  formatHiddenProbeResult,
+  type Host,
+  type HostProbeMap,
+  type HostProbeState,
+} from "./host-probe.ts";
+
+export { HostConnection as Connection };
 const transportKeys: Record<InboundPeer["transport"], MessageKey> = {
   lan: "transport.lan",
   quic: "transport.quic",
@@ -119,9 +136,14 @@ type Props = {
   cfg?: Settings;
   local?: Host;
   hosts: Host[];
+  probes: HostProbeMap;
+  testHost: (nodeId: string) => Promise<void>;
+  clearProbeFeedback: (nodeId: string) => void;
+  forgetHost: (nodeId: string) => void;
+  replaceHost: (nodeId: string, alias: string) => void;
   online: boolean;
   probing: boolean;
-  refresh: () => Promise<void>;
+  refresh: (mode: "manual" | "force") => Promise<void>;
   updated: string;
   openMesh: () => void;
 };
@@ -129,6 +151,11 @@ export function Home({
   cfg,
   local,
   hosts,
+  probes,
+  testHost,
+  clearProbeFeedback,
+  forgetHost,
+  replaceHost,
   online,
   probing,
   refresh,
@@ -136,7 +163,8 @@ export function Home({
   openMesh,
   openInboundLog,
 }: Props) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
+  const probeLoading = useDelayedFlag(probing);
   const [dialog, show] = useState<string>(),
     [note, notify] = useState(""),
     [query, search] = useState(""),
@@ -156,15 +184,52 @@ export function Home({
     : hosts.filter(
         (h) =>
           (!os || h.os === os) &&
-          (!state || h.online === (state === "online")) &&
+          (!state || (!h.unverified && h.online === (state === "online"))) &&
           h.alias.toLowerCase().includes(query.trim().toLowerCase()),
       );
+  const statusFilter = useRef<HTMLSelectElement>(null);
+  const previous = useRef({
+    query,
+    state,
+    os,
+    visible: new Map<string, HostProbeState | undefined>(),
+  });
+  const [hiddenRequests, setHiddenRequests] = useState(
+    new Map<string, number>(),
+  );
+  useLayoutEffect(() => {
+    const visible = new Map(shown.map((h) => [h.node_id, probes[h.node_id]]));
+    const prev = previous.current;
+    previous.current = { query, state, os, visible };
+    const next = new Map<string, number>();
+    // A user filter change ends the old view's notifications. A refresh
+    // can remove a card before the matching single-host request settles.
+    if (prev.query === query && prev.state === state && prev.os === os) {
+      for (const [id, probe] of Object.entries(probes)) {
+        if (visible.has(id) || probe.retired) continue;
+        const prior = prev.visible.get(id);
+        const sameRequest = prior?.seq === probe.seq;
+        const moved =
+          prev.visible.has(id) &&
+          ((probe.refreshed && (!sameRequest || !prior.refreshed)) ||
+            (probe.outcome && (!sameRequest || !prior.outcome)));
+        if (moved || hiddenRequests.get(id) === probe.seq)
+          next.set(id, probe.seq);
+      }
+    }
+    if (
+      next.size !== hiddenRequests.size ||
+      [...next].some(([id, seq]) => hiddenRequests.get(id) !== seq)
+    )
+      setHiddenRequests(next);
+  }, [shown, probes, hiddenRequests, query, state, os]);
   const current = hosts.find((h) => h.node_id === dialog);
   const close = () => show(undefined);
-  function done(msg: string) {
+  function done(msg: string, replacement?: { node_id: string; alias: string }) {
+    if (replacement) replaceHost(replacement.node_id, replacement.alias);
     notify(msg);
     close();
-    void refresh();
+    void refresh("force");
   }
   const peers = cfg?.inbound_peers ?? [];
   return (
@@ -173,9 +238,12 @@ export function Home({
         <Btn
           title={t("hosts.refreshProbe")}
           icon="refresh"
-          className={probing ? "spin" : ""}
+          className={probeLoading ? "spin" : ""}
+          aria-busy={probing || undefined}
+          data-pending={probing || undefined}
+          data-loading={probeLoading || undefined}
           disabled={probing}
-          onClick={() => refresh()}
+          onClick={() => void refresh("manual")}
         />
         <Btn icon="plus" className="primary" onClick={() => show("add")}>
           {t("hosts.addHost")}
@@ -277,6 +345,7 @@ export function Home({
               onChange={(e) => search(e.target.value)}
             />
             <select
+              ref={statusFilter}
               aria-label={t("hosts.statusLabel")}
               value={state}
               onChange={(e) => filter(e.target.value)}
@@ -298,9 +367,30 @@ export function Home({
         )}
       </div>
       {note && <Banner close={() => notify("")}>{note}</Banner>}
+      {hosts.map((h) => {
+        const result = probes[h.node_id];
+        if (!result?.outcome || hiddenRequests.get(h.node_id) !== result.seq)
+          return null;
+        return (
+          <Banner
+            key={h.node_id}
+            alert={result.outcome !== "ok"}
+            close={() => clearProbeFeedback(h.node_id)}
+          >
+            {h.alias} · {formatHiddenProbeResult(h, result, locale)}
+          </Banner>
+        );
+      })}
       <div className="cards">
         {shown.map((h) => (
-          <HostCard key={h.node_id} h={h} open={() => show(h.node_id)} />
+          <HostCard
+            key={h.node_id}
+            h={h}
+            statusFilter={statusFilter}
+            probe={probes[h.node_id]}
+            open={() => show(h.node_id)}
+            onTest={(id) => void testHost(id)}
+          />
         ))}
       </div>
       {!shown.length &&
@@ -329,110 +419,21 @@ export function Home({
         ))}
       {current && (
         <HostDetails
+          key={current.node_id}
           h={current}
+          probe={probes[current.node_id]}
           version={local?.status?.version}
           close={close}
           done={done}
-          refresh={refresh}
+          onTest={() => void testHost(current.node_id)}
+          clearProbe={() => clearProbeFeedback(current.node_id)}
+          onDeleted={() => forgetHost(current.node_id)}
         />
       )}
       {(dialog === "add" || dialog === "reset") && (
         <HostDialog dialog={dialog} close={close} done={done} />
       )}
     </>
-  );
-}
-export function Connection({ h }: { h: Host }) {
-  const { t } = useI18n();
-  const mode = h.connection,
-    ms = h.latency_ms;
-  const reasonKey = (
-    {
-      ERR_AUTH: "hosts.reasonAuth",
-      ERR_NODE_UNREACHABLE: "hosts.reasonUnreachable",
-      ERR_TIMEOUT: "hosts.reasonTimeout",
-    } as Record<string, MessageKey>
-  )[h.error_code ?? ""];
-  return (
-    <span className="row stats">
-      <i className={h.online ? "online" : ""} />
-      {h.online ? t("hosts.statusOnline") : t("hosts.statusOffline")}
-      {h.online ? (
-        <>
-          {mode && (
-            <small
-              className={
-                "tag " +
-                (mode === "lan"
-                  ? "inbound"
-                  : mode === "easytier"
-                    ? "outbound"
-                    : "")
-              }
-            >
-              {mode === "lan"
-                ? "LAN"
-                : mode === "easytier"
-                  ? "EasyTier"
-                  : mode === "local"
-                    ? t("common.local")
-                    : mode}
-            </small>
-          )}
-          <small className={ms < 30 ? "yes" : ms <= 150 ? "medium" : "bad"}>
-            {ms} ms
-          </small>
-        </>
-      ) : (
-        <small className="bad" title={h.error_code}>
-          {reasonKey ? t(reasonKey) : t("hosts.reasonFailed")}
-          {h.error_code &&
-            h.error_code !== "ERR_NODE_UNREACHABLE" &&
-            " · " + h.error_code}
-        </small>
-      )}
-    </span>
-  );
-}
-function HostCard({ h, open }: { h: Host; open: () => void }) {
-  const { t } = useI18n();
-  return (
-    <button
-      className="panel host"
-      onClick={open}
-      aria-label={t("hosts.cardAria", { alias: h.alias })}
-    >
-      <span className="row">
-        <span className={"tile " + h.os}>
-          <Icon
-            name={
-              h.os === "linux"
-                ? "linux"
-                : h.os === "windows"
-                  ? "windows"
-                  : "hosts"
-            }
-            size={21}
-          />
-        </span>
-        <span className="identity">
-          <b title={h.alias}>{h.alias}</b>
-          <small>
-            {h.os === "windows"
-              ? "Windows"
-              : h.os === "linux"
-                ? "Linux"
-                : t("hosts.osUnknown")}
-            {h.arch && " · " + h.arch}
-          </small>
-        </span>
-        {h.online && (h.status?.has_display ?? h.has_display) === false && (
-          <small className="tag">{t("hosts.headless")}</small>
-        )}
-        <Icon name="arrow" />
-      </span>
-      <Connection h={h} />
-    </button>
   );
 }
 export function Capacity({
@@ -461,34 +462,55 @@ export function Capacity({
 }
 function HostDetails({
   h,
+  probe,
   version,
   close,
   done,
-  refresh,
+  onTest,
+  clearProbe,
+  onDeleted,
 }: {
   h: Host;
+  probe?: HostProbeState;
   version?: string;
   close: () => void;
-  done: (msg: string) => void;
-  refresh: () => Promise<void>;
+  done: (msg: string, replacement?: Pick<Host, "node_id" | "alias">) => void;
+  onTest: () => void;
+  clearProbe: () => void;
+  onDeleted: () => void;
 }) {
-  const { t } = useI18n();
-  const { busy, error, run, clear } = useAction();
+  const { locale, t } = useI18n();
+  const edit = useAction();
   const [mode, set] = useState(""),
     [alias, rename] = useState(h.alias),
-    [code, change] = useState(""),
-    [tested, result] = useState("");
+    [code, change] = useState("");
+  const testing = !!probe?.testing,
+    waiting = testing && !!probe?.waiting;
+  const tested =
+    !testing && probe?.outcome === "ok"
+      ? probe.latencyMs !== undefined
+        ? t("hosts.testSuccess", { ms: probe.latencyMs })
+        : t("hosts.testSuccessNoLatency")
+      : "";
+  const probeError =
+    !testing && probe?.outcome === "error" && probe.errorRaw !== undefined ? (
+      <Banner alert close={clearProbe}>
+        {describe(probe.errorRaw, locale)}
+      </Banner>
+    ) : null;
   const s = h.status,
     display = s?.has_display ?? (h.online ? h.has_display : undefined);
   function select(m: string) {
-    clear();
+    edit.clear();
+    if (m === "alias") rename(h.alias);
+    if (m === "code") change("");
+    clearProbe();
     set(m);
-    result("");
   }
   return (
-    <Modal drawer title={h.alias} close={close} busy={busy}>
+    <Modal drawer title={h.alias} close={close} busy={edit.busy}>
       <div className="stack">
-        <Connection h={h} />
+        <HostConnection h={h} probe={probe} />
         <dl className="kv">
           {[
             [
@@ -537,60 +559,52 @@ function HostDetails({
           free={s?.disk_free_bytes}
         />
         <div className="row compact">
-          <Btn
-            className="primary"
-            disabled={busy}
-            icon="ping"
-            onClick={() =>
-              run(async () => {
-                select("");
-                const start = performance.now();
-                try {
-                  await api("host_status", { host: h.node_id });
-                  result(
-                    t("hosts.testSuccess", {
-                      ms: Math.round(performance.now() - start),
-                    }),
-                  );
-                } finally {
-                  await refresh();
-                }
-              })
-            }
-          >
-            {t("hosts.testConnection")}
-          </Btn>
+          <HostTestButton
+            busy={edit.busy}
+            testing={testing}
+            waiting={waiting}
+            onTest={() => {
+              // Submission can precede the disabled render in the same turn.
+              if (!edit.isBusy()) onTest();
+            }}
+          />
           <button
             className="outline"
-            disabled={busy}
+            disabled={edit.busy}
             onClick={() => select("alias")}
           >
             {t("hosts.rename")}
           </button>
           <button
             className="outline"
-            disabled={busy}
+            disabled={edit.busy}
             onClick={() => select("code")}
           >
             {t("hosts.updateCode")}
           </button>
           <button
             className="bad"
-            disabled={busy}
+            disabled={edit.busy}
             onClick={() => select("delete")}
           >
             {t("hosts.removeHost")}
           </button>
         </div>
         {tested && <p role="status">{tested}</p>}
+        {probeError}
         {mode === "delete" && (
-          <HostDialog dialog={h} close={() => select("")} done={done} />
+          <HostDialog
+            dialog={h}
+            close={() => select("")}
+            done={done}
+            onDeleted={onDeleted}
+          />
         )}
         {(mode === "alias" || mode === "code") && (
           <form
             onSubmit={(e) => {
               e.preventDefault();
-              void run(async () => {
+              void edit.run(async () => {
                 await api("hosts_update", {
                   node_id: h.node_id,
                   ...(mode === "alias"
@@ -601,38 +615,62 @@ function HostDetails({
                   mode === "alias"
                     ? t("hosts.aliasUpdated")
                     : t("hosts.codeUpdated"),
+                  mode === "code" ? h : undefined,
                 );
               });
             }}
           >
-            {mode === "alias" ? (
-              <label>
-                {t("hosts.aliasLabel")}
-                <input
-                  required
-                  value={alias}
-                  onChange={(e) => rename(e.target.value)}
+            <fieldset className="oct-fieldset" disabled={edit.busy}>
+              {mode === "alias" ? (
+                <label>
+                  {t("hosts.aliasLabel")}
+                  <input
+                    required
+                    value={alias}
+                    onChange={(e) => rename(e.target.value)}
+                  />
+                </label>
+              ) : (
+                <CodeField
+                  value={code}
+                  set={change}
+                  expected={h.node_id}
+                  disabled={edit.busy}
                 />
-              </label>
-            ) : (
-              <CodeField value={code} set={change} expected={h.node_id} />
-            )}
+              )}
+            </fieldset>
             <div className="actions">
               <button
                 className="outline"
                 type="button"
-                disabled={busy}
+                disabled={edit.busy}
                 onClick={() => select("")}
               >
                 {t("common.cancel")}
               </button>
-              <button disabled={busy} className="primary">
-                {t("common.save")}
+              <button
+                disabled={edit.busy}
+                aria-busy={edit.busy || undefined}
+                data-pending={edit.busy || undefined}
+                data-loading={edit.loading || undefined}
+                className="primary"
+              >
+                <BusyLabel
+                  active={edit.loading}
+                  busy={
+                    <>
+                      <Spinner size={14} />
+                      <span>{t("common.saving")}</span>
+                    </>
+                  }
+                >
+                  {t("common.save")}
+                </BusyLabel>
               </button>
             </div>
           </form>
         )}
-        {error}
+        {edit.error}
       </div>
     </Modal>
   );
@@ -641,10 +679,12 @@ function CodeField({
   value,
   set,
   expected,
+  disabled = false,
 }: {
   value: string;
   set: (s: string) => void;
   expected?: string;
+  disabled?: boolean;
 }) {
   const { t } = useI18n();
   const data = previewCode(value.trim());
@@ -655,22 +695,65 @@ function CodeField({
         ? t("hosts.codeMismatch")
         : "";
   const [hint, warn] = useState("");
+  const [pasting, setPasting] = useState(false);
+  const pastingRef = useRef(false);
+  const pasteGate = useRef(createRequestGate());
+  const mountedRef = useRef(true);
+  const pasteLoading = useDelayedFlag(pasting);
+  useEffect(() => {
+    mountedRef.current = true;
+    const gate = pasteGate.current;
+    return () => {
+      mountedRef.current = false;
+      gate.invalidate();
+    };
+  }, []);
+  // Submitting a draft invalidates a pending read even if the save later
+  // fails and the field is re-enabled with exactly the same value.
+  useLayoutEffect(() => {
+    pasteGate.current.invalidate();
+  }, [disabled, value]);
+  async function paste() {
+    if (disabled || pastingRef.current) return;
+    pastingRef.current = true;
+    setPasting(true);
+    const ticket = pasteGate.current.next();
+    try {
+      const text = await navigator.clipboard.readText();
+      if (!mountedRef.current || !ticket.isCurrent()) return;
+      set(text);
+      warn("");
+    } catch {
+      if (mountedRef.current && ticket.isCurrent())
+        warn(t("hosts.codeClipboardError"));
+    } finally {
+      pastingRef.current = false;
+      if (mountedRef.current) setPasting(false);
+    }
+  }
   return (
     <div>
       <div className="between">
         <label htmlFor="code">{t("hosts.codeLabel")}</label>
         <button
           type="button"
-          onClick={async () => {
-            try {
-              set(await navigator.clipboard.readText());
-              warn("");
-            } catch {
-              warn(t("hosts.codeClipboardError"));
-            }
-          }}
+          disabled={disabled || pasting}
+          aria-busy={pasting || undefined}
+          data-pending={pasting || undefined}
+          data-loading={pasteLoading || undefined}
+          onClick={() => void paste()}
         >
-          {t("hosts.codePaste")}
+          <BusyLabel
+            active={pasteLoading}
+            busy={
+              <>
+                <Spinner size={12} />
+                <span>{t("common.pasting")}</span>
+              </>
+            }
+          >
+            {t("hosts.codePaste")}
+          </BusyLabel>
         </button>
       </div>
       <textarea
@@ -686,6 +769,7 @@ function CodeField({
           el?.setCustomValidity(issue);
         }}
         onChange={(e) => {
+          pasteGate.current.invalidate();
           set(e.target.value);
           warn("");
         }}
@@ -709,16 +793,18 @@ function HostDialog({
   dialog,
   close,
   done,
+  onDeleted,
 }: {
   dialog: Dialog;
   close: () => void;
-  done: (msg: string) => void;
+  done: (msg: string, replacement?: Pick<Host, "node_id" | "alias">) => void;
+  onDeleted?: () => void;
 }) {
   const { t } = useI18n();
   const [manual, switchTo] = useState(false);
   const [visible, reveal] = useState(false),
     [code, set] = useState("");
-  const { busy, error, run, clear } = useAction();
+  const { busy, loading, error, run, clear } = useAction();
   const add = dialog === "add",
     reset = dialog === "reset";
   return (
@@ -747,19 +833,20 @@ function HostDialog({
                   ? { addr: field("addr"), token: field("token") }
                   : { code: field("code") }),
               });
-              done(t("hosts.hostAdded", { alias: result.alias }));
+              done(t("hosts.hostAdded", { alias: result.alias }), result);
             } else if (reset) {
               await api("reset_token");
               done(t("hosts.keyResetDone"));
             } else {
               await api("hosts_delete", { node_id: dialog.node_id });
+              onDeleted?.();
               done(t("hosts.hostDeleted", { alias: dialog.alias }));
             }
           });
         }}
       >
         {add ? (
-          <>
+          <fieldset className="oct-fieldset" disabled={busy}>
             <div className="segment">
               {[t("hosts.tabCode"), t("hosts.tabManual")].map((name, i) => (
                 <button
@@ -795,26 +882,30 @@ function HostDialog({
                 <button
                   type="button"
                   className="outline"
+                  disabled={busy}
                   onClick={() => reveal(!visible)}
                 >
                   {visible ? t("hosts.hideToken") : t("hosts.showToken")}
                 </button>
               </>
             ) : (
-              <CodeField value={code} set={set} />
+              <CodeField value={code} set={set} disabled={busy} />
             )}
             <label>
               {t("hosts.aliasLabel")}{" "}
               {<small>{t("hosts.aliasOptional")}</small>}
               <input name="alias" placeholder={t("hosts.aliasPlaceholder")} />
             </label>
-          </>
+          </fieldset>
         ) : (
           <p>
             {reset
               ? t("hosts.resetConfirmBody")
               : t("hosts.deleteConfirmBody", { alias: dialog.alias })}
           </p>
+        )}
+        {add && manual && loading && (
+          <BusyStatus label={t("hosts.addingVerify")} />
         )}
         {error}
         <div className="actions">
@@ -826,12 +917,34 @@ function HostDialog({
           >
             {t("common.cancel")}
           </button>
-          <button disabled={busy} className={add ? "primary" : "danger"}>
-            {add
-              ? t("hosts.confirmAdd")
-              : reset
-                ? t("hosts.confirmReset")
-                : t("hosts.confirmDelete")}
+          <button
+            disabled={busy}
+            aria-busy={busy || undefined}
+            data-pending={busy || undefined}
+            data-loading={loading || undefined}
+            className={add ? "primary" : "danger"}
+          >
+            <BusyLabel
+              active={loading}
+              busy={
+                <>
+                  <Spinner size={14} />
+                  <span>
+                    {add
+                      ? t("hosts.adding")
+                      : reset
+                        ? t("hosts.resetting")
+                        : t("hosts.deleting")}
+                  </span>
+                </>
+              }
+            >
+              {add
+                ? t("hosts.confirmAdd")
+                : reset
+                  ? t("hosts.confirmReset")
+                  : t("hosts.confirmDelete")}
+            </BusyLabel>
           </button>
         </div>
       </form>

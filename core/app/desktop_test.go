@@ -130,6 +130,44 @@ type updateFrame struct {
 
 func (s *updateFrame) Deliver(value string) { s.messages <- value }
 
+func TestDesktopNamedStatus(t *testing.T) {
+	ctx, dir := t.Context(), t.TempDir()
+	h := &wakeHost{}
+	var calls atomic.Int32
+	server, err := localapi.Start(ctx, h, dir, "test", func(_ context.Context, source, action string, raw json.RawMessage) (any, error) {
+		calls.Add(1)
+		if source != "ui" || action != "host_status" || string(raw) != `{"host":"实验室"}` {
+			t.Error("unexpected probe", source, action)
+		}
+		return map[string]any{"connection": "quic", "latency_ms": 0, "network_scope": "lan", "transport_protocol": "quic"}, nil
+	}, func() {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.Close(ctx)
+	rt, err := localapi.Client(h, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := document{nonce: "test", busy: make(chan struct{}, 1), client: rt}
+	s := &updateFrame{messages: make(chan string, 1)}
+	raw, _ := json.Marshal(map[string]any{"v": 1, "id": "1", "nonce": d.nonce, "authorization": "Bearer " + rt.Token, "url": "http://" + rt.Addr + "/v2/host_status", "args": map[string]string{"host": "实验室"}})
+	d.receive(ctx, s, "A"+string(raw))
+	select {
+	case msg := <-s.messages:
+		var reply struct{ Result map[string]any }
+		if err := json.Unmarshal([]byte(msg), &reply); err != nil {
+			t.Fatal(err)
+		}
+		r := reply.Result
+		if calls.Load() != 1 || r["connection"] != "quic" || r["latency_ms"] != float64(0) || r["network_scope"] != "lan" || r["transport_protocol"] != "quic" {
+			t.Fatal("unexpected desktop status")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("missing status reply")
+	}
+}
+
 func TestDesktopUpdateBoundary(t *testing.T) {
 	ctx := t.Context()
 	h := &bridgeUpdateHost{opened: make(chan string, 2)}
@@ -186,5 +224,82 @@ func TestDesktopUpdateBoundary(t *testing.T) {
 		if update.ReleasePage(tag) != base {
 			t.Fatal("untrusted release tag", tag)
 		}
+	}
+}
+
+type congestedFrame struct {
+	testFrame
+	full       bool
+	rejections []string
+}
+
+func (s *congestedFrame) AdmitRequest() bool { return !s.full }
+func (s *congestedFrame) Deliver(raw string) { s.rejections = append(s.rejections, raw) }
+
+func TestDesktopBusyBeforeDispatch(t *testing.T) {
+	d := document{nonce: "test"}
+	d.client.Token = "token"
+	s := &congestedFrame{full: true}
+	send := func(id int, nonce string) {
+		d.receive(t.Context(), s, fmt.Sprintf(`A{"v":1,"id":"%d","authorization":"Bearer token","nonce":"%s","url":"window:clipboard","args":{"text":"fixture"}}`, id, nonce))
+	}
+	send(1, "wrong")
+	send(1, "test")
+	if len(s.commands) != 0 || len(s.rejections) != 1 {
+		t.Fatalf("commands=%d rejections=%d", len(s.commands), len(s.rejections))
+	}
+	var msg struct {
+		ID, Nonce string
+		Error     struct{ Code string }
+	}
+	if err := json.Unmarshal([]byte(s.rejections[0]), &msg); err != nil || msg.ID != "1" || msg.Nonce != "test" || msg.Error.Code != "ERR_BUSY" {
+		t.Fatalf("bad rejection %+v err=%v", msg, err)
+	}
+	s.full = false
+	send(1, "test") // replay is not a new request
+	send(2, "test")
+	if len(s.commands) != 1 || len(s.rejections) != 1 {
+		t.Fatal("expected exactly one new command after recovery")
+	}
+}
+
+func TestDesktopCallTimeoutReturnsErrTimeout(t *testing.T) {
+	ctx := t.Context()
+	h := &wakeHost{}
+	dir := t.TempDir()
+	server, err := localapi.Start(ctx, h, dir, "test", func(reqCtx context.Context, _, _ string, _ json.RawMessage) (any, error) {
+		<-reqCtx.Done()
+		return nil, reqCtx.Err()
+	}, func() {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = server.Close(ctx) }()
+	client, err := localapi.Client(h, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &updateFrame{messages: make(chan string, 4)}
+	d := document{nonce: "test", dir: dir, client: client, busy: make(chan struct{}, 4), timeout: 80 * time.Millisecond}
+	raw, _ := json.Marshal(map[string]any{
+		"v":             1,
+		"id":            "1",
+		"nonce":         "test",
+		"authorization": "Bearer " + client.Token,
+		"url":           "http://" + client.Addr + "/v2/settings",
+		"args":          map[string]any{},
+	})
+	d.receive(ctx, s, "A"+string(raw))
+	select {
+	case data := <-s.messages:
+		var msg struct {
+			ID    string
+			Error *struct{ Code string }
+		}
+		if err := json.Unmarshal([]byte(data), &msg); err != nil || msg.ID != "1" || msg.Error == nil || msg.Error.Code != "ERR_TIMEOUT" {
+			t.Fatalf("expected ERR_TIMEOUT, got %s", data)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for desktop bridge timeout reply")
 	}
 }

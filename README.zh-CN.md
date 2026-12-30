@@ -147,6 +147,10 @@ octact setup --agent codex
 
 **Computer Use** 可读取控件、截取窗口或显示器画面，并在授权范围内操作桌面。`gui_wait` 只读等待窗口或控件就绪，不发送输入。在 Windows 上请求激活窗口前，先核对窗口和进程，操作后再确认焦点。[图形会话要求](docs/architecture/gui-helper.md)
 
+按[浏览器示例](docs/cli/SKILL.md#跨进程浏览器示例)先记录 `gui_windows`，将程序和 URL 分成两个 argv 参数。`process_created` 仅确认创建进程。PID 等待超时后也要跨 PID 对照窗口和标题变化，核实地址和标题。目标已达即停止，归属不明就报告阻塞。
+
+Windows 的 `type_text` 可省略 ref，多个元素报告聚焦时会拒绝无 ref 键入。请查看 CLI 错误第二行或 MCP 第二条文本，投递不明先核对状态。覆盖地址用 `gui_snapshot` 取得新 ref，`set_value` 后回读。确认前台与地址栏焦点再按 Enter，最终核对地址和标题。
+
 **资源**包括 `octact://hosts`、`octact://audit/recent`、只读指南 `octact://computer-use` 和模板 `octact://host/{alias}/info`。
 
 **提示词**包括多机巡检 `multi_host_health_check`、服务排障 `remote_debug_service`、跨机部署 `cross_host_deploy` 和桌面操作 `computer_use`。获取提示词不会执行操作。
