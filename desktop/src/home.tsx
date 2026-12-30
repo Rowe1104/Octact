@@ -30,56 +30,6 @@ import {
 } from "./host-probe.ts";
 
 export { HostConnection as Connection };
-function Network() {
-  return (
-    <svg className="network" viewBox="0 0 360 200" fill="none" aria-hidden>
-      <g stroke="currentColor">
-        {[50, 82, 116, 152].map((r, i) => (
-          <circle
-            key={r}
-            cx="196"
-            cy="102"
-            r={r}
-            opacity={0.5 - i * 0.1}
-            strokeDasharray={i === 1 ? "3 5" : undefined}
-          />
-        ))}
-        <path
-          opacity=".65"
-          d="M42 160l60-60h94l54-54h99M196 102l52 52h45l30 30M63 24h50l36 36h47v42"
-        />
-        {[
-          [102, 100],
-          [250, 46],
-          [293, 154],
-          [149, 60],
-        ].map(([x, y]) => (
-          <g key={x}>
-            <circle cx={x} cy={y} r="11" fill="currentColor" opacity=".12" />
-            <circle cx={x} cy={y} r="4" fill="currentColor" />
-          </g>
-        ))}
-      </g>
-      <g transform="translate(164 70) scale(.5)" strokeLinecap="round">
-        <path
-          d="M102 64A38 38 0 1 1 64 26"
-          stroke="var(--outer)"
-          strokeWidth="11"
-        />
-        <path
-          d="M84 64A20 20 0 1 1 64 44"
-          stroke="var(--inner)"
-          strokeWidth="9"
-        />
-        <g fill="var(--dot)">
-          <circle cx="64" cy="64" r="6.5" />
-          <circle cx="92" cy="36" r="10.5" />
-        </g>
-      </g>
-    </svg>
-  );
-}
-
 const transportKeys: Record<InboundPeer["transport"], MessageKey> = {
   lan: "transport.lan",
   quic: "transport.quic",
@@ -303,7 +253,6 @@ export function Home({
         <p className="banner">{t("hosts.restartRequired")}</p>
       )}
       <section className="hero">
-        <Network />
         <div className="row">
           <i className={online ? "online" : ""} />
           {online

@@ -11,7 +11,31 @@ import (
 	"github.com/BurntSushi/toml"
 )
 
-var errConfig = errors.New("invalid or unsupported client configuration")
+var (
+	errConfig   = errors.New("ERR_INVALID_CONFIG")
+	errConflict = errors.New("ERR_MCP_CONFLICT")
+)
+
+// Keep source lines, values and parser messages out of the status response.
+func syntaxLine(id string, raw []byte) int {
+	if id == "codex" {
+		var dst map[string]any
+		var parse toml.ParseError
+		if errors.As(toml.Unmarshal(raw, &dst), &parse) {
+			if start := parse.Position.Start; start > 0 && start <= len(raw) {
+				return 1 + bytes.Count(raw[:start], []byte{'\n'})
+			}
+			return parse.Position.Line
+		}
+	} else {
+		var dst json.RawMessage
+		var parse *json.SyntaxError
+		if errors.As(json.Unmarshal(raw, &dst), &parse) && parse.Offset > 0 {
+			return 1 + bytes.Count(raw[:parse.Offset-1], []byte{'\n'})
+		}
+	}
+	return 0
+}
 
 func (m Manager) args() []string {
 	if m.InstanceDir != "" {
@@ -110,7 +134,25 @@ func (m Manager) patchJSON(data []byte, remove bool) ([]byte, bool, error) {
 		Args     []string
 		Disabled bool
 	}
-	installed := found && json.Unmarshal(prev, &cfg) == nil && cfg.Command == m.Binary && reflect.DeepEqual(cfg.Args, m.args()) && !cfg.Disabled
+	// A same-name entry is not evidence of ownership. Never overwrite or
+	// remove a different instance, a disabled entry or an ambiguous object.
+	if found {
+		fields, err := rawObject(prev)
+		if err != nil || json.Unmarshal(prev, &cfg) != nil || cfg.Command != m.Binary ||
+			!reflect.DeepEqual(cfg.Args, m.args()) || cfg.Disabled || fields["command"] == nil ||
+			fields["args"] == nil || fields["url"] != nil || fields["serverUrl"] != nil ||
+			fields["disabled"] != nil && string(fields["disabled"]) != "false" {
+			return nil, false, errConflict
+		}
+		for key := range fields {
+			for _, reserved := range []string{"command", "args", "disabled", "url", "serverUrl"} {
+				if key != reserved && strings.EqualFold(key, reserved) {
+					return nil, false, errConflict
+				}
+			}
+		}
+	}
+	installed := found
 	if remove && !found || !remove && installed {
 		return nil, installed, nil
 	}
@@ -150,7 +192,11 @@ func (m Manager) patchTOML(data []byte, remove bool) ([]byte, bool, error) {
 	}
 	prev, found := servers["octact"]
 	cfg, _ := prev.(map[string]any)
-	installed := cfg["command"] == m.Binary && cfg["enabled"] != false && reflect.DeepEqual(cfg["args"], m.argsAny())
+	enabled, explicit := cfg["enabled"]
+	if found && (cfg["command"] != m.Binary || explicit && enabled != true || cfg["url"] != nil || !reflect.DeepEqual(cfg["args"], m.argsAny())) {
+		return nil, false, errConflict
+	}
+	installed := found
 	if remove && !found || !remove && installed {
 		return nil, installed, nil
 	}

@@ -17,6 +17,7 @@ import (
 type Manager struct {
 	Home, Binary, InstanceDir string
 	Locale                    string
+	RequireDetected           bool // Desktop writes recheck detection under the setup lock.
 	codex, claude, orca       string
 }
 
@@ -26,9 +27,11 @@ type Client struct {
 	Detected        bool   `json:"detected"`
 	MCPInstalled    bool   `json:"mcp_installed"`
 	SkillsInstalled bool   `json:"skills_installed"`
+	CanRemoveSkills bool   `json:"can_remove_skills,omitempty"`
 	ConfigPath      string `json:"config_path"`
 	SkillsDir       string `json:"skills_dir"`
 	Error           string `json:"error,omitempty"`
+	ErrorLine       int    `json:"error_line,omitempty"`
 }
 type Request struct {
 	Agent         string `json:"agent"`
@@ -90,7 +93,9 @@ func (m Manager) clients() []Client {
 	shared := home(".gemini/config/skills")
 	ag := home(".gemini/config/mcp_config.json")
 	legacy := home(".gemini/antigravity/mcp_config.json")
-	if !exists(ag) && (exists(legacy) || exists(filepath.Dir(legacy)) && !exists(filepath.Dir(ag))) {
+	// The shared parent can be created solely by Orca. Only the actual
+	// MCP file or the dedicated legacy directory identifies Antigravity.
+	if !exists(ag) && exists(filepath.Dir(legacy)) {
 		ag = legacy
 	}
 	orca := m.orca
@@ -102,7 +107,7 @@ func (m Manager) clients() []Client {
 			}
 		}
 	}
-	o := Client{ID: "orca", Name: "Orca", ConfigPath: orca, SkillsDir: shared, Detected: orca != "" || exists(home(".orca")) || exists(shared)}
+	o := Client{ID: "orca", Name: "Orca", ConfigPath: orca, SkillsDir: shared, Detected: orca != "" || exists(home(".orca"))}
 	if orca == "" {
 		o.ConfigPath = home(".orca/mcp.json")
 		if m.Locale == "en-US" {
@@ -115,7 +120,7 @@ func (m Manager) clients() []Client {
 		{ID: "claude-code", Name: "Claude Code", ConfigPath: claudeJSON, SkillsDir: filepath.Join(claude, "skills"), Detected: exists(claudeJSON) || exists(claude)},
 		{ID: "codex", Name: "Codex", ConfigPath: filepath.Join(codex, "config.toml"), SkillsDir: filepath.Join(codex, "skills"), Detected: exists(codex)},
 		{ID: "cursor", Name: "Cursor", ConfigPath: home(".cursor/mcp.json"), SkillsDir: home(".cursor/skills"), Detected: exists(home(".cursor"))},
-		{ID: "antigravity", Name: "Antigravity", ConfigPath: ag, SkillsDir: shared, Detected: exists(filepath.Dir(ag)) || exists(filepath.Dir(legacy))},
+		{ID: "antigravity", Name: "Antigravity", ConfigPath: ag, SkillsDir: shared, Detected: exists(ag) || exists(filepath.Dir(legacy))},
 	}
 }
 
@@ -125,30 +130,55 @@ func (m Manager) List() []Client {
 	clients := m.clients()
 	for i := range clients {
 		c := &clients[i]
-		_, _, installed, err := m.config(*c, false)
+		raw, _, installed, err := m.config(*c, false)
 		if err != nil {
-			c.Error = err.Error()
+			c.Error = diagnostic(err)
+			if errors.Is(err, errConfig) {
+				c.ErrorLine = syntaxLine(c.ID, raw)
+			}
 		}
 		c.MCPInstalled = installed
 		legacy, legacyErr := read(filepath.Join(c.SkillsDir, legacySkill, "SKILL.md"))
-		c.SkillsInstalled = legacyErr == nil && !managedLegacy(legacy)
+		hasManaged := managedLegacy(legacy)
+		c.SkillsInstalled = legacyErr == nil && !hasManaged
 		for _, s := range skills.All() {
 			data, err := read(filepath.Join(c.SkillsDir, s.Name, "SKILL.md"))
-			if err != nil || string(data) != s.Content {
-				c.SkillsInstalled = false
-				break
-			}
+			current := err == nil && string(data) == s.Content
+			c.SkillsInstalled = c.SkillsInstalled && current
+			hasManaged = hasManaged || current || managedPrevious(s.Name, data)
 		}
+		// Even a partial uninstall can leave managed files to clean up.
+		c.CanRemoveSkills = hasManaged && c.Detected && c.Error == "" && !installed && !m.sharedInUse(*c)
 	}
 	return clients
 }
 
+func diagnostic(err error) string {
+	if errors.Is(err, errConfig) || errors.Is(err, errConflict) {
+		return err.Error()
+	}
+	if errors.Is(err, os.ErrPermission) {
+		return "ERR_PERMISSION"
+	}
+	return "ERR_SETUP_IO"
+}
+
 func (m Manager) Prompt() string {
 	args, _ := json.Marshal(m.args())
-	if m.Locale == "en-US" {
-		return fmt.Sprintf("Connect Octact for the requested client and scope. Standard stdio MCP works standalone. Skills are optional guides for the controller.\nUsing the executable \"%s\", run setup --list to check clients and configuration paths.\nFor MCP only, merge the JSON or TOML snippet into the existing configuration. Use the path above for command and %s for args. Preserve all existing settings.\nOnly run setup --agent <ID> when Skills are also requested. One-click installation includes both MCP and Skills.\nReload the client, call hosts_list to verify aliases, and summarize the result in English.", m.Binary, args)
+	var env string
+	if m.InstanceDir != "" {
+		env = " OCTACT_HOME=" + m.InstanceDir
 	}
-	return fmt.Sprintf("按用户指定的客户端和范围接入 Octact。标准 stdio MCP 可单独使用，Skills 是控制端可选指南。\n使用可执行文件 \"%s\"，运行 setup --list 核对客户端和配置路径。\n只接入 MCP 时，按客户端格式合入 JSON 或 TOML，command 用上述路径，args 为 %s，保留已有配置。\n仅在用户要求同时安装 Skills 时运行 setup --agent <ID>，一键安装默认合装 MCP 与 Skills。\n重载客户端后调用 hosts_list 核对别名，用中文汇总结果。", m.Binary, args)
+	if m.Locale == "en-US" {
+		if env != "" {
+			env = " Set this environment variable for setup only:" + env + "."
+		}
+		return fmt.Sprintf("Connect Octact for the requested client and scope. Ask if unclear. Standard stdio MCP works standalone. Skills are optional guides for the controller.\nUsing the executable \"%s\", run setup --list to check clients and configuration paths.%s Stop on errors or conflicts. Do not print secrets.\nFor MCP only, merge the JSON or TOML snippet into the existing configuration. Use the path above for command and %s for args. Preserve all existing settings.\nOnly run setup --agent <ID> when Skills are also requested. Replace <ID> with the detected client ID. Check each result and backup, then run setup --list again.\nReload the client, call hosts_list to verify aliases, and report results or pending verification in English.", m.Binary, env, args)
+	}
+	if env != "" {
+		env = " 仅为 setup 进程设置环境变量" + env + "。"
+	}
+	return fmt.Sprintf("按用户指定的客户端和范围接入 Octact，不明确时先询问。标准 stdio MCP 可单独使用，Skills 是控制端可选指南。\n使用可执行文件 \"%s\"，运行 setup --list 核对客户端和配置路径。%s遇到错误或冲突请停止，不输出秘密。\n只接入 MCP 时，按客户端格式合入 JSON 或 TOML，command 用上述路径，args 为 %s，保留已有配置。\n仅在用户要求同时安装 Skills 时运行 setup --agent <ID>，将 <ID> 替换为检测到的客户端 ID。逐项检查结果与备份，再运行 setup --list 复核。\n重载客户端后调用 hosts_list 核对别名，用中文汇总结果及待验证项。", m.Binary, env, args)
 }
 
 func (m Manager) Status(url string) map[string]any {
@@ -174,6 +204,12 @@ func (m Manager) Change(req Request, remove bool) (Response, error) {
 		r := Result{ID: c.ID, Agent: c.ID}
 		if err := m.change(c, req, remove, &r); err != nil {
 			r.Error = err.Error()
+			if m.RequireDetected {
+				r.Error = diagnostic(err)
+				if !c.Detected {
+					r.Error = "ERR_NOT_DETECTED"
+				}
+			}
 		} else {
 			r.Installed = !remove
 		}
@@ -187,12 +223,21 @@ func (m Manager) Change(req Request, remove bool) (Response, error) {
 
 func (m Manager) change(c Client, req Request, remove bool, r *Result) error {
 	var old, next []byte
-	if remove || req.InstallMCP {
+	if m.RequireDetected && (!c.Detected || c.Error != "") {
+		return errConfig
+	}
+	if remove || req.InstallMCP || m.RequireDetected {
 		if c.Error != "" && !remove {
 			return errors.New(c.Error)
 		}
 		var err error
-		old, next, _, err = m.config(c, remove)
+		var installed bool
+		old, next, installed, err = m.config(c, remove)
+		// A missing MCP entry is valid on a cleanup retry. A conflicting
+		// entry still fails in config before any file is touched.
+		if err == nil && m.RequireDetected && !remove && !req.InstallMCP && !installed {
+			return errConflict
+		}
 		if err != nil {
 			return err
 		}
@@ -212,23 +257,26 @@ func (m Manager) change(c Client, req Request, remove bool, r *Result) error {
 	if !remove {
 		return nil
 	}
-	// Orca and Antigravity may use the same directory. Do not remove
-	// the other client's live installation when disconnecting one.
-	if req.Agent != "all" {
-		for _, other := range m.clients() {
-			if other.ID == c.ID || other.SkillsDir != c.SkillsDir {
-				continue
-			}
-			_, _, installed, err := m.config(other, false)
-			if err != nil {
-				return err
-			}
-			if installed {
-				return nil
-			}
-		}
+	if m.sharedInUse(c) {
+		return nil
 	}
 	return writeSkills(c.SkillsDir, true, r)
+}
+
+// Recheck the other clients before removal, even if the UI already
+// inspected the directory. An unreadable peer configuration protects it.
+func (m Manager) sharedInUse(c Client) bool {
+	for _, other := range m.clients() {
+		if other.ID == c.ID || other.SkillsDir != c.SkillsDir {
+			continue
+		}
+		_, _, installed, err := m.config(other, false)
+		// Leave shared guides alone when ownership cannot be established.
+		if err != nil || installed || other.Detected && other.Error != "" {
+			return true
+		}
+	}
+	return false
 }
 
 func Export(dir string) (int, error) {

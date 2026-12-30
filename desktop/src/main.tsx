@@ -24,9 +24,10 @@ import {
   type Host,
   type HostProbeMap,
 } from "./host-probe.ts";
-import { IntegrationPage } from "./integration.tsx";
+import { IntegrationPage, useSetup } from "./integration.tsx";
 import { AuditPage } from "./audit.tsx";
 import "./styles.css";
+import "./connect.css";
 
 type RefreshMode = "manual" | "quiet" | "force";
 const pageKeys: Record<"hosts" | "mcp" | "audit" | "settings", MessageKey> = {
@@ -60,6 +61,7 @@ function App() {
   const { locale, t } = useI18n();
   const updater = useUpdater();
   const form = useSettingsForm();
+  const setup = useSetup();
   const [page, go] = useState<Page>("hosts"),
     [auditDirection, filterAudit] = useState(""),
     [section, selectSection] = useState<"general" | "mesh">("general");
@@ -623,7 +625,7 @@ function App() {
                 probing={probing}
               />
             ) : page === "mcp" ? (
-              <IntegrationPage />
+              <IntegrationPage setup={setup} />
             ) : page === "audit" ? (
               <AuditPage hosts={hosts} initialDirection={auditDirection} />
             ) : (

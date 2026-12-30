@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"octact/core/internal/audit"
 	"octact/core/internal/config"
 	"octact/core/internal/mcp"
 )
@@ -61,6 +62,9 @@ func TestIntegrationContract(t *testing.T) {
 				}
 			}
 		}
+	}
+	if err := os.Mkdir(filepath.Join(home, ".codex"), 0700); err != nil {
+		t.Fatal(err)
 	}
 	for _, op := range []string{"setup_apply", "setup_remove"} {
 		args := map[string]any{"agent": "codex"}
@@ -230,4 +234,24 @@ func TestStdioBackends(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestDesktopSetupFailureAudit(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("OCTACT_SETUP_HOME", home)
+	e, rt, _ := launch(t)
+	raw, err := rt.Call(t.Context(), "ui", "setup_apply", json.RawMessage(`{"agent":"cursor","install_skills":true,"install_mcp":true}`))
+	if err != nil || !bytes.Contains(raw, []byte("ERR_NOT_DETECTED")) {
+		t.Fatal(string(raw), err)
+	}
+	events, err := e.log.Query(audit.Filter{OnlyFailures: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, event := range events {
+		if event.Source == "ui" && event.Action == "setup_apply" && event.ErrorCode == "ERR_NOT_DETECTED" {
+			return
+		}
+	}
+	t.Fatal("missing setup failure in audit")
 }

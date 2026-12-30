@@ -97,9 +97,13 @@ On a CLI controller, run `octact hosts add - --alias build-linux`, paste the cod
 
 ### 3. Connect an AI client
 
-**Standard stdio MCP works on its own.** The five Skills are optional guides for the controller. For MCP alone, open **MCP & Skills → Quick Setup** and merge the [JSON or TOML snippet](docs/cli/SKILL.md) into your client's configuration. The target needs no Skills.
+**Standard stdio MCP works on its own.** The five Skills are optional guides for the controller. For MCP alone, open **Connect AI → Advanced configuration** and merge the [JSON or TOML snippet](docs/cli/SKILL.md) into your client's configuration. The target needs no Skills.
 
-**Guided setup** installs MCP and Skills together by default. Choose your client in **MCP & Skills** or run `octact setup --agent <client>`. The built-in targets are Orca (`orca`), Claude Code (`claude-code`), Codex (`codex`), Cursor (`cursor`) and Antigravity (`antigravity`).
+**Connect AI** has two independent options. Preview or copy a prompt for a trusted AI client, or configure clients directly in Octact. The prompt contains local paths. Copying it does not change the configuration. If clipboard access is denied, select and copy the text manually.
+
+**Configure in Octact** installs MCP and Skills together by default. Choose your client in **Connect AI** or run `octact setup --agent <client>`. The built-in targets are Orca (`orca`), Claude Code (`claude-code`), Codex (`codex`), Cursor (`cursor`) and Antigravity (`antigravity`).
+
+Batch setup appears when at least two clients qualify. It skips undetected clients, existing MCP integrations and configuration issues. Check individual results and backup paths. If the outcome is unknown, refresh before retrying. Use **Manage** to inspect paths, add or update Skills, reconfigure or confirm removal. Shared guides are kept if needed by another integration. **Try repair** reads the configuration again and shows diagnostics. Back up and correct conflicting entries manually. Configured means the local MCP entry matches. Reload the client and verify with `hosts_list`.
 
 ```sh
 octact setup --list

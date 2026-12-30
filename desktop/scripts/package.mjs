@@ -28,6 +28,7 @@ const licenses = names.map((name) => {
   );
 });
 writeFileSync("dist/LICENSE.txt", read("../LICENSE"));
+licenses.push(read("client-icons.md"));
 writeFileSync("dist/THIRD-PARTY.txt", licenses.join("\n\n"));
 const html = read("dist/index.html");
 const policy =

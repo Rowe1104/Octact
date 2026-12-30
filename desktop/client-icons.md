@@ -1,0 +1,14 @@
+# Client icons · 第三方产品图标
+
+These unmodified PNGs identify compatible clients in Octact. Each icon and
+trademark belongs to its respective owner. No endorsement or partnership is
+implied. The Octact and dependency licenses do not license these images.
+Check the owners' terms and obtain any necessary permissions before redistribution.
+
+| File in src/clients | Owner and source                                                                                                                                                                                                                                                            | SHA-256                                                          |
+| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
+| orca.png            | [Orca](https://orca.dev/), Orca.exe 1.4.0.0 RT_ICON 1                                                                                                                                                                                                                       | bbb1f0ad96a81b9ae12895af2b3b7fad0bc6894d1419125053d6d53955ec062f |
+| claude-code.png     | [Anthropic](https://marketplace.visualstudio.com/items?itemName=anthropic.claude-code), Claude Code 2.1.358 [extension icon](https://anthropic.gallerycdn.vsassets.io/extensions/anthropic/claude-code/2.1.358/1798084797136/Microsoft.VisualStudio.Services.Icons.Default) | e8dba9ae740e482533638ba1f4a45f6dc79cf0695428977f085d210781ae094b |
+| codex.png           | [OpenAI](https://openai.com/brand/), Codex 26.1218.14179.0 webview/assets/codex-app-ga-logo.dfddfb85d7.png                                                                                                                                                                  | 8e82b26c98a10e45798ce48124515720657f7735fb8d0853b3f087eaa8a6b74e |
+| antigravity.png     | [Google](https://antigravity.google/product/antigravity-ide/), Antigravity.exe 2.43.1.0 RT_ICON 1                                                                                                                                                                           | 5c8d92e3686587ce16e9e53d419dbebc98bcf6c6c7191da3636d7f671afd46ee |
+| cursor.png          | [Anysphere](https://cursor.com/brand), Cursor brand assets, App Icons/PNG/APP_ICON_25D_LIGHT.png                                                                                                                                                                            | 3a76e431d6b2ea68fafbf613c1b0d04264cb0ef1034d7197f82421d8ad388b86 |

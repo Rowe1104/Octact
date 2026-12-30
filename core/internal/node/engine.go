@@ -1081,6 +1081,18 @@ func (e *Engine) dispatch(ctx context.Context, source, action string, data json.
 		code := ""
 		if err != nil {
 			code = err.Error()
+		} else if response, ok := v.(setup.Response); ok {
+			// The setup response keeps per-client outcomes, including partial
+			// failures. Never log a path, user setting or raw filesystem error.
+			for _, result := range response.Results {
+				if result.Error != "" {
+					code = "ERR_SETUP_FAILED"
+					if source == "ui" {
+						code = result.Error
+					}
+					break
+				}
+			}
 		}
 		e.log.RecordTimed(trace, direction, source, hostID, action, time.Since(start), code)
 	}()
@@ -1390,6 +1402,7 @@ func (e *Engine) dispatch(ctx context.Context, source, action string, data json.
 			return nil, config.ErrInvalid
 		}
 		m.InstanceDir = e.setupInstanceDir()
+		m.RequireDetected = source == "ui"
 		return m.Change(req, action == "setup_remove")
 
 	case "shutdown":

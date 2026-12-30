@@ -16,14 +16,16 @@ export const native = import.meta.env.MODE === "native";
 export const api = native ? connect(window) : demo;
 export { useI18n };
 const paths = {
-  hosts: "M3 4h18v12H3zM12 16v4m-5 0h10",
+  hosts:
+    "M5 4h14a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2ZM12 16v4m-4 0h8",
   mcp: "M8 3v5m8-5v5M5 8h14v3a7 7 0 0 1-14 0zM12 18v4",
-  audit: "M6 3h12a2 2 0 0 1 2 2v16H4V5a2 2 0 0 1 2-2ZM8 8h8m-8 4h8m-8 4h5",
+  audit:
+    "M6 3h12a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2ZM8 8h8m-8 4h8m-8 4h4",
   settings:
     "M10 2h4l1 3 2 1 3-.3 2 3.5-2 2.3v2l2 2.3-2 3.5-3-.6-2 1-1 2.3h-4l-1-2.3-2-1-3 .6-2-3.5 2-2.3v-2L2 9l2-3.5L7 6l2-1zM15.5 12a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0",
   plus: "M12 4v16M4 12h16",
   close: "M5 5l14 14M5 19 19 5",
-  copy: "M9 9h12v12H9zM15 5V3H3v12h2",
+  copy: "M11 9h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-8a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2ZM15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2",
   check: "M4 13l5 5L20 6",
   refresh: "M20 11a8 8 0 1 0-2 6M20 4v7h-7",
   key: "M14 14a6 6 0 1 0-4-4l-8 8v4h5v-3h3zM16 7h1",
@@ -38,7 +40,9 @@ const paths = {
   arrow: "m9 5 7 7-7 7",
   linux: "M5 6l6 6-6 6m8 0h7",
   windows: "M3 5l18-3v20L3 19zM12 4v16M3 12h18",
-  spark: "M12 2Q12 12 2 12q10 0 10 10 0-10 10-10Q12 12 12 2Z",
+  down: "m6 9 6 6 6-6",
+  warning:
+    "M10.3 4a2 2 0 0 1 3.4 0l8 14a2 2 0 0 1-1.7 3H4a2 2 0 0 1-1.7-3zM12 9v4m0 4h.01",
   code: "m7 6-6 6 6 6m10-12 6 6-6 6M14 3l-4 18",
   book: "M12 6Q8 3 2 4v15q6-1 10 2 4-3 10-2V4q-6-1-10 2v15",
   bolt: "M13 2 4 14h7l-1 8 9-12h-7l1-8z",
@@ -112,6 +116,7 @@ export function Modal({
   drawer = false,
   busy = false,
   wide = false,
+  leading,
 }: {
   title: string;
   children: ReactNode;
@@ -119,6 +124,7 @@ export function Modal({
   drawer?: boolean;
   busy?: boolean;
   wide?: boolean;
+  leading?: ReactNode;
 }) {
   const { t } = useI18n();
   const ref = useRef<HTMLDialogElement>(null);
@@ -159,7 +165,10 @@ export function Modal({
       }}
     >
       <div className="between">
-        <h2>{title}</h2>
+        <h2>
+          {leading}
+          {title}
+        </h2>
         <Btn
           title={t("common.close")}
           disabled={busy}
@@ -339,13 +348,15 @@ export function Banner({
 }: {
   alert?: boolean;
   children: ReactNode;
-  close: () => void;
+  close?: () => void;
 }) {
   const { t } = useI18n();
   return (
     <div className="banner between" role={alert ? "alert" : "status"}>
       <div>{children}</div>
-      <Btn icon="close" title={t("common.dismiss")} onClick={close} />
+      {close && (
+        <Btn icon="close" title={t("common.dismiss")} onClick={close} />
+      )}
     </div>
   );
 }

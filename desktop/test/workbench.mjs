@@ -889,8 +889,9 @@ try {
       );
     }
     await page.setViewportSize({ width: 960, height: 640 });
-    await page.getByTitle("MCP & Skills").click();
+    await page.getByTitle("连接 AI").click();
     await page.getByText("当前版本未提供客户端检测信息").waitFor();
+    await page.getByText("高级配置", { exact: true }).click();
     await page.getByText("MCP Tools · 1").waitFor();
     await page.getByText("试调 hosts_list").click();
     await page.getByRole("dialog").locator("pre").getByText("[]").waitFor();
@@ -908,9 +909,10 @@ try {
     }
     await page.keyboard.press("Escape");
     await page.getByTitle("重新检测").click();
-    await page.getByRole("button", { name: "一键安装", exact: true }).click();
-    await page.getByText("ERR_CONFIG_WRITE").waitFor();
-    const quick = page.locator("#quick");
+    await page.getByRole("button", { name: "一键配置", exact: true }).click();
+    await page.getByText(/ERR_CONFIG_WRITE/).waitFor();
+    await page.getByText("预览", { exact: true }).click();
+    const quick = page.getByRole("dialog");
     const switchLocale = (value) =>
       page.evaluate((newValue) => {
         localStorage.setItem("octact.locale", newValue);
@@ -919,16 +921,16 @@ try {
         );
       }, value);
     await quick.getByText("接入 Octact · hosts_list").waitFor();
-    await page.locator(".client-name").click();
+
     for (const [locale, prompt, label] of [
-      ["en-US", "Connect Octact · hosts_list", "Copy AI Install Prompt"],
-      ["zh-CN", "接入 Octact · hosts_list", "复制 AI 安装提示词"],
+      ["en-US", "Connect Octact · hosts_list", "Copy prompt"],
+      ["zh-CN", "接入 Octact · hosts_list", "复制提示词"],
     ]) {
       await switchLocale(locale);
       await quick.getByText(prompt).waitFor();
       assert.equal(await lastLocale(), "locale:" + locale);
       assert.equal(
-        await page.locator(".client-name").getAttribute("aria-expanded"),
+        await page.locator(".disclosure").last().getAttribute("aria-expanded"),
         "true",
       );
       assert.deepEqual(
@@ -967,9 +969,7 @@ try {
       "Loading install prompt…",
     );
     assert.ok(
-      await quick
-        .getByRole("button", { name: "Copy AI Install Prompt" })
-        .isDisabled(),
+      await quick.getByRole("button", { name: "Copy prompt" }).isDisabled(),
     );
     await switchLocale("zh-CN");
     await quick.getByText("接入 Octact · hosts_list").waitFor();
@@ -989,17 +989,24 @@ try {
       window.failOnce.integration_status = "ERR_UNAVAILABLE";
     });
     await switchLocale("en-US");
-    await page.getByText("Service unavailable · ERR_UNAVAILABLE").waitFor();
+    await page
+      .locator("main [role=alert]")
+      .filter({ hasText: /Service unavailable · ERR_UNAVAILABLE/ })
+      .waitFor({ state: "attached" });
     assert.ok(
-      await quick
-        .getByRole("button", { name: "Copy AI Install Prompt" })
-        .isDisabled(),
+      await quick.getByRole("button", { name: "Copy prompt" }).isDisabled(),
     );
-    assert.doesNotMatch(await quick.locator("pre").textContent(), /接入/);
+    assert.equal(
+      await quick.locator("pre").textContent(),
+      "Service unavailable · ERR_UNAVAILABLE",
+    );
+    await page.keyboard.press("Escape");
     await page.getByTitle("Re-detect").click();
+    await page.getByText("Preview", { exact: true }).click();
     await quick.getByText("Connect Octact · hosts_list").waitFor();
     await switchLocale("zh-CN");
     await quick.getByText("接入 Octact · hosts_list").waitFor();
+    await page.keyboard.press("Escape");
     await page.getByTitle("最大化").click();
     await page.evaluate(() =>
       window.postMessage("window:maximized", location.origin),

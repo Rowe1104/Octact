@@ -861,13 +861,13 @@ export async function verifyFeedbackBoundaries({
         }
         const long = "Code Assistant with a very long display name";
         await queue("integration_status", { clientNames: ["A", long] });
-        await tab("MCP & Skills");
+        await tab(en ? "Connect AI" : "连接 AI");
         await page.locator(".client").first().waitFor();
-        const refresh = page.locator("header .toolbar button[title]");
+        const refresh = page.locator(".setup-heading button[title]");
         const x = async () => (await refresh.boundingBox()).x;
         const before = await x();
         await hold("setup_apply", "first", "second");
-        await button(en ? "Install all" : "全部一键接入").click();
+        await button(en ? "Batch setup (2)" : "批量配置 (2)").click();
         await page.getByText(/1\/2 · A/).waitFor();
         const during = await x();
         await release("first");
@@ -875,10 +875,18 @@ export async function verifyFeedbackBoundaries({
         await capture(page, en ? "repair-08-compact-en" : "repair-08-wide-zh");
         const next = await x();
         const fits = await page
-          .locator("header")
-          .evaluate((el) => el.scrollWidth <= el.clientWidth);
+          .locator("header,.setup-heading,.client,.oct-batch-status")
+          .evaluateAll((els) =>
+            els.every((el) => el.scrollWidth <= el.clientWidth),
+          );
         await release("second");
-        await page.locator("header .toolbar button[title]:enabled").waitFor();
+        await page.locator(".setup-heading button[title]:enabled").waitFor();
+        assert.equal(
+          await page
+            .getByRole("button", { name: /^(批量配置|Batch setup)/ })
+            .count(),
+          0,
+        );
         const after = await x();
         console.log("batch refresh x", { before, during, next, after });
         assert.ok(
@@ -890,6 +898,41 @@ export async function verifyFeedbackBoundaries({
     );
   }
   await page.setViewportSize({ width: 1280, height: 860 });
+  await check(
+    "8b. navigation during setup keeps one batch and rechecks the final result",
+    async () => {
+      await fresh("连接 AI");
+      const batch = button("批量配置 (2)");
+      await hold("setup_apply", "one", "two");
+      await twice(batch);
+      await page.getByText("安装中 1/2 · Orca").waitFor();
+      await tab("设置");
+      await button("English").click();
+      await tab("Connect AI");
+      await page.getByText("Installing 1/2 · Orca").waitFor();
+      const pending = button("Batch setup (2)");
+      await pending.waitFor();
+      assert.ok(await pending.isDisabled());
+      await twice(pending);
+      assert.equal(await count("setup_apply"), 1);
+      await release("one");
+      await page.getByText("Installing 2/2 · Codex").waitFor();
+      assert.equal(
+        await page.locator(".banner button").count(),
+        0,
+        "intermediate progress can be dismissed",
+      );
+      await tab("Hosts");
+      await release("two");
+      await tab("Connect AI");
+      await page
+        .locator(".banner")
+        .getByText(/Codex.*Configured/)
+        .waitFor();
+      assert.equal(await count("setup_apply"), 2);
+      assert.equal(await pending.count(), 0);
+    },
+  );
   // Use a paused browser clock; directly dispatch clicks so Playwright does
   // not need requestAnimationFrame while time is frozen.
   const now = Date.UTC(2026, 0, 1);
@@ -916,12 +959,18 @@ export async function verifyFeedbackBoundaries({
             ? ".oct-panel-loading .oct-spinner"
             : ".ledger .empty .oct-spinner",
         );
-        const refresh = page.locator("header .toolbar button[title]").first();
+        const refresh = page
+          .locator(
+            mcp
+              ? ".setup-heading button[title]"
+              : "header .toolbar button[title]",
+          )
+          .first();
         for (const ms of [50, 300]) {
           await click(page.getByTitle("主机", { exact: true }));
           await hold(op, "load", "refresh");
           await click(
-            page.getByTitle(mcp ? "MCP & Skills" : "审计日志", { exact: true }),
+            page.getByTitle(mcp ? "连接 AI" : "审计日志", { exact: true }),
           );
           await tick(ms);
           assert.ok(await page.evaluate(() => !!window.held.load));
@@ -953,7 +1002,11 @@ export async function verifyFeedbackBoundaries({
             );
           await settle("refresh");
           await page
-            .locator("header .toolbar button[title]:enabled")
+            .locator(
+              mcp
+                ? ".setup-heading button[title]:enabled"
+                : "header .toolbar button[title]:enabled",
+            )
             .first()
             .waitFor();
         }

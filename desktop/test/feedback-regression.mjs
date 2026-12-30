@@ -837,19 +837,20 @@ try {
   await page.getByRole("button", { name: "主机详情 Node-Alpha-2" }).waitFor();
   summary.passed.push("host-rename-wait-and-draft-reset");
 
-  // 6. MCP & Skills: initial loading panel, batch step progress, concurrency isolation,
+  // 6. Connect AI: initial loading panel, batch step progress, concurrency isolation,
   // and stale probe modal suppression on tab switch
   await hold("integration_status");
-  await page.getByTitle("MCP & Skills", { exact: true }).click();
+  await page.getByTitle("连接 AI", { exact: true }).click();
   await page.getByText("正在检测客户端与接入状态…").waitFor();
   await measureAnimation(page, ".oct-panel-loading .oct-spinner", "mcp-init");
   await release("integration_status");
   await page.getByText("Orca").waitFor();
+  await page.getByRole("button", { name: "高级配置", exact: true }).click();
   await hold("setup_apply", "firstClient", "secondClient");
-  await page.getByRole("button", { name: "全部一键接入", exact: true }).click();
+  await page.getByRole("button", { name: "批量配置 (2)", exact: true }).click();
   await page.getByText("安装中 1/2 · Orca").waitFor();
   await capture(page, "ts-05-mcp-zh-dark-batch-1of2");
-  // While batch setup runs, Quick Setup tabs and Catalog tabs remain interactive!
+  // While batch setup runs, Advanced configuration and Catalog tabs remain interactive!
   await page.getByRole("button", { name: "MCP JSON", exact: true }).click();
   assert.equal(
     await page
@@ -1174,7 +1175,10 @@ try {
   await page.getByText("All changes saved").waitFor();
 
   // Light + English MCP probe waiting shot
-  await page.getByTitle("MCP & Skills", { exact: true }).click();
+  await page.getByTitle("Connect AI", { exact: true }).click();
+  await page
+    .getByRole("button", { name: "Advanced configuration", exact: true })
+    .click();
   await page.getByText("MCP Tools · 1").waitFor();
   await hold("mcp");
   await page
