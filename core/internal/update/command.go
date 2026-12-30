@@ -11,6 +11,8 @@ import (
 	"runtime"
 	"strings"
 	"time"
+
+	"octact/core/ports"
 )
 
 type Host interface {
@@ -22,6 +24,7 @@ type dialog interface{ UpdateDialog(string, bool) bool }
 
 type command struct {
 	Host
+	englishDialog                bool
 	client                       *http.Client
 	started                      os.FileInfo
 	current, system, arch, image string
@@ -123,7 +126,12 @@ func (l Installation) Run(ctx context.Context, client *http.Client, args []strin
 			if !ok {
 				return usage(diag)
 			}
-			if !d.UpdateDialog("当前版本 "+current+"\n连接 GitHub 检查 Octact 正式版？", true) {
+			c.englishDialog = ports.SystemLocale(h) == "en-US"
+			question := "当前版本 " + current + "\n连接 GitHub 检查 Octact 正式版？"
+			if c.englishDialog {
+				question = "Current version " + current + "\nCheck GitHub for the latest Octact release?"
+			}
+			if !d.UpdateDialog(question, true) {
 				return 2
 			}
 			c.show = func(text string) { d.UpdateDialog(text, false) }
@@ -135,6 +143,9 @@ func (l Installation) Run(ctx context.Context, client *http.Client, args []strin
 		}
 	}
 	if e = c.execute(ctx, op, id); e != nil {
+		if c.englishDialog {
+			e = DialogError(e, "en-US")
+		}
 		report(e.Error())
 		return 50
 	}
@@ -150,6 +161,46 @@ var errCancelled = errors.New("ERR_CANCELLED · 需要本机交互确认，未�
 
 const warning = "请先暂停并退出此目录的所有实例。替换程序和离线资源，保留旧版备份，不自动启动。"
 
+func (c command) text(zh, en string) string {
+	if c.englishDialog {
+		return en
+	}
+	return zh
+}
+
+// DialogError preserves machine-readable codes and any recovery identifier.
+// CLI diagnostics retain their existing format.
+func DialogError(err error, locale string) error {
+	if locale != "en-US" || err == nil {
+		return err
+	}
+	code, detail, _ := strings.Cut(err.Error(), " · ")
+	msg := map[error]string{
+		errBusy:        "Pause and exit all instances of this installation.",
+		errConflict:    "Check the portable package, conflicting files and directory permissions.",
+		errInterrupted: "Use the original portable version to recover the pending update.",
+		errRolledBack:  "Installation failed. The previous version was restored.",
+		errCancelled:   "Installation requires local confirmation. Nothing was installed.",
+		errInvalid:     "Could not verify the release source, version or integrity.",
+		errOffline:     "Cannot reach GitHub.",
+		errTimedOut:    "The request timed out or was cancelled.",
+		errLimited:     "GitHub denied or rate-limited the request. Try again later.",
+		errAbsent:      "No public release was found or the repository is inaccessible.",
+		errProxy:       "The proxy is unreachable or incorrectly configured.",
+		errHash:        "SHA-256 or file size verification failed.",
+		errDisk:        "Cannot read or write the installer.",
+		errLaunch:      "Could not launch the installer.",
+		errCancel:      "Update cancelled.",
+	}[err]
+	if code == "ERR_UPDATE_UNCERTAIN" {
+		msg = "Verify the current version and backup " + detail[strings.LastIndex(detail, " ")+1:]
+	}
+	if msg == "" {
+		return err
+	}
+	return errors.New(code + " · " + msg)
+}
+
 func (c command) execute(ctx context.Context, op, id string) error {
 	var r release
 	var e error
@@ -159,8 +210,11 @@ func (c command) execute(ctx context.Context, op, id string) error {
 			return e
 		}
 		summary := "当前版本 " + c.current + " · GitHub 正式版 " + r.Tag + "\n" + notes(r.Body)
+		if c.englishDialog {
+			summary = "Current version " + c.current + " · GitHub release " + r.Tag + "\n" + notes(r.Body)
+		}
 		if c.current == "dev" {
-			c.show(summary + "\n开发构建仅支持检查。")
+			c.show(summary + c.text("\n开发构建仅支持检查。", "\nDevelopment builds can only check for updates."))
 			if op == "apply" {
 				return errInvalid
 			}
@@ -171,14 +225,16 @@ func (c command) execute(ctx context.Context, op, id string) error {
 			return errInvalid
 		}
 		if cmp == 0 {
-			c.show(summary + "\n已是最新版本")
+			c.show(summary + c.text("\n已是最新版本", "\nOctact is up to date."))
 			return nil
 		}
 		if op == "check" {
 			c.show(summary + "\n可运行 " + program(c.system) + " update apply 安装")
 			return nil
 		}
-		if !c.confirm(summary+"\n\n"+warning+"\n确认下载并安装 "+r.Tag+"？", r.Tag) {
+		question := c.text(warning+"\n确认下载并安装 "+r.Tag+"？",
+			"Pause and exit all instances in this directory first. The program and offline resources will be replaced. A backup will be kept. Octact will not restart automatically.\nDownload and install "+r.Tag+"?")
+		if !c.confirm(summary+"\n\n"+question, r.Tag) {
 			return errCancelled
 		}
 	}
@@ -250,9 +306,9 @@ func (c command) execute(ctx context.Context, op, id string) error {
 	if e != nil {
 		return e
 	}
-	message := "已安装 " + tag + " · 请复查后手动启动"
+	message := c.text("已安装 "+tag+" · 请复查后手动启动", "Installed "+tag+". Verify the installation before starting Octact manually.")
 	if op == "apply" {
-		message += "\n回滚命令  " + program(c.system) + " update rollback " + backup
+		message += c.text("\n回滚命令  ", "\nRoll back with  ") + program(c.system) + " update rollback " + backup
 	}
 	c.show(message)
 	return nil

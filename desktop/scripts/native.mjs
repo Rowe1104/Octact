@@ -55,7 +55,7 @@ const init = `(()=>{
    }).observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:["open"]});
    addEventListener("resize",sync);
  }
- Object.defineProperty(window,"octact",{value:Object.freeze({origin,nonce:"OCTACT_DOCUMENT_TOKEN",...runtime,postMessage:data=>channel.postMessage("A"+data)})});
+ Object.defineProperty(window,"octact",{value:Object.freeze({origin,nonce:"OCTACT_DOCUMENT_TOKEN",...runtime,setLocale:locale=>command("locale:"+locale),postMessage:data=>channel.postMessage("A"+data)})});
  window.chrome?.webview?.addEventListener("message",event=>window.postMessage(event.data,origin));
 })();`;
 writeFileSync(
@@ -65,5 +65,5 @@ writeFileSync(
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="color-scheme" content="dark light"><title>Octact</title>
 <style nonce="OCTACT_DOCUMENT_TOKEN">${css}</style></head>
-<body><div id="root">ERR_UNAVAILABLE · 正在启动工作台</div><script type="module" nonce="OCTACT_DOCUMENT_TOKEN">${init}\n${js}\n</script></body></html>`,
+<body><div id="root">Octact · ERR_UNAVAILABLE</div><script type="module" nonce="OCTACT_DOCUMENT_TOKEN">${init}\n${js}\n</script></body></html>`,
 );

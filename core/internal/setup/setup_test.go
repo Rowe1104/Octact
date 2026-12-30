@@ -313,6 +313,15 @@ func TestComputerUseMigration(t *testing.T) {
 func TestPromptAndOptionalSkills(t *testing.T) {
 	m := sandbox(t)
 	m.InstanceDir = filepath.Join(m.Home, "图形 示例")
+	m.Locale = "en-US"
+	en := m.Prompt()
+	encoded, _ := json.Marshal(m.args())
+	for _, part := range []string{"Standard stdio MCP works standalone", "optional guides", "setup --list", "JSON or TOML", "Only run setup --agent <ID>", "hosts_list", m.Binary, string(encoded)} {
+		if !strings.Contains(en, part) || strings.Count(en, "\n") != 4 {
+			t.Fatal(en)
+		}
+	}
+	m.Locale = "zh-CN"
 	prompt := m.Prompt()
 	args, _ := json.Marshal(m.args())
 	for _, part := range []string{"标准 stdio MCP 可单独使用", "控制端可选指南", "JSON 或 TOML", "仅在用户要求同时安装 Skills", m.Binary, string(args)} {

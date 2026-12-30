@@ -53,3 +53,40 @@ func TestDesktopChecksUnifiedRelease(t *testing.T) {
 		}
 	}
 }
+
+type dialogHost struct {
+	Host
+	locale   string
+	messages []string
+}
+
+func (h *dialogHost) Target() (string, string) { return "windows", "amd64" }
+func (h *dialogHost) SystemLocale() string     { return h.locale }
+func (h *dialogHost) UpdateDialog(msg string, confirm bool) bool {
+	h.messages = append(h.messages, msg)
+	return confirm
+}
+
+func TestUpdateDialogLocale(t *testing.T) {
+	for locale, want := range map[string][]string{
+		"zh-CN": {"连接 GitHub", "开发构建", "发布来源"},
+		"en-US": {"Check GitHub", "Development builds", "release source"},
+	} {
+		h := &dialogHost{locale: locale}
+		stable, _ := fixture("v0.2.0", []byte("data"))
+		client := github()
+		client.Transport = transport(func(req *http.Request) (*http.Response, error) {
+			b, _ := json.Marshal(stable)
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(b))}, nil
+		})
+		l := Installation{Host: h, Image: t.TempDir(), Version: "dev"}
+		if code := l.Run(t.Context(), client, []string{"dialog"}, io.Discard, io.Discard); code != 50 || len(h.messages) != 3 {
+			t.Fatal(code, h.messages)
+		}
+		for i, part := range want {
+			if !strings.Contains(h.messages[i], part) {
+				t.Fatal(h.messages)
+			}
+		}
+	}
+}

@@ -67,16 +67,12 @@ func (platform) UpdateMove(from *os.File, src string, to *os.File, dst string) e
 }
 
 func (platform) UpdateDialog(body string, confirm bool) bool {
-	title, _ := syscall.UTF16PtrFromString("Octact · 本机更新")
-	text, e := syscall.UTF16PtrFromString(body)
-	if e != nil {
-		return false
-	}
+	lang := systemLanguage()
 	flags := uintptr(0x40)
 	if confirm {
 		flags = 0x134
 	}
-	return win("MessageBoxW", 0, uintptr(unsafe.Pointer(text)), uintptr(unsafe.Pointer(title)), flags) == 6
+	return lang.box(0, lang.text("Octact · 本机更新", "Octact · Local update"), body, flags) == 6
 }
 
 var setupName = regexp.MustCompile("^Octact-desktop-v(0|[1-9][0-9]{0,17})([.](0|[1-9][0-9]{0,17})){2}-windows-" + runtime.GOARCH + "-Setup[.]exe$")

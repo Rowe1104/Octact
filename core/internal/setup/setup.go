@@ -16,6 +16,7 @@ import (
 
 type Manager struct {
 	Home, Binary, InstanceDir string
+	Locale                    string
 	codex, claude, orca       string
 }
 
@@ -104,7 +105,11 @@ func (m Manager) clients() []Client {
 	o := Client{ID: "orca", Name: "Orca", ConfigPath: orca, SkillsDir: shared, Detected: orca != "" || exists(home(".orca")) || exists(shared)}
 	if orca == "" {
 		o.ConfigPath = home(".orca/mcp.json")
-		o.Error = "未找到 Orca MCP 配置。已检查 ~/.orca/mcp.json、~/.orca/mcp_config.json 和 ~/.config/orca/mcp.json。请将 OCTACT_ORCA_MCP_CONFIG 设为配置文件绝对路径，或在 Orca 设置的 MCP 服务器中导入下方 JSON。"
+		if m.Locale == "en-US" {
+			o.Error = "Orca MCP configuration not found. Checked ~/.orca/mcp.json, ~/.orca/mcp_config.json and ~/.config/orca/mcp.json. Set OCTACT_ORCA_MCP_CONFIG to an absolute path or import the JSON below in Orca’s MCP server settings."
+		} else {
+			o.Error = "未找到 Orca MCP 配置。已检查 ~/.orca/mcp.json、~/.orca/mcp_config.json 和 ~/.config/orca/mcp.json。请将 OCTACT_ORCA_MCP_CONFIG 设为配置文件绝对路径，或在 Orca 设置的 MCP 服务器中导入下方 JSON。"
+		}
 	}
 	return []Client{o,
 		{ID: "claude-code", Name: "Claude Code", ConfigPath: claudeJSON, SkillsDir: filepath.Join(claude, "skills"), Detected: exists(claudeJSON) || exists(claude)},
@@ -140,6 +145,9 @@ func (m Manager) List() []Client {
 
 func (m Manager) Prompt() string {
 	args, _ := json.Marshal(m.args())
+	if m.Locale == "en-US" {
+		return fmt.Sprintf("Connect Octact for the requested client and scope. Standard stdio MCP works standalone. Skills are optional guides for the controller.\nUsing the executable \"%s\", run setup --list to check clients and configuration paths.\nFor MCP only, merge the JSON or TOML snippet into the existing configuration. Use the path above for command and %s for args. Preserve all existing settings.\nOnly run setup --agent <ID> when Skills are also requested. One-click installation includes both MCP and Skills.\nReload the client, call hosts_list to verify aliases, and summarize the result in English.", m.Binary, args)
+	}
 	return fmt.Sprintf("按用户指定的客户端和范围接入 Octact。标准 stdio MCP 可单独使用，Skills 是控制端可选指南。\n使用可执行文件 \"%s\"，运行 setup --list 核对客户端和配置路径。\n只接入 MCP 时，按客户端格式合入 JSON 或 TOML，command 用上述路径，args 为 %s，保留已有配置。\n仅在用户要求同时安装 Skills 时运行 setup --agent <ID>，一键安装默认合装 MCP 与 Skills。\n重载客户端后调用 hosts_list 核对别名，用中文汇总结果。", m.Binary, args)
 }
 

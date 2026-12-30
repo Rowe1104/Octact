@@ -14,6 +14,10 @@ octact v2 log_tail '{"host":"build-linux","path":"/srv/app/run.log","lines":20}'
 
 桌面实例二次启动通过私有端点 `POST /v2/window_show` 唤醒已有窗口。此端点在本机认证之外要求唯一的 `X-Octact-Source: ui` 和空对象参数，无头服务返回 `ERR_HEADLESS_DISPLAY`。CLI、MCP 和远端操作目录均不暴露此端点。设置的 `close_behavior` 可取 `tray`（默认）或 `exit`，运行态 `tray_supported` 只读。
 
+工作台在启动和有效语言改变时，经已校验 nonce 和递增序号的窗口消息 `W` 发送 `locale:zh-CN` 或 `locale:en-US`。它只改变当前窗口的托盘和原生提示，不新增 HTTP 路径、CLI 或 MCP 操作。同步前，Windows 读取用户界面主语言（`0x04` 为中文），Linux 依次取 `LC_ALL`、`LC_MESSAGES`、`LANG`、`LANGUAGE` 中首个非空值（`zh` 开头为中文）。其他语言或未识别时使用英文。
+
+`POST /v2/integration_status` 仍接受 `{}`，也可传 `{"locale":"zh-CN"}` 或 `{"locale":"en-US"}` 获取相应语言的 `ai_install_prompt`。其他值和多余字段返回 `ERR_INVALID_PARAMS`。未指定时按上述系统规则返回，与 `octact setup --prompt` 一致。请求只读，不会修改窗口语言、客户端配置或安装范围。JSON、TOML 片段和命令参数与语言无关。
+
 ## 32 个基础操作
 
 表内名称直接拼到 `/v2/`。**工具列同时是全部 23 个扁平 MCP 工具**。管理列只供本机 CLI 或桌面调用。`host` 可选本机 `local`、已保存的别名或节点 ID。写操作前明确指定目标。

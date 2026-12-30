@@ -75,6 +75,14 @@ def listen(receive):
                       GLib.IO_IN | GLib.IO_HUP | GLib.IO_ERR | GLib.IO_NVAL, read)
 
 
+def system_locale():
+    for key in ("LC_ALL", "LC_MESSAGES", "LANG", "LANGUAGE"):
+        value = os.environ.get(key, "").strip()
+        if value:
+            return "zh-CN" if value.lower().startswith("zh") else "en-US"
+    return "en-US"
+
+
 def panel(label):
     box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16)
     for edge in ("start", "end", "top", "bottom"):
@@ -82,7 +90,7 @@ def panel(label):
     window.set_default_size(480, -1)
     window.set_child(box)
     box.append(Gtk.Label(label=label, wrap=True, xalign=0))
-    close = Gtk.Button(label="关闭")
+    close = Gtk.Button(label="关闭" if system_locale() == "zh-CN" else "Close")
     close.connect("clicked", lambda *_: loop.quit())
     box.append(close)
     window.present()
@@ -196,6 +204,7 @@ class StatusItem:
 
     def __init__(self, version):
         self.version = version
+        self.locale = system_locale()
         self.enabled = self.light = False
         self.revision = 1
         self.peers = self.sessions = 0
@@ -281,6 +290,14 @@ class StatusItem:
         if (peers, sessions, light) == (self.peers, self.sessions, self.light):
             return
         self.peers, self.sessions, self.light = peers, sessions, light
+        self.refresh()
+
+    def set_locale(self, locale):
+        if locale in ("zh-CN", "en-US") and self.locale != locale:
+            self.locale = locale
+            self.refresh()
+
+    def refresh(self):
         self.revision += 1
         if self.enabled:
             try:
@@ -291,7 +308,28 @@ class StatusItem:
             except GLib.Error:
                 self.available(False)
 
+    def heading(self):
+        state = "服务运行中" if self.locale == "zh-CN" else "Running"
+        return f"Octact {self.version} · {state}"
+
+    def exit_label(self):
+        return "退出 Octact" if self.locale == "zh-CN" else "Exit Octact"
+
+    def translate_confirm(self, dialog):
+        zh = self.locale == "zh-CN"
+        dialog.set_title(self.exit_label())
+        dialog.set_property("text", "仍有活动入站连接。退出 Octact 会中断远程任务，确认关闭？" if zh else
+                            "There are active inbound connections. Exiting Octact will interrupt remote tasks. Exit anyway?")
+        dialog.get_widget_for_response(Gtk.ResponseType.NO).set_label("取消" if zh else "Cancel")
+        dialog.get_widget_for_response(Gtk.ResponseType.YES).set_label(self.exit_label())
+
     def status(self):
+        if self.locale == "en-US":
+            if self.peers:
+                return "1 device connected" if self.peers == 1 else f"{self.peers} devices connected"
+            if self.sessions:
+                return "1 active connection" if self.sessions == 1 else f"{self.sessions} active connections"
+            return "No remote connections"
         if self.peers:
             return f"已被 {self.peers} 台设备连接"
         return f"有 {self.sessions} 个活动连接" if self.sessions else "当前无远程连接"
@@ -305,7 +343,7 @@ class StatusItem:
                     "Title": ("s", "Octact"), "Status": ("s", "Active"), "WindowId": ("u", 0),
                     "IconName": ("s", ""), "Menu": ("o", "/Menu"), "ItemIsMenu": ("b", False),
                     "IconPixmap": ("a(iiay)", self.icons[self.light, bool(self.peers or self.sessions)]),
-                    "ToolTip": ("(sa(iiay)ss)", ("", [], "Octact", self.status()))}
+                    "ToolTip": ("(sa(iiay)ss)", ("", [], self.heading(), self.status()))}
         return GLib.Variant(*data[key])
 
     def call(self, bus, sender, path, interface, method, args, invocation):
@@ -318,8 +356,8 @@ class StatusItem:
                 window.present()
         else:
             rows = {0: {"children-display": v("s", "submenu")}}
-            for i, label in enumerate((f"Octact {self.version} · 服务运行中", self.status(), None,
-                                       "打开 Octact", None, "退出 Octact"), 1):
+            open_label = "打开 Octact" if self.locale == "zh-CN" else "Open Octact"
+            for i, label in enumerate((self.heading(), self.status(), None, open_label, None, self.exit_label()), 1):
                 rows[i] = ({"label": v("s", label), "enabled": v("b", i in (4, 6))}
                            if label else {"type": v("s", "separator")})
             if method == "GetLayout":
@@ -340,12 +378,19 @@ class StatusItem:
         invocation.return_value(result)
 
 
+def sync_locale(text, tray, confirm):
+    tray.set_locale(text[len("window:locale:"):])
+    if confirm is not None:
+        tray.translate_confirm(confirm)
+
+
 def view():
     try:
         gi.require_version("WebKit", "6.0")
         from gi.repository import WebKit
     except (ImportError, ValueError):
-        panel("ERR_UNAVAILABLE · WebKitGTK 6")
+        panel("无法加载 WebKitGTK 6 · ERR_UNAVAILABLE" if system_locale() == "zh-CN" else
+              "Could not load WebKitGTK 6 · ERR_UNAVAILABLE")
         loop.run()
         sys.exit(1)
     manager = WebKit.UserContentManager()
@@ -479,6 +524,9 @@ def view():
             else:
                 window.present()
             return False
+        if text.startswith("window:locale:"):
+            sync_locale(text, tray, confirm)
+            return False
         if text.startswith("window:inbound:"):
             peers, sessions = map(int, text.split(":")[2:])
             tray.update(peers, sessions, tray.light)
@@ -490,8 +538,10 @@ def view():
             window.present()
             if confirm is None:
                 confirm = Gtk.MessageDialog(transient_for=window, modal=True,
-                    buttons=Gtk.ButtonsType.YES_NO, message_type=Gtk.MessageType.QUESTION,
-                    text="仍有活动入站连接。退出 Octact 会中断远程任务，确认关闭？")
+                    buttons=Gtk.ButtonsType.NONE, message_type=Gtk.MessageType.QUESTION)
+                confirm.add_button("", Gtk.ResponseType.NO)
+                confirm.add_button("", Gtk.ResponseType.YES)
+                tray.translate_confirm(confirm)
                 confirm.set_default_response(Gtk.ResponseType.NO)
                 confirm.connect("response", answered)
             confirm.present()

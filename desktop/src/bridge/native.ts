@@ -1,3 +1,4 @@
+import type { Locale } from "../i18n.ts";
 import { safeParse } from "valibot";
 import {
   inboundStatus,
@@ -19,6 +20,7 @@ type Runtime = {
   addr: string;
   token: string;
   theme?: string;
+  setLocale: (locale: Locale) => void;
   postMessage: (text: string) => void;
 };
 declare global {

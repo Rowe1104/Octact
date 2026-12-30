@@ -80,7 +80,7 @@ func (d *document) receive(ctx context.Context, s Surface, line string) {
 		}
 		d.windowLast = n
 		action, _ := m["action"].(string)
-		if dragRegion.MatchString(action) || slices.Contains([]string{"minimize", "maximize", "restore", "close", "light", "dark"}, action) {
+		if dragRegion.MatchString(action) || slices.Contains([]string{"minimize", "maximize", "restore", "close", "light", "dark", "locale:zh-CN", "locale:en-US"}, action) {
 			s.Window(action)
 		}
 		return
@@ -282,6 +282,9 @@ func wakeDesktop(ctx context.Context, h ports.Host, dir string, wait bool) (bool
 			reply, err := rt.Call(ctx, "ui", "window_show", nil)
 			if err != nil {
 				if err.Error() == "ERR_HEADLESS_DISPLAY" {
+					if ports.SystemLocale(h) == "en-US" {
+						return false, errors.New("This instance is running as a headless service. Stop the service before starting the workbench. ERR_HEADLESS_DISPLAY")
+					}
 					return false, errors.New("当前实例正以无头服务模式运行，请先停止服务再启动工作台。ERR_HEADLESS_DISPLAY")
 				}
 				return false, err
@@ -314,7 +317,7 @@ func Desktop(h ports.Host, s Surface, dir, folder string) (err error) {
 	if updater, ok := h.(update.Native); ok {
 		lock, e := GuardHelper(updater)
 		if e != nil {
-			return e
+			return update.DialogError(e, ports.SystemLocale(h))
 		}
 		defer lock.Close()
 	}

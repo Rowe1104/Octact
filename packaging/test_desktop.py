@@ -1,12 +1,13 @@
 """Offline native packaging contracts. No GUI, network or credentials required."""
 from argparse import Namespace
+import ast
 from pathlib import Path
 from io import BytesIO
 import os
 import struct
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import zipfile
 
 import desktop
@@ -21,6 +22,19 @@ except ImportError:  # The offline template job runs without build dependencies.
 
 
 class Desktop(unittest.TestCase):
+    def test_startup_panel_language(self):
+        path = Path(__file__).resolve().parents[1] / "platform/linux/helper/workbench.py"
+        source = ast.parse(path.read_bytes(), filename=str(path))
+        functions = [n for n in source.body if isinstance(n, ast.FunctionDef)
+                     and n.name in ("system_locale", "panel")]
+        gtk = Mock()
+        scope = dict(os=os, Gtk=gtk, window=Mock(), loop=Mock())
+        exec(compile(ast.Module(body=functions, type_ignores=[]), str(path), "exec"), scope)
+        for locale, close in (("zh_CN.UTF-8", "关闭"), ("C", "Close")):
+            with patch.dict(os.environ, {"LC_ALL": locale}):
+                scope["panel"]("ERR_UNAVAILABLE · WebKitGTK 6")
+            gtk.Button.assert_called_with(label=close)
+
     def test_versions(self):
         data = icons.windows_version("v0.3.0")
         self.assertIn("0.3.0\0".encode("utf-16le"), data)

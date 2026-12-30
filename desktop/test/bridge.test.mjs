@@ -321,3 +321,33 @@ test("demo audit events preserve host identity across host delete, add and local
     setLocalePreference(prev);
   }
 });
+
+test("integration locale is request scoped for native and demo clients", async () => {
+  const { win, runtime, sent, reply } = fixture();
+  const call = connect(win, runtime);
+  const pending = call("integration_status", { locale: "en-US" });
+  assert.deepEqual(sent[0].args, { locale: "en-US" });
+  reply({ result: { ai_install_prompt: "Read hosts_list" } });
+  assert.equal((await pending).ai_install_prompt, "Read hosts_list");
+  for (const [locale, expected] of [
+    ["en-US", "Standard stdio MCP works standalone"],
+    ["zh-CN", "标准 stdio MCP 可单独使用"],
+  ]) {
+    const { ai_install_prompt: prompt } = await demo("integration_status", {
+      locale,
+    });
+    for (const term of [
+      expected,
+      "setup --list",
+      "JSON",
+      "TOML",
+      "setup --agent <ID>",
+      "hosts_list",
+    ])
+      assert.ok(prompt.includes(term));
+  }
+  await assert.rejects(
+    demo("integration_status", { locale: "system" }),
+    /ERR_INVALID_PARAMS/,
+  );
+});
