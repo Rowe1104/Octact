@@ -6,6 +6,7 @@ import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import assert from "node:assert/strict";
 import { chromium } from "playwright-core";
+import { verifyFeedbackBoundaries } from "./feedback-boundaries.mjs";
 
 const address = "https://octact.invalid/index.html";
 const evidence = process.env.OCTACT_EVIDENCE || "";
@@ -278,10 +279,9 @@ try {
         if (raw[0] === "W") return;
         const op = m.url.startsWith("window:") ? m.url : m.url.split("/").pop();
         events.push({ op, args: m.args, at: performance.now() });
-        const queued =
-          Array.isArray(nextResponses[op]) && nextResponses[op].length
-            ? nextResponses[op].shift()
-            : undefined;
+        const queued = (
+          window.bootResponses?.[op] ?? nextResponses[op]
+        )?.shift();
         const startHostsSnapshot =
           op === "hosts_list" && queued?.snapshotAtStart
             ? structuredClone(hosts)
@@ -345,7 +345,7 @@ try {
           }
           switch (op) {
             case "settings":
-              send({ result: { ...settings } });
+              send({ result: { ...settings, ...queued?.settings } });
               return;
             case "settings_update": {
               const staleResult = queued?.staleName
@@ -360,8 +360,8 @@ try {
             case "mesh_credentials":
               send({
                 result: {
-                  mesh_name: settings.mesh_name,
-                  mesh_secret: "redacted-mock-secret-value",
+                  mesh_name: queued?.network ?? settings.mesh_name,
+                  mesh_secret: queued?.key ?? "redacted-mock-secret-value",
                 },
               });
               return;
@@ -407,7 +407,10 @@ try {
                   ai_install_prompt: "mock prompt",
                   mcp_json_snippet: '{"mcpServers":{"octact":{}}}',
                   mcp_toml_snippet: "[mcp_servers.octact]",
-                  clients: structuredClone(clients),
+                  clients: clients.map((c, i) => ({
+                    ...c,
+                    name: queued?.clientNames?.[i] ?? c.name,
+                  })),
                   tools: [
                     {
                       name: "hosts_list",
@@ -498,7 +501,7 @@ try {
           }
         };
         if (queued?.hold) window.held[queued.hold] = respond;
-        else setTimeout(respond, 0);
+        else setTimeout(respond, queued?.delay ?? 0);
       },
     };
     window.chrome = { webview: runtime };
@@ -660,6 +663,9 @@ try {
   });
   await page
     .locator('header button[title="刷新探测"][aria-busy="true"]')
+    .waitFor();
+  await page
+    .locator('header button[title="刷新探测"][data-loading="true"]')
     .waitFor();
   await measureAnimation(
     page,
@@ -1390,6 +1396,7 @@ try {
   await cancelPage.close();
   summary.passed.push("updater-stalled-cancel-reconciles-without-blind-replay");
 
+  await verifyFeedbackBoundaries({ page, address, hold, release, capture });
   assert.deepEqual(failures, [], "unexpected console/page/network errors");
   console.log(JSON.stringify(summary, null, 2));
   console.log("PASS feedback-regression");

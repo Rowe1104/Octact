@@ -237,7 +237,7 @@ try {
                 error_code: "",
               },
             ],
-            audit_export: { path: "/example/octact-audit.jsonl" },
+            audit_export: { path: "/example/octact-audit." + m.args.format },
             mcp: {
               jsonrpc: "2.0",
               id: 1,
@@ -490,6 +490,7 @@ try {
     await page.locator('html[lang="zh-CN"]').waitFor();
     await page.getByText("查看原始 JSON").waitFor();
     await page.getByText("已保存至 /example/octact-audit.jsonl").waitFor();
+    await page.getByText("已保存至 /example/octact-audit.csv").waitFor();
     assert.equal(
       await page.evaluate(
         () =>

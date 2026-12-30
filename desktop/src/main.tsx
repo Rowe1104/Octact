@@ -16,7 +16,7 @@ import type { Host, Settings, InboundStatus } from "./bridge/schema.ts";
 import { BusyLabel, Spinner, useDelayedFlag } from "./feedback.tsx";
 import { applyDocumentLocale, type MessageKey } from "./i18n.ts";
 import { useUpdater } from "./update.tsx";
-import { SettingsPage } from "./preferences.tsx";
+import { SettingsPage, useSettingsForm } from "./preferences.tsx";
 import { Home } from "./home.tsx";
 import { IntegrationPage } from "./integration.tsx";
 import { AuditPage } from "./audit.tsx";
@@ -30,9 +30,30 @@ const pageKeys: Record<"hosts" | "mcp" | "audit" | "settings", MessageKey> = {
   settings: "page.settings",
 };
 type Page = keyof typeof pageKeys;
+
+// A read after an acknowledged save can still disagree with the patch
+// (for example, another writer changed the alias). Preserve such edits.
+function matchesSave(cfg: Settings, patch: Record<string, unknown>) {
+  return Object.entries(patch).every(([key, value]) => {
+    switch (key) {
+      case "listen_addr":
+        return cfg.configured_listen === value;
+      case "mesh_secret":
+        // Only a successful write can acknowledge a secret. Settings never
+        // returns the secret itself.
+        return cfg.mesh_secret_set;
+      case "relay_peers":
+        return JSON.stringify(cfg.relay_peers ?? []) === JSON.stringify(value);
+      default:
+        return cfg[key as keyof Settings] === value;
+    }
+  });
+}
+
 function App() {
   const { locale, t } = useI18n();
   const updater = useUpdater();
+  const form = useSettingsForm();
   const [page, go] = useState<Page>("hosts"),
     [auditDirection, filterAudit] = useState(""),
     [section, selectSection] = useState<"general" | "mesh">("general");
@@ -49,7 +70,7 @@ function App() {
     [themePending, setThemePending] = useState<string>(""),
     [bannerRefreshing, setBannerRefreshing] = useState(false);
   const themeLoading = useDelayedFlag(!!themePending);
-  const bannerLoading = useDelayedFlag(bannerRefreshing);
+  const bannerLoading = useDelayedFlag(bannerRefreshing || probing);
   const pushed = useRef<InboundStatus | undefined>(undefined);
   const closedRef = useRef(false);
   const hasHostsRef = useRef(false);
@@ -61,9 +82,11 @@ function App() {
     save(previous === pushed.current ? data : { ...data, ...pushed.current });
   }
   const epoch = useRef(0),
-    settingsEpoch = useRef(0),
+    settingsRead = useRef<Promise<void> | null>(null),
     inFlightWrites = useRef(0),
-    needsResyncRef = useRef(false);
+    needsResyncRef = useRef(false),
+    acknowledged = useRef<Record<string, unknown> | null>(null);
+  const [verification, verify] = useState<"waiting" | "failed">();
   async function refresh(mode: RefreshMode = "manual", removedId?: string) {
     // Mutations always supersede probes based on the old host set. A confirmed
     // deletion stays visible as such even if the new probe fails.
@@ -97,20 +120,34 @@ function App() {
       }
     }
   }
-  async function pollSettings() {
-    if (inFlightWrites.current > 0) return;
-    const id = ++settingsEpoch.current,
-      previous = pushed.current;
-    try {
-      const data = await api("settings");
-      if (!closedRef.current && id === settingsEpoch.current) {
-        needsResyncRef.current = false;
+  // A timer tick joins the current read. Only a write invalidates it, so
+  // a slow but valid response can still enable the settings page.
+  function pollSettings(): Promise<void> {
+    if (inFlightWrites.current > 0) return Promise.resolve();
+    if (settingsRead.current) return settingsRead.current;
+    const previous = pushed.current;
+    if (needsResyncRef.current) verify("waiting");
+    const read = api("settings")
+      .then((data) => {
+        if (closedRef.current || settingsRead.current !== read) return;
         acceptSettings(data, previous);
         fail(undefined);
-      }
-    } catch (e) {
-      if (!closedRef.current && id === settingsEpoch.current) fail({ raw: e });
-    }
+        if (acknowledged.current && matchesSave(data, acknowledged.current))
+          form.edit({});
+        acknowledged.current = null;
+        needsResyncRef.current = false;
+        verify(undefined);
+      })
+      .catch((e) => {
+        if (closedRef.current || settingsRead.current !== read) return;
+        if (needsResyncRef.current) verify("failed");
+        fail({ raw: e });
+      })
+      .finally(() => {
+        if (settingsRead.current === read) settingsRead.current = null;
+      });
+    settingsRead.current = read;
+    return read;
   }
   useEffect(() => {
     closedRef.current = false;
@@ -136,6 +173,7 @@ function App() {
     }, 15000);
     return () => {
       closedRef.current = true;
+      settingsRead.current = null;
       unsubscribe();
       window.removeEventListener("message", trayChanged);
       clearInterval(timer);
@@ -168,34 +206,43 @@ function App() {
   }, [page, probing]);
   const local = hosts.find((h) => h.connection === "local");
   async function update(patch: Record<string, unknown>) {
-    // Invalidate older reads (including their failures) on write start.
-    // An overlap belongs to the whole group, even if its last write fails.
-    settingsEpoch.current++;
+    settingsRead.current = null;
     if (inFlightWrites.current > 0) needsResyncRef.current = true;
     inFlightWrites.current++;
     const previous = pushed.current;
     try {
       const next = await api("settings_update", patch);
-      if (!closedRef.current && !needsResyncRef.current) {
+      if (closedRef.current) return;
+      if (!needsResyncRef.current) {
         acceptSettings(next, previous);
         fail(undefined);
+        if (!patch.theme && matchesSave(next, patch)) form.edit({});
+      } else if (!patch.theme) {
+        // Another write's response may describe an older snapshot. Keep the
+        // submitted draft until a read started after both writes succeeds.
+        acknowledged.current = patch;
       }
       if (!patch.theme) void refresh("force");
+    } catch (e) {
+      // The write may have taken effect. Read back once, never replay it or
+      // discard an unacknowledged draft (especially a new mesh secret).
+      if (e instanceof Error && e.message === "ERR_TIMEOUT")
+        needsResyncRef.current = true;
+      throw e;
     } finally {
       inFlightWrites.current--;
-      if (
-        inFlightWrites.current === 0 &&
-        needsResyncRef.current &&
-        !closedRef.current
-      ) {
-        // Clear the flag only after a current snapshot is accepted. Another
-        // write may start while this read is in flight.
-        void pollSettings();
+      if (needsResyncRef.current && !closedRef.current) {
+        if (!inFlightWrites.current) void pollSettings();
+        else verify("waiting");
       }
     }
   }
+  function submit(patch: Record<string, unknown>) {
+    if (needsResyncRef.current) return;
+    void form.tasks.run("save", () => update(patch));
+  }
   function changeTheme(nextTheme: string) {
-    if (themeBusyRef.current) return;
+    if (themeBusyRef.current || needsResyncRef.current) return;
     themeBusyRef.current = true;
     setThemePending(nextTheme);
     void update({ theme: nextTheme })
@@ -315,7 +362,7 @@ function App() {
             aria-busy={!!themePending || undefined}
             data-pending={!!themePending || undefined}
             data-loading={themeLoading || undefined}
-            disabled={!cfg || !!themePending}
+            disabled={!cfg || !!themePending || !!verification}
             onClick={() => changeTheme(mode)}
           >
             {themeLoading ? (
@@ -418,11 +465,11 @@ function App() {
                   disabled={bannerRefreshing || probing}
                   aria-busy={bannerRefreshing || probing || undefined}
                   data-pending={bannerRefreshing || probing || undefined}
-                  data-loading={bannerLoading || probing || undefined}
+                  data-loading={bannerLoading || undefined}
                   onClick={() => void retryBanner()}
                 >
                   <BusyLabel
-                    active={bannerLoading || probing}
+                    active={bannerLoading}
                     busy={
                       <>
                         <Spinner size={16} />
@@ -464,9 +511,12 @@ function App() {
                   version={local?.status?.version}
                   arch={local?.status?.arch ?? local?.arch}
                   changeTheme={changeTheme}
-                  changing={!!themePending}
+                  changing={!!themePending || !!verification}
                   changingTheme={themePending}
-                  update={update}
+                  form={form}
+                  submit={submit}
+                  verification={verification}
+                  verify={() => void pollSettings()}
                 />
               )
             )}

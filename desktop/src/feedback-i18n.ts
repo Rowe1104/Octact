@@ -24,6 +24,9 @@ export const feedbackZhCN = {
   "audit.refreshing": "正在刷新日志…",
   "audit.exporting": "导出中…",
 
+  "settings.verifying": "正在核对设置…",
+  "settings.unverified": "设置尚未核对",
+  "settings.retryRead": "重新读取设置",
   "settings.savingStatus": "正在保存设置…",
   "settings.savingMeshStatus": "正在保存并应用组网设置…",
   "settings.readingSecret": "读取中…",
@@ -62,6 +65,9 @@ export const feedbackEnUS: Record<FeedbackMessageKey, string> = {
   "audit.refreshing": "Refreshing log…",
   "audit.exporting": "Exporting…",
 
+  "settings.verifying": "Verifying settings…",
+  "settings.unverified": "Settings not verified",
+  "settings.retryRead": "Reload settings",
   "settings.savingStatus": "Saving settings…",
   "settings.savingMeshStatus": "Saving and applying mesh settings…",
   "settings.readingSecret": "Loading…",

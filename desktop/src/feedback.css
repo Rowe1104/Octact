@@ -43,6 +43,12 @@
   font-weight: 500;
 }
 
+.oct-batch-status {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--accent);
+}
+
 .oct-panel-loading {
   display: flex;
   align-items: center;
@@ -142,6 +148,7 @@ button[data-loading="true"].danger {
   }
 
   .oct-progress-line::after {
+    animation: none;
     width: 100%;
     transform: none;
     opacity: 0.55;

@@ -202,7 +202,7 @@ export function IntegrationPage() {
         <Btn
           title={t("integration.redetect")}
           icon="refresh"
-          className={loadPending ? "spin" : ""}
+          className={loadLoading ? "spin" : ""}
           aria-busy={loadPending || undefined}
           data-pending={loadPending || undefined}
           data-loading={loadLoading || undefined}
@@ -218,27 +218,21 @@ export function IntegrationPage() {
           data-loading={installAllLoading || undefined}
           onClick={() => change(eligible, true, "install:all")}
         >
-          <BusyLabel
-            active={installAllLoading}
-            busy={
-              <>
-                <Spinner size={14} />
-                <span>
-                  {batchProgress
-                    ? t("integration.installProgress", batchProgress)
-                    : t("integration.installing")}
-                </span>
-              </>
-            }
-          >
-            <Icon name="plus" />
-            <span>{t("integration.installAll")}</span>
-          </BusyLabel>
+          {installAllLoading ? <Spinner size={16} /> : <Icon name="plus" />}
+          <span>{t("integration.installAll")}</span>
         </button>
       </Toolbar>
       <div className="between">
         <h2>{t("integration.clientsHeading")}</h2>
-        <small>{t("integration.clientsHint")}</small>
+        {installAllLoading ? (
+          <small role="status" className="oct-batch-status">
+            {batchProgress
+              ? t("integration.installProgress", batchProgress)
+              : t("integration.installing")}
+          </small>
+        ) : (
+          <small>{t("integration.clientsHint")}</small>
+        )}
       </div>
       <small>{t("integration.mcpOptionalNote")}</small>
       {activeError && (
@@ -257,8 +251,8 @@ export function IntegrationPage() {
         </Banner>
       )}
       {!info && loadPending && (
-        <div className="panel oct-panel-loading">
-          <BusyStatus label={t("integration.loading")} />
+        <div className="panel oct-panel-loading" aria-busy="true">
+          {loadLoading && <BusyStatus label={t("integration.loading")} />}
         </div>
       )}
       {info && (

@@ -194,6 +194,7 @@ export function Home({
   openInboundLog,
 }: Props) {
   const { t } = useI18n();
+  const probeLoading = useDelayedFlag(probing);
   const [dialog, show] = useState<string>(),
     [note, notify] = useState(""),
     [query, search] = useState(""),
@@ -230,10 +231,10 @@ export function Home({
         <Btn
           title={t("hosts.refreshProbe")}
           icon="refresh"
-          className={probing ? "spin" : ""}
+          className={probeLoading ? "spin" : ""}
           aria-busy={probing || undefined}
           data-pending={probing || undefined}
-          data-loading={probing || undefined}
+          data-loading={probeLoading || undefined}
           disabled={probing}
           onClick={() => void refresh("manual")}
         />
@@ -534,7 +535,8 @@ function HostDetails({
   refresh: () => Promise<void>;
 }) {
   const { t } = useI18n();
-  const { busy, error, run, clear } = useAction();
+  // Testing changes the active editor too. Serialize both actions even
+  // before the disabled state has reached the DOM.
   const edit = useAction();
   const [mode, set] = useState(""),
     [alias, rename] = useState(h.alias),
@@ -542,9 +544,7 @@ function HostDetails({
     [tested, result] = useState("");
   const s = h.status,
     display = s?.has_display ?? (h.online ? h.has_display : undefined);
-  const drawerBusy = busy || edit.busy;
   function select(m: string) {
-    clear();
     edit.clear();
     if (m === "alias") rename(h.alias);
     if (m === "code") change("");
@@ -552,7 +552,7 @@ function HostDetails({
     result("");
   }
   return (
-    <Modal drawer title={h.alias} close={close} busy={drawerBusy}>
+    <Modal drawer title={h.alias} close={close} busy={edit.busy}>
       <div className="stack">
         <Connection h={h} />
         <dl className="kv">
@@ -605,10 +605,10 @@ function HostDetails({
         <div className="row compact">
           <Btn
             className="primary"
-            disabled={busy}
+            disabled={edit.busy}
             icon="ping"
             onClick={() =>
-              run(async () => {
+              edit.run(async () => {
                 select("");
                 const start = performance.now();
                 try {
@@ -628,21 +628,21 @@ function HostDetails({
           </Btn>
           <button
             className="outline"
-            disabled={drawerBusy}
+            disabled={edit.busy}
             onClick={() => select("alias")}
           >
             {t("hosts.rename")}
           </button>
           <button
             className="outline"
-            disabled={drawerBusy}
+            disabled={edit.busy}
             onClick={() => select("code")}
           >
             {t("hosts.updateCode")}
           </button>
           <button
             className="bad"
-            disabled={drawerBusy}
+            disabled={edit.busy}
             onClick={() => select("delete")}
           >
             {t("hosts.removeHost")}
@@ -722,7 +722,6 @@ function HostDetails({
           </form>
         )}
         {edit.error}
-        {error}
       </div>
     </Modal>
   );

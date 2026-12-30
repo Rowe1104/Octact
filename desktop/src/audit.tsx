@@ -20,6 +20,8 @@ import {
 import type { Audit, Host } from "./bridge/schema.ts";
 import type { MessageKey } from "./i18n.ts";
 
+const formats = ["jsonl", "csv"] as const;
+type Format = (typeof formats)[number];
 const directionKeys: Record<Audit["direction"], MessageKey> = {
   local: "audit.dirLocal",
   inbound: "audit.dirInbound",
@@ -69,7 +71,7 @@ export function AuditPage({
     [revision, refresh] = useState(0);
   const [loading, load] = useState(true),
     [manualRefresh, setManualRefresh] = useState(false),
-    [message, notify] = useState(""),
+    [paths, setPaths] = useState<Partial<Record<Format, string>>>({}),
     [error, fail] = useState<{ raw: unknown }>();
   const exportTasks = useTaskRunner();
   const showLoading = useDelayedFlag(loading);
@@ -102,7 +104,6 @@ export function AuditPage({
     load(true);
     open("");
     fail(undefined);
-    notify("");
     const timer = setTimeout(
       () => {
         api("audit_query", applied)
@@ -164,7 +165,12 @@ export function AuditPage({
       return row.source.toUpperCase() + " → " + name(row.host);
     return row.source.toUpperCase() + " → " + localName;
   }
-  async function download(format: string) {
+  function clearExport(format: Format) {
+    setPaths((old) => ({ ...old, [format]: undefined }));
+    exportTasks.clearError(format);
+  }
+  async function download(format: Format) {
+    clearExport(format);
     const snapshot = appliedRef.current;
     const report = await api("audit_export", {
       ...snapshot,
@@ -172,7 +178,7 @@ export function AuditPage({
     });
     if (!mountedRef.current) return;
     if ("path" in report) {
-      notify(report.path);
+      setPaths((old) => ({ ...old, [format]: report.path }));
       return;
     }
     const a = document.createElement("a");
@@ -185,10 +191,10 @@ export function AuditPage({
   }
   function triggerRefresh() {
     if (loading && manualRefresh) return;
+    load(true);
     setManualRefresh(true);
     refresh((r) => r + 1);
   }
-  const exportError = exportTasks.error("export");
   return (
     <>
       <div className="between">
@@ -221,12 +227,12 @@ export function AuditPage({
             {t("audit.hideProbes")}
           </label>
           <small className="audit-count" role="status">
-            {loading ? (
+            {showLoading ? (
               <>
-                {showLoading && <Spinner size={12} />}
+                <Spinner size={12} />
                 <span>{t("audit.querying")}</span>
               </>
-            ) : (
+            ) : loading && !rows.length ? null : (
               t(
                 rows.length === 1
                   ? "audit.matchCountOne"
@@ -279,7 +285,7 @@ export function AuditPage({
           <Btn
             icon="refresh"
             title={t("audit.refresh")}
-            className={loading && manualRefresh ? "spin" : ""}
+            className={showLoading && manualRefresh ? "spin" : ""}
             disabled={loading && manualRefresh}
             aria-busy={(loading && manualRefresh) || undefined}
             data-pending={(loading && manualRefresh) || undefined}
@@ -287,10 +293,9 @@ export function AuditPage({
             onClick={triggerRefresh}
           />
           <div className="row">
-            {["jsonl", "csv"].map((f) => {
-              const key = "export:" + f;
-              const pending = exportTasks.pending(key);
-              const exportLoading = exportTasks.loading(key);
+            {formats.map((f) => {
+              const pending = exportTasks.pending(f);
+              const exportLoading = exportTasks.loading(f);
               return (
                 <button
                   type="button"
@@ -300,11 +305,7 @@ export function AuditPage({
                   aria-busy={pending || undefined}
                   data-pending={pending || undefined}
                   data-loading={exportLoading || undefined}
-                  onClick={() =>
-                    void exportTasks.run(key, () => download(f), {
-                      errorKey: "export",
-                    })
-                  }
+                  onClick={() => void exportTasks.run(f, () => download(f))}
                 >
                   <BusyLabel
                     active={exportLoading}
@@ -326,23 +327,38 @@ export function AuditPage({
           </div>
         </Toolbar>{" "}
       </div>
-      {message && (
-        <Banner close={() => notify("")}>
-          {t("audit.savedTo", { path: message })}{" "}
-          <Copy label={t("audit.copyPath")} value={message} />
-        </Banner>
-      )}
+      {formats.map((format) => {
+        const path = paths[format];
+        const failure = exportTasks.error(format);
+        if (!path && !failure) return null;
+        return (
+          <Banner
+            key={format}
+            alert={!!failure}
+            close={() => clearExport(format)}
+          >
+            <strong>{format.toUpperCase()}</strong>{" "}
+            {failure
+              ? describe(failure.raw, locale)
+              : path && (
+                  <>
+                    <span>{t("audit.savedTo", { path })}</span>{" "}
+                    <Copy
+                      key={path}
+                      label={format.toUpperCase() + " · " + t("audit.copyPath")}
+                      value={path}
+                    />
+                  </>
+                )}
+          </Banner>
+        );
+      })}
       {error && (
         <Banner alert close={() => fail(undefined)}>
           {describe(error.raw, locale)}{" "}
           <Btn icon="refresh" disabled={loading} onClick={triggerRefresh}>
             {t("common.retry")}
           </Btn>
-        </Banner>
-      )}
-      {exportError && (
-        <Banner alert close={() => exportTasks.clearError("export")}>
-          {describe(exportError.raw, locale)}
         </Banner>
       )}
       <div className="panel ledger" aria-busy={loading}>
@@ -424,10 +440,10 @@ export function AuditPage({
         </table>
         {!rows.length && (
           <div className="empty">
-            {loading ? (
+            {showLoading ? (
               <BusyStatus label={t("audit.loadingEmpty")} />
             ) : (
-              t("audit.noRecords")
+              !loading && t("audit.noRecords")
             )}
           </div>
         )}
