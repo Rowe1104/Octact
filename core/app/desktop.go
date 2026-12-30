@@ -53,6 +53,10 @@ type Surface interface {
 	SetInbound(peers, sessions int)
 }
 
+// DesktopConcurrency limits workers that can complete after the surface
+// stops admitting requests. Each accepted request produces at most one reply.
+const DesktopConcurrency = 16
+
 type document struct {
 	updates    *update.Manager
 	nonce      string
@@ -105,6 +109,12 @@ func (d *document) receive(ctx context.Context, s Surface, line string) {
 		if err == nil && ctx.Err() == nil {
 			s.Deliver(string(b))
 		}
+	}
+	// The surface can apply backpressure before a job (or synchronous
+	// validation reply) is started. Even a refusal gets its own bound reply.
+	if gate, ok := s.(interface{ AdmitRequest() bool }); ok && !gate.AdmitRequest() {
+		reply(nil, p.ErrBusy)
+		return
 	}
 	if url == "window:clipboard" {
 		text, valid := argsObj["text"].(string)
@@ -377,7 +387,7 @@ func Desktop(h ports.Host, s Surface, dir, folder string) (err error) {
 	rand.Read(random[:])
 	d = document{
 		nonce:  base64.RawURLEncoding.EncodeToString(random[:]),
-		busy:   make(chan struct{}, 16),
+		busy:   make(chan struct{}, DesktopConcurrency),
 		client: client,
 		host:   h,
 		dir:    dir,

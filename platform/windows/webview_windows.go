@@ -2,10 +2,12 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -74,6 +76,55 @@ const (
 	deliverContinue   = 0x8054
 )
 
+type deliveryKind uint8
+
+const (
+	replyDelivery deliveryKind = iota
+	captionDelivery
+	cornersDelivery
+	inboundDelivery
+	updateDelivery
+	// One pending message per non-reply kind.
+	snapshotKinds = int(updateDelivery)
+)
+
+type delivery struct {
+	message  string
+	kind     deliveryKind
+	revision uint64
+}
+
+// Only complete snapshots may replace an earlier pending notification.
+// The desktop JSON encoder sorts object keys, so skip parsing large RPC
+// results (first key "id" or "error") on the normal path.
+func classifyDelivery(message string) delivery {
+	item := delivery{message: message}
+	switch message {
+	case "window:normal", "window:maximized":
+		item.kind = captionDelivery
+	case "window:rounded:css":
+		item.kind = cornersDelivery
+	default:
+		if !strings.HasPrefix(message, "{") || strings.HasPrefix(message, `{"id":`) || strings.HasPrefix(message, `{"error":`) {
+			return item
+		}
+		var event struct {
+			Event  string
+			ID     string
+			Result struct{ Revision uint64 }
+		}
+		if json.Unmarshal([]byte(message), &event) == nil && event.ID == "" {
+			switch event.Event {
+			case "window:inbound":
+				item.kind = inboundDelivery
+			case "window:update":
+				item.kind, item.revision = updateDelivery, event.Result.Revision
+			}
+		}
+	}
+	return item
+}
+
 type webSurface struct {
 	tray                  notificationArea
 	frame                 *ports.WindowState
@@ -85,11 +136,10 @@ type webSurface struct {
 	env, controller, view *webCOM
 	callbacks             []*webHandler
 	deliverMu             sync.Mutex
-	deliverQueue          []string
+	deliverQueue          []delivery
 	deliverPosted         bool
 	deliverClosed         bool
 	deliverDraining       bool
-	deliverErr            error
 	postWake              func() bool
 	failure               error
 	received              bool
@@ -141,27 +191,74 @@ func (s *webSurface) scheduleDeliveryLocked() {
 	}
 }
 
-// Deliver can run on the STA itself. Never wait for queue space or call
-// WebView2 under the lock. Overflow terminates the bridge with an explicit
-// Run error instead of discarding an arbitrary request's reply.
-func (s *webSurface) Deliver(message string) {
+// AdmitRequest runs serially on the STA, before dispatch. Reserve room
+// for all unfinished workers and four independent snapshot classes. The
+// last admitted call can also produce one synchronous validation reply.
+func (s *webSurface) AdmitRequest() bool {
 	s.deliverMu.Lock()
+	defer s.deliverMu.Unlock()
 	if s.deliveryStoppedLocked() {
-		s.deliverMu.Unlock()
+		return false
+	}
+	if len(s.deliverQueue) < deliverQueueCap-app.DesktopConcurrency-snapshotKinds {
+		return true
+	}
+
+	// Make room for the authenticated ERR_BUSY without waiting for the
+	// pump. Post through the first queued RPC (at most four snapshots and
+	// one reply), so repeated refusals preserve FIFO and cannot grow the
+	// backlog even if the snapshots are immediately replaced.
+	outer := s.deliverDraining
+	s.deliverDraining = true
+	for range snapshotKinds + 1 {
+		if s.deliveryStoppedLocked() || len(s.deliverQueue) == 0 || s.postNextLocked() == replyDelivery {
+			break
+		}
+	}
+	s.deliverDraining = outer
+	return false
+}
+
+// WebView2 posts asynchronously. Never hold the queue lock across COM.
+func (s *webSurface) postNextLocked() deliveryKind {
+	item := s.deliverQueue[0]
+	s.deliverQueue[0] = delivery{}
+	s.deliverQueue = s.deliverQueue[1:]
+	s.deliverMu.Unlock()
+	if s.view.call(33, uintptr(unsafe.Pointer(wideText(item.message)))) != 0 {
+		s.fail()
+	}
+	s.deliverMu.Lock()
+	return item.kind
+}
+
+// Deliver never waits for space on the STA. Replies keep their completion
+// order. Move replacement snapshots to the tail so a newer inbound event
+// cannot be overtaken by an intervening settings reply.
+func (s *webSurface) Deliver(message string) {
+	item := classifyDelivery(message)
+	s.deliverMu.Lock()
+	defer s.deliverMu.Unlock()
+	if s.deliveryStoppedLocked() {
 		return
 	}
-	if len(s.deliverQueue) >= deliverQueueCap {
-		s.deliverErr = errors.New("ERR_UNAVAILABLE · WebView2 queue overflow")
-		s.closeDeliveriesLocked()
-		s.deliverMu.Unlock()
-		s.ForceQuit()
-		return
+	if item.kind != replyDelivery {
+		for i, queued := range s.deliverQueue {
+			if queued.kind != item.kind {
+				continue
+			}
+			if item.revision < queued.revision {
+				return
+			}
+			copy(s.deliverQueue[i:], s.deliverQueue[i+1:])
+			s.deliverQueue[len(s.deliverQueue)-1] = item
+			return
+		}
 	}
-	s.deliverQueue = append(s.deliverQueue, message)
+	s.deliverQueue = append(s.deliverQueue, item)
 	if len(s.deliverQueue) == 1 {
 		s.scheduleDeliveryLocked()
 	}
-	s.deliverMu.Unlock()
 }
 
 // WM_TIMER is lower priority than input and painting. Yield to it between
@@ -195,6 +292,9 @@ func (s *webSurface) deliveryMessage(m nativeMessage) bool {
 func (s *webSurface) drainDeliveries() {
 	s.deliverMu.Lock()
 	if s.deliverDraining {
+		// A nested pump may have consumed a pending post or continuation.
+		// Allow the independent watchdog to wake the remaining queue.
+		s.deliverPosted = false
 		s.deliverMu.Unlock()
 		return
 	}
@@ -209,14 +309,7 @@ func (s *webSurface) drainDeliveries() {
 		if s.deliveryStoppedLocked() {
 			break
 		}
-		reply := s.deliverQueue[0]
-		s.deliverQueue[0] = ""
-		s.deliverQueue = s.deliverQueue[1:]
-		s.deliverMu.Unlock()
-		if s.view.call(33, uintptr(unsafe.Pointer(wideText(reply)))) != 0 {
-			s.fail()
-		}
-		s.deliverMu.Lock()
+		s.postNextLocked()
 	}
 	s.deliverDraining = false
 	if !s.deliveryStoppedLocked() && len(s.deliverQueue) > 0 && s.hwnd != 0 {
@@ -497,11 +590,6 @@ func (s *webSurface) Run(ctx context.Context, html []byte, receive func(string))
 		s.env.call(2)
 	}
 	runtime.KeepAlive(s.callbacks)
-	if s.failure == nil {
-		s.deliverMu.Lock()
-		s.failure = s.deliverErr
-		s.deliverMu.Unlock()
-	}
 	return s.failure
 }
 

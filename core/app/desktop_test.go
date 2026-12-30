@@ -189,6 +189,42 @@ func TestDesktopUpdateBoundary(t *testing.T) {
 	}
 }
 
+type congestedFrame struct {
+	testFrame
+	full       bool
+	rejections []string
+}
+
+func (s *congestedFrame) AdmitRequest() bool { return !s.full }
+func (s *congestedFrame) Deliver(raw string) { s.rejections = append(s.rejections, raw) }
+
+func TestDesktopBusyBeforeDispatch(t *testing.T) {
+	d := document{nonce: "test"}
+	d.client.Token = "token"
+	s := &congestedFrame{full: true}
+	send := func(id int, nonce string) {
+		d.receive(t.Context(), s, fmt.Sprintf(`A{"v":1,"id":"%d","authorization":"Bearer token","nonce":"%s","url":"window:clipboard","args":{"text":"fixture"}}`, id, nonce))
+	}
+	send(1, "wrong")
+	send(1, "test")
+	if len(s.commands) != 0 || len(s.rejections) != 1 {
+		t.Fatalf("commands=%d rejections=%d", len(s.commands), len(s.rejections))
+	}
+	var msg struct {
+		ID, Nonce string
+		Error     struct{ Code string }
+	}
+	if err := json.Unmarshal([]byte(s.rejections[0]), &msg); err != nil || msg.ID != "1" || msg.Nonce != "test" || msg.Error.Code != "ERR_BUSY" {
+		t.Fatalf("bad rejection %+v err=%v", msg, err)
+	}
+	s.full = false
+	send(1, "test") // replay is not a new request
+	send(2, "test")
+	if len(s.commands) != 1 || len(s.rejections) != 1 {
+		t.Fatal("expected exactly one new command after recovery")
+	}
+}
+
 func TestDesktopCallTimeoutReturnsErrTimeout(t *testing.T) {
 	ctx := t.Context()
 	h := &wakeHost{}

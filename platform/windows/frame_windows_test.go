@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 	"unsafe"
+
+	"octact/core/app"
 )
 
 func TestFrameHitZones(t *testing.T) {
@@ -282,8 +284,8 @@ func TestWebSurfaceDeliverConcurrentAndEarlyMessages(t *testing.T) {
 	}
 }
 
-func TestWebSurfaceDeliverStopAndOverflow(t *testing.T) {
-	for _, reason := range []string{"cancel", "quit", "close", "overflow"} {
+func TestWebSurfaceDeliverStop(t *testing.T) {
+	for _, reason := range []string{"cancel", "quit", "close"} {
 		t.Run(reason, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
@@ -298,10 +300,6 @@ func TestWebSurfaceDeliverStopAndOverflow(t *testing.T) {
 					s.ForceQuit()
 				case "close":
 					s.closeDeliveries()
-				case "overflow":
-					for range deliverQueueCap + 1 {
-						s.Deliver("overflow")
-					}
 				}
 			})
 			s.Deliver("first")
@@ -312,9 +310,150 @@ func TestWebSurfaceDeliverStopAndOverflow(t *testing.T) {
 			if !slices.Equal(got, []string{"first"}) || !s.deliverClosed || s.deliverQueue != nil || s.deliverPosted || s.deliverDraining {
 				t.Fatalf("residue or post-stop delivery: got=%v pending=%d", got, len(s.deliverQueue))
 			}
-			if (s.deliverErr != nil) != (reason == "overflow") || reason == "overflow" && !s.tray.force.Load() {
-				t.Fatalf("unexpected delivery failure: %v force=%v", s.deliverErr, s.tray.force.Load())
-			}
 		})
 	}
+}
+
+func TestWebSurfaceDeliverPressureAndQuit(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	hwnd := win("CreateWindowExW", 0, uintptr(unsafe.Pointer(wideText("STATIC"))), 0, 0, 0, 0, 0, 0, ^uintptr(2), 0, 0, 0)
+	if hwnd == 0 {
+		t.Fatal("CreateWindowExW(HWND_MESSAGE)")
+	}
+	defer win("DestroyWindow", hwnd)
+	defer win("KillTimer", hwnd, deliverContinue)
+	s := webSurface{ctx: t.Context(), hwnd: hwnd, received: true}
+	var got, want []string
+	s.view = mockWebView(func(text string) { got = append(got, text) })
+	// Stop fetching window messages while real event envelopes arrive. A
+	// nested event name in an RPC result must never turn it into a snapshot.
+	reply := func(id int) string {
+		return fmt.Sprintf(`{"id":"%d","nonce":"test","result":{"event":"window:update","text":"中文"},"v":1}`, id)
+	}
+	inbound := func(i int) string {
+		return fmt.Sprintf(`{"event":"window:inbound","nonce":"test","result":{"active_sessions":%d,"inbound_peers":[]},"v":1}`, i)
+	}
+	update := func(i int) string {
+		return fmt.Sprintf(`{"event":"window:update","nonce":"test","result":{"revision":%d,"state":"downloading","current":"v0.4.0","downloaded_bytes":%d,"total_bytes":1024,"percent":50,"bytes_per_sec":1,"immutable_unverified":false,"installer_started":false},"v":1}`, i, i)
+	}
+	const burst = 1024
+	for i := 1; i <= burst; i++ {
+		s.Deliver(inbound(i))
+		s.Deliver(update(i))
+		s.Deliver("window:rounded:css")
+		s.Deliver([]string{"window:normal", "window:maximized"}[i%2])
+		if i%8 == 1 {
+			if !s.AdmitRequest() {
+				t.Fatal("snapshots crowded out replies")
+			}
+			s.Deliver(reply(i))
+			want = append(want, reply(i))
+		}
+	}
+	s.Deliver(update(1)) // late old revision
+	want = append(want, inbound(burst), update(burst), "window:rounded:css", "window:normal")
+	if len(got) != 0 || len(s.deliverQueue) != len(want) || s.tray.force.Load() {
+		t.Fatalf("stopped pump got=%d queue=%d want=%d force=%v", len(got), len(s.deliverQueue), len(want), s.tray.force.Load())
+	}
+	pump := func() {
+		t.Helper()
+		deadline := time.Now().Add(4 * time.Second)
+		for len(s.deliverQueue) > 0 && time.Now().Before(deadline) {
+			var m nativeMessage
+			if win("PeekMessageW", uintptr(unsafe.Pointer(&m)), hwnd, 0, 0, 1) == 0 {
+				time.Sleep(time.Millisecond)
+				continue
+			}
+			before := len(got)
+			s.deliveryMessage(m)
+			if len(got)-before > deliverBatchLimit {
+				t.Fatalf("turn drained %d", len(got)-before)
+			}
+		}
+		if s.tray.force.Load() || s.deliverClosed || len(s.deliverQueue) > 0 || !slices.Equal(got, want) {
+			t.Fatalf("lost or reordered messages: got=%d want=%d pending=%d force=%v", len(got), len(want), len(s.deliverQueue), s.tray.force.Load())
+		}
+	}
+	pump()
+	t.Logf("paused burst: %d state notifications, %d FIFO replies, %d final snapshots", burst*4+1, len(want)-snapshotKinds, snapshotKinds)
+
+	// Model the worst admission race: all workers complete, four independent
+	// snapshots arrive, then the STA has one synchronous validation reply.
+	id := burst
+	for range deliverQueueCap - app.DesktopConcurrency - snapshotKinds {
+		if !s.AdmitRequest() {
+			t.Fatal("refused before capacity reservation")
+		}
+		id++
+		s.Deliver(reply(id))
+		want = append(want, reply(id))
+	}
+	for range app.DesktopConcurrency {
+		id++
+		s.Deliver(reply(id))
+		want = append(want, reply(id))
+	}
+	for _, msg := range []string{inbound(1), update(burst + 1), "window:maximized", "window:rounded:css"} {
+		s.Deliver(msg)
+		want = append(want, msg)
+	}
+	if len(s.deliverQueue) != deliverQueueCap {
+		t.Fatalf("unexpected backlog size %d", len(s.deliverQueue))
+	}
+	for range 2 * deliverQueueCap {
+		id++
+		busy := fmt.Sprintf(`{"error":{"code":"ERR_BUSY"},"id":"%d","nonce":"test","v":1}`, id)
+		before := len(got)
+		if s.AdmitRequest() {
+			t.Fatal("no admission backpressure")
+		}
+		s.Deliver(busy)
+		if len(got)-before > snapshotKinds+1 {
+			t.Fatal("admission exceeded its bounded post budget")
+		}
+		want = append(want, busy)
+		if len(s.deliverQueue) > deliverQueueCap {
+			t.Fatalf("backlog grew to %d", len(s.deliverQueue))
+		}
+	}
+	pump()
+	if !s.AdmitRequest() {
+		t.Fatal("admission failed to recover")
+	}
+	s.Deliver(reply(id + 1))
+	want = append(want, reply(id+1))
+	pump()
+	t.Logf("saturation: %d workers, %d busy responses, subsequent RPC delivered", app.DesktopConcurrency, 2*deliverQueueCap)
+
+	// Explicit shutdown still closes the queue and posts a real trayQuit.
+	s.Deliver(reply(id + 2))
+	s.ForceQuit()
+	s.Deliver(reply(id + 3))
+	s.drainDeliveries()
+	var m nativeMessage
+	if !s.tray.force.Load() || !s.deliverClosed || s.deliverQueue != nil || s.deliverPosted || !slices.Equal(got, want) ||
+		win("PeekMessageW", uintptr(unsafe.Pointer(&m)), hwnd, trayQuit, trayQuit, 1) == 0 {
+		t.Fatal("explicit quit did not clear deliveries and wake the window")
+	}
+	s.tray.hidden = true
+	if !s.trayEvent(m) {
+		t.Fatal("trayQuit was not handled")
+	}
+	// WM_QUIT is synthesized only after older posts have been removed.
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if win("PeekMessageW", uintptr(unsafe.Pointer(&m)), 0, 0, 0, 1) == 0 {
+			time.Sleep(time.Millisecond)
+			continue
+		}
+		if m.kind == 0x12 {
+			if !slices.Equal(got, want) {
+				t.Fatal("delivered after explicit quit")
+			}
+			return
+		}
+		s.deliveryMessage(m)
+	}
+	t.Fatal("expected WM_QUIT")
 }
