@@ -19,6 +19,7 @@ import (
 	"github.com/quic-go/quic-go"
 
 	"octact/core/internal/config"
+	"octact/core/internal/statusdiag"
 	"octact/core/internal/transport"
 )
 
@@ -246,6 +247,8 @@ func (pc *peerClient) promote(ctx context.Context, d *directSession, inbound boo
 	if inbound && busy {
 		return false
 	}
+	ctx, t := statusdiag.Begin(ctx, "verify")
+	defer t.Mark("verify_done")
 	tr := &http.Transport{DisableKeepAlives: true, DisableCompression: true, MaxResponseHeaderBytes: 16384, DialTLSContext: func(c context.Context, _, _ string) (net.Conn, error) { return d.open(c) }}
 	ping, err := http.NewRequestWithContext(ctx, "GET", "https://"+pc.host.LANAddr+"/v2/status", nil)
 	if err != nil {
@@ -254,7 +257,11 @@ func (pc *peerClient) promote(ctx context.Context, d *directSession, inbound boo
 	ping.Header.Set("Authorization", "Bearer "+pc.host.Token)
 	setPeerHeaders(ping, pc.engine.store.Settings())
 	start := time.Now()
+	if t != nil {
+		ping = traceRequest(ping, t)
+	}
 	reply, err := tr.RoundTrip(ping)
+	t.Result("headers", err)
 	if err != nil {
 		return false
 	}
@@ -327,6 +334,8 @@ func (pc *peerClient) upgrade(p peerPath, local, remote netip.Addr, fast *inline
 			pc.mu.Unlock()
 		}()
 		ctx, cancel := context.WithTimeout(pc.dialCtx, 25*time.Second)
+		ctx, t := statusdiag.Begin(ctx, "upgrade")
+		defer t.Mark("upgrade_done")
 		defer cancel()
 		stop := context.AfterFunc(e.ctx, cancel)
 		defer stop()

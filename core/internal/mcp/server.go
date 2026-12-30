@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"octact/core/internal/protocol"
+	"octact/core/internal/statusdiag"
 )
 
 const (
@@ -272,9 +273,15 @@ func (s *server) receive(ctx context.Context, line []byte) {
 			return
 		}
 		s.start(ctx, id, name == "fs_transfer", func(ctx context.Context) {
+			var trace *statusdiag.Trace
+			if name == "host_status" {
+				ctx, trace = statusdiag.Begin(ctx, "stdio")
+			}
 			r := s.callTool(ctx, name, args)
+			trace.Mark("tool_return")
 			if ctx.Err() == nil {
 				s.result(id, r)
+				trace.Mark("stdio_return")
 			}
 		})
 	default:
