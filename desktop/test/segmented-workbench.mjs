@@ -343,7 +343,8 @@ try {
     "clicking active theme fired duplicate settings_update",
   );
 
-  // 3. Keyboard navigation (ArrowLeft / ArrowRight / Home / End) with roving tabIndex.
+  // 3. Keyboard Tab focus visibility (neutral non-blue highlight on active option,
+  // zero focus outline on mouse click) + Arrow/Home/End navigation with roving tabIndex.
   const activeCloseBtn = closeGroup.locator('button[aria-pressed="true"]');
   assert.equal(await activeCloseBtn.getAttribute("tabindex"), "0");
   assert.equal(
@@ -352,7 +353,66 @@ try {
       .getAttribute("tabindex"),
     "-1",
   );
-  await activeCloseBtn.focus();
+  // Click an option with mouse: must NOT show blue outline or keyboard focus fill.
+  const activeLangBtn = langGroup.locator('button[aria-pressed="true"]');
+  await activeLangBtn.click();
+  const mouseStyle = await activeLangBtn.evaluate((el) => {
+    const cs = getComputedStyle(el);
+    return {
+      outlineStyle: cs.outlineStyle,
+      bg: cs.backgroundColor,
+      shadow: cs.boxShadow,
+    };
+  });
+  assert.equal(
+    mouseStyle.outlineStyle,
+    "none",
+    "mouse click must have no outline",
+  );
+  assert.equal(
+    mouseStyle.bg,
+    "rgba(0, 0, 0, 0)",
+    "mouse click active option stays pure matte",
+  );
+  assert.equal(
+    mouseStyle.shadow,
+    "none",
+    "mouse click active option has no focus shadow",
+  );
+
+  // Keyboard Tab into closeGroup: lands on active option and shows clear neutral focus distinction.
+  await page.keyboard.press("Tab");
+  assert.equal(
+    await activeCloseBtn.evaluate(
+      (el) => document.activeElement === el && el.matches(":focus-visible"),
+    ),
+    true,
+    "Tab must land focus-visible on active close behavior option",
+  );
+  const darkFocusStyle = await activeCloseBtn.evaluate((el) => {
+    const cs = getComputedStyle(el);
+    return {
+      outlineStyle: cs.outlineStyle,
+      bg: cs.backgroundColor,
+      shadow: cs.boxShadow,
+    };
+  });
+  assert.equal(
+    darkFocusStyle.outlineStyle,
+    "none",
+    "keyboard focus uses neutral fill/inset, not blue outline",
+  );
+  assert.notEqual(
+    darkFocusStyle.bg,
+    "rgba(0, 0, 0, 0)",
+    "active option must have visible neutral background distinction on keyboard Tab in dark mode",
+  );
+  assert.notEqual(
+    darkFocusStyle.shadow,
+    "none",
+    "active option must have crisp neutral inner focus distinction on keyboard Tab in dark mode",
+  );
+
   await page.keyboard.press("ArrowLeft");
   await closeGroup
     .locator('button[aria-pressed="true"]')
@@ -690,6 +750,91 @@ try {
   );
   await thumbMatchesActive(periodGroup, "audit-after-escape-cancel");
 
+  // Pre-threshold vertical exit + outside release + no-button hover return:
+  // dragRef must NOT linger or move the thumb when moving back without pressing mouse button.
+  const queriesBeforeLeak = await page.evaluate(
+    () => window.segCalls.filter(([op]) => op === "audit_query").length,
+  );
+  await page.mouse.move(bAll.x + bAll.width / 2, bAll.y + bAll.height / 2);
+  await page.mouse.down();
+  // Move strictly vertically out of the track (never crossing horizontal drag threshold).
+  await page.mouse.move(bAll.x + bAll.width / 2, bAll.y + bAll.height + 65, {
+    steps: 5,
+  });
+  await page.mouse.up();
+  // Return to track with NO mouse button pressed and sweep horizontally across options.
+  await page.mouse.move(bAll.x + bAll.width / 2, bAll.y + bAll.height / 2);
+  await page.mouse.move(b1h.x + b1h.width / 2, b1h.y + b1h.height / 2, {
+    steps: 8,
+  });
+  assert.equal(
+    await periodGroup.getAttribute("data-dragging"),
+    null,
+    "pre-threshold outside release leaked drag state on unpressed return",
+  );
+  await thumbMatchesActive(
+    periodGroup,
+    "audit-no-ghost-drag-after-outside-release",
+  );
+  assert.equal(
+    await page.evaluate(
+      () => window.segCalls.filter(([op]) => op === "audit_query").length,
+    ),
+    queriesBeforeLeak,
+    "unpressed hover return after outside release fired audit_query",
+  );
+
+  // Unexpected lostpointercapture mid-drag (starting on an unselected button and
+  // releasing back over it) must cancel cleanly with zero commit, and normal click
+  // afterward must still work.
+  await page.mouse.move(b1h.x + b1h.width / 2, b1h.y + b1h.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(b24.x + b24.width / 2, b24.y + b24.height / 2, {
+    steps: 6,
+  });
+  assert.equal(await periodGroup.getAttribute("data-dragging"), "true");
+  await page.mouse.move(b1h.x + b1h.width / 2, b1h.y + b1h.height / 2, {
+    steps: 4,
+  });
+  await periodGroup.evaluate((el) => {
+    el.dispatchEvent(
+      new PointerEvent("lostpointercapture", {
+        bubbles: true,
+        pointerId: 1,
+        pointerType: "mouse",
+      }),
+    );
+  });
+  assert.equal(
+    await periodGroup.getAttribute("data-dragging"),
+    null,
+    "lostpointercapture did not clear dragging state",
+  );
+  await page.mouse.up();
+  await page.waitForTimeout(320);
+  assert.equal(
+    await page.evaluate(
+      () => window.segCalls.filter(([op]) => op === "audit_query").length,
+    ),
+    queriesBeforeLeak,
+    "lostpointercapture mid-drag committed audit_query",
+  );
+  await thumbMatchesActive(periodGroup, "audit-after-lostpointercapture");
+  // Verify normal click still works cleanly after cancelled/lost-capture sessions.
+  await periodGroup.getByRole("button", { name: "7 天", exact: true }).click();
+  await periodGroup
+    .locator('button[aria-pressed="true"]')
+    .filter({ hasText: "7 天" })
+    .waitFor();
+  await page.waitForTimeout(320);
+  await thumbMatchesActive(periodGroup, "audit-normal-click-after-recovery");
+  await periodGroup.getByRole("button", { name: "全部", exact: true }).click();
+  await periodGroup
+    .locator('button[aria-pressed="true"]')
+    .filter({ hasText: "全部" })
+    .waitFor();
+  await page.waitForTimeout(320);
+
   // 6. Locale switch + theme switch + window resize + compact 720x480 + DPI scaling checks.
   await page.getByTitle("设置", { exact: true }).click();
   await page.getByRole("button", { name: "English", exact: true }).click();
@@ -702,9 +847,39 @@ try {
   await page.getByRole("button", { name: "Light", exact: true }).click();
   await page.locator("html.light").waitFor();
   await page.waitForTimeout(380);
-  await thumbMatchesActive(
-    page.getByRole("group", { name: "Theme" }),
-    "settings-en-light-theme",
+  const lightThemeGroup = page.getByRole("group", { name: "Theme" });
+  await thumbMatchesActive(lightThemeGroup, "settings-en-light-theme");
+
+  // Keyboard Tab focus visibility in Light mode on active option.
+  const lightLangActive = page
+    .getByRole("group", { name: "Language" })
+    .locator('button[aria-pressed="true"]');
+  await lightThemeGroup.locator('button[aria-pressed="true"]').click();
+  await page.keyboard.press("Tab");
+  const lightFocusStyle = await lightLangActive.evaluate((el) => {
+    const cs = getComputedStyle(el);
+    return {
+      focused: document.activeElement === el && el.matches(":focus-visible"),
+      outlineStyle: cs.outlineStyle,
+      bg: cs.backgroundColor,
+      shadow: cs.boxShadow,
+    };
+  });
+  assert.equal(
+    lightFocusStyle.focused,
+    true,
+    "Tab should focus active Language option in light mode",
+  );
+  assert.equal(lightFocusStyle.outlineStyle, "none");
+  assert.notEqual(
+    lightFocusStyle.bg,
+    "rgba(0, 0, 0, 0)",
+    "active option must have clear neutral focus fill in light mode",
+  );
+  assert.notEqual(
+    lightFocusStyle.shadow,
+    "none",
+    "active option must have crisp neutral inner focus shadow in light mode",
   );
 
   for (const [width, height] of [

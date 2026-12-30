@@ -5,6 +5,8 @@
   --seg-thumb-drag-bg: #393e47;
   --seg-thumb-drag-shadow: 0 2px 5px rgba(0, 0, 0, 0.34);
   --seg-focus-bg: rgba(255, 255, 255, 0.075);
+  --seg-active-focus-bg: rgba(255, 255, 255, 0.14);
+  --seg-active-focus-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.34);
   --seg-text-idle: #939aa6;
   --seg-text-hover: #d8dde6;
   --seg-text-active: #f4f6f9;
@@ -17,6 +19,8 @@
   --seg-thumb-drag-bg: #fff;
   --seg-thumb-drag-shadow: 0 2px 6px rgba(15, 23, 42, 0.12);
   --seg-focus-bg: rgba(15, 23, 42, 0.06);
+  --seg-active-focus-bg: rgba(15, 23, 42, 0.065);
+  --seg-active-focus-shadow: inset 0 0 0 1px rgba(15, 23, 42, 0.34);
   --seg-text-idle: #5a6270;
   --seg-text-hover: #1e2430;
   --seg-text-active: #11161f;
@@ -162,7 +166,8 @@
 }
 
 .segment .segment-option[data-active="true"]:focus-visible {
-  background: transparent;
+  background: var(--seg-active-focus-bg);
+  box-shadow: var(--seg-active-focus-shadow);
 }
 
 .segment .segment-option:focus:not(:focus-visible) {

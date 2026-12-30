@@ -96,6 +96,7 @@ export function SegmentedControl<T extends string | number>({
   const settleFrameRef = useRef<number | undefined>(undefined);
   const suppressClickRef = useRef(false);
   const dragRef = useRef<DragSession | null>(null);
+  const cleanupPointerRef = useRef<(() => void) | null>(null);
 
   const [dragVisual, setDragVisual] = useState<{
     previewIndex: number;
@@ -259,12 +260,23 @@ export function SegmentedControl<T extends string | number>({
     };
   }, [options.length, syncThumb]);
 
-  useEffect(() => clearFrame, [clearFrame]);
+  const detachPointerListeners = useCallback(() => {
+    cleanupPointerRef.current?.();
+    cleanupPointerRef.current = null;
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      clearFrame();
+      detachPointerListeners();
+    };
+  }, [clearFrame, detachPointerListeners]);
 
   const cancelDrag = useCallback(
     (animateBack = true) => {
       const session = dragRef.current;
       dragRef.current = null;
+      detachPointerListeners();
       const track = trackRef.current;
       if (track) {
         if (session?.dragging && track.hasPointerCapture(session.pointerId)) {
@@ -279,10 +291,17 @@ export function SegmentedControl<T extends string | number>({
       }
       setDragVisual(null);
       if (session?.dragging) {
+        suppressClickRef.current = true;
+        const clearAfterRelease = () => {
+          window.setTimeout(() => {
+            suppressClickRef.current = false;
+          }, 0);
+        };
+        window.addEventListener("pointerup", clearAfterRelease, { once: true });
         syncThumb(animateBack, true);
       }
     },
-    [syncThumb],
+    [detachPointerListeners, syncThumb],
   );
 
   useEffect(() => {
@@ -323,9 +342,11 @@ export function SegmentedControl<T extends string | number>({
     if (disabled || e.button !== 0 || activeIndex < 0) return;
     const target = e.target as Element | null;
     if (target?.closest("button:disabled")) return;
+    if (dragRef.current) cancelDrag(false);
     suppressClickRef.current = false;
+    const pointerId = e.pointerId;
     dragRef.current = {
-      pointerId: e.pointerId,
+      pointerId,
       startX: e.clientX,
       startY: e.clientY,
       originIndex: activeIndex,
@@ -333,12 +354,35 @@ export function SegmentedControl<T extends string | number>({
       previewIndex: activeIndex,
       cancelled: false,
     };
+    // Clean up pre-threshold presses released outside the track (before capture).
+    const onWindowEnd = (ev: globalThis.PointerEvent) => {
+      if (dragRef.current?.pointerId === ev.pointerId) {
+        cancelDrag(true);
+      }
+    };
+    const onWindowBlur = () => {
+      if (dragRef.current) cancelDrag(true);
+    };
+    window.addEventListener("pointerup", onWindowEnd);
+    window.addEventListener("pointercancel", onWindowEnd);
+    window.addEventListener("blur", onWindowBlur);
+    cleanupPointerRef.current = () => {
+      window.removeEventListener("pointerup", onWindowEnd);
+      window.removeEventListener("pointercancel", onWindowEnd);
+      window.removeEventListener("blur", onWindowBlur);
+    };
   }
 
   function handlePointerMove(e: PointerEvent<HTMLDivElement>) {
     const session = dragRef.current;
     const track = trackRef.current;
     if (!session || session.pointerId !== e.pointerId || !track) return;
+
+    // Guard against stale mouse sessions if release occurred outside the window.
+    if (e.pointerType === "mouse" && (e.buttons & 1) === 0) {
+      cancelDrag(true);
+      return;
+    }
 
     if (!session.dragging) {
       if (
@@ -396,6 +440,7 @@ export function SegmentedControl<T extends string | number>({
     const track = trackRef.current;
     if (!session || session.pointerId !== e.pointerId) return;
     dragRef.current = null;
+    detachPointerListeners();
 
     if (track) {
       if (session.dragging && track.hasPointerCapture(e.pointerId)) {
@@ -447,6 +492,14 @@ export function SegmentedControl<T extends string | number>({
     cancelDrag(true);
   }
 
+  function handleLostPointerCapture(e: PointerEvent<HTMLDivElement>) {
+    const session = dragRef.current;
+    if (!session || !session.dragging || session.pointerId !== e.pointerId) {
+      return;
+    }
+    cancelDrag(true);
+  }
+
   function handleKeyDown(e: KeyboardEvent<HTMLButtonElement>, index: number) {
     if (disabled) return;
     if (e.key === "Escape" && dragRef.current?.dragging) {
@@ -494,6 +547,7 @@ export function SegmentedControl<T extends string | number>({
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
       onPointerCancel={handlePointerCancel}
+      onLostPointerCapture={handleLostPointerCapture}
     >
       <span ref={thumbRef} className="segment-thumb" aria-hidden="true" />
       {options.map((opt, i) => {
