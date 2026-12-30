@@ -16,12 +16,20 @@ import (
 // Never promote a local manifest, a version string or two matching EXEs
 // alone to a trusted executable rollback target.
 var legacyStreams = map[string]string{
+	"cli v0.3.0 amd64":     "970d3b5dc47a378e3b7507e877aef12172a84aba3db12cb23b2d71c4a9938e54",
+	"cli v0.3.0 arm64":     "c6b90008119ae9a1a757a833427b3185d176904fb59a21a60fc910347a68cea0",
+	"desktop v0.3.0 amd64": "1a6fec08edc7c7f99bba2ce35e79d932eb40aad969cc98b9aa09990b619ee856",
+	"desktop v0.3.0 arm64": "8be71ffd3d37c335a0821428e5d7621c8cd99a2b04d240d66006e08037a47452",
+	"cli v0.4.0 amd64":     "a22e711b40d4daf9912c34464e54197c2c8680c11a7a5456afda01497d1893e4",
+	"cli v0.4.0 arm64":     "c623ecf3ce77c9aaac829da46d5653051f78a89ef6cba42d9438294f9b001955",
 	"desktop v0.4.0 amd64": "bd0c5e1213d357c05c0d354e276842887461826b2e8de6f5442e33cdcf451e40",
-	"desktop v0.5.0 amd64": "a3275ffa12899384add944fd8fa7bf6fa4f70f01e571080f780927e57faeb576",
-	"desktop v0.5.0 arm64": "149e10b12eb188893329b0af650b55cc373f57540590c12d1d0586a37fb5b4ad",
+	"desktop v0.4.0 arm64": "81a7b67801d819ffc204b4b83ad744fb606c73c24e4d334c2d29d338a4f433b6",
 	"cli v0.5.0 amd64":     "7e56d958765e1008910b22ce858dc5762b4b4a3e53c324c578d35352031f59b8",
 	"cli v0.5.0 arm64":     "857b8897de01c54e9f76593629a8db84fbc78dd028878fa1291c5ff74c63274a",
+	"desktop v0.5.0 amd64": "a3275ffa12899384add944fd8fa7bf6fa4f70f01e571080f780927e57faeb576",
+	"desktop v0.5.0 arm64": "149e10b12eb188893329b0af650b55cc373f57540590c12d1d0586a37fb5b4ad",
 }
+
 var errUntrusted = errors.New("unrecognized flat installation")
 
 func (s store) importFlat() (version, error) {

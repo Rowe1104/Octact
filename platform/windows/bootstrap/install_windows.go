@@ -187,6 +187,20 @@ func (s store) publish(a selection) error {
 	return nil
 }
 
+// Called under switch.lock. A late timeout must not undo a confirmation
+// by another launch, nor target a different process by PID or window name.
+func (s store) expireDesktop(started selection) bool {
+	if started.Trial == "" {
+		return false
+	}
+	_ = s.failedTrial(started)
+	now, e := s.read("current.dat")
+	if e != nil {
+		return false
+	}
+	return now.Current != started.Current || now.Failed || (now.Trial != "" && now.Trial != started.Trial)
+}
+
 // Only the exact trial that started the child may consume a failure.
 func (s store) failedTrial(started selection) error {
 	a, e := s.read("current.dat")

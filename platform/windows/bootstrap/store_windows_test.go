@@ -327,3 +327,61 @@ func TestNoFallbackNeverMarksFailedFreshInstallGood(t *testing.T) {
 		t.Fatal("bad retry")
 	}
 }
+
+func TestTrialExpiryIsScopedToItsChild(t *testing.T) {
+	s, base := fixture(t)
+	candidate := fixtureVersion(t, s, "v1.3.0")
+	trial := nextSelection(selection{Current: base}, candidate)
+	if e := s.publish(trial); e != nil {
+		t.Fatal(e)
+	}
+	if !s.expireDesktop(trial) {
+		t.Fatal("late process not notified")
+	}
+	current, e := s.load()
+	if e != nil || current.Current != base || current.Trial != "" || exists(s.path("pending.dat")) {
+		t.Fatal("rollback incomplete", e)
+	}
+	if s.expireDesktop(current) {
+		t.Fatal("ordinary launch revoked")
+	}
+	retry := nextSelection(current, candidate)
+	if e = s.publish(retry); e != nil {
+		t.Fatal(e)
+	}
+	if !s.expireDesktop(trial) {
+		t.Fatal("old child still active")
+	}
+	if s.confirm(trial) == nil {
+		t.Fatal("stale trial confirmed a retry")
+	}
+	if e = s.confirm(retry); e != nil {
+		t.Fatal(e)
+	}
+	if s.expireDesktop(retry) || s.expireDesktop(trial) {
+		t.Fatal("confirmed version revoked")
+	}
+	now, e := s.load()
+	if e != nil || now.Current != candidate || now.Trial != "" {
+		t.Fatal("late notification rolled back a confirmed version")
+	}
+}
+
+func TestFlatTrustMatrix(t *testing.T) {
+	if len(legacyStreams) != 12 {
+		t.Fatal("unexpected flat migration set")
+	}
+	seen := map[string]bool{}
+	for _, edition := range []string{"desktop", "cli"} {
+		for _, arch := range []string{"amd64", "arm64"} {
+			for _, tag := range []string{"v0.3.0", "v0.4.0", "v0.5.0"} {
+				key := edition + " " + tag + " " + arch
+				sum := legacyStreams[key]
+				if !hexID.MatchString(sum) || seen[sum] {
+					t.Fatal("missing or duplicate stream", key)
+				}
+				seen[sum] = true
+			}
+		}
+	}
+}

@@ -363,6 +363,12 @@ func Desktop(h ports.Host, s Surface, dir, folder string) (err error) {
 	}
 	ctx, cancel := signalContext(h)
 	defer cancel()
+	if startup, ok := s.(interface{ WatchStartup(context.CancelFunc) }); ok {
+		startup.WatchStartup(cancel)
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+	}
 
 	if shown, err := wakeDesktop(ctx, h, dir, false); shown || err != nil {
 		return err
@@ -454,6 +460,9 @@ func Desktop(h ports.Host, s Surface, dir, folder string) (err error) {
 	}()
 	// The first bridge call establishes that the native surface is ready.
 	watch := sync.OnceFunc(func() {
+		if ctx.Err() != nil {
+			return
+		}
 		close(ready)
 		if started, ok := s.(interface{ DesktopReady() }); ok {
 			started.DesktopReady()

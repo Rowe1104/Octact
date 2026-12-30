@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -137,5 +138,58 @@ func TestStableClientExecutable(t *testing.T) {
 	wrong := filepath.Join(root, "resources", "versions", strings.Repeat("g", 64), "octact-cli.exe")
 	if h.ClientExecutable(wrong) != wrong {
 		t.Fatal("invalid version directory")
+	}
+}
+
+func TestStartupPipe(t *testing.T) {
+	for _, mode := range []string{"before", "during", "accepted"} {
+		t.Run(mode, func(t *testing.T) {
+			r, w, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer w.Close()
+			var read syscall.Handle
+			process, err := syscall.GetCurrentProcess()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = syscall.DuplicateHandle(process, syscall.Handle(r.Fd()), process, &read, 0, false, syscall.DUPLICATE_SAME_ACCESS); err != nil {
+				t.Fatal(err)
+			}
+			r.Close()
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if mode == "before" {
+				if _, err = w.Write([]byte{1}); err != nil {
+					t.Fatal(err)
+				}
+				w.Close()
+			}
+			surface := webSurface{startupPipe: read}
+			surface.WatchStartup(cancel)
+			switch mode {
+			case "before":
+				if ctx.Err() == nil {
+					t.Fatal("admitted expired process")
+				}
+			case "during":
+				if _, err = w.Write([]byte{1}); err != nil {
+					t.Fatal(err)
+				}
+				select {
+				case <-ctx.Done():
+				case <-time.After(3 * time.Second):
+					t.Fatal("running trial did not shut down")
+				}
+			case "accepted":
+				w.Close()
+				select {
+				case <-ctx.Done():
+					t.Fatal("healthy process canceled on EOF")
+				case <-time.After(50 * time.Millisecond):
+				}
+			}
+		})
 	}
 }

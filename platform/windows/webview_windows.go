@@ -126,6 +126,7 @@ func classifyDelivery(message string) delivery {
 }
 
 type webSurface struct {
+	startupPipe           syscall.Handle
 	tray                  notificationArea
 	frame                 *ports.WindowState
 	resources             string
@@ -479,6 +480,9 @@ func (s *webSurface) Run(ctx context.Context, html []byte, receive func(string))
 		return errors.New("ERR_UNAVAILABLE · COM")
 	}
 	defer ole32.NewProc("CoUninitialize").Call()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	s.StartupStage("window-create")
 	dpi := max(96, win("GetDpiForSystem"))
 	s.light = s.frame.Theme == "light" || s.frame.Theme == "system" && lightPreference("AppsUseLightTheme")

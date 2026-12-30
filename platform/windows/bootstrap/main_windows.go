@@ -230,11 +230,28 @@ func (s store) desktop(exe string, a selection, guard *os.File) (int, error) {
 	sys.AdditionalInheritedHandles = []syscall.Handle{syscall.Handle(ready)}
 	env := []string{}
 	for _, kv := range os.Environ() {
-		if !strings.HasPrefix(strings.ToUpper(kv), "OCTACT_READY_HANDLE=") {
+		if !strings.HasPrefix(strings.ToUpper(kv), "OCTACT_READY_HANDLE=") && !strings.HasPrefix(strings.ToUpper(kv), "OCTACT_STARTUP_PIPE=") {
 			env = append(env, kv)
 		}
 	}
 	env = append(env, "OCTACT_READY_HANDLE="+strconv.FormatUint(uint64(ready), 10))
+	// Only a new trial inherits a private one-way cancellation channel.
+	// EOF means no cancellation. The child cannot address any other launch.
+	var revoke *os.File
+	if a.Trial != "" {
+		r, w, err := os.Pipe()
+		if err != nil {
+			return 0, err
+		}
+		defer r.Close()
+		defer w.Close()
+		if err = syscall.SetHandleInformation(syscall.Handle(r.Fd()), syscall.HANDLE_FLAG_INHERIT, syscall.HANDLE_FLAG_INHERIT); err != nil {
+			return 0, err
+		}
+		sys.AdditionalInheritedHandles = append(sys.AdditionalInheritedHandles, syscall.Handle(r.Fd()))
+		env = append(env, "OCTACT_STARTUP_PIPE="+strconv.FormatUint(uint64(r.Fd()), 10))
+		revoke = w
+	}
 	p, e := os.StartProcess(exe, append([]string{exe, "desktop"}, os.Args[1:]...), &os.ProcAttr{Dir: filepath.Dir(exe), Files: []*os.File{null, null, null}, Sys: sys, Env: env})
 	if e != nil {
 		if a.Trial != "" {
@@ -259,13 +276,26 @@ func (s store) desktop(exe string, a selection, guard *os.File) (int, error) {
 		return 0, e
 	}
 	defer g.Close()
-	if which == 0 {
-		return 0, s.confirm(a)
-	}
-	if which == uint32(windows.WAIT_TIMEOUT) {
-		s.log("desktop readiness timeout; check running instance before retry")
-		// No kill and no replay. A late child cannot confirm another trial.
-		_ = s.failedTrial(a)
+	// A second launch may have consumed the same trial while this one
+	// waited for the lock. Never notify another child or stop a confirmed
+	// selection. A late ready event must not outlive its superseded trial.
+	if which == 0 || which == uint32(windows.WAIT_TIMEOUT) {
+		if which == 0 {
+			if err := s.confirm(a); err == nil {
+				return 0, nil
+			} else if err != invalid {
+				return 0, err
+			}
+		} else {
+			s.log("desktop readiness timeout; check running instance before retry")
+		}
+		if revoke != nil && s.expireDesktop(a) {
+			if _, err := revoke.Write([]byte{1}); err != nil {
+				s.log("expired desktop notification failed")
+			} else {
+				s.log("expired desktop cancellation sent")
+			}
+		}
 		return 0, invalid
 	}
 	var code uint32
