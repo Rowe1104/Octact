@@ -57,9 +57,10 @@ export function Icon({ name, size = 16 }: { name: IconName; size?: number }) {
       viewBox="0 0 24 24"
       fill="none"
       stroke="currentColor"
-      strokeWidth="1.7"
+      strokeWidth="1.65"
       strokeLinejoin="round"
       strokeLinecap="round"
+      focusable="false"
       aria-hidden
     >
       <path d={paths[name]} />
@@ -70,6 +71,7 @@ export function Brand() {
   return (
     <svg
       aria-hidden
+      focusable="false"
       width="36"
       height="36"
       viewBox="15 15 98 98"

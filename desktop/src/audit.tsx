@@ -19,6 +19,7 @@ import {
 } from "./feedback.tsx";
 import type { Audit, Host } from "./bridge/schema.ts";
 import type { MessageKey } from "./i18n.ts";
+import { SegmentedControl } from "./segmented.tsx";
 
 const formats = ["jsonl", "csv"] as const;
 type Format = (typeof formats)[number];
@@ -197,136 +198,139 @@ export function AuditPage({
   }
   return (
     <>
-      <div className="between">
-        <div className="segment">
-          {periodKeys.map((key, i) => (
-            <button
-              key={key}
-              aria-pressed={i === period}
-              onClick={() => choose(i)}
-            >
-              {t(key)}
-            </button>
-          ))}
-        </div>
-        <div className="row">
-          <label>
-            <input
-              type="checkbox"
-              checked={only}
-              onChange={(e) => failures(e.target.checked)}
-            />{" "}
-            {t("audit.onlyFailures")}
-          </label>
-          <label>
-            <input
-              type="checkbox"
-              checked={hide}
-              onChange={(e) => probes(e.target.checked)}
-            />{" "}
-            {t("audit.hideProbes")}
-          </label>
-          <small className="audit-count" role="status">
-            {showLoading ? (
-              <>
-                <Spinner size={12} />
-                <span>{t("audit.querying")}</span>
-              </>
-            ) : loading && !rows.length ? null : (
-              t(
-                rows.length === 1
-                  ? "audit.matchCountOne"
-                  : "audit.matchCountMany",
-                { count: rows.length },
-              )
-            )}
-          </small>
-        </div>
-      </div>
-      <div className="row filters">
-        <select
-          aria-label={t("audit.hostFilter")}
-          value={host}
-          onChange={(e) => target(e.target.value)}
-        >
-          <option value="">{t("audit.allHosts")}</option>
-          {hosts.map((h) => (
-            <option
-              key={h.node_id}
-              value={h.connection === "local" ? "local" : h.node_id}
-            >
-              {h.connection === "local" ? t("common.local") : h.alias}
-            </option>
-          ))}
-        </select>
-        <select
-          aria-label={t("audit.directionFilter")}
-          value={direction}
-          onChange={(e) => select(e.target.value)}
-        >
-          <option value="">{t("audit.allDirections")}</option>
-          {(
-            Object.entries(directionKeys) as [Audit["direction"], MessageKey][]
-          ).map(([value, key]) => (
-            <option key={value} value={value}>
-              {t(key)}
-            </option>
-          ))}
-        </select>
-        <input
-          type="search"
-          value={query}
-          onChange={(e) => search(e.target.value)}
-          aria-label={t("audit.keywordFilter")}
-          placeholder={t("audit.keywordPlaceholder")}
-        />
-        <Toolbar>
-          {" "}
-          <Btn
-            icon="refresh"
-            title={t("audit.refresh")}
-            className={showLoading && manualRefresh ? "spin" : ""}
-            disabled={loading && manualRefresh}
-            aria-busy={(loading && manualRefresh) || undefined}
-            data-pending={(loading && manualRefresh) || undefined}
-            data-loading={(showLoading && manualRefresh) || undefined}
-            onClick={triggerRefresh}
+      <section className="audit-toolbar">
+        <div className="between audit-toolbar-primary">
+          <SegmentedControl
+            ariaLabel={t("audit.periodFilter")}
+            value={period}
+            options={periodKeys.map((key, i) => ({
+              value: i,
+              label: t(key),
+            }))}
+            onChange={(next) => choose(next)}
           />
-          <div className="row">
-            {formats.map((f) => {
-              const pending = exportTasks.pending(f);
-              const exportLoading = exportTasks.loading(f);
-              return (
-                <button
-                  type="button"
-                  key={f}
-                  className="outline"
-                  disabled={pending || loading || !!error}
-                  aria-busy={pending || undefined}
-                  data-pending={pending || undefined}
-                  data-loading={exportLoading || undefined}
-                  onClick={() => void exportTasks.run(f, () => download(f))}
-                >
-                  <BusyLabel
-                    active={exportLoading}
-                    busy={
-                      <>
-                        <Spinner size={16} />
-                        <span>{t("audit.exporting")}</span>
-                      </>
-                    }
-                  >
-                    <Icon name="download" />
-                    <span>
-                      {t("audit.export", { format: f.toUpperCase() })}
-                    </span>
-                  </BusyLabel>
-                </button>
-              );
-            })}
+          <div className="row audit-toggles">
+            <label className="audit-check">
+              <input
+                type="checkbox"
+                checked={only}
+                onChange={(e) => failures(e.target.checked)}
+              />
+              <span>{t("audit.onlyFailures")}</span>
+            </label>
+            <label className="audit-check">
+              <input
+                type="checkbox"
+                checked={hide}
+                onChange={(e) => probes(e.target.checked)}
+              />
+              <span>{t("audit.hideProbes")}</span>
+            </label>
+            <small className="audit-count" role="status">
+              {showLoading ? (
+                <>
+                  <Spinner size={12} />
+                  <span>{t("audit.querying")}</span>
+                </>
+              ) : loading && !rows.length ? null : (
+                t(
+                  rows.length === 1
+                    ? "audit.matchCountOne"
+                    : "audit.matchCountMany",
+                  { count: rows.length },
+                )
+              )}
+            </small>
           </div>
-        </Toolbar>{" "}
-      </div>
+        </div>
+        <div className="row filters audit-toolbar-secondary">
+          <select
+            aria-label={t("audit.hostFilter")}
+            value={host}
+            onChange={(e) => target(e.target.value)}
+          >
+            <option value="">{t("audit.allHosts")}</option>
+            {hosts.map((h) => (
+              <option
+                key={h.node_id}
+                value={h.connection === "local" ? "local" : h.node_id}
+              >
+                {h.connection === "local" ? t("common.local") : h.alias}
+              </option>
+            ))}
+          </select>
+          <select
+            aria-label={t("audit.directionFilter")}
+            value={direction}
+            onChange={(e) => select(e.target.value)}
+          >
+            <option value="">{t("audit.allDirections")}</option>
+            {(
+              Object.entries(directionKeys) as [
+                Audit["direction"],
+                MessageKey,
+              ][]
+            ).map(([value, key]) => (
+              <option key={value} value={value}>
+                {t(key)}
+              </option>
+            ))}
+          </select>
+          <input
+            type="search"
+            value={query}
+            onChange={(e) => search(e.target.value)}
+            aria-label={t("audit.keywordFilter")}
+            placeholder={t("audit.keywordPlaceholder")}
+          />
+          <Toolbar>
+            {" "}
+            <Btn
+              icon="refresh"
+              title={t("audit.refresh")}
+              className={showLoading && manualRefresh ? "spin" : ""}
+              disabled={loading && manualRefresh}
+              aria-busy={(loading && manualRefresh) || undefined}
+              data-pending={(loading && manualRefresh) || undefined}
+              data-loading={(showLoading && manualRefresh) || undefined}
+              onClick={triggerRefresh}
+            />
+            <div className="row">
+              {formats.map((f) => {
+                const pending = exportTasks.pending(f);
+                const exportLoading = exportTasks.loading(f);
+                return (
+                  <button
+                    type="button"
+                    key={f}
+                    className="outline"
+                    disabled={pending || loading || !!error}
+                    aria-busy={pending || undefined}
+                    data-pending={pending || undefined}
+                    data-loading={exportLoading || undefined}
+                    onClick={() => void exportTasks.run(f, () => download(f))}
+                  >
+                    <BusyLabel
+                      active={exportLoading}
+                      busy={
+                        <>
+                          <Spinner size={16} />
+                          <span>{t("audit.exporting")}</span>
+                        </>
+                      }
+                    >
+                      <Icon name="download" />
+                      <span>
+                        {t("audit.export", { format: f.toUpperCase() })}
+                      </span>
+                    </BusyLabel>
+                  </button>
+                );
+              })}
+            </div>
+          </Toolbar>{" "}
+        </div>
+      </section>
       {formats.map((format) => {
         const path = paths[format];
         const failure = exportTasks.error(format);
@@ -365,7 +369,16 @@ export function AuditPage({
         {rows.length > 0 && showLoading && (
           <div className="oct-progress-line" aria-hidden="true" />
         )}
-        <table>
+        <table className="audit-table">
+          <colgroup>
+            <col className="audit-col-time" />
+            <col className="audit-col-direction" />
+            <col className="audit-col-route" />
+            <col className="audit-col-action" />
+            <col className="audit-col-summary" />
+            <col className="audit-col-duration" />
+            <col className="audit-col-status" />
+          </colgroup>
           <thead>
             <tr>
               {(

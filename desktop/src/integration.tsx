@@ -19,6 +19,7 @@ import {
 import type { Locale } from "./i18n.ts";
 import type { Integration } from "./bridge/schema.ts";
 import { Catalog } from "./catalog.tsx";
+import { SegmentedControl } from "./segmented.tsx";
 import {
   configure,
   eligible,
@@ -103,14 +104,16 @@ function Advanced({
       )}
       <div className="between">
         <div className="row">
-          <div className="segment">
-            <button aria-pressed={!toml} onClick={() => select(false)}>
-              {t("integration.tabJson")}
-            </button>
-            <button aria-pressed={toml} onClick={() => select(true)}>
-              {t("integration.tabToml")}
-            </button>
-          </div>
+          <SegmentedControl
+            size="compact"
+            ariaLabel={t("connect.advanced")}
+            value={toml ? "toml" : "json"}
+            options={[
+              { value: "json", label: t("integration.tabJson") },
+              { value: "toml", label: t("integration.tabToml") },
+            ]}
+            onChange={(format) => select(format === "toml")}
+          />
           <small>{t("integration.quickStdio")}</small>
         </div>
         <Copy
