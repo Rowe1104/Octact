@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { UpdatePanel, type Updater } from "./update.tsx";
 import { api, Banner, Copy, describe, Icon, useI18n } from "./common.tsx";
 import type { Settings } from "./bridge/schema.ts";
@@ -19,6 +19,7 @@ type Draft = {
   listen: string;
   mesh: boolean;
   network: string;
+  secretNetwork: string;
   secret: string;
   relay: string;
 };
@@ -34,12 +35,14 @@ const themeOptionKeys: readonly MessageKey[] = [
   "settings.themeLight",
 ];
 
-// The App owns edits and the save controller across page changes. Revealed
-// credentials, on the other hand, only live while the panel is mounted.
+// Only submitted fields and their save lifecycle survive page changes.
 export function useSettingsForm() {
-  const [draft, edit] = useState<Partial<Draft>>({});
+  const [submitted, remember] = useState<Partial<Draft>>();
+  const [write, setWrite] = useState<
+    "ordinary" | "credentials" | "acknowledged"
+  >();
   const tasks = useTaskRunner();
-  return { draft, edit, tasks };
+  return { submitted, remember, write, setWrite, tasks };
 }
 
 export function SettingsPage({
@@ -70,7 +73,8 @@ export function SettingsPage({
   verify: () => void;
 }) {
   const { locale, preference, setPreference, t } = useI18n();
-  const { draft, edit } = form;
+  const [edits, edit] = useState<Partial<Draft>>();
+  const draft = edits ?? form.submitted ?? {};
   const [visible, reveal] = useState(false),
     [stored, cache] = useState(""),
     [copyVersion, resetCopy] = useState(0);
@@ -101,7 +105,7 @@ export function SettingsPage({
     name = cfg.name,
     listen = cfg.configured_listen,
     mesh = cfg.easytier_enabled,
-    network = cfg.mesh_name,
+    network = draft.secretNetwork ?? cfg.mesh_name,
     secret = "",
     relay = cfg.relay_peers?.join("\n") ?? "",
   } = draft;
@@ -113,7 +117,9 @@ export function SettingsPage({
     ...(name !== cfg.name && { name }),
     ...(listen !== cfg.configured_listen && { listen_addr: listen }),
     ...(mesh !== cfg.easytier_enabled && { easytier_enabled: mesh }),
-    ...(mesh && network !== cfg.mesh_name && { mesh_name: network }),
+    ...(mesh &&
+      draft.network !== undefined &&
+      network !== cfg.mesh_name && { mesh_name: network }),
     ...(mesh && secret && { mesh_secret: secret }),
     ...(mesh &&
       peers.join("\n") !== (cfg.relay_peers ?? []).join("\n") && {
@@ -130,10 +136,13 @@ export function SettingsPage({
           ? t("settings.invalidNetwork")
           : secret && !label(secret)
             ? t("settings.invalidSecret")
-            : invalid
+            : secret && draft.network === undefined && network !== cfg.mesh_name
+              ? t("settings.networkChanged")
+              : invalid
         : "";
-  const savePending = form.tasks.pending("save") || verification === "waiting";
-  const saving = savePending || verification === "failed";
+  const savePending = form.tasks.pending("save");
+  const saving = savePending || !!form.write;
+  const credentialWrite = form.write === "ordinary" ? undefined : form.write;
   const saveLoading = form.tasks.loading("save");
   const secretPending = tasks.pending("secret");
   const secretLoading = tasks.loading("secret");
@@ -152,14 +161,25 @@ export function SettingsPage({
     if (hide) reveal(false);
     cache("");
   }
+  useLayoutEffect(() => {
+    // Changing the source also invalidates a pending read or a previous
+    // copy confirmation when only the secret was rotated.
+    invalidateSecret();
+  }, [cfg.mesh_name, cfg.mesh_secret_set, credentialWrite]);
+
   function reset() {
     invalidateSecret();
     form.tasks.clearError("save");
-    edit({});
+    form.remember(undefined);
+    edit(undefined);
   }
-  // Only explicit, unsaved draft edits override a credentials snapshot.
-  // A submitted draft awaiting verification is not a source of credentials.
-  const copyDraft = !saving && (!!secret || network !== cfg.mesh_name);
+  // Theme verification and unrelated saves do not change the source.
+  // Once the credential write succeeds, read both fields from the server
+  // even if a concurrent theme change still needs verification.
+  const copyDraft = !credentialWrite && (!!secret || network !== cfg.mesh_name);
+  const copyBlocked =
+    credentialWrite === "credentials" ||
+    (copyDraft && (!label(network) || (!!secret && !label(secret))));
   async function copyCredentials() {
     if (copyDraft && secret)
       return t("settings.credentialsText", { network, secret });
@@ -183,8 +203,19 @@ export function SettingsPage({
       className="prefs"
       onSubmit={(e) => {
         e.preventDefault();
-        if (dirty && !issue && !saving) {
-          invalidateSecret();
+        if (dirty && !issue && !saving && !verification) {
+          // Exclude untouched defaults and edits hidden by disabling mesh.
+          form.remember({
+            name: patch.name,
+            listen: patch.listen_addr,
+            close: patch.close_behavior,
+            mesh: patch.easytier_enabled,
+            network: patch.mesh_name,
+            secret: patch.mesh_secret,
+            secretNetwork: patch.mesh_secret ? network : undefined,
+            relay: patch.relay_peers?.join("\n"),
+          });
+          edit(undefined);
           submit(patch);
         }
       }}
@@ -370,7 +401,12 @@ export function SettingsPage({
                   placeholder={t("settings.secretPlaceholder")}
                   onChange={(e) => {
                     invalidateSecret(false);
-                    edit({ ...draft, network, secret: e.target.value });
+                    const value = e.target.value;
+                    edit({
+                      ...draft,
+                      secretNetwork: value ? network : undefined,
+                      secret: value,
+                    });
                   }}
                 />
               </label>
@@ -425,7 +461,7 @@ export function SettingsPage({
                   invalidateSecret();
                   edit({
                     ...draft,
-                    network,
+                    secretNetwork: network,
                     secret: Array.from(
                       crypto.getRandomValues(new Uint8Array(32)),
                       (b) => b.toString(16).padStart(2, "0"),
@@ -438,11 +474,7 @@ export function SettingsPage({
               <Copy
                 key={copyVersion}
                 label={t("settings.copyCredentials")}
-                value={
-                  copyDraft && (!label(network) || (secret && !label(secret)))
-                    ? undefined
-                    : copyCredentials
-                }
+                value={copyBlocked ? undefined : copyCredentials}
               />
               <small>
                 {copyDraft
@@ -523,7 +555,7 @@ export function SettingsPage({
             )}
             <button
               className={dirty ? "primary" : "outline"}
-              disabled={saving || !dirty || !!issue}
+              disabled={saving || !!verification || !dirty || !!issue}
               aria-busy={savePending || undefined}
               data-pending={savePending || undefined}
               data-loading={saveLoading || undefined}

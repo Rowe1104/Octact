@@ -24,6 +24,8 @@ export const feedbackZhCN = {
   "audit.refreshing": "正在刷新日志…",
   "audit.exporting": "导出中…",
 
+  "settings.networkChanged":
+    "网络名称已更改，请清空密钥或明确填写目标网络名称。",
   "settings.verifying": "正在核对设置…",
   "settings.unverified": "设置尚未核对",
   "settings.retryRead": "重新读取设置",
@@ -65,6 +67,8 @@ export const feedbackEnUS: Record<FeedbackMessageKey, string> = {
   "audit.refreshing": "Refreshing log…",
   "audit.exporting": "Exporting…",
 
+  "settings.networkChanged":
+    "The network changed. Clear the secret or enter the intended network name.",
   "settings.verifying": "Verifying settings…",
   "settings.unverified": "Settings not verified",
   "settings.retryRead": "Reload settings",

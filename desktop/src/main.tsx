@@ -133,8 +133,9 @@ function App() {
         acceptSettings(data, previous);
         fail(undefined);
         if (acknowledged.current && matchesSave(data, acknowledged.current))
-          form.edit({});
+          form.remember(undefined);
         acknowledged.current = null;
+        form.setWrite(undefined);
         needsResyncRef.current = false;
         verify(undefined);
       })
@@ -206,6 +207,8 @@ function App() {
   }, [page, probing]);
   const local = hosts.find((h) => h.connection === "local");
   async function update(patch: Record<string, unknown>) {
+    const credentials = "mesh_name" in patch || "mesh_secret" in patch;
+    if (!patch.theme) form.setWrite(credentials ? "credentials" : "ordinary");
     settingsRead.current = null;
     if (inFlightWrites.current > 0) needsResyncRef.current = true;
     inFlightWrites.current++;
@@ -214,13 +217,15 @@ function App() {
       const next = await api("settings_update", patch);
       if (closedRef.current) return;
       if (!needsResyncRef.current) {
+        if (!patch.theme) form.setWrite(undefined);
         acceptSettings(next, previous);
         fail(undefined);
-        if (!patch.theme && matchesSave(next, patch)) form.edit({});
+        if (!patch.theme && matchesSave(next, patch)) form.remember(undefined);
       } else if (!patch.theme) {
         // Another write's response may describe an older snapshot. Keep the
         // submitted draft until a read started after both writes succeeds.
         acknowledged.current = patch;
+        if (credentials) form.setWrite("acknowledged");
       }
       if (!patch.theme) void refresh("force");
     } catch (e) {
@@ -228,6 +233,7 @@ function App() {
       // discard an unacknowledged draft (especially a new mesh secret).
       if (e instanceof Error && e.message === "ERR_TIMEOUT")
         needsResyncRef.current = true;
+      else if (!patch.theme) form.setWrite(undefined);
       throw e;
     } finally {
       inFlightWrites.current--;

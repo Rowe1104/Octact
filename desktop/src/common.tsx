@@ -2,6 +2,7 @@ import {
   useState,
   useRef,
   useEffect,
+  useLayoutEffect,
   type ReactNode,
   type ButtonHTMLAttributes,
 } from "react";
@@ -188,7 +189,7 @@ export function Copy({
   const timerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const showSpinner = useDelayedFlag(state === "copying");
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;

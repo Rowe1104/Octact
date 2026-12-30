@@ -202,6 +202,296 @@ export async function verifyFeedbackBoundaries({
     },
   );
 
+  // Record field names and comparison results only, never credential values.
+  const writes = () =>
+    page.evaluate(() =>
+      window.events
+        .filter((e) => e.op === "settings_update")
+        .map((e) => e.fields),
+    );
+  const reenter = async () => {
+    await tab("主机");
+    await tab("设置");
+  };
+  const switchNetwork = async (name) => {
+    await hold("settings", "external");
+    await page.evaluate((n) => window.externalMesh(n), name);
+    await release("external");
+  };
+  const copyMatches = async (name, key) => {
+    const n = await page.evaluate(() => window.copyCount);
+    await copy.click();
+    await page.waitForFunction((prev) => window.copyCount > prev, n);
+    const correct = await page.evaluate(
+      ([name, key]) =>
+        window.copiedText === "网络名称 " + name + "\n同网密钥 " + key,
+      [name, key],
+    );
+    assert.ok(correct, "clipboard did not contain the intended pair");
+  };
+
+  for (const failed of [false, true]) {
+    await check(
+      "C. theme timeout preserves explicit draft during " +
+        (failed ? "failed" : "pending") +
+        " readback",
+      async () => {
+        await fresh("设置");
+        await network.fill("DraftOnly");
+        await secret.fill("draft-fixture");
+        await queue("settings_update", { hold: "theme", fail: "ERR_TIMEOUT" });
+        await queue("settings", {
+          hold: "read",
+          fail: failed ? "ERR_TIMEOUT" : undefined,
+        });
+        await button("浅色").click();
+        await release("theme");
+        await page.waitForFunction(() => !!window.held.read);
+        if (failed) await release("read");
+        await copyMatches("DraftOnly", "draft-fixture");
+        if (!failed) await release("read");
+        assert.deepEqual(await writes(), [["theme"]]);
+        assert.equal(await count("mesh_credentials"), 0);
+        assert.equal(await network.inputValue(), "DraftOnly");
+        assert.ok(await alias.isEnabled());
+        await capture(
+          page,
+          failed ? "repair-theme-read-error" : "repair-theme-read-success",
+        );
+      },
+    );
+  }
+
+  for (const rename of [true, false]) {
+    await check(
+      "B. pending credentials block stale copies, " +
+        (rename ? "rename and rotate" : "rotate only"),
+      async () => {
+        await fresh("设置");
+        if (rename) await network.fill("NewNetwork");
+        await secret.fill("draft-fixture");
+        await hold("settings_update", "save");
+        await hold("mesh_credentials", "old");
+        await save.click();
+        assert.ok(await button("检查更新").isEnabled());
+        await copy.evaluate((el) => el.click());
+        const readStarted = await count("mesh_credentials");
+        if (readStarted && rename) await release("old");
+        await release("save");
+        if (readStarted && !rename) await release("old");
+        await state.getByText("设置已同步").waitFor();
+        assert.equal(
+          await page.evaluate(() => window.copyCount),
+          0,
+          "old clipboard write",
+        );
+        assert.equal(await button("已复制").count(), 0);
+        assert.equal(readStarted, 0);
+        await queue("mesh_credentials");
+        await copyMatches(rename ? "NewNetwork" : "lab-net", "draft-fixture");
+        assert.deepEqual(await writes(), [
+          rename ? ["mesh_name", "mesh_secret"] : ["mesh_secret"],
+        ]);
+      },
+    );
+  }
+
+  await check(
+    "B. key-only success unlocks copy before theme, late readback invalidates earlier copy",
+    async () => {
+      await fresh("设置");
+      await secret.fill("draft-fixture");
+      await hold("settings_update", "save", "theme");
+      await save.click();
+      await button("浅色").click();
+      await release("save");
+      await hold("mesh_credentials", "copy");
+      await copy.click();
+      await hold("settings", "verify");
+      await release("theme");
+      await release("verify");
+      await release("copy");
+      assert.equal(
+        await page.evaluate(() => window.copyCount),
+        0,
+        "copy crossed credential verification",
+      );
+      await copyMatches("lab-net", "draft-fixture");
+      assert.deepEqual(await writes(), [["mesh_secret"], ["theme"]]);
+      await switchNetwork("Replacement");
+      assert.equal(await button("已复制").count(), 0);
+      await copyMatches("Replacement", "external-fixture");
+    },
+  );
+
+  await check(
+    "B. ordinary save allows copy, external change invalidates reads and late errors",
+    async () => {
+      await fresh("设置");
+      await alias.fill("LocalEdit");
+      await hold("settings_update", "ordinary");
+      await save.click();
+      await copyMatches("lab-net", "redacted-mock-secret-value");
+      await release("ordinary");
+      assert.deepEqual(await writes(), [["name"]]);
+      await switchNetwork("Other");
+      assert.equal(
+        await button("已复制").count(),
+        0,
+        "stale copy confirmation",
+      );
+      await queue(
+        "mesh_credentials",
+        { hold: "copy" },
+        { hold: "reveal", fail: "ERR_TIMEOUT" },
+      );
+      await copy.click();
+      await button("显示同网密钥").click();
+      await switchNetwork("Current");
+      await release("copy");
+      await release("reveal");
+      assert.equal(
+        await page.evaluate(() => window.copyCount),
+        1,
+        "late read copied old credentials",
+      );
+      assert.equal(await page.locator('[role="alert"]').count(), 0);
+      await copyMatches("Current", "external-fixture");
+    },
+  );
+
+  await check(
+    "B. timed out key write stays isolated until a successful read",
+    async () => {
+      await fresh("设置");
+      await secret.fill("draft-fixture");
+      await queue("settings_update", { fail: "ERR_TIMEOUT" });
+      await queue("settings", { fail: "ERR_UNAVAILABLE" }, { hold: "retry" });
+      await save.click();
+      await state.getByText("设置尚未核对").waitFor();
+      await reenter();
+      assert.ok(await copy.isDisabled());
+      await twice(button("重新读取设置"));
+      assert.ok(await copy.isDisabled());
+      await release("retry");
+      await copyMatches("lab-net", "draft-fixture");
+      assert.deepEqual(await writes(), [["mesh_secret"]]);
+      assert.ok(await save.isEnabled());
+    },
+  );
+
+  for (const generate of [false, true]) {
+    await check(
+      "A. navigation drops unsubmitted " +
+        (generate ? "generated" : "typed") +
+        " secret and unrelated edits",
+      async () => {
+        await fresh("设置");
+        if (generate) await button("生成新随机密钥").click();
+        else await secret.fill("draft-fixture");
+        await reenter();
+        const retained = await secret.evaluate((el) => !!el.value);
+        if (generate) await button("直接退出 Octact").click();
+        else await alias.fill("OnlyAlias");
+        await save.click();
+        await state.getByText("设置已同步").waitFor();
+        assert.deepEqual(await writes(), [
+          generate ? ["close_behavior"] : ["name"],
+        ]);
+        assert.equal(retained, false);
+        assert.equal(await network.inputValue(), "lab-net");
+      },
+    );
+  }
+
+  await check(
+    "A. ordinary edits are local, failed submissions survive",
+    async () => {
+      await fresh("设置");
+      await alias.fill("Abandoned");
+      await network.fill("Unused");
+      await button("直接退出 Octact").click();
+      await reenter();
+      assert.equal(await alias.inputValue(), "Workstation-A");
+      assert.equal(await network.inputValue(), "lab-net");
+      assert.ok(await save.isDisabled());
+      await alias.fill("Submitted");
+      await queue("settings_update", { fail: "ERR_INVALID_CONFIG" });
+      await save.click();
+      await state.getByText(/ERR_INVALID_CONFIG/).waitFor();
+      await secret.fill("draft-fixture");
+      await reenter();
+      assert.ok(await secret.evaluate((el) => !el.value));
+      assert.equal(await alias.inputValue(), "Submitted");
+      await state.getByText(/ERR_INVALID_CONFIG/).waitFor();
+      await save.click();
+      await state.getByText("设置已同步").waitFor();
+      assert.deepEqual(await writes(), [["name"], ["name"]]);
+    },
+  );
+
+  await check(
+    "A. hidden, unsubmitted mesh edits do not reappear after disabling mesh",
+    async () => {
+      await fresh("设置");
+      await secret.fill("draft-fixture");
+      await page.getByRole("switch").click();
+      await queue("settings_update", {
+        hold: "toggle",
+        fail: "ERR_INVALID_CONFIG",
+      });
+      await save.click();
+      await reenter();
+      await release("toggle");
+      await page.getByRole("switch").click();
+      assert.ok(await secret.evaluate((el) => !el.value));
+      assert.deepEqual(await writes(), [["easytier_enabled"]]);
+    },
+  );
+
+  for (const mode of ["typed", "generated", "explicit"]) {
+    await check(
+      "G. clearing " +
+        mode +
+        " secret tracks external name and exact write fields",
+      async () => {
+        await fresh("设置");
+        const explicit = mode === "explicit";
+        if (explicit) await network.fill("Chosen");
+        if (mode === "generated") await button("生成新随机密钥").click();
+        else await secret.fill("draft-fixture");
+        await secret.fill("");
+        await switchNetwork("ServerNew");
+        const after = await network.inputValue();
+        const wasDirty = await save.isEnabled();
+        await button("直接退出 Octact").click();
+        await save.click();
+        await state.getByText("设置已同步").waitFor();
+        assert.deepEqual(await writes(), [
+          explicit ? ["close_behavior", "mesh_name"] : ["close_behavior"],
+        ]);
+        assert.equal(after, explicit ? "Chosen" : "ServerNew");
+        assert.equal(wasDirty, explicit);
+        await copyMatches(after, "external-fixture");
+      },
+    );
+  }
+
+  await check(
+    "G. network changes while key draft is present require explicit intent",
+    async () => {
+      await fresh("设置");
+      await secret.fill("draft-fixture");
+      await switchNetwork("ServerNew");
+      await copyMatches("lab-net", "draft-fixture");
+      await submitTwice();
+      assert.deepEqual(await writes(), []);
+      await secret.fill("");
+      assert.equal(await network.inputValue(), "ServerNew");
+      assert.ok(await save.isDisabled());
+    },
+  );
+
   for (const mode of ["修改别名", "更新连接码"]) {
     await check("4. probe cannot interrupt " + mode, async () => {
       await fresh();

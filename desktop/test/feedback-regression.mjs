@@ -127,9 +127,11 @@ try {
     localStorage.setItem("octact.locale", "zh-CN");
     window.clipboardValue = "octact://connect?invalid";
     window.clipboardFailOnce = false;
+    window.copyCount = 0;
     Object.defineProperty(navigator, "clipboard", {
       value: {
         writeText: async (text) => {
+          window.copyCount++;
           window.copiedText = text;
         },
         readText: async () => {
@@ -165,6 +167,12 @@ try {
       tray_supported: true,
       inbound_peers: [],
       active_sessions: 0,
+    };
+    let savedKey = "redacted-mock-secret-value";
+    window.externalMesh = (name) => {
+      settings.mesh_name = name;
+      savedKey = "external-fixture";
+      window.postMessage("window:tray:on", location.origin);
     };
     const hosts = [
       {
@@ -278,13 +286,24 @@ try {
         const m = JSON.parse(raw.slice(1));
         if (raw[0] === "W") return;
         const op = m.url.startsWith("window:") ? m.url : m.url.split("/").pop();
-        events.push({ op, args: m.args, at: performance.now() });
+        events.push({
+          op,
+          fields: Object.keys(m.args).sort(),
+          at: performance.now(),
+        });
         const queued = (
           window.bootResponses?.[op] ?? nextResponses[op]
         )?.shift();
         const startHostsSnapshot =
           op === "hosts_list" && queued?.snapshotAtStart
             ? structuredClone(hosts)
+            : undefined;
+        const credentials =
+          op === "mesh_credentials"
+            ? {
+                mesh_name: queued?.network ?? settings.mesh_name,
+                mesh_secret: queued?.key ?? savedKey,
+              }
             : undefined;
         const send = (payload) => {
           const data = JSON.stringify({
@@ -348,22 +367,19 @@ try {
               send({ result: { ...settings, ...queued?.settings } });
               return;
             case "settings_update": {
+              const { mesh_secret, ...patch } = m.args;
+              if (mesh_secret) savedKey = mesh_secret;
               const staleResult = queued?.staleName
-                ? { ...settings, ...m.args, name: queued.staleName }
+                ? { ...settings, ...patch, name: queued.staleName }
                 : undefined;
-              Object.assign(settings, m.args);
+              Object.assign(settings, patch);
               if (m.args.listen_addr)
                 settings.configured_listen = m.args.listen_addr;
               send({ result: staleResult ?? { ...settings } });
               return;
             }
             case "mesh_credentials":
-              send({
-                result: {
-                  mesh_name: queued?.network ?? settings.mesh_name,
-                  mesh_secret: queued?.key ?? "redacted-mock-secret-value",
-                },
-              });
+              send({ result: credentials });
               return;
             case "connection_code":
               send({
