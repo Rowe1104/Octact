@@ -1,5 +1,34 @@
 # Octact 变更记录
 
+## v0.5.0
+
+### Upgrade from v0.4.0 / 从 v0.4.0 升级
+
+Back up instance data and client settings. Stop Octact and MCP processes before installing the same edition and architecture. Verify SHA256SUMS. Replace static Linux binaries manually. Update both ends for OCR. Refresh optional Skills in Connect AI. Edited guides are preserved and reported as errors.
+
+备份实例数据和客户端配置，退出 Octact 并停止 MCP 进程。选相同版型和架构，核对 SHA256SUMS 后安装。Linux 静态版需手动替换。使用 OCR 请升级两端。在「连接 AI」补装可选 Skills，修改过的指南会保留并报错。
+
+### Highlights / 主要变化
+
+- Read Chinese and English text in authorized windows with gui_ocr. Choose auto, basic or enhanced per call. Windows and Linux desktop packages for amd64 and arm64 include offline enhanced OCR. Standalone CLI packages omit it.
+- gui_ocr 可离线读取授权窗口中的中英文，按次选 auto、basic 或 enhanced。Windows 和 Linux 的 amd64、arm64 桌面包均内置增强识别，独立 CLI 包不含增强引擎。
+- Check network scope and transport on host cards, test one host’s latency and optionally trace cross-network MCP host_status calls.
+- 主机卡片显示网络范围和传输协议，可单机测速查看延迟。可按需开启跨网 MCP 点名查询 host_status 的分段计时。
+- Copy setup instructions or configure clients in Connect AI. Update or remove unedited v0.4.0 Skills. The workbench shows progress per action and localizes tray menus and dialogs.
+- 「连接 AI」可复制提示词或直接配置客户端，支持更新或移除 v0.4.0 原版指南。工作台按操作显示等待状态，托盘和对话框跟随语言切换。
+
+### 提交记录
+
+- 修复与维护 · fix(setup): 识别 v0.4.0 原版电脑操作指南，支持更新和移除 ([053587d5](https://github.com/Rowe1104/Octact/commit/053587d5121560ed886c5e703a9a3e023a22cca3))
+- 功能 · feat(ocr): 桌面内置离线中英文识别，支持 MCP 按次选择模式 (#36) ([2a0bf329](https://github.com/Rowe1104/Octact/commit/2a0bf32919c8eef31efb3326db455bd2d814c5dc))
+- 功能 · feat(desktop): 统一四页工作台样式，新增哑光分段滑块并稳定审计表格布局 (#35) ([50c156f2](https://github.com/Rowe1104/Octact/commit/50c156f2b6233696f37ac9d065ce319cf7706c7a))
+- 功能 · feat(desktop): 新增「连接 AI」双入口，统一四页工作台与客户端图标 (#34) ([355eb2b0](https://github.com/Rowe1104/Octact/commit/355eb2b02c4d0a32fccc7cbb532a6f595860b1da))
+- 修复与维护 · fix(desktop): 避免工作台消息拥塞时退出，按操作显示等待反馈 (#32) ([c32f8101](https://github.com/Rowe1104/Octact/commit/c32f81017f35bcd92bff5a28fe578b0ea1ce86bf))
+- 功能 · feat(desktop): 显示主机网络范围与传输协议，支持单机测速 (#30) ([addf2440](https://github.com/Rowe1104/Octact/commit/addf2440211b96598b49f2f24a3acde3daa5217e))
+- 修复与维护 · fix(gui): 说明 Windows 键入拒绝原因和应用启动验证边界 (#33) ([1bb7e944](https://github.com/Rowe1104/Octact/commit/1bb7e9443da557c2540c1e5f49c6d91ec3f61b86))
+- 修复与维护 · perf(transport): 优化 MCP 跨网首次点名并增加分段计时 (#31) ([df0f824a](https://github.com/Rowe1104/Octact/commit/df0f824a7d73d86f83d6e47f227f0cf813143c11))
+- 修复与维护 · fix(desktop): localize native tray, system dialogs, and AI install prompt (#29) ([3e30df30](https://github.com/Rowe1104/Octact/commit/3e30df30f472b52227dd11ee53328bcdfb177778))
+
 ## v0.4.0
 
 ### Upgrade from v0.3.0 / 从 v0.3.0 升级
