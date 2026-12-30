@@ -40,6 +40,21 @@ octact v2 log_tail '{"host":"build-linux","path":"/srv/app/run.log","lines":20}'
 
 桌面另有两个本机鉴权入口，均要求显式的 UI 来源，不向 CLI、MCP 或远端提供。用户点击显示或复制时，`/v2/mesh_credentials` 以空对象取回网络名和同网密钥。常规 settings 仅提供密钥是否存在、默认中继、活动连接数和重启标记等非秘密信息。`/v2/hosts_update` 要求已有 node_id，并仅接受 alias 或同指纹的新 code 二者之一。两项操作都只审计动作与结果，不记录参数或响应。成功的 UI 本地 settings、integration_status、audit_query 读取不产生审计事件。桌面查询和导出均可传布尔值 only_failures、hide_probes，默认关闭。
 
+## 主机连接观测
+
+`hosts_list {"ping":true}` 在每个成功的远端条目顶层返回以下字段，嵌套的 `status` 只含机器信息。`host_status {"host":"别名或节点 ID"}` 只探测点名的主机，成功时在原有机器信息顶层返回同样的字段。
+
+| 字段 | 含义 |
+| --- | --- |
+| `connection` | 保留现有路径值。远端的 `lan` 表示直接拨号候选，`quic` 表示已验证的直连会话，`easytier` 表示虚拟网络路径。列表的本机行仍用 `local`。 |
+| `latency_ms` | 从开始探测到读完并校验状态的总耗时，含期间的回退，取整数毫秒，0 有效。 |
+| `network_scope` | `lan` 表示实际源地址属于物理接口，内核路由直达同一链路前缀内的对端。`wan` 表示该接口经网关到达前缀外的公网地址。其他情况用 `unknown`。 |
+| `transport_protocol` | 本次成功请求使用的 Octact 传输协议，取 `tcp`、`quic` 或 `unknown`。EasyTier 上的虚拟 TCP 只说明应用连接，底层 P2P 或中继情况独立，网络范围为 `unknown`。 |
+
+调用方从本次通过认证并校验节点身份的连接取样，不接受对端声明的路径和耗时。每次探测重新观测，后台升格要等新请求实际使用 QUIC 后才体现。路由检查只读本机，不发外部查询，刷新不等待。回环、虚拟接口、VPN、路由与源地址不符、证据迟到或过期时网络范围未知。切网或会话失效可能使两项均为 `unknown`。
+
+新字段可缺省。旧版、本机、未探测和失败结果不保证有观测值。缺失时按未知处理，不沿用上次观测，不用路径名推断网络范围。失败继续使用原错误码。
+
 ## 按需打开 Windows 应用
 
 1. 用同一 host 的 host_status 和 gui_windows 核对桌面、记录原窗口。仅在用户要求打开时调用 `process_start {"host":"win","argv":["mspaint.exe"],"visible":true}`。visible 是可选布尔值，默认 false。true 只允许直接 argv，Windows 请求 SW_SHOWNOACTIVATE，控制台仍隐藏。托管作业的生命周期不变，根进程退出会终止作业内子进程。exec 和 pty_open 不支持此参数。

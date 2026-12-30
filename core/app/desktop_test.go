@@ -130,6 +130,44 @@ type updateFrame struct {
 
 func (s *updateFrame) Deliver(value string) { s.messages <- value }
 
+func TestDesktopNamedStatus(t *testing.T) {
+	ctx, dir := t.Context(), t.TempDir()
+	h := &wakeHost{}
+	var calls atomic.Int32
+	server, err := localapi.Start(ctx, h, dir, "test", func(_ context.Context, source, action string, raw json.RawMessage) (any, error) {
+		calls.Add(1)
+		if source != "ui" || action != "host_status" || string(raw) != `{"host":"实验室"}` {
+			t.Error("unexpected probe", source, action)
+		}
+		return map[string]any{"connection": "quic", "latency_ms": 0, "network_scope": "lan", "transport_protocol": "quic"}, nil
+	}, func() {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.Close(ctx)
+	rt, err := localapi.Client(h, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := document{nonce: "test", busy: make(chan struct{}, 1), client: rt}
+	s := &updateFrame{messages: make(chan string, 1)}
+	raw, _ := json.Marshal(map[string]any{"v": 1, "id": "1", "nonce": d.nonce, "authorization": "Bearer " + rt.Token, "url": "http://" + rt.Addr + "/v2/host_status", "args": map[string]string{"host": "实验室"}})
+	d.receive(ctx, s, "A"+string(raw))
+	select {
+	case msg := <-s.messages:
+		var reply struct{ Result map[string]any }
+		if err := json.Unmarshal([]byte(msg), &reply); err != nil {
+			t.Fatal(err)
+		}
+		r := reply.Result
+		if calls.Load() != 1 || r["connection"] != "quic" || r["latency_ms"] != float64(0) || r["network_scope"] != "lan" || r["transport_protocol"] != "quic" {
+			t.Fatal("unexpected desktop status")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("missing status reply")
+	}
+}
+
 func TestDesktopUpdateBoundary(t *testing.T) {
 	ctx := t.Context()
 	h := &bridgeUpdateHost{opened: make(chan string, 2)}

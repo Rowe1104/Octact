@@ -18,6 +18,7 @@ func (e *Engine) watchNetwork(ctx context.Context) {
 	events := make(chan struct{}, 1)
 	go func() {
 		_ = n.WatchNetwork(ctx, func() {
+			e.routeEpoch.Add(1) // Invalidate pending observations before debounce.
 			select {
 			case events <- struct{}{}:
 			default:
@@ -87,6 +88,7 @@ func coalesce(ctx context.Context, events <-chan struct{}, delay time.Duration, 
 }
 
 func (e *Engine) networkChanged() {
+	e.routeEpoch.Add(1)
 	e.generation.Add(1)
 	e.clearPeerPools()
 	if e.mesh != nil {
