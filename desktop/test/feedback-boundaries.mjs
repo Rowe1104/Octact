@@ -492,6 +492,181 @@ export async function verifyFeedbackBoundaries({
     },
   );
 
+  // A failed write is recoverable until explicitly withdrawn, even when
+  // the error banner has already been dismissed. Never log the key.
+  const clearKey = async () => {
+    await secret.press("Control+a");
+    await secret.press("Backspace");
+    assert.ok(await secret.evaluate((el) => !el.value));
+  };
+  const rejectSave = async (fail) => {
+    await queue("settings_update", { hold: "reject", fail });
+    if (fail === "ERR_TIMEOUT") await hold("settings", "readback");
+    await twice(save);
+    await release("reject");
+    if (fail === "ERR_TIMEOUT") {
+      assert.ok(await secret.isDisabled());
+      await release("readback");
+    }
+    await state.getByText(new RegExp(fail)).waitFor();
+    assert.ok(await secret.isEnabled());
+  };
+  for (const failure of ["ERR_BUSY", "ERR_INVALID_CONFIG", "ERR_TIMEOUT"]) {
+    for (const discard of [false, true]) {
+      await check(
+        "J. " +
+          failure +
+          " " +
+          (discard ? "discard" : "keyboard clear") +
+          " after failed key submission",
+        async () => {
+          await fresh("设置");
+          await secret.fill("draft-fixture");
+          await rejectSave(failure);
+          if (discard) await button("撤销更改").click();
+          else {
+            if (failure !== "ERR_BUSY")
+              await state.getByTitle("关闭提示").click();
+            await clearKey();
+          }
+          await state.getByText("设置已同步").waitFor();
+          await copyMatches("lab-net", "redacted-mock-secret-value");
+          // More edits after withdrawal remain local to this page.
+          if (failure === "ERR_INVALID_CONFIG")
+            await button("生成新随机密钥").click();
+          if (failure === "ERR_TIMEOUT")
+            await secret.fill("unsubmitted-fixture");
+          await reenter();
+          const returned = await secret.evaluate((el) => !!el.value);
+          await copy.click();
+          await page.waitForFunction(() => window.copyCount === 2);
+          const matchesSaved = await page.evaluate(
+            () =>
+              window.copiedText ===
+              "网络名称 lab-net\n同网密钥 redacted-mock-secret-value",
+          );
+          assert.deepEqual(await writes(), [["mesh_secret"]]);
+          const changeAlias = failure === "ERR_BUSY";
+          if (changeAlias) await alias.fill("OnlyAlias");
+          else await button("直接退出 Octact").click();
+          await save.click();
+          await state.getByText("设置已同步").waitFor();
+          const fields = await writes();
+          console.log("withdrawal", {
+            failure,
+            discard,
+            returned,
+            matchesSaved,
+            fields,
+          });
+          assert.deepEqual(fields, [
+            ["mesh_secret"],
+            [changeAlias ? "name" : "close_behavior"],
+          ]);
+          assert.ok(!returned && matchesSaved);
+        },
+      );
+    }
+  }
+
+  await check(
+    "H. clearing a rejected secret also removes its old network binding",
+    async () => {
+      await fresh("设置");
+      await secret.fill("draft-fixture");
+      await rejectSave("ERR_INVALID_CONFIG");
+      await switchNetwork("ServerNew");
+      await clearKey();
+      await reenter();
+      assert.equal(await network.inputValue(), "ServerNew");
+      assert.ok(await secret.evaluate((el) => !el.value));
+      await copyMatches("ServerNew", "external-fixture");
+      await button("直接退出 Octact").click();
+      await save.click();
+      await state.getByText("设置已同步").waitFor();
+      assert.deepEqual(await writes(), [["mesh_secret"], ["close_behavior"]]);
+    },
+  );
+
+  await check(
+    "H. restore fields individually, keeping explicit name and other failed edits",
+    async () => {
+      await fresh("设置");
+      const listen = page.getByLabel(/监听地址与端口/);
+      await alias.fill("KeepAlias");
+      await network.fill("Chosen");
+      await secret.fill("draft-fixture");
+      await listen.fill("0.0.0.0:7900");
+      await page.locator(".mesh textarea").fill("tcp://changed.example:11010");
+      await button("直接退出 Octact").click();
+      await rejectSave("ERR_BUSY");
+      await clearKey();
+      await listen.fill("0.0.0.0:7680");
+      await button("恢复默认公共节点").click();
+      await button("最小化到系统托盘").click();
+      await reenter();
+      assert.ok(await secret.evaluate((el) => !el.value));
+      assert.equal(await network.inputValue(), "Chosen");
+      assert.equal(await alias.inputValue(), "KeepAlias");
+      await copyMatches("Chosen", "redacted-mock-secret-value");
+      await capture(page, "withdrawal-partial-recovery");
+      await save.click();
+      await state.getByText("设置已同步").waitFor();
+      assert.deepEqual(await writes(), [
+        [
+          "close_behavior",
+          "listen_addr",
+          "mesh_name",
+          "mesh_secret",
+          "name",
+          "relay_peers",
+        ],
+        ["mesh_name", "name"],
+      ]);
+    },
+  );
+
+  await check(
+    "H. reverting failed alias and explicit network preserves an unwithdrawn secret",
+    async () => {
+      await fresh("设置");
+      await alias.fill("Retract");
+      await network.fill("RetractNetwork");
+      await secret.fill("draft-fixture");
+      await rejectSave("ERR_INVALID_CONFIG");
+      await alias.fill("Workstation-A");
+      await network.fill("lab-net");
+      await alias.fill("Transient");
+      await reenter();
+      assert.equal(await alias.inputValue(), "Workstation-A");
+      assert.equal(await network.inputValue(), "lab-net");
+      await copyMatches("lab-net", "draft-fixture");
+      await clearKey();
+      await switchNetwork("ServerNew");
+      await reenter();
+      assert.equal(await network.inputValue(), "ServerNew");
+      assert.ok(await save.isDisabled());
+      assert.deepEqual(await writes(), [["mesh_name", "mesh_secret", "name"]]);
+    },
+  );
+
+  await check(
+    "H. restored mesh switch remains restored across navigation",
+    async () => {
+      await fresh("设置");
+      const toggle = page.getByRole("switch");
+      await toggle.click();
+      await queue("settings_update", { fail: "ERR_BUSY" });
+      await save.click();
+      await state.getByText(/ERR_BUSY/).waitFor();
+      await toggle.click();
+      await reenter();
+      assert.ok(await toggle.isChecked());
+      assert.ok(await save.isDisabled());
+      assert.deepEqual(await writes(), [["easytier_enabled"]]);
+    },
+  );
+
   for (const mode of ["修改别名", "更新连接码"]) {
     await check("4. probe cannot interrupt " + mode, async () => {
       await fresh();

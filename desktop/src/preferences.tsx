@@ -73,7 +73,7 @@ export function SettingsPage({
   verify: () => void;
 }) {
   const { locale, preference, setPreference, t } = useI18n();
-  const [edits, edit] = useState<Partial<Draft>>();
+  const [edits, setEdits] = useState<Partial<Draft>>();
   const draft = edits ?? form.submitted ?? {};
   const [visible, reveal] = useState(false),
     [stored, cache] = useState(""),
@@ -100,14 +100,23 @@ export function SettingsPage({
     });
   }, [section]);
 
+  const saved = {
+    close: cfg.close_behavior,
+    name: cfg.name,
+    listen: cfg.configured_listen,
+    mesh: cfg.easytier_enabled,
+    network: cfg.mesh_name,
+    secret: "",
+    relay: cfg.relay_peers?.join("\n") ?? "",
+  };
   const {
-    close = cfg.close_behavior,
-    name = cfg.name,
-    listen = cfg.configured_listen,
-    mesh = cfg.easytier_enabled,
-    network = draft.secretNetwork ?? cfg.mesh_name,
-    secret = "",
-    relay = cfg.relay_peers?.join("\n") ?? "",
+    close = saved.close,
+    name = saved.name,
+    listen = saved.listen,
+    mesh = saved.mesh,
+    network = draft.secretNetwork ?? saved.network,
+    secret = saved.secret,
+    relay = saved.relay,
   } = draft;
   const { peers, error: invalid } = relays(relay, locale);
   // Live status polls and immediate theme changes must not overwrite edits.
@@ -167,11 +176,47 @@ export function SettingsPage({
     invalidateSecret();
   }, [cfg.mesh_name, cfg.mesh_secret_set, credentialWrite]);
 
+  function edit<K extends keyof typeof saved>(field: K, value: Draft[K]) {
+    if (saving) return;
+    const next = { ...draft, [field]: value };
+    if (field === "secret") next.secretNetwork = value ? network : undefined;
+
+    // Reverting a single field also retracts it from the failed submission.
+    // A later, unsubmitted edit stays local and cannot revive the old value.
+    const restored = value === saved[field];
+    const sameRelays =
+      field === "relay" &&
+      relays(String(value), locale).peers.join("\n") === saved.relay;
+    if (restored || sameRelays) {
+      function retract(source: Partial<Draft>) {
+        const rest = { ...source };
+        delete rest[field];
+        if (field === "secret") delete rest.secretNetwork;
+        if (field === "network" && rest.secret)
+          rest.secretNetwork = cfg.mesh_name;
+        return rest;
+      }
+      form.remember((previous) => {
+        if (previous?.[field] === undefined) return previous;
+        const rest = retract(previous);
+        return Object.values(rest).some((v) => v !== undefined)
+          ? rest
+          : undefined;
+      });
+      // Keep whitespace while the user is still typing a relay list.
+      if (restored) {
+        setEdits(retract(next));
+        return;
+      }
+    }
+    setEdits(next);
+  }
+
   function reset() {
     invalidateSecret();
     form.tasks.clearError("save");
     form.remember(undefined);
-    edit(undefined);
+    setEdits(undefined);
   }
   // Theme verification and unrelated saves do not change the source.
   // Once the credential write succeeds, read both fields from the server
@@ -215,7 +260,7 @@ export function SettingsPage({
             secretNetwork: patch.mesh_secret ? network : undefined,
             relay: patch.relay_peers?.join("\n"),
           });
-          edit(undefined);
+          setEdits(undefined);
           submit(patch);
         }
       }}
@@ -295,7 +340,7 @@ export function SettingsPage({
                     aria-pressed={
                       (cfg.tray_supported ? close : "exit") === value
                     }
-                    onClick={() => edit({ ...draft, close: value })}
+                    onClick={() => edit("close", value)}
                   >
                     {value === "tray"
                       ? t("settings.closeTray")
@@ -317,7 +362,7 @@ export function SettingsPage({
                 required
                 disabled={saving}
                 value={name}
-                onChange={(e) => edit({ ...draft, name: e.target.value })}
+                onChange={(e) => edit("name", e.target.value)}
               />
             </label>
             <label>
@@ -327,7 +372,7 @@ export function SettingsPage({
                 required
                 disabled={saving}
                 value={listen}
-                onChange={(e) => edit({ ...draft, listen: e.target.value })}
+                onChange={(e) => edit("listen", e.target.value)}
               />
             </label>
           </div>
@@ -353,7 +398,7 @@ export function SettingsPage({
               checked={mesh}
               onChange={(e) => {
                 invalidateSecret();
-                edit({ ...draft, mesh: e.target.checked });
+                edit("mesh", e.target.checked);
               }}
             />
           </div>
@@ -387,7 +432,7 @@ export function SettingsPage({
                   value={network}
                   onChange={(e) => {
                     invalidateSecret();
-                    edit({ ...draft, network: e.target.value });
+                    edit("network", e.target.value);
                   }}
                 />
               </label>
@@ -401,12 +446,7 @@ export function SettingsPage({
                   placeholder={t("settings.secretPlaceholder")}
                   onChange={(e) => {
                     invalidateSecret(false);
-                    const value = e.target.value;
-                    edit({
-                      ...draft,
-                      secretNetwork: value ? network : undefined,
-                      secret: value,
-                    });
+                    edit("secret", e.target.value);
                   }}
                 />
               </label>
@@ -459,14 +499,13 @@ export function SettingsPage({
                 disabled={saving}
                 onClick={() => {
                   invalidateSecret();
-                  edit({
-                    ...draft,
-                    secretNetwork: network,
-                    secret: Array.from(
+                  edit(
+                    "secret",
+                    Array.from(
                       crypto.getRandomValues(new Uint8Array(32)),
                       (b) => b.toString(16).padStart(2, "0"),
                     ).join(""),
-                  });
+                  );
                 }}
               >
                 {t("settings.generateKey")}
@@ -494,16 +533,14 @@ export function SettingsPage({
                 disabled={saving}
                 placeholder={t("settings.relaysPlaceholder")}
                 value={relay}
-                onChange={(e) => edit({ ...draft, relay: e.target.value })}
+                onChange={(e) => edit("relay", e.target.value)}
               />
             </label>
             <button
               type="button"
               className="outline"
               disabled={saving || !cfg.default_relays}
-              onClick={() =>
-                edit({ ...draft, relay: cfg.default_relays!.join("\n") })
-              }
+              onClick={() => edit("relay", cfg.default_relays!.join("\n"))}
             >
               {t("settings.restoreRelays")}
             </button>
