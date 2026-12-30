@@ -34,6 +34,8 @@ const (
 	StatusProbeTimeout = 5 * time.Second
 	meshDialTimeout    = 8 * time.Second
 	routeWait          = 1500 * time.Millisecond
+	routePoll          = 150 * time.Millisecond
+	relayJoinWindow    = 4 * routePoll
 )
 
 type MeshConfig struct {
@@ -386,30 +388,54 @@ func (m *Mesh) Listen(port int) (net.Listener, error) {
 func (m *Mesh) warming() bool { return !m.opened.IsZero() && time.Since(m.opened) < 45*time.Second }
 
 func awaitTarget(ctx context.Context, ip string, list func(context.Context) ([]*et.Route, error)) bool {
+	return observeTarget(ctx, ip, list, time.Time{})
+}
+
+// Immediately after joining, a forward route through a relay can appear
+// before the peer has our return route. Sending then can strand the first
+// secure handshake until its own timeout. Only a named cold probe samples
+// through this brief convergence window, charged to the original route
+// budget. A direct route can be used immediately. No snapshot proves liveness.
+func observeTarget(ctx context.Context, ip string, list func(context.Context) ([]*et.Route, error), opened time.Time) bool {
 	a, err := netip.ParseAddr(ip)
 	if err != nil || !a.Is4() {
 		return false
 	}
 	v := a.As4()
 	want := binary.BigEndian.Uint32(v[:])
-	ticker := time.NewTicker(150 * time.Millisecond)
+	ticker := time.NewTicker(routePoll)
 	defer ticker.Stop()
 	t := statusdiag.From(ctx)
+	var seen bool
 	for {
 		t.Mark("list")
 		routes, err := list(ctx)
 		t.Result("listed", err)
 		if err != nil {
-			return false
+			return seen
 		}
 		for _, route := range routes {
-			if route.GetIpv4Addr().GetAddress().GetAddr() == want {
+			if route.GetIpv4Addr().GetAddress().GetAddr() != want {
+				continue
+			}
+			if !seen {
+				t.Value("route_seen", int64(route.GetCost()))
+			}
+			seen = true
+			if route.GetCost() <= 1 || opened.IsZero() {
 				return true
 			}
+			if until, ok := ctx.Deadline(); ok && time.Until(until) < routePoll {
+				return true
+			}
+			break
+		}
+		if seen && time.Since(opened) >= relayJoinWindow {
+			return true
 		}
 		select {
 		case <-ctx.Done():
-			return false
+			return seen
 		case <-ticker.C:
 		}
 	}
@@ -449,7 +475,7 @@ func (s *MeshSupervisor) prepareStatus(ctx context.Context, h config.Host) (bool
 		}
 		if window > 0 {
 			wait, stop := context.WithTimeout(ctx, window)
-			seen = awaitTarget(wait, h.MeshIP, m.node.ListRoute)
+			seen = observeTarget(wait, h.MeshIP, m.node.ListRoute, m.opened)
 			stop()
 		}
 	}
