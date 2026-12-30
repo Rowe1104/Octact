@@ -109,6 +109,16 @@ class Routing(unittest.TestCase):
 
     def test_only_default_branch_publisher_has_write_access(self):
         publisher = workflow("publish")
+        publisher, audit = publisher.split("\n  audit:\n")
+        self.assertIn("needs: publish", audit)
+        self.assertIn("contents: read", audit)
+        self.assertIn("uses: ./.github/workflows/audit-release.yml", audit)
+        audit += workflow("audit-release")
+        self.assertNotIn("write", audit)
+        self.assertNotIn("actions_publish.py", audit)
+        self.assertIn("workflow_dispatch:", audit)
+        self.assertIn("ref: ${{ github.sha }}", audit)
+        self.assertIn("audit_release.py", audit)
         verify, promote = publisher.split("\n  publish:\n")
         self.assertIn("workflow_run:\n    workflows: [Octact release candidate]\n    types: [completed]", verify)
         self.assertIn("permissions: {}", verify)
@@ -200,6 +210,14 @@ class Classification(unittest.TestCase):
         classifier.write_bytes(self.source)
         docs.git("add", ".github")
         docs.git("commit", "-qm", "trusted classifier")
+        before_sync = docs.git("rev-parse", "HEAD").decode().strip()
+        scripts = Path("packaging/release")
+        scripts.mkdir(parents=True)
+        for name in ("bundle", "version", "icons", "installers"):
+            (scripts / (name + ".py")).write_bytes(b"")
+        (scripts / "sync_docs.py").write_bytes(b"def sync(): open('checked', 'w').close()")
+        docs.git("add", "packaging")
+        docs.git("commit", "-qm", "trusted sync checker")
         initial = self.base
         self.base = docs.git("rev-parse", "HEAD").decode().strip()
         pr, merge = self.merge()
@@ -213,7 +231,10 @@ class Classification(unittest.TestCase):
             subprocess.run(["bash", "-eo", "pipefail", "-c", script], env={**env, **changes}, check=True)
             return Path("verdict").read_text().strip()
 
+        (scripts / "sync_docs.py").write_bytes(b"raise RuntimeError('untrusted checker')")
         self.assertEqual(route(), "mode=docs")
+        self.assertTrue(Path("checked").exists())
+        self.assertEqual(route(BASE=before_sync), "mode=full")
         self.assertEqual(route(BASE=initial), "mode=full")
         self.assertEqual(route(BASE_REF="other"), "mode=full")
         Path(".github/ci/test_routing.py").write_bytes(b"# changed")

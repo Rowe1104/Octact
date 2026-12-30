@@ -33,6 +33,7 @@ jobs:
         run: |
           # Never import code from the merge tree to decide whether to test it.
           if [[ "$BASE_REF" != main ]] || ! git cat-file -e "$BASE:.github/ci/docs.py" 2>/dev/null ||
+             ! git cat-file -e "$BASE:packaging/release/sync_docs.py" 2>/dev/null ||
              ! git diff --quiet --no-ext-diff "$BASE" HEAD -- .github; then
             echo "mode=full" >> "$GITHUB_OUTPUT"
             exit 0

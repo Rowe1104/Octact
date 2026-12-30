@@ -1,6 +1,10 @@
 # Octact 文档
 
-[中文快速开始](../README.zh-CN.md) · [English quick start](../README.md) · [正式发布](https://github.com/Rowe1104/Octact/releases)
+[中文快速开始](../README.zh-CN.md) · [English quick start](../README.md) · [全部版本](https://github.com/Rowe1104/Octact/releases) · [变更记录](../CHANGELOG.md) · [迁移与回退](development/updates.md)
+
+<!-- octact:snapshot:start -->
+源码快照 **v0.4.0** · [最新正式版](https://github.com/Rowe1104/Octact/releases/latest) · [同版发布页（发布后可用）](https://github.com/Rowe1104/Octact/releases/tag/v0.4.0)
+<!-- octact:snapshot:end -->
 
 | 我要做什么 | 从这里开始 |
 | --- | --- |

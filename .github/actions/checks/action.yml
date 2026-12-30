@@ -3,6 +3,9 @@ description: Shared checks for PR and protected branch CI
 runs:
   using: composite
   steps:
+    - name: Check bilingual release snapshot
+      shell: bash
+      run: python3 -B packaging/release/sync_docs.py --check
     - uses: ./.github/actions/go
     - name: Verify modules and formatting
       shell: bash

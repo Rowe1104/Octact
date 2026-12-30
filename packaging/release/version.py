@@ -133,6 +133,8 @@ def checked_notes(tag, sha):
 
 
 if __name__ == "__main__":
+    import sync_docs
+
     parser = argparse.ArgumentParser(description=__doc__)
     actions = parser.add_mutually_exclusive_group()
     actions.add_argument("--write", action="store_true")
@@ -140,6 +142,7 @@ if __name__ == "__main__":
     parser.add_argument("--published", nargs="*", metavar="TAG", help="use only these public stable releases")
     args = parser.parse_args()
     if args.check:
+        sync_docs.sync(expected=args.check)
         sha = git("rev-parse", "HEAD")
         if args.published is None:
             plan()  # require complete history even for the offline tag check
@@ -148,6 +151,12 @@ if __name__ == "__main__":
             print(planned_notes(args.check, sha, args.published))
     else:
         previous, version, entries = plan(args.published)
-        if args.write and version:
-            changelog(previous, version, entries, write=True)
+        if args.write:
+            if version:
+                sync_docs.reviewed(sync_docs.read(LOG), version)
+                changelog(previous, version, entries, write=True)
+            elif previous:
+                require(sync_docs.read(LOG).rstrip("\n") == git("show", "refs/tags/" + previous + ":CHANGELOG.md"),
+                        "published history changed without a new release")
+            sync_docs.sync(write=True, expected=version or previous)
         print(json.dumps({"previous": previous, "version": version, "changes": len(entries)}))

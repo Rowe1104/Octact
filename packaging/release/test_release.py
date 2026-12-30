@@ -474,8 +474,9 @@ class Gates(FakeGitHub):
                    GITHUB_TRIGGERING_ACTOR=publish.OWNER, GITHUB_REF_PROTECTED="true",
                    GITHUB_WORKFLOW_SHA=self.sha, GITHUB_REPOSITORY_ID=str(publish.REPO_ID),
                    GITHUB_WORKFLOW_REF=f"{version.REPO}/{publish.WORKFLOW}@refs/tags/{self.tag}")
-        with patch.object(publish, "planned_notes"):
+        with patch.object(publish, "planned_notes"), patch.object(publish.sync_docs, "sync") as check_docs:
             publish.ci(env)
+            check_docs.assert_called_once_with(expected=self.tag)
             for key in env:
                 with self.subTest(key=key), self.assertRaises(ValueError):
                     publish.ci({**env, key: "untrusted"})
