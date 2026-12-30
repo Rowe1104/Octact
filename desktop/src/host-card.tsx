@@ -1,7 +1,8 @@
-import type { Host } from "./bridge/schema.ts";
+import { useLayoutEffect, useRef, type RefObject } from "react";
 import { Icon, useI18n } from "./common.tsx";
 import {
   formatHostConnectionLabels,
+  type Host,
   type HostProbeState,
 } from "./host-probe.ts";
 
@@ -17,6 +18,8 @@ export function HostConnection({
   const { locale, t } = useI18n();
   const view = formatHostConnectionLabels(h, probe, locale);
   const { summary, testing, waiting } = view;
+  const showLatency = summary.kind === "remote" || summary.kind === "local";
+  const localError = probe?.outcome === "local-error";
 
   return (
     <div className="stats host-stats">
@@ -28,7 +31,7 @@ export function HostConnection({
         {summary.kind === "local" && (
           <small className="tag local">{t("common.local")}</small>
         )}
-        {summary.kind === "remote" && (
+        {summary.kind === "remote" && !localError && (
           <>
             <small
               className={"tag scope-" + summary.scope}
@@ -51,7 +54,7 @@ export function HostConnection({
             )}
           </>
         )}
-        {summary.kind === "offline" && (
+        {summary.kind === "offline" && !localError && (
           <small
             className="bad host-error"
             role={probe?.outcome === "error" ? "alert" : undefined}
@@ -66,7 +69,7 @@ export function HostConnection({
           className="host-readout"
           data-wait-sizer={view.waitingText}
           data-latency-sizer={
-            summary.kind !== "offline" ? view.latencyText : undefined
+            showLatency && !localError ? view.latencyText : undefined
           }
         >
           {waiting ? (
@@ -75,7 +78,8 @@ export function HostConnection({
               {view.waitingText}
             </span>
           ) : (
-            summary.kind !== "offline" && (
+            showLatency &&
+            !localError && (
               <small
                 className={"host-latency " + summary.latencyTone}
                 title={view.latencyTitle}
@@ -117,25 +121,49 @@ export function HostConnection({
           </button>
         )}
       </span>
+      {localError && (
+        <small className="bad host-error local-probe-error" role="alert">
+          {probe.errorRaw instanceof Error &&
+          probe.errorRaw.message === "ERR_BUSY"
+            ? t("hosts.localBusy")
+            : t("hosts.localFailure")}
+        </small>
+      )}
     </div>
   );
 }
 
 export function HostCard({
   h,
+  statusFilter,
   probe,
   open,
   onTest,
 }: {
   h: Host;
+  statusFilter: RefObject<HTMLSelectElement | null>;
   probe?: HostProbeState;
   open: () => void;
   onTest: (nodeId: string) => void;
 }) {
   const { t } = useI18n();
   const testing = !!probe?.testing;
+  const card = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    const el = card.current;
+    return () => {
+      // React still has the focused element attached during layout cleanup.
+      if (el?.contains(document.activeElement)) statusFilter.current?.focus();
+    };
+  }, [statusFilter]);
   return (
     <article
+      ref={card}
+      onClick={(e) => {
+        if ((e.target as Element).closest("button")) return;
+        e.currentTarget.querySelector<HTMLButtonElement>(".host-open")?.focus();
+        open();
+      }}
       className={"panel host" + (testing ? " host-testing" : "")}
       data-host-id={h.node_id}
     >

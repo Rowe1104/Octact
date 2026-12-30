@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   api,
   Banner,
@@ -13,9 +13,9 @@ import {
 } from "./common.tsx";
 import type { MessageKey } from "./i18n.ts";
 import { previewCode } from "./validation.ts";
-import type { Host, Settings, InboundPeer } from "./bridge/schema.ts";
+import type { Settings, InboundPeer } from "./bridge/schema.ts";
 import { HostCard, HostConnection, HostTestButton } from "./host-card.tsx";
-import type { HostProbeMap, HostProbeState } from "./host-probe.ts";
+import type { Host, HostProbeMap, HostProbeState } from "./host-probe.ts";
 
 export { HostConnection as Connection };
 function Network() {
@@ -178,6 +178,7 @@ type Props = {
   testHost: (nodeId: string) => Promise<void>;
   clearProbeFeedback: (nodeId: string) => void;
   forgetHost: (nodeId: string) => void;
+  replaceHost: (nodeId: string, alias: string) => void;
   online: boolean;
   probing: boolean;
   refresh: () => Promise<void>;
@@ -192,6 +193,7 @@ export function Home({
   testHost,
   clearProbeFeedback,
   forgetHost,
+  replaceHost,
   online,
   probing,
   refresh,
@@ -199,7 +201,7 @@ export function Home({
   openMesh,
   openInboundLog,
 }: Props) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const [dialog, show] = useState<string>(),
     [note, notify] = useState(""),
     [query, search] = useState(""),
@@ -219,12 +221,36 @@ export function Home({
     : hosts.filter(
         (h) =>
           (!os || h.os === os) &&
-          (!state || h.online === (state === "online")) &&
+          (!state || (!h.unverified && h.online === (state === "online"))) &&
           h.alias.toLowerCase().includes(query.trim().toLowerCase()),
       );
+  const statusFilter = useRef<HTMLSelectElement>(null);
+  const previous = useRef(new Map<string, HostProbeState | undefined>());
+  const [hiddenResults, setHiddenResults] = useState<HostProbeMap>({});
+  useLayoutEffect(() => {
+    // Announce only results that just removed a visible card, never old
+    // results hidden later by typing a search or changing a filter.
+    const visible = new Map(shown.map((h) => [h.node_id, probes[h.node_id]]));
+    const next: HostProbeMap = {};
+    for (const [id, probe] of Object.entries(probes)) {
+      if (!probe.outcome || visible.has(id)) continue;
+      if (
+        hiddenResults[id] === probe ||
+        (previous.current.has(id) && previous.current.get(id) !== probe)
+      )
+        next[id] = probe;
+    }
+    previous.current = visible;
+    if (
+      Object.keys(next).length !== Object.keys(hiddenResults).length ||
+      Object.keys(next).some((id) => next[id] !== hiddenResults[id])
+    )
+      setHiddenResults(next);
+  }, [shown, probes, hiddenResults]);
   const current = hosts.find((h) => h.node_id === dialog);
   const close = () => show(undefined);
-  function done(msg: string) {
+  function done(msg: string, replacement?: { node_id: string; alias: string }) {
+    if (replacement) replaceHost(replacement.node_id, replacement.alias);
     notify(msg);
     close();
     void refresh();
@@ -341,6 +367,7 @@ export function Home({
               onChange={(e) => search(e.target.value)}
             />
             <select
+              ref={statusFilter}
               aria-label={t("hosts.statusLabel")}
               value={state}
               onChange={(e) => filter(e.target.value)}
@@ -362,11 +389,30 @@ export function Home({
         )}
       </div>
       {note && <Banner close={() => notify("")}>{note}</Banner>}
+      {hosts.map((h) => {
+        const result = hiddenResults[h.node_id];
+        if (!result || result !== probes[h.node_id]) return null;
+        return (
+          <Banner
+            key={h.node_id}
+            alert={result.outcome !== "ok"}
+            close={() => clearProbeFeedback(h.node_id)}
+          >
+            {h.alias} ·{" "}
+            {result.outcome === "ok"
+              ? result.latencyMs === undefined
+                ? t("hosts.testSuccessNoLatency")
+                : t("hosts.testSuccess", { ms: result.latencyMs })
+              : describe(result.errorRaw, locale)}
+          </Banner>
+        );
+      })}
       <div className="cards">
         {shown.map((h) => (
           <HostCard
             key={h.node_id}
             h={h}
+            statusFilter={statusFilter}
             probe={probes[h.node_id]}
             open={() => show(h.node_id)}
             onTest={(id) => void testHost(id)}
@@ -454,7 +500,7 @@ function HostDetails({
   probe?: HostProbeState;
   version?: string;
   close: () => void;
-  done: (msg: string) => void;
+  done: (msg: string, replacement?: Pick<Host, "node_id" | "alias">) => void;
   onTest: () => void;
   clearProbe: () => void;
   onDeleted: () => void;
@@ -541,10 +587,7 @@ function HostDetails({
             busy={busy}
             testing={testing}
             waiting={waiting}
-            onTest={() => {
-              select("");
-              onTest();
-            }}
+            onTest={onTest}
           />
           <button
             className="outline"
@@ -593,6 +636,7 @@ function HostDetails({
                   mode === "alias"
                     ? t("hosts.aliasUpdated")
                     : t("hosts.codeUpdated"),
+                  mode === "code" ? h : undefined,
                 );
               });
             }}
@@ -705,7 +749,7 @@ function HostDialog({
 }: {
   dialog: Dialog;
   close: () => void;
-  done: (msg: string) => void;
+  done: (msg: string, replacement?: Pick<Host, "node_id" | "alias">) => void;
   onDeleted?: () => void;
 }) {
   const { t } = useI18n();
@@ -741,7 +785,7 @@ function HostDialog({
                   ? { addr: field("addr"), token: field("token") }
                   : { code: field("code") }),
               });
-              done(t("hosts.hostAdded", { alias: result.alias }));
+              done(t("hosts.hostAdded", { alias: result.alias }), result);
             } else if (reset) {
               await api("reset_token");
               done(t("hosts.keyResetDone"));

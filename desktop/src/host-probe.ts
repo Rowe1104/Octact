@@ -1,5 +1,5 @@
 import type {
-  Host,
+  Host as WireHost,
   HostStatus,
   NetworkScope,
   TransportProtocol,
@@ -12,6 +12,7 @@ import {
 } from "./i18n.ts";
 
 export const PROBE_WAIT_DELAY_MS = 150;
+export type Host = WireHost & { unverified?: boolean };
 
 export type ResolvedProtocol = "quic" | "tcp";
 
@@ -28,6 +29,7 @@ export type HostRouteBadge =
 export type LatencyTone = "yes" | "medium" | "bad" | "missing";
 
 export type HostConnectionSummary =
+  | { kind: "unverified" }
   | {
       kind: "offline";
       errorCode?: string;
@@ -49,8 +51,9 @@ export type HostConnectionSummary =
 export type HostProbeState = {
   testing: boolean;
   waiting?: boolean;
+  retired?: boolean;
   seq: number;
-  outcome?: "ok" | "error";
+  outcome?: "ok" | "error" | "local-error";
   latencyMs?: number;
   errorRaw?: unknown;
 };
@@ -131,6 +134,7 @@ function resolveRoute(connection: string): HostRouteBadge | undefined {
 }
 
 export function summarizeHostConnection(h: Host): HostConnectionSummary {
+  if (h.unverified) return { kind: "unverified" };
   if (!h.online) {
     return {
       kind: "offline",
@@ -162,7 +166,7 @@ export function formatHostConnectionLabels(
   const summary = summarizeHostConnection(h);
   const testing = !!probe?.testing;
   const waiting = testing && !!probe?.waiting;
-  const failed = !h.online || probe?.outcome === "error";
+  const failed = summary.kind === "offline" || probe?.outcome === "local-error";
 
   let offlineText = "";
   let offlineTitle: string | undefined;
@@ -213,29 +217,37 @@ export function formatHostConnectionLabels(
     }
   }
 
-  const latencyMs = summary.kind === "offline" ? undefined : summary.latencyMs;
+  const latencyMs = "latencyMs" in summary ? summary.latencyMs : undefined;
   const latencyText = latencyMs !== undefined ? `${latencyMs} ms` : "—";
   const latencyTitle =
     latencyMs !== undefined
       ? t("hosts.latencyTitle", { ms: latencyMs })
       : t("hosts.latencyUnavailable");
   const waitingText = t("hosts.testing");
-  const probeTooltip = testing
-    ? waitingText
-    : failed
-      ? t("hosts.quickTestRetry")
-      : t("hosts.quickTest");
-  const probeAria = testing
-    ? t("hosts.quickTestBusyAria", { alias: h.alias })
-    : failed
-      ? t("hosts.quickTestRetryAria", { alias: h.alias })
-      : t("hosts.quickTestAria", { alias: h.alias });
+  const probeTooltip = probe?.retired
+    ? t("hosts.previousProbe")
+    : testing
+      ? waitingText
+      : failed
+        ? t("hosts.quickTestRetry")
+        : t("hosts.quickTest");
+  const probeAria = probe?.retired
+    ? h.alias + " · " + probeTooltip
+    : testing
+      ? t("hosts.quickTestBusyAria", { alias: h.alias })
+      : failed
+        ? t("hosts.quickTestRetryAria", { alias: h.alias })
+        : t("hosts.quickTestAria", { alias: h.alias });
 
   return {
     summary,
     testing,
     waiting,
-    statusLabel: h.online ? t("hosts.statusOnline") : t("hosts.statusOffline"),
+    statusLabel: h.unverified
+      ? t("hosts.unverified")
+      : h.online
+        ? t("hosts.statusOnline")
+        : t("hosts.statusOffline"),
     scopeLabel,
     scopeTitle,
     protocolLabel,
@@ -263,6 +275,7 @@ export function applyHostProbeSuccess(prev: Host, res: HostStatus): Host {
   // cannot masquerade as results when an older backend omits optional fields.
   return {
     ...prev,
+    unverified: false,
     online: true,
     error_code: undefined,
     connection: res.connection ?? "",
@@ -277,21 +290,30 @@ export function applyHostProbeSuccess(prev: Host, res: HostStatus): Host {
   };
 }
 
+function localRejection(err: unknown) {
+  const code = extractErrorCode(err);
+  return code === "ERR_BUSY" || code === "ERR_LOCAL_API";
+}
+
 export function applyHostProbeFailure(prev: Host, err: unknown): Host {
+  // A bridge rejection supplies no evidence about reachability.
+  const local = localRejection(err);
   return {
     ...prev,
-    online: false,
+    online: local ? prev.online : false,
+    unverified: local && prev.unverified,
     connection: "",
     latency_ms: undefined,
     network_scope: undefined,
     transport_protocol: undefined,
-    status: undefined,
-    error_code: extractErrorCode(err),
+    status: local ? prev.status : undefined,
+    error_code: local ? prev.error_code : extractErrorCode(err),
   };
 }
 
 export class HostProbeTracker {
   private seq = 0;
+  private lastMutation = 0;
   private readonly lastApplied = new Map<string, number>();
   private readonly minValid = new Map<string, number>();
   // Tracks the real in-flight single-host host_status request for wire-level
@@ -322,7 +344,11 @@ export class HostProbeTracker {
     probeSeq: number,
     prevProbes: HostProbeMap,
   ): HostProbeMap {
-    if (this.inFlight.get(nodeId) !== probeSeq) return prevProbes;
+    if (
+      this.inFlight.get(nodeId) !== probeSeq ||
+      probeSeq <= (this.minValid.get(nodeId) ?? 0)
+    )
+      return prevProbes;
     const current = prevProbes[nodeId];
     if (
       !current ||
@@ -337,8 +363,41 @@ export class HostProbeTracker {
     };
   }
 
+  replaceHost(
+    nodeId: string,
+    alias: string,
+    prevHosts: Host[],
+    prevProbes: HostProbeMap,
+  ) {
+    // Retire old observations immediately, but keep the wire lock until settlement.
+    this.lastMutation = this.nextSeq();
+    this.minValid.set(nodeId, this.lastMutation);
+    this.lastApplied.delete(nodeId);
+    const probes = { ...prevProbes };
+    const flight = this.inFlight.get(nodeId);
+    if (flight === undefined) delete probes[nodeId];
+    else
+      probes[nodeId] = {
+        testing: true,
+        waiting: false,
+        retired: true,
+        seq: flight,
+      };
+    const hosts = prevHosts.slice();
+    const index = hosts.findIndex((h) => h.node_id === nodeId);
+    hosts[index < 0 ? hosts.length : index] = {
+      node_id: nodeId,
+      alias,
+      online: false,
+      connection: "",
+      unverified: true,
+    };
+    return { hosts, probes };
+  }
+
   forgetHost(nodeId: string, prevProbes: HostProbeMap): HostProbeMap {
     const cutoff = this.nextSeq();
+    this.lastMutation = cutoff;
     this.minValid.set(nodeId, cutoff);
     this.lastApplied.delete(nodeId);
     this.inFlight.delete(nodeId);
@@ -354,6 +413,8 @@ export class HostProbeTracker {
     incoming: Host[],
     prevProbes: HostProbeMap,
   ): { hosts: Host[]; probes: HostProbeMap; prunedIds: string[] } {
+    if (refreshSeq <= this.lastMutation)
+      return { hosts: prevHosts, probes: prevProbes, prunedIds: [] };
     const prevById = new Map(prevHosts.map((h) => [h.node_id, h]));
     const incomingIds = new Set(incoming.map((h) => h.node_id));
     let probes = prevProbes;
@@ -492,7 +553,7 @@ export class HostProbeTracker {
         testing: false,
         waiting: false,
         seq: probeSeq,
-        outcome: "error",
+        outcome: localRejection(err) ? "local-error" : "error",
         errorRaw: err,
       },
     };

@@ -409,6 +409,149 @@ test("single-host probe updates clear stale path and latency on legacy responses
   assert.equal(failed.os, "linux");
 });
 
+test("replacing credentials retires old lists, feedback and probes without opening the wire lock", () => {
+  const id = "node-a";
+  const original = sampleHost();
+  const other = sampleHost({ node_id: "other" });
+  for (const fail of [false, true]) {
+    const tracker = new HostProbeTracker();
+    const staleList = tracker.beginRefresh();
+    const seq = tracker.beginProbe(id);
+    const pending = tracker.replaceHost(id, "New alias", [original, other], {
+      [id]: { seq, testing: true, waiting: true },
+    });
+    assert.equal(pending.hosts[1], other);
+    assert.equal(pending.hosts[0].alias, "New alias");
+    assert.equal(pending.hosts[0].status, undefined);
+    assert.equal(pending.hosts[0].latency_ms, undefined);
+    assert.equal(pending.hosts[0].lan_addr, undefined);
+    assert.equal(pending.probes[id].waiting, false);
+    assert.match(
+      formatHostConnectionLabels(pending.hosts[0], pending.probes[id], "en-US")
+        .probeAria,
+      /previous request/,
+    );
+    assert.equal(
+      tracker.markProbeWaiting(id, seq, pending.probes),
+      pending.probes,
+    );
+    for (const incoming of [[original, other], [other]]) {
+      const stale = tracker.completeRefresh(
+        staleList,
+        pending.hosts,
+        incoming,
+        pending.probes,
+      );
+      assert.equal(stale.hosts, pending.hosts);
+      assert.equal(tracker.beginProbe(id), null);
+    }
+    const refresh = tracker.beginRefresh();
+    const late = fail
+      ? tracker.finishProbeFailure(
+          id,
+          seq,
+          Error("ERR_AUTH"),
+          pending.hosts,
+          pending.probes,
+        )
+      : tracker.finishProbeSuccess(
+          id,
+          seq,
+          { ...original.status, latency_ms: 700 },
+          pending.hosts,
+          pending.probes,
+        );
+    assert.equal(late.applied, false);
+    assert.equal(late.probes[id], undefined);
+    assert.equal(summarizeHostConnection(late.hosts[0]).kind, "unverified");
+    const next = tracker.beginProbe(id);
+    assert.ok(next > seq);
+    const fresh = tracker.finishProbeSuccess(
+      id,
+      next,
+      { ...original.status, latency_ms: 5 },
+      late.hosts,
+      late.probes,
+    );
+    const merged = tracker.completeRefresh(
+      refresh,
+      fresh.hosts,
+      [original, other],
+      fresh.probes,
+    );
+    assert.equal(merged.hosts[0].latency_ms, 5);
+    assert.equal(summarizeHostConnection(merged.hosts[0]).kind, "remote");
+    const replaced = tracker.replaceHost(
+      id,
+      "New alias",
+      merged.hosts,
+      merged.probes,
+    );
+    assert.equal(replaced.probes[id], undefined);
+    assert.equal(replaced.hosts[0].latency_ms, undefined);
+
+    const old = tracker.beginProbe(id);
+    const changed = tracker.replaceHost(
+      id,
+      "Third",
+      replaced.hosts,
+      replaced.probes,
+    );
+    const freshList = tracker.completeRefresh(
+      tracker.beginRefresh(),
+      changed.hosts,
+      [sampleHost({ alias: "Third", latency_ms: 18 }), other],
+      changed.probes,
+    );
+    assert.equal(tracker.beginProbe(id), null);
+    const settled = tracker.finishProbeFailure(
+      id,
+      old,
+      Error("ERR_AUTH"),
+      freshList.hosts,
+      freshList.probes,
+    );
+    assert.equal(settled.applied, false);
+    assert.equal(settled.hosts[0].latency_ms, 18);
+    assert.equal(settled.probes[id], undefined);
+    assert.equal(tracker.isTesting(id), false);
+  }
+});
+
+test("local probe rejection preserves reachability and machine details without reusing a measurement", () => {
+  const tracker = new HostProbeTracker();
+  for (const code of ["ERR_BUSY", "ERR_LOCAL_API"]) {
+    for (const online of [true, false]) {
+      const h = sampleHost({
+        online,
+        network_scope: "lan",
+        transport_protocol: "tcp",
+      });
+      const seq = tracker.beginProbe(h.node_id);
+      const result = tracker.finishProbeFailure(
+        h.node_id,
+        seq,
+        Error(code),
+        [h],
+        {},
+      );
+      const probe = result.probes[h.node_id];
+      assert.equal(probe.outcome, "local-error");
+      assert.equal(result.hosts[0].online, online);
+      assert.equal(result.hosts[0].status, h.status);
+      assert.equal(result.hosts[0].latency_ms, undefined);
+      assert.equal(result.hosts[0].transport_protocol, undefined);
+      assert.equal(tracker.isTesting(h.node_id), false);
+    }
+  }
+  const remote = applyHostProbeFailure(
+    sampleHost(),
+    Error("ERR_NODE_UNREACHABLE"),
+  );
+  assert.equal(remote.online, false);
+  assert.equal(remote.status, undefined);
+});
+
 test("HostProbeTracker enforces per-host dedupe, ordering against parallel refresh, delete and retry", () => {
   const tracker = new HostProbeTracker();
   const hostA = sampleHost({
@@ -603,12 +746,19 @@ test("HostProbeTracker enforces per-host dedupe, ordering against parallel refre
   };
   const probesAfterForget = tracker.forgetHost("node-b", probesBeforeDel);
   assert.equal(probesAfterForget["node-b"], undefined);
+  const added = tracker.replaceHost(
+    "node-b",
+    "Host-B",
+    [afterReleaseFinish.hosts[0]],
+    probesAfterForget,
+  );
+  assert.equal(added.hosts[1].unverified, true);
   const r3 = tracker.beginRefresh();
   const afterReAdd = tracker.completeRefresh(
     r3,
-    [afterReleaseFinish.hosts[0]],
+    added.hosts,
     [afterReleaseFinish.hosts[0], { ...hostB, latency_ms: 50 }],
-    probesAfterForget,
+    added.probes,
   );
   const pNew = tracker.beginProbe("node-b");
   assert.ok(pNew !== null);

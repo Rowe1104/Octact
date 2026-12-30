@@ -420,6 +420,7 @@ i.online {
 }
 .host {
   position: relative;
+  cursor: pointer;
   padding: 19px;
   display: flex;
   flex-direction: column;
@@ -446,13 +447,6 @@ i.online {
 }
 .host-open:active {
   transform: none;
-}
-.host-open::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  border-radius: inherit;
-  z-index: 0;
 }
 .host-open:focus-visible {
   outline: none;
@@ -1205,6 +1199,9 @@ header h1 {
   min-width: 0;
   white-space: normal;
   overflow-wrap: anywhere;
+}
+.local-probe-error {
+  grid-column: 1 / -1;
 }
 .host-metrics {
   display: inline-flex;

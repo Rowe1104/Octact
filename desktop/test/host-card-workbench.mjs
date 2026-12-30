@@ -308,6 +308,18 @@ export async function verifyHostCardsNative(browser, html, shell, evidenceDir) {
             emit({ v: 1, id: m.id, nonce: m.nonce, result: { ok: true } });
             return;
           }
+          if (op === "hosts_update" || op === "hosts_add") {
+            if (window.holdEdit) {
+              pending.push({ op, id: m.id, nonce: m.nonce, settled: false });
+              return;
+            }
+            const result =
+              op === "hosts_add"
+                ? { node_id: hosts[1].node_id, alias: m.args.alias }
+                : { ok: true };
+            emit({ v: 1, id: m.id, nonce: m.nonce, result });
+            return;
+          }
           if (op === "host_status") {
             const rule = hostStatusBehavior[m.args.host];
             if (rule === "hold") {
@@ -1072,6 +1084,38 @@ export async function verifyHostCardsNative(browser, html, shell, evidenceDir) {
     await assertNoOverflow("native-en-light-720-cards");
     await saveShot("native-07-narrow-720-en-light-cards");
 
+    const relay = card("4".repeat(64));
+    const titles = relay.locator(
+      ".identity b, .host-facts [title], .host-latency, .host-probe",
+    );
+    assert.equal(await titles.count(), 6);
+    for (const el of await titles.all()) {
+      await el.hover();
+      assert.ok(
+        await el.evaluate((target) => {
+          const r = target.getBoundingClientRect();
+          return (
+            target.title &&
+            document
+              .elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)
+              ?.closest("[title]") === target
+          );
+        }),
+        "title must receive pointer hits",
+      );
+    }
+    await relay.locator(".route-path").click();
+    await page
+      .getByRole("dialog", { name: "Mesh-Relay-Cluster-LongName" })
+      .waitFor();
+    await page.keyboard.press("Escape");
+    await relay.locator(".host-open").focus();
+    await page.keyboard.press("Enter");
+    await page.getByRole("dialog").waitFor();
+    await page.keyboard.press("Escape");
+    await relay.locator(".host-probe").click();
+    assert.equal(await page.locator("dialog[open]").count(), 0);
+
     await page.getByTitle("Switch to dark theme", { exact: true }).click();
     await page.locator("html:not(.light)").waitFor();
     await scrollCardsToTop();
@@ -1102,6 +1146,8 @@ export async function verifyHostCardsNative(browser, html, shell, evidenceDir) {
     await scrollCardsToTop();
     await assertNoOverflow("native-zh-light-390");
 
+    await verifyProbeTransitions(page, address, saveShot);
+
     assert.deepEqual(failures, []);
     console.log(
       "PASS",
@@ -1111,4 +1157,215 @@ export async function verifyHostCardsNative(browser, html, shell, evidenceDir) {
   } finally {
     await page.close();
   }
+}
+
+async function verifyProbeTransitions(page, address, saveShot) {
+  const id = "1".repeat(64);
+  const card = page.locator(`.host[data-host-id="${id}"]`);
+  const bolt = card.locator(".host-probe");
+  const drawer = page.getByRole("dialog");
+  const filter = page.locator(".search select").first();
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  const count = () => page.locator("nav .count").innerText();
+  const behavior = (value) =>
+    page.evaluate((v) => {
+      window.hostStatusBehavior["1".repeat(64)] = v;
+    }, value);
+  const reload = async () => {
+    await page.goto(address);
+    await bolt.waitFor();
+    await page.locator(".heading").evaluate((el) => el.scrollIntoView());
+  };
+  const settle = async (op, response) => {
+    assert.ok(
+      await page.evaluate(
+        ([op, response]) => {
+          const index = window.cardPending.findIndex(
+            (p) => p.op === op && !p.settled,
+          );
+          return window.resolvePending(index, response);
+        },
+        [op, response],
+      ),
+    );
+  };
+  const success = (ms) => ({
+    result: {
+      name: "lab",
+      os: "linux",
+      arch: "amd64",
+      version: "v0.4.0",
+      connection: "lan",
+      transport_protocol: "tcp",
+      network_scope: "lan",
+      latency_ms: ms,
+    },
+  });
+  await page.setViewportSize({ width: 960, height: 720 });
+  await reload();
+  for (const [response, reason] of [
+    [{ error: { code: "ERR_BUSY" } }, "ERR_BUSY"],
+    [{ result: { invalid: true } }, "ERR_LOCAL_API"],
+  ]) {
+    await behavior(response);
+    await bolt.click();
+    await card.getByRole("alert").filter({ hasText: reason }).waitFor();
+    assert.equal(await count(), "8");
+    assert.match(await card.innerText(), /在线.*重试/s);
+    assert.doesNotMatch(await card.innerText(), /离线|\d+ ms|TCP/);
+    await card.locator(".host-open").click();
+    await drawer.getByText(new RegExp(reason)).waitFor();
+    await drawer.getByText("v0.4.0", { exact: true }).waitFor();
+    await page.keyboard.press("Escape");
+  }
+  await saveShot("native-11-local-rejection");
+  await behavior(success(9));
+  await bolt.click();
+  await card.getByText("9 ms").waitFor();
+  assert.equal(await card.getByRole("alert").count(), 0);
+  await behavior({ error: { code: "ERR_NODE_UNREACHABLE" } });
+  await bolt.click();
+  await card.getByText("不可达").waitFor();
+  assert.equal(await count(), "7");
+
+  await reload();
+  await filter.selectOption("online");
+  await behavior({ error: { code: "ERR_AUTH" } });
+  await bolt.focus();
+  await page.keyboard.press("Enter");
+  await card.waitFor({ state: "detached" });
+  await page
+    .getByRole("alert")
+    .filter({ hasText: /Lan-Tcp-Zero.*ERR_AUTH/ })
+    .waitFor();
+  assert.ok(await filter.evaluate((el) => document.activeElement === el));
+  await saveShot("native-12-filtered-error");
+  await reload();
+  await page.evaluate((response) => {
+    window.hostStatusBehavior["7".repeat(64)] = response;
+    localStorage.setItem("octact.locale", "en-US");
+    window.dispatchEvent(
+      new StorageEvent("storage", { key: "octact.locale", newValue: "en-US" }),
+    );
+  }, success(6));
+  await filter.selectOption("offline");
+  const last = page.locator(".host-probe");
+  assert.equal(await last.count(), 1);
+  await last.focus();
+  await page.keyboard.press("Space");
+  await last.waitFor({ state: "detached" });
+  await page
+    .getByRole("status")
+    .filter({ hasText: /Offline-Peer.*Reachable.*6 ms/ })
+    .waitFor();
+  assert.ok(await filter.evaluate((el) => document.activeElement === el));
+  await saveShot("native-13-filtered-last");
+  await filter.selectOption("");
+  await behavior({ error: { code: "ERR_BUSY" } });
+  await bolt.click();
+  await card.getByText(/Local service busy.*ERR_BUSY/).waitFor();
+  assert.equal(await count(), "9");
+  await button("Switch to light theme").click();
+  await page.locator("html.light").waitFor();
+  await saveShot("native-15-local-busy-en-light");
+  await reload();
+  await filter.selectOption("online");
+  await behavior("hold");
+  await bolt.click();
+  const search = page.getByRole("searchbox");
+  await search.focus();
+  await settle("host_status", { error: { code: "ERR_AUTH" } });
+  await card.waitFor({ state: "detached" });
+  assert.ok(await search.evaluate((el) => document.activeElement === el));
+
+  const code =
+    "octact://connect?v=2&id=" +
+    id +
+    "&name=lab&lan=192.0.2.45%3A7680&tok=" +
+    "A".repeat(43);
+  for (const add of [false, true]) {
+    await reload();
+    await behavior("hold");
+    await page.evaluate(() => {
+      window.holdNextRefresh = true;
+    });
+    await button("刷新探测").click();
+    await bolt.click();
+    await card.locator(".host-waiting").waitFor();
+    if (add) {
+      await button("添加主机").click();
+      await drawer.locator('[name="alias"]').fill("Replacement");
+    } else {
+      await card.locator(".host-open").click();
+      await button("更新连接码").click();
+    }
+    await drawer.locator("#code").fill(code);
+    await page.evaluate(() => {
+      window.holdNextRefresh = true;
+    });
+    await button(add ? "添加" : "保存更改").click();
+    await card.getByText("待核实").waitFor();
+    const alias = add ? "Replacement" : "Lan-Tcp-Zero";
+    await card.getByText(alias).waitFor();
+    await settle("hosts_list", {
+      result: await page.evaluate(() => window.cardHosts),
+    });
+    await bolt.click({ force: true });
+    await card.locator(".host-open").click();
+    assert.ok(await drawer.locator(".host-test-btn").isDisabled());
+    await drawer.locator(".host-test-btn").click({ force: true });
+    assert.equal(
+      await page.evaluate(
+        () => window.cardCalls.filter(([op]) => op === "host_status").length,
+      ),
+      1,
+    );
+    assert.doesNotMatch(
+      await drawer.innerText(),
+      /测速中|测试成功|\d+ ms|192\.0\.2\.11/,
+    );
+    await settle(
+      "host_status",
+      add ? { error: { code: "ERR_AUTH" } } : success(700),
+    );
+    await card.locator(".host-probe:not([aria-busy])").waitFor();
+    await settle("hosts_list", { error: { code: "ERR_LOCAL_API" } });
+    await page
+      .locator(".banner")
+      .filter({ hasText: "ERR_LOCAL_API" })
+      .waitFor();
+    for (const el of [card, drawer]) {
+      assert.match(await el.innerText(), /待核实/);
+      assert.doesNotMatch(
+        await el.innerText(),
+        /测试成功|ERR_AUTH|\d+ ms|测速中/,
+      );
+    }
+    if (!add) await saveShot("native-14-unverified");
+    await button("修改别名").click();
+    const draft = drawer.locator("form input");
+    await draft.fill("Draft alias");
+    await page.evaluate(() => {
+      window.holdEdit = true;
+    });
+    await button("保存更改").click();
+    assert.ok(await drawer.locator(".host-test-btn").isDisabled());
+    await settle("hosts_update", { error: { code: "ERR_INVALID_CONFIG" } });
+    await drawer.getByText(/ERR_INVALID_CONFIG/).waitFor();
+    await behavior(success(11));
+    await button("测试连通").click();
+    await drawer.getByText("测试成功 · 11 ms").waitFor();
+    assert.equal(await draft.inputValue(), "Draft alias");
+    await drawer.getByText(/ERR_INVALID_CONFIG/).waitFor();
+    await button("更新连接码").click();
+    await drawer.locator("#code").fill(code);
+    await behavior({ error: { code: "ERR_BUSY" } });
+    await button("测试连通").click();
+    await drawer.getByText(/ERR_BUSY/).waitFor();
+    assert.equal(await drawer.locator("#code").inputValue(), code);
+    await page.keyboard.press("Escape");
+  }
+  console.log(
+    "PASS local rejection, filtered results and focus, hit targets, replacement races and edit drafts",
+  );
 }

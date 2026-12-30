@@ -11,7 +11,7 @@ import {
   useI18n,
 } from "./common.tsx";
 import { onInbound } from "./bridge/native.ts";
-import type { Host, Settings, InboundStatus } from "./bridge/schema.ts";
+import type { Settings, InboundStatus } from "./bridge/schema.ts";
 import { applyDocumentLocale, type MessageKey } from "./i18n.ts";
 import { useUpdater } from "./update.tsx";
 import { SettingsPage } from "./preferences.tsx";
@@ -19,6 +19,7 @@ import { Home } from "./home.tsx";
 import {
   HostProbeTracker,
   PROBE_WAIT_DELAY_MS,
+  type Host,
   type HostProbeMap,
 } from "./host-probe.ts";
 import { IntegrationPage } from "./integration.tsx";
@@ -154,6 +155,19 @@ function App() {
     delete next[nodeId];
     probesRef.current = next;
     setProbes(next);
+  }
+  function replaceHost(nodeId: string, alias: string) {
+    clearWaitTimer(nodeId);
+    const next = tracker.current.replaceHost(
+      nodeId,
+      alias,
+      hostsRef.current,
+      probesRef.current,
+    );
+    hostsRef.current = next.hosts;
+    probesRef.current = next.probes;
+    list(next.hosts);
+    setProbes(next.probes);
   }
   function forgetHost(nodeId: string) {
     clearWaitTimer(nodeId);
@@ -451,6 +465,7 @@ function App() {
                 testHost={testHost}
                 clearProbeFeedback={clearProbeFeedback}
                 forgetHost={forgetHost}
+                replaceHost={replaceHost}
                 online={!error && !!cfg}
                 refresh={refresh}
                 probing={probing}
