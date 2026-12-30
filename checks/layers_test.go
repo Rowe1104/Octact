@@ -124,6 +124,12 @@ func forbidden(p pkg) error {
 			}
 			continue
 		}
+		if dep == "octact/core/internal/statusdiag" {
+			switch p.ImportPath {
+			case "octact/core/app", "octact/core/internal/node", "octact/core/internal/transport", "octact/core/internal/audit", "octact/core/internal/mcp":
+				continue
+			}
+		}
 		allowed := false
 		switch p.ImportPath {
 		case "octact/platform/windows", "octact/platform/linux":
@@ -174,6 +180,8 @@ func forbidden(p pkg) error {
 
 func TestForbiddenImports(t *testing.T) {
 	for _, bad := range []pkg{
+		{ImportPath: "octact/core/internal/statusdiag", Imports: []string{"net"}},
+		{ImportPath: "octact/core/internal/statusdiag", Imports: []string{"octact/core/internal/node"}},
 		{ImportPath: "octact/core/internal/setup", Imports: []string{"octact/core/internal/node"}},
 		{ImportPath: "octact/core/internal/mcp", Imports: []string{"octact/core/internal/setup"}},
 		{ImportPath: "octact/skills", Imports: []string{"octact/core/internal/cli"}},

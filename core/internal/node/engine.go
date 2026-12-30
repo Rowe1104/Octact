@@ -10,7 +10,6 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -31,6 +30,7 @@ import (
 	"octact/core/internal/localapi"
 	"octact/core/internal/protocol"
 	"octact/core/internal/setup"
+	"octact/core/internal/statusdiag"
 	"octact/core/internal/transport"
 	"octact/core/ports"
 )
@@ -262,7 +262,7 @@ func (e *Engine) Start(parent context.Context) error {
 		IdleTimeout:       60 * time.Second,
 		MaxHeaderBytes:    16384,
 		ConnState:         e.track,
-		ConnContext:       peerConnContext,
+		ConnContext:       timedPeerContext,
 		BaseContext:       func(net.Listener) context.Context { return ctx },
 		TLSNextProto:      make(map[string]func(*http.Server, *tls.Conn, http.Handler)),
 	}
@@ -520,18 +520,40 @@ func (e *Engine) peerSource(r *http.Request) string {
 func (e *Engine) handlePeer(w http.ResponseWriter, r *http.Request) {
 	conn, _ := r.Context().Value(peerConnKey{}).(net.Conn)
 	stream, quicStream := conn.(*directStream)
+	var t *statusdiag.Trace
+	if r.Method == "GET" && r.URL.Path == "/v2/status" && r.URL.RawQuery == "" && statusdiag.Enabled() {
+		ctx, trace := statusdiag.Begin(r.Context(), "inbound")
+		t = trace
+		r = r.WithContext(ctx)
+		if c, ok := ctx.Value(timingKey{}).(connectionTiming); ok {
+			if !c.accept.IsZero() {
+				t.At("accept", c.accept, c.id)
+			}
+			t.At("http_conn", c.http, c.id)
+			t.Value("request", int64(c.path))
+			if quicStream && stream.Stream != nil {
+				t.Value("stream", int64(stream.StreamID()))
+			}
+		}
+		defer t.Mark("handler_return")
+	}
+	t.Mark("authorize")
 	e.inbound.mu.Lock()
 	if !e.peerAuthorized(r) || quicStream && stream.peer != r.Header.Get("X-Octact-Peer") {
 		e.inbound.mu.Unlock()
-		e.log.Record(audit.DirectionInbound, e.peerSource(r), "local", "host_status", 0, "ERR_AUTH")
+		t.Mark("auth_failed")
+		e.log.RecordTimed(t, audit.DirectionInbound, e.peerSource(r), "local", "host_status", 0, "ERR_AUTH")
 		w.Header().Set("Connection", "close")
 		w.WriteHeader(http.StatusUnauthorized)
 		return
 	}
 	e.inbound.record(r, conn)
 	e.inbound.mu.Unlock()
+	t.Mark("authorized")
 	if !quicStream && isControlPath(r.URL.Path) {
+		t.Mark("answer")
 		e.answerLinks(w, r)
+		t.Mark("answered")
 	}
 	switch {
 	case strings.HasPrefix(r.URL.Path, blockPath):
@@ -557,23 +579,29 @@ func (e *Engine) handlePeer(w http.ResponseWriter, r *http.Request) {
 
 func (e *Engine) handlePeerStatus(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
+	t := statusdiag.From(r.Context())
 	source := e.peerSource(r)
+	t.Mark("collect")
 	v, err := e.localStatus()
+	t.Result("collected", err)
 	if err != nil {
-		e.log.Record(audit.DirectionInbound, source, "local", "host_status", time.Since(start), "ERR_STATUS")
+		e.log.RecordTimed(t, audit.DirectionInbound, source, "local", "host_status", time.Since(start), "ERR_STATUS")
 		w.WriteHeader(http.StatusInternalServerError)
 		return
 	}
 	raw, err := json.Marshal(v)
+	t.Result("encoded", err)
 	if err != nil {
-		e.log.Record(audit.DirectionInbound, source, "local", "host_status", time.Since(start), "ERR_IO")
+		e.log.RecordTimed(t, audit.DirectionInbound, source, "local", "host_status", time.Since(start), "ERR_IO")
 		w.WriteHeader(http.StatusInternalServerError)
 		return
 	}
-	e.log.Record(audit.DirectionInbound, source, "local", "host_status", time.Since(start), "")
+	e.log.RecordTimed(t, audit.DirectionInbound, source, "local", "host_status", time.Since(start), "")
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
-	_, _ = w.Write(append(raw, '\n'))
+	t.Mark("write")
+	_, err = w.Write(append(raw, '\n'))
+	t.Result("wrote", err)
 }
 
 func isRemoteCallable(action string) bool {
@@ -714,7 +742,10 @@ func (e *Engine) remoteStatus(parent context.Context, h config.Host) (Status, st
 
 func (e *Engine) probeStatus(parent context.Context, h config.Host, namedMCP bool) (Status, string, error) {
 	deadline := time.Now().Add(transport.StatusProbeTimeout)
-	pc := e.getPeerClient(h)
+	t := statusdiag.From(parent)
+	t.Mark("peer")
+	pc := e.peerFor(h, t)
+	t.Mark("peer_ready")
 	req, err := http.NewRequestWithContext(parent, "GET", "https://"+h.LANAddr+"/v2/status", nil)
 	if err != nil {
 		return Status{}, "", errOffline
@@ -771,6 +802,7 @@ func (e *Engine) probeStatus(parent context.Context, h config.Host, namedMCP boo
 			trial = transport.WithPreparedStatus(trial)
 		}
 		start := time.Now()
+		t.At("attempt", start, int64(p))
 		var local, remote netip.Addr
 		var sample connectionSample
 		trial = httptrace.WithClientTrace(trial, &httptrace.ClientTrace{GotConn: func(info httptrace.GotConnInfo) {
@@ -778,12 +810,17 @@ func (e *Engine) probeStatus(parent context.Context, h config.Host, namedMCP boo
 			remote = addrIP(info.Conn.RemoteAddr())
 			sample = e.observeConnection(p, info.Conn)
 		}})
-		res, used, err := pc.send(req.WithContext(trial), p)
-		trace := namedMCP && os.Getenv("OCTACT_TRACE_STATUS") == "1"
-		if trace {
-			// Do not log request metadata, addresses, credentials or error text.
-			fmt.Fprintf(os.Stderr, "octact status path=%s acquired=%t attempt_ms=%d\n",
-				p.String(), used, time.Since(start).Milliseconds())
+		wire := req.WithContext(trial)
+		if t != nil {
+			wire = traceRequest(wire, t)
+		}
+		res, used, err := pc.send(wire, p)
+		if t != nil {
+			end := time.Now()
+			t.At("sent", end, int64(p))
+			if namedMCP {
+				statusdiag.Attempt(p.String(), used, end.Sub(start))
+			}
 		}
 		if errors.Is(err, errAuth) {
 			stop()
@@ -795,15 +832,21 @@ func (e *Engine) probeStatus(parent context.Context, h config.Host, namedMCP boo
 			res.Body.Close()
 			var status Status
 			valid := readErr == nil && len(data) < 16384 && res.StatusCode == http.StatusOK && json.Unmarshal(data, &status.peerStatus) == nil
-			if trace {
-				fmt.Fprintf(os.Stderr, "octact status body_ms=%d decoded=%t expired=%t\n",
-					time.Since(bodyStart).Milliseconds(), valid, trial.Err() != nil)
+			if t != nil {
+				end := time.Now()
+				t.At("body", bodyStart, 0)
+				t.At("decoded", end, 0)
+				if namedMCP {
+					statusdiag.Body(end.Sub(bodyStart), valid, trial.Err() != nil)
+				}
 			}
 			if valid && status.NodeID != h.NodeID {
+				t.Mark("mismatch")
 				stop()
 				return Status{}, "", errAuth
 			}
 			if valid && trial.Err() == nil {
+				t.Mark("verified")
 				stop()
 				pc.success(p, statusProbe, time.Since(start), 0)
 				// Never trust a peer's claims about the caller's connection.
@@ -1020,6 +1063,14 @@ func peerArgs(action string, raw json.RawMessage) json.RawMessage {
 
 func (e *Engine) dispatch(ctx context.Context, source, action string, data json.RawMessage) (v any, err error) {
 	start := time.Now()
+	var trace *statusdiag.Trace
+	if action == "host_status" && source == "mcp" {
+		trace = statusdiag.From(ctx)
+		if trace == nil {
+			ctx, trace = statusdiag.Begin(ctx, "named")
+		}
+		defer trace.Mark("dispatch_return")
+	}
 	direction, hostID := audit.DirectionLocal, "local"
 	defer func() {
 		// Successful local UI reads are frequent and carry no state change.
@@ -1031,7 +1082,7 @@ func (e *Engine) dispatch(ctx context.Context, source, action string, data json.
 		if err != nil {
 			code = err.Error()
 		}
-		e.log.Record(direction, source, hostID, action, time.Since(start), code)
+		e.log.RecordTimed(trace, direction, source, hostID, action, time.Since(start), code)
 	}()
 
 	// Route remote-capable business actions when "host" targets a remote node.

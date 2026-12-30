@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"octact/core/internal/config"
+	"octact/core/internal/statusdiag"
 	"octact/core/internal/transport"
 )
 
@@ -125,7 +126,9 @@ func (e *Engine) primeHost(h config.Host) {
 		go func() {
 			ctx, stop := context.WithTimeout(pc.dialCtx, transport.LANDialTimeout)
 			defer stop()
+			ctx, t := statusdiag.Begin(ctx, "preflight")
 			_, _, _ = e.remoteStatus(ctx, current)
+			t.Mark("preflight_done")
 		}()
 	}
 	if e.mesh == nil || pc.pools[mesh] == nil {

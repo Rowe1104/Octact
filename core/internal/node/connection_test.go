@@ -194,17 +194,21 @@ func TestConnectionIgnoresPeerClaims(t *testing.T) {
 	e, h, _ := adaptivePair(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprintf(w, `{"node_id":%q,"connection":"quic","latency_ms":-1,"network_scope":"wan","transport_protocol":{"spoof":true}}`, <-id)
 	}))
-	id <- h.NodeID
 	h.Alias = "lab"
 	if err := e.store.Put(h); err != nil {
 		t.Fatal(err)
 	}
-	v, err := e.dispatch(t.Context(), "ui", "host_status", []byte(`{"host":"lab"}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	st := v.(Status)
-	if st.Connection != "lan" || st.Latency == nil || *st.Latency < 0 || st.connectionInfo != (connectionInfo{"unknown", "tcp"}) {
-		t.Fatal("peer controlled local observations")
+	// The named MCP trace and the per-request connection sample must coexist.
+	t.Setenv("OCTACT_TRACE_STATUS", "1")
+	for _, source := range []string{"ui", "mcp"} {
+		id <- h.NodeID
+		v, err := e.dispatch(t.Context(), source, "host_status", []byte(`{"host":"lab"}`))
+		if err != nil {
+			t.Fatal(source, err)
+		}
+		st := v.(Status)
+		if st.Connection != "lan" || st.Latency == nil || *st.Latency < 0 || st.connectionInfo != (connectionInfo{"unknown", "tcp"}) {
+			t.Fatal(source, "peer controlled local observations")
+		}
 	}
 }
