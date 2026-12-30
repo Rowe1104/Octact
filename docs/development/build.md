@@ -30,9 +30,19 @@ PowerShell 通过 `$env:CGO_ENABLED='0'` 等设置环境。测试本机入口前
 
 ## Linux 桌面构建依赖
 
-桌面打包需要目标架构的 C 编译器及 libx11-dev、libxext-dev、libxtst-dev、libxss-dev。发布任务在 Linux 原生构建机准备这些开发包。交叉构建时可用 CC 指定含目标和 sysroot 参数的编译器命令。构建脚本不下载这些依赖。只有桌面 Helper 的 x11.so 使用动态链接，Go 节点仍以 CGO_ENABLED=0 构建。
+桌面打包需要目标架构的 C 编译器及 libx11-dev、libxext-dev、libxtst-dev、libxss-dev。发布任务在 Linux 原生构建机准备这些开发包。交叉构建时可用 CC 指定含目标和 sysroot 参数的编译器命令。构建脚本不下载这些依赖。桌面 x11.so 与独立 OCR Helper 使用动态链接，Go 节点仍以 CGO_ENABLED=0 构建。
 
 packaging/desktop.py 对 gui-helper、portal.py、x11.so 分别计算 SHA-256 并写入 main.helperSHA256、main.portalSHA256 和 main.x11SHA256。应同时核对桌面归档、解包后的 /usr/libexec/octact 和安装包内节点的绑定。只替换其中一个文件会使启动校验失败。不要用 CLI 独立包代替目标桌面程序。
+
+## 桌面内置离线 OCR
+
+四个桌面目标均在相应架构的原生构建机上打包。需要 CMake 3.16+ 和 C++17 编译器。Windows 默认使用 Visual Studio，已有 MinGW-w64 工具链时也可设置 CMAKE_GENERATOR=Ninja。Windows OCR Helper 和随包 ONNX Runtime 均静态链接各自的 C/C++ 运行库，无需单独安装 VC++ Redistributable。Linux deb 依赖 libstdc++6 与 libgcc-s1。独立 CLI 不打包 OCR Helper 或模型，Linux 无头仍为静态 ELF。
+
+[桌面打包脚本](../../packaging/desktop.py)自动构建 [OCR Helper](../../platform/ocr/README.md) 并对原生运行库执行空白帧测试。构建阶段从 [固定来源](../../packaging/release/ocr.py) 获取 Microsoft ONNX Runtime CPU 1.23.2 SDK、PaddlePaddle 检测与识别模型和字典，校验架构、大小和 SHA-256。可传 `--ocr-cache <目录>` 复用已验证输入，加 `--offline` 时缺文件即失败。构建机首次准备缓存需要联网，目标机识别不下载任何数据。
+
+Windows 构建从校验过的 Microsoft 1.23.2 SDK 取头文件、MIT 许可及第三方声明。实际 CPU DLL 来自 [RapidAI/OnnxruntimeBuilder 1.23.2](https://github.com/RapidAI/OnnxruntimeBuilder/releases/tag/1.23.2) 的 VS2022 shared-mt 产物。其[工作流](https://github.com/RapidAI/OnnxruntimeBuilder/blob/8dc92191a90fab8bbb87f539e44f0f5e9a0a82df/.github/workflows/windows.yml)使用微软同版源码，[构建脚本](https://github.com/RapidAI/OnnxruntimeBuilder/blob/8dc92191a90fab8bbb87f539e44f0f5e9a0a82df/build-onnxruntime-win.ps1)启用静态 CRT。只用 Windows 系统 tar.exe（需支持 7z）读取指定 DLL。离线缓存还需匹配架构的 onnxruntime-v1.23.2-windows-vs2022-{x64 或 arm64}-shared-mt.7z。升级须同时复核上游来源、归档及 DLL 的固定摘要、许可与 SBOM。校验 Helper 和 DLL 的普通及延迟导入，禁止新增非系统依赖。未分发单独的 VC 运行库文件。
+
+Windows 安装到 resources/ocr，Linux 安装到 /usr/lib/octact-desktop/ocr。程序绑定完整九个文件的集合摘要，安装包回读时检查文件名、架构、许可、SBOM 和程序内的摘要。Windows 标准安装程序、Linux desktop deb 随应用一起覆盖与移除这些文件，无单独的发布资产。升级和卸载前请退出运行中的节点，保留实例目录。
 
 ## 本地安装包构建
 

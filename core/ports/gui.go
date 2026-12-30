@@ -25,6 +25,12 @@ type InputControlReader interface {
 	InputControls(context.Context, Window) ([]Element, GUIError)
 }
 
+// PinnedWindowReader can resolve an exact top-level ID and PID without
+// collecting the titles of unrelated applications.
+type PinnedWindowReader interface {
+	PinnedWindow(context.Context, string, string, int) (Window, GUIError)
+}
+
 type DisplayCapturer interface {
 	CaptureDisplay(context.Context, SessionInfo, Display) (image.Image, GUIError)
 }

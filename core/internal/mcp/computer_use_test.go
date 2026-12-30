@@ -76,8 +76,8 @@ func TestComputerUseStdio(t *testing.T) {
 			checkText("gui_act", descriptions["gui_act"], "ref is optional", "multiple focus reports", "address bar focus", "Recheck both address and title", `"keys":["Enter"]`)
 			checkText("gui_wait", descriptions["gui_wait"], "reuse another process", "across PIDs")
 			// Parse the examples actually exposed by tools/list, without Skills.
-			calls := regexp.MustCompile(`(process_start|gui_windows|gui_snapshot|gui_wait|gui_act) (\{[^{}]*\})`)
-			for name, min := range map[string]int{"process_start": 2, "gui_windows": 1, "gui_snapshot": 1, "gui_wait": 1, "gui_act": 2} {
+			calls := regexp.MustCompile(`(process_start|gui_windows|gui_snapshot|gui_ocr|gui_wait|gui_act) (\{[^{}]*\})`)
+			for name, min := range map[string]int{"process_start": 2, "gui_windows": 1, "gui_snapshot": 1, "gui_wait": 1, "gui_ocr": 2, "gui_act": 2} {
 				examples := calls.FindAllStringSubmatch(descriptions[name], -1)
 				if len(examples) < min {
 					t.Fatalf("missing %s examples", name)
@@ -97,6 +97,8 @@ func TestComputerUseStdio(t *testing.T) {
 			checkText("gui_windows", descriptions["gui_windows"], "has_display", "host", "pid", "window=id", "ERR_HEADLESS_DISPLAY")
 			checkText("gui_snapshot", descriptions["gui_snapshot"], "ref", "ERR_ELEMENT_STALE")
 			checkText("gui_capture", descriptions["gui_capture"], "pixels", "x,y")
+			checkText("gui_ocr", descriptions["gui_ocr"], "Read-only", "pid", "region", "point", "confidence", "Never click", "segments", "granularity", "part of a segment", "No fallback", "unknown or missing", "Never ask users to install", "basic", "enhanced", "auto", "selection_reason", "gui_snapshot")
+			checkText("init", init, "gui_ocr")
 			checkText("gui_act", descriptions["gui_act"], "foreground", "focus", "[0,1]", "delivery only", "never blindly retry")
 			_, wait := descriptions["gui_wait"]
 			if strings.Contains(init, "gui_wait") != wait {
