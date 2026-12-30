@@ -25,6 +25,9 @@ func (e *Engine) handleGUIOCR(parent context.Context, data json.RawMessage) (any
 	if ctx.Err() != nil {
 		return nil, waitError(ctx)
 	}
+	if e.ctx != nil && e.ctx.Err() != nil {
+		return nil, protocol.ErrCancelled
+	}
 	// A synchronous window provider can outlive cancellation. Bound the caller's
 	// wait, but keep the single node slot until the provider actually returns.
 	if !e.ocrBusy.CompareAndSwap(false, true) {

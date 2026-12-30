@@ -73,7 +73,7 @@ func grayBitmap(im *image.Gray) *automation {
 	return bitmaps.get(9, uintptr(unsafe.Pointer(buffer)), gray8, uintptr(im.Rect.Dx()), uintptr(im.Rect.Dy()))
 }
 
-func (platform) Recognize(ctx context.Context, im *image.Gray, language string) (ports.OCRResult, ports.GUIError) {
+func (platform) Recognize(ctx, lifetime context.Context, im *image.Gray, language string) (ports.OCRResult, ports.GUIError) {
 	out := ports.OCRResult{Engine: "Windows.Media.Ocr", Language: language, BasicUnavailable: true}
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
@@ -145,34 +145,90 @@ func (platform) Recognize(ctx context.Context, im *image.Gray, language string) 
 		return out, unavailableGUI
 	}
 	defer task.release()
-	info := task.get(0, uintptr(unsafe.Pointer(&asyncInfo)))
-	if info == nil {
+	code := waitOCRTask(ctx, lifetime, func() ocrAsyncInfo {
+		if info := task.get(0, uintptr(unsafe.Pointer(&asyncInfo))); info != nil {
+			return info
+		}
+		return nil
+	})
+	if code != "" {
+		return out, code
+	}
+	result := task.get(8) // IAsyncOperation.GetResults
+	if result == nil {
 		return out, unavailableGUI
 	}
-	defer info.release()
-	tick := time.NewTicker(10 * time.Millisecond)
-	defer tick.Stop()
+	defer result.release()
+	code = readOCRWords(ctx, result, im.Rect, &out)
+	return out, code
+}
+
+type ocrAsyncInfo interface {
+	readNumber(slot int) (int32, bool)
+	call(slot int, args ...uintptr) bool
+	release()
+}
+
+// Cancel only requests cancellation. Keep the MTA, operation and node slot
+// until Status confirms a terminal state. The caller has a separate deadline.
+// Only shutdown can abandon a task whose state never becomes observable.
+func waitOCRTask(ctx, lifetime context.Context, acquire func() ocrAsyncInfo) ports.GUIError {
+	const interval = 10 * time.Millisecond
+	delay := interval
+	timer := time.NewTimer(interval)
+	defer timer.Stop()
+	var info ocrAsyncInfo
+	sent := false
 	for {
-		switch info.number(7) { // IAsyncInfo.Status
-		case 0:
-			select {
-			case <-ctx.Done():
-				info.call(9) // Cancel
-				return out, "ERR_CANCELLED"
-			case <-tick.C:
+		if info == nil {
+			info = acquire()
+			if info != nil {
+				defer info.release()
 			}
-		case 1:
-			result := task.get(8) // IAsyncOperation.GetResults
-			if result == nil {
-				return out, unavailableGUI
+		}
+		var state int32
+		var ok bool
+		if info != nil {
+			state, ok = info.readNumber(7) // IAsyncInfo.Status
+		}
+		if ok && state >= 1 && state <= 3 {
+			if ctx.Err() != nil || lifetime.Err() != nil || state == 2 {
+				return "ERR_CANCELLED"
 			}
-			defer result.release()
-			code := readOCRWords(ctx, result, im.Rect, &out)
-			return out, code
-		default:
-			return out, "ERR_IO"
+			if state == 3 {
+				return "ERR_IO"
+			}
+			return ""
+		}
+		done := ctx.Done()
+		if ctx.Err() != nil || lifetime.Err() != nil {
+			if info != nil && !sent {
+				// The HRESULT (including failure) says nothing about completion.
+				info.call(9)
+				sent = true
+			}
+			if lifetime.Err() != nil {
+				return "ERR_CANCELLED"
+			}
+			done = nil // never spin on a closed request channel
+		}
+		if !ok || state != 0 || sent {
+			delay = min(2*delay, time.Second)
+		} else {
+			delay = interval
+		}
+		timer.Reset(delay)
+		select {
+		case <-lifetime.Done():
+			if info != nil && !sent {
+				info.call(9)
+			}
+			return "ERR_CANCELLED"
+		case <-done:
+		case <-timer.C:
 		}
 	}
+
 }
 
 // Iterate IVectorView<T>, releasing each reference before advancing.

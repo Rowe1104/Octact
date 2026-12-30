@@ -91,6 +91,9 @@ func (r *ocrRuntime) run(ctx, lifetime context.Context, host ports.OCRHelperHost
 func readOCRStatus(reader io.Reader, expected uint32) error {
 	var status uint32
 	if binary.Read(reader, binary.LittleEndian, &status) != nil {
+		if expected == 0 {
+			return protocol.ErrIO
+		}
 		return protocol.ErrUnavailable
 	}
 	if status == expected {
@@ -103,6 +106,8 @@ func readOCRStatus(reader io.Reader, expected uint32) error {
 		return protocol.ErrLimit
 	case 3:
 		return ports.GUIError("ERR_OCR_LANGUAGE_MISSING")
+	case 4:
+		return protocol.ErrIO
 	}
 	return protocol.ErrParse
 }

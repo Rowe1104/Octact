@@ -28,7 +28,7 @@ func (e *Engine) recognizeFrame(ctx context.Context, req protocol.GUIOCR, gray *
 		if !ok {
 			return none, "", protocol.ErrUnavailable
 		}
-		out, code := basic.Recognize(ctx, gray, req.Language)
+		out, code := basic.Recognize(ctx, e.ctx, gray, req.Language)
 		if code == "" {
 			return out, reason, nil
 		}

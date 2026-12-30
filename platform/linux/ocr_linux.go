@@ -14,7 +14,7 @@ import (
 
 // Tesseract is an optional target-side dependency. Never consult PATH,
 // TESSDATA_PREFIX or caller-supplied paths, environment or config files.
-func (platform) Recognize(ctx context.Context, im *image.Gray, language string) (ports.OCRResult, ports.GUIError) {
+func (platform) Recognize(ctx, _ context.Context, im *image.Gray, language string) (ports.OCRResult, ports.GUIError) {
 	const exe = "/usr/bin/tesseract"
 	out := ports.OCRResult{Engine: "tesseract", Language: "chi_sim+eng"}
 	if language == "en-US" {

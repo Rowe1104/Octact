@@ -50,6 +50,18 @@ func parseTSV(data string, frame image.Rectangle) ([]ports.OCRWord, ports.GUIErr
 		if v[0] != 5 {
 			continue
 		}
+		score, err := strconv.ParseFloat(fields[10], 64)
+		if err != nil || math.IsNaN(score) || score > 100 || score < 0 && score != -1 {
+			return nil, "ERR_PARSE"
+		}
+		if v[8] == 0 || v[9] == 0 || v[6] > frame.Dx()-v[8] || v[7] > frame.Dy()-v[9] {
+			return nil, "ERR_PARSE"
+		}
+		// Empty words still have to be well-formed, but neither consume the
+		// word budget nor advance the last visible line.
+		if strings.TrimSpace(fields[11]) == "" {
+			continue
+		}
 		if len(words) >= ports.MaxOCRWords {
 			return nil, "ERR_LIMIT"
 		}
@@ -59,10 +71,6 @@ func parseTSV(data string, frame image.Rectangle) ([]ports.OCRWord, ports.GUIErr
 			prev = key
 		}
 		word := ports.OCRWord{Line: line, Text: fields[11], Box: ports.Rect{X: v[6], Y: v[7], Width: v[8], Height: v[9]}}
-		score, err := strconv.ParseFloat(fields[10], 64)
-		if err != nil || math.IsNaN(score) || score > 100 || score < 0 && score != -1 {
-			return nil, "ERR_PARSE"
-		}
 		if score >= 0 {
 			word.Confidence = &score
 		}

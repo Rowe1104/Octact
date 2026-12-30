@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"octact/core/internal/audit"
 	"octact/core/internal/mcp"
@@ -46,7 +48,7 @@ type ocrHost struct {
 	recognize func(*image.Gray, string) (ports.OCRResult, ports.GUIError)
 }
 
-func (h ocrHost) Recognize(_ context.Context, im *image.Gray, lang string) (ports.OCRResult, ports.GUIError) {
+func (h ocrHost) Recognize(_, _ context.Context, im *image.Gray, lang string) (ports.OCRResult, ports.GUIError) {
 	return h.recognize(im, lang)
 }
 
@@ -219,4 +221,54 @@ func TestOCRBudget(t *testing.T) {
 	if _, err := e.handleGUIOCR(t.Context(), data); err != protocol.ErrBusy {
 		t.Fatal(err)
 	}
+}
+
+type drainingOCRHost struct {
+	testGUIHost
+	started             atomic.Int32
+	cancelled, terminal chan struct{}
+}
+
+func (h *drainingOCRHost) Recognize(ctx, lifetime context.Context, _ *image.Gray, _ string) (ports.OCRResult, ports.GUIError) {
+	if h.started.Add(1) > 1 {
+		return ports.OCRResult{Engine: "test"}, ""
+	}
+	<-ctx.Done()
+	close(h.cancelled)
+	select {
+	case <-h.terminal:
+	case <-lifetime.Done():
+	}
+	return ports.OCRResult{}, "ERR_CANCELLED"
+}
+
+func TestOCRTimeoutHoldsSlotUntilTerminal(t *testing.T) {
+	dir := t.TempDir()
+	synctest.Test(t, func(t *testing.T) {
+		_, fixture := sampleOCR()
+		host := &drainingOCRHost{testGUIHost: fixture.testGUIHost, cancelled: make(chan struct{}), terminal: make(chan struct{})}
+		e := New(host, dir, "test")
+		lifetime, stop := context.WithCancel(t.Context())
+		defer stop()
+		e.ctx = lifetime
+		request := []byte(`{"window":"42","pid":810,"mode":"basic","timeout_ms":20}`)
+		start := time.Now()
+		if _, err := e.handleGUIOCR(t.Context(), request); err != protocol.ErrTimeout || time.Since(start) != 20*time.Millisecond {
+			t.Fatal("deadline", err)
+		}
+		<-host.cancelled
+		time.Sleep(time.Minute)
+		if _, err := e.handleGUIOCR(t.Context(), request); err != protocol.ErrBusy || host.started.Load() != 1 {
+			t.Fatal("overlap after timeout", err)
+		}
+		close(host.terminal)
+		synctest.Wait()
+		if _, err := e.handleGUIOCR(t.Context(), request); err != nil || host.started.Load() != 2 {
+			t.Fatal("slot not restored", err)
+		}
+		stop()
+		if _, err := e.handleGUIOCR(t.Context(), request); err != protocol.ErrCancelled || host.started.Load() != 2 {
+			t.Fatal("accepted after shutdown", err)
+		}
+	})
 }

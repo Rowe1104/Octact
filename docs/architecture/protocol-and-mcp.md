@@ -123,7 +123,7 @@ octact v2 log_tail '{"host":"build-linux","path":"/srv/app/run.log","lines":20}'
 - 增强识别返回 engine=PP-OCRv6_small，granularity=segment，仅返回 segments 数组。language=multilingual，requested_language 仍回显请求值或默认值，不保证只识别该语种。每项的 line 是输出段从 1 开始的顺序号，不推断多个段是否属于同一印刷行。text、box 和可选 point 均只描述完整段。不得按字符数推算局部位置。空 segments 是未识别到文字，不能解释为界面为空。调用方不能指定模型文件或路径。增强失败保留错误，不切换到基础。
 - confidence_kind=ctc_mean_0_100 表示 CTC 贪心去重并移除 blank 后的符号分数均值乘 100，低于 50 的段不输出。基础 Tesseract 用 tesseract_tsv_0_100，基础 Windows 无分数，分数不跨引擎比较。确认设备号、金额、I/1、O/0、下划线与小数点须查独立证据。即使只返回一个候选，也可能漏掉同名按钮。
 - 设 R 为 window.physical，C 为 window.client_physical。scale_x = width / region.width。框中心换算为 `x = (R.x + region.x + (box.x + box.width/2)/scale_x - C.x)/C.width`，y 用独立的 scale_y 同理。保留负屏幕原点，不重复乘 DPI 或补半像素。仅整个词框或段框在有效客户区内才给 point（gui_act 的归一化 x,y）。例如找到唯一 Order 后，复读同区并核对窗口、前台、焦点、遮挡和几何。只有单独获准且确认命中控件才可操作，之后用新快照或同区识别复核。不自动执行文字或用框代替控件引用。
-- timeout_ms 为 1 到 30000，默认 10000，覆盖目标端捕获与识别。ERR_TIMEOUT 或 ERR_CANCELLED 后同步系统调用可能晚返回，未释放时同节点其他 OCR 返回 ERR_BUSY。无显示 ERR_HEADLESS_DISPLAY，锁屏或拒绝保留平台错误。窗口身份不符 ERR_WINDOW_NOT_FOUND，帧或几何失效 ERR_CAPTURE_INVALID，选区越界 ERR_INVALID_PARAMS，MCP 参数形状错误为 -32602。缺引擎或 Helper 返回 ERR_UNAVAILABLE，缺语言数据 ERR_OCR_LANGUAGE_MISSING。引擎执行、解析、编码失败分别可返回 ERR_IO、ERR_PARSE、ERR_ENCODING。
+- timeout_ms 为 1 到 30000，默认 10000，覆盖目标端捕获与识别。ERR_TIMEOUT 或 ERR_CANCELLED 后同步系统调用可能晚返回，未释放时同节点其他 OCR 返回 ERR_BUSY。Windows 基础引擎取消只发一次请求，须确认 WinRT 已完成、已取消或失败才释放名额。取消失败、状态不可读或长时间运行时，单个工作线程退避到每秒检查一次，不另开任务。无法确认终态时该节点持续忙，退出节点才停止等待并拒绝新请求。无显示 ERR_HEADLESS_DISPLAY，锁屏或拒绝保留平台错误。窗口身份不符 ERR_WINDOW_NOT_FOUND，帧或几何失效 ERR_CAPTURE_INVALID，选区越界 ERR_INVALID_PARAMS，MCP 参数形状错误为 -32602。缺引擎或 Helper 返回 ERR_UNAVAILABLE，缺语言数据 ERR_OCR_LANGUAGE_MISSING。增强引擎在 OCR1 就绪后推理失败或管道中断返回 ERR_IO，丢弃该会话，不重试当前帧。解析和编码失败分别可返回 ERR_PARSE、ERR_ENCODING。
 
 ## 节点间传输协商
 

@@ -53,6 +53,32 @@ func TestCatalogAndExamples(t *testing.T) {
 	}
 }
 
+func TestEmbeddedOCRExamplesPinSameTarget(t *testing.T) {
+	var modes []string
+	for _, skill := range skills.All() {
+		if skill.Name != "octact-computer-use" {
+			continue
+		}
+		for i, s := range strings.Split(skill.Content, "\x60") {
+			if i%2 == 0 {
+				continue
+			}
+			data, ok := strings.CutPrefix(s, "gui_ocr ")
+			if !ok {
+				continue
+			}
+			req, valid := protocol.ParseGUIOCR([]byte(data))
+			if !valid || req.Host != "win" || req.Window != "42" || req.PID != 810 {
+				t.Errorf("unexpected OCR example target: %s", s)
+			}
+			modes = append(modes, req.Mode)
+		}
+	}
+	if !reflect.DeepEqual(modes, []string{"basic", "enhanced", "auto"}) {
+		t.Fatal(modes)
+	}
+}
+
 func TestRPC(t *testing.T) {
 	var called string
 	var input object

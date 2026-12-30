@@ -9,7 +9,9 @@ import (
 // OCRHost receives only the requested, tightly packed Gray8 crop. Words are
 // in reading order, with one-based line numbers and half-open image boxes.
 type OCRHost interface {
-	Recognize(context.Context, *image.Gray, string) (OCRResult, GUIError)
+	// A cancelled request still owns the OCR slot until the provider
+	// returns. The separate node lifetime ends only on shutdown.
+	Recognize(ctx, lifetime context.Context, frame *image.Gray, language string) (OCRResult, GUIError)
 }
 
 const MaxOCRWords = 4096

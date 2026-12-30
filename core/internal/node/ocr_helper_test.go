@@ -63,6 +63,8 @@ func TestOCRBadHelperFrames(t *testing.T) {
 		{numbers(2), "ERR_LIMIT"},
 		{numbers(3), "ERR_OCR_LANGUAGE_MISSING"},
 		{numbers(55), "ERR_PARSE"},
+		{numbers(0x3152434f), "ERR_IO"},
+		{numbers(0x3152434f, 4), "ERR_IO"},
 		{numbers(0x3152434f, 0, 513), "ERR_LIMIT"},
 		{numbers(0x3152434f, 0, 1, 0, 0, 1, 1, 800000, 65537), "ERR_LIMIT"},
 		{numbers(0x3152434f, 0, 1, 0, 0, 1, 1, 1000001, 1), "ERR_PARSE"},
@@ -72,7 +74,7 @@ func TestOCRBadHelperFrames(t *testing.T) {
 	} {
 		var sent bytes.Buffer
 		_, err := exchangeOCR(&ports.OCRPipe{Reader: bytes.NewReader(tc.input), Writer: &sent}, image.NewGray(image.Rect(0, 0, 2, 2)), true)
-		if err == nil || err.Error() != tc.code || len(tc.input) <= 4 && sent.Len() > 0 {
+		if err == nil || err.Error() != tc.code || !bytes.HasPrefix(tc.input, []byte("OCR1")) && sent.Len() > 0 {
 			t.Fatal(tc.code, err, sent.Len())
 		}
 	}
@@ -184,5 +186,26 @@ func TestOCRHelperInterruption(t *testing.T) {
 				t.Fatal("blocked IO")
 			}
 		})
+	}
+}
+
+func TestOCRInferenceFailureDiscardsSession(t *testing.T) {
+	var r ocrRuntime
+	defer r.shutdown()
+	var starts, stops int
+	launcher := testLauncher(func(string) (*ports.OCRPipe, error) {
+		starts++
+		replies := numbers(0x3152434f, 0, 0, 4)
+		return &ports.OCRPipe{Reader: bytes.NewReader(replies), Writer: io.Discard, Stop: sync.OnceFunc(func() { stops++ })}, nil
+	})
+	run := func() error {
+		_, err := r.run(t.Context(), t.Context(), launcher, "verified", image.NewGray(image.Rect(0, 0, 2, 2)))
+		return err
+	}
+	if run() != nil || run() != protocol.ErrIO || starts != 1 || stops != 1 {
+		t.Fatal("failed session not discarded")
+	}
+	if run() != nil || starts != 2 {
+		t.Fatal("fresh request did not restart")
 	}
 }

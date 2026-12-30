@@ -1,12 +1,13 @@
 #define ORT_API_MANUAL_INIT
 #define NOMINMAX
-#include "image.h"
+#include "protocol.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iostream>
 #include <numeric>
 #include <onnxruntime_cxx_api.h>
 #ifdef _WIN32
@@ -24,9 +25,8 @@ using namespace ocr;
 namespace fs = std::filesystem;
 
 struct Unavailable {};
-struct DictionaryError {};
 
-// The node sets cwd to its verified component lease and supplies no search
+// The node sets cwd to the verified bundle directory and supplies no search
 // path. Resolve only the fixed CPU runtime from that directory.
 void loadRuntime() {
   // Reject arbitrary working directories even when the executable is
@@ -178,35 +178,10 @@ struct Engine {
                int(dims[1]));
       i += n;
     }
-    regions.erase(
-        remove_if(regions.begin(), regions.end(), [](const Region &r) { return r.text.empty(); }),
-        regions.end());
     return regions;
   }
 };
 
-// Dedicated pipes. All supported targets use little-endian uint32.
-// Ready status precedes any frame, so bad components receive no pixels.
-bool send(uint32_t value) { return fwrite(&value, 4, 1, stdout) == 1; }
-void reply(const vector<Region> &regions) {
-  size_t bytes = 0;
-  for (auto &r : regions)
-    bytes += r.text.size() + 1;
-  if (bytes > 65536)
-    throw Limit{};
-  send(0);
-  send(uint32_t(regions.size()));
-  for (auto &r : regions) {
-    send(r.x);
-    send(r.y);
-    send(r.width);
-    send(r.height);
-    send(uint32_t(lround(min(1.f, r.score) * 1000000)));
-    send(uint32_t(r.text.size()));
-    fwrite(r.text.data(), 1, r.text.size(), stdout);
-  }
-  fflush(stdout);
-}
 } // namespace
 
 int main() {
@@ -218,31 +193,8 @@ int main() {
   rlimit limit{0, 0};
   setrlimit(RLIMIT_CORE, &limit);
 #endif
-  try {
+  return ocr::serve(std::cin, std::cout, [] {
     loadRuntime();
-    Engine engine;
-
-    send(0x3152434f);
-    fflush(stdout); // OCR1
-    uint32_t header[2];
-    while (fread(header, 4, 2, stdin) == 2) {
-      auto w = header[0], h = header[1];
-      if (!w || !h || w > 4096 || h > 4096 || w * h > (8u << 20))
-        throw Limit{};
-      Frame frame{int(w), int(h), vector<uint8_t>(w * h)};
-      if (fread(frame.pixels.data(), 1, w * h, stdin) != w * h)
-        return 1;
-      reply(engine.recognize(frame));
-    }
-    return 0;
-  } catch (const Limit &) {
-    send(2);
-  } catch (const DictionaryError &) {
-    send(3);
-  } catch (const bad_alloc &) {
-    send(2);
-  } catch (...) {
-    send(1);
-  }
-  return 1;
+    return Engine{};
+  });
 }
