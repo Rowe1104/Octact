@@ -37,7 +37,10 @@ sh install.sh --version v0.4.0 --dry-run &&
 
 ## 在线检查与下载
 
-**v0.3.0 不支持在线升级到 v0.4.0**，请按[升级指南](development/updates.md)手动安装。Linux 在线下载只选 deb。静态版须停用节点和 MCP 后手动校验替换，或使用同版脚本和原安装位置。
+**v0.3.0 不支持在线升级到 v0.4.0**，请按[升级指南](development/updates.md)手动安装。Linux 在线下载只选 deb。升级静态 CLI 前，先确认实际使用的可执行文件路径，停止节点和 MCP 进程。
+
+- 直接从任意目录运行时，按目标版本的 `SHA256SUMS` 校验同架构静态归档，解压后手动替换原文件。
+- 仅当原路径为 `DIR/bin/octact` 时才可用目标版本的脚本原位升级。将 `tag` 设为目标标签，用实际前缀预演，例如 `sh install.sh --version "$tag" --method tar --prefix /opt/octact --dry-run`。确认显示 `(tar) -> /opt/octact/bin/octact` 且与原路径一致后，才去掉 `--dry-run` 执行。该命令不会更新 `/opt/octact/octact`。
 
 运行 `octact update check` 检查正式版本，或用 `octact update download <已存在的目录>` 下载本机对应的安装包。命令行保留同名文件，下载后由你手动安装。只从 Octact 官方 GitHub Release 获取文件。检查会先读取最新正式版链接，当前版本相同或更高时无需调用 GitHub API。
 
