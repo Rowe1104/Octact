@@ -16,7 +16,11 @@ import { applyDocumentLocale, type MessageKey } from "./i18n.ts";
 import { useUpdater } from "./update.tsx";
 import { SettingsPage } from "./preferences.tsx";
 import { Home } from "./home.tsx";
-import { HostProbeTracker, type HostProbeMap } from "./host-probe.ts";
+import {
+  HostProbeTracker,
+  PROBE_WAIT_DELAY_MS,
+  type HostProbeMap,
+} from "./host-probe.ts";
 import { IntegrationPage } from "./integration.tsx";
 import { AuditPage } from "./audit.tsx";
 import "./styles.css";
@@ -39,7 +43,14 @@ function App() {
     [probes, setProbes] = useState<HostProbeMap>({});
   const hostsRef = useRef<Host[]>([]),
     probesRef = useRef<HostProbeMap>({}),
-    tracker = useRef(new HostProbeTracker());
+    tracker = useRef(new HostProbeTracker()),
+    waitTimers = useRef<Map<string, { seq: number; timer: number }>>(new Map());
+  function clearWaitTimer(nodeId: string, seq?: number) {
+    const entry = waitTimers.current.get(nodeId);
+    if (!entry || (seq !== undefined && entry.seq !== seq)) return;
+    window.clearTimeout(entry.timer);
+    waitTimers.current.delete(nodeId);
+  }
   const [error, fail] = useState<{ raw: unknown }>(),
     [probing, busy] = useState(false),
     [notice, notify] = useState<{ raw: unknown }>();
@@ -69,6 +80,7 @@ function App() {
           data,
           probesRef.current,
         );
+        for (const id of merged.prunedIds) clearWaitTimer(id);
         hostsRef.current = merged.hosts;
         probesRef.current = merged.probes;
         list(merged.hosts);
@@ -86,14 +98,29 @@ function App() {
     if (!hostsRef.current.some((h) => h.node_id === nodeId)) return;
     const seq = tracker.current.beginProbe(nodeId);
     if (seq === null) return;
+    clearWaitTimer(nodeId);
     const starting: HostProbeMap = {
       ...probesRef.current,
-      [nodeId]: { testing: true, seq },
+      [nodeId]: { testing: true, waiting: false, seq },
     };
     probesRef.current = starting;
     setProbes(starting);
+    const timer = window.setTimeout(() => {
+      clearWaitTimer(nodeId, seq);
+      const next = tracker.current.markProbeWaiting(
+        nodeId,
+        seq,
+        probesRef.current,
+      );
+      if (next !== probesRef.current) {
+        probesRef.current = next;
+        setProbes(next);
+      }
+    }, PROBE_WAIT_DELAY_MS);
+    waitTimers.current.set(nodeId, { seq, timer });
     try {
       const res = await api("host_status", { host: nodeId });
+      clearWaitTimer(nodeId, seq);
       const next = tracker.current.finishProbeSuccess(
         nodeId,
         seq,
@@ -106,6 +133,7 @@ function App() {
       list(next.hosts);
       setProbes(next.probes);
     } catch (e) {
+      clearWaitTimer(nodeId, seq);
       const next = tracker.current.finishProbeFailure(
         nodeId,
         seq,
@@ -128,6 +156,7 @@ function App() {
     setProbes(next);
   }
   function forgetHost(nodeId: string) {
+    clearWaitTimer(nodeId);
     const nextProbes = tracker.current.forgetHost(nodeId, probesRef.current);
     probesRef.current = nextProbes;
     setProbes(nextProbes);
@@ -175,6 +204,9 @@ function App() {
       unsubscribe();
       window.removeEventListener("message", trayChanged);
       clearInterval(timer);
+      for (const entry of waitTimers.current.values())
+        window.clearTimeout(entry.timer);
+      waitTimers.current.clear();
     };
   }, []);
   const light = theme === "light" || (theme === "system" && systemLight);

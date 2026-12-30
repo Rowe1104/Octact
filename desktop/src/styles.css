@@ -1174,11 +1174,11 @@ header h1 {
   border-color: color-mix(in srgb, var(--accent) 55%, var(--edge));
 }
 .host-stats {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 5px 6px;
+  column-gap: 8px;
+  row-gap: 4px;
   margin-top: auto;
   min-width: 0;
 }
@@ -1188,7 +1188,6 @@ header h1 {
   flex-wrap: wrap;
   gap: 5px;
   min-width: 0;
-  flex: 1 1 auto;
 }
 .host-facts .tag {
   margin-left: 0;
@@ -1210,11 +1209,39 @@ header h1 {
 .host-metrics {
   display: inline-flex;
   align-items: center;
+  justify-content: flex-end;
   gap: 4px;
-  margin-left: auto;
   flex: none;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
+}
+.host-readout {
+  display: inline-grid;
+  align-items: center;
+  justify-items: end;
+  min-height: 21px;
+}
+.host-readout > *,
+.host-readout::before,
+.host-readout::after {
+  grid-area: 1 / 1;
+}
+.host-readout::before {
+  content: attr(data-wait-sizer);
+  visibility: hidden;
+  pointer-events: none;
+  padding-left: 11px;
+  font-size: 12px;
+  font-weight: 550;
+  white-space: nowrap;
+}
+.host-readout[data-latency-sizer]::after {
+  content: attr(data-latency-sizer);
+  visibility: hidden;
+  pointer-events: none;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 .host-latency {
   font-variant-numeric: tabular-nums;
@@ -1273,13 +1300,32 @@ header h1 {
 .host-metrics .host-probe[aria-label][aria-disabled="true"]:active {
   transform: none;
 }
-.probe-spinner {
+.host-test-btn.is-testing {
+  cursor: progress;
+}
+.probe-spinner,
+.host-test-icon {
   display: inline-flex;
   align-items: center;
   justify-content: center;
 }
+.host-test-label {
+  display: inline-grid;
+  align-items: center;
+  justify-items: center;
+}
+.host-test-label > span,
+.host-test-label::after {
+  grid-area: 1 / 1;
+  white-space: nowrap;
+}
+.host-test-label::after {
+  content: attr(data-sizer);
+  visibility: hidden;
+  pointer-events: none;
+}
 .probe-spinner svg,
-.test-busy svg {
+.test-busy .host-test-icon svg {
   animation: spin 0.9s linear infinite;
 }
 .tag.scope-lan {

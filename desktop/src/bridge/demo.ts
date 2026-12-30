@@ -292,13 +292,15 @@ export function createDemo(): Call {
       "local",
       "lan",
       "quic",
-      "easytier-p2p",
+      "easytier",
       "quic",
-      "easytier-relay",
+      "easytier",
       "",
     ][i];
+    // Production EasyTier virtual TCP does not expose underlying physical route
+    // evidence, so EasyTier demo hosts report network_scope="unknown".
     const network_scope = (
-      [undefined, "lan", "lan", "wan", "wan", "wan", undefined] as const
+      [undefined, "lan", "lan", "unknown", "wan", "unknown", undefined] as const
     )[i];
     const transport_protocol = (
       [undefined, "tcp", "quic", "tcp", "quic", "tcp", undefined] as const

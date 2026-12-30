@@ -464,7 +464,8 @@ function HostDetails({
   const [mode, set] = useState(""),
     [alias, rename] = useState(h.alias),
     [code, change] = useState("");
-  const testing = !!probe?.testing;
+  const testing = !!probe?.testing,
+    waiting = testing && !!probe?.waiting;
   const tested =
     !testing && probe?.outcome === "ok"
       ? probe.latencyMs !== undefined
@@ -539,6 +540,7 @@ function HostDetails({
           <HostTestButton
             busy={busy}
             testing={testing}
+            waiting={waiting}
             onTest={() => {
               select("");
               onTest();

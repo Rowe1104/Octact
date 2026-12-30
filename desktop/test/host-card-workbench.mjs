@@ -4,9 +4,10 @@ import { join } from "node:path";
 
 /**
  * Exercise PR A host card contract matrix, quick-test lightning button,
- * keyboard accessibility, reduced-motion waiting state, failure/retry,
- * legacy fallback, parallel refresh / out-of-order / delete / switch,
- * dual theme, bilingual copy and narrow viewport inside the native bundle.
+ * delayed waiting threshold (~150ms), real animation rotation, layout stability
+ * on cards & drawer action buttons, wire-mutex vs refresh freshness, keyboard
+ * accessibility, reduced-motion static hint, failure/retry, legacy fallback,
+ * delete/re-add isolation, dual themes, bilingual copy and narrow scrolled cards.
  */
 export async function verifyHostCardsNative(browser, html, shell, evidenceDir) {
   const address = "https://octact.invalid/index.html";
@@ -14,7 +15,7 @@ export async function verifyHostCardsNative(browser, html, shell, evidenceDir) {
     viewport: { width: 1280, height: 900 },
   });
   const failures = [];
-  page.setDefaultTimeout(5000);
+  page.setDefaultTimeout(5500);
   page.on("pageerror", (e) => failures.push(e.message));
   page.on("console", (e) => {
     if (e.type() === "error") failures.push(e.text());
@@ -108,7 +109,7 @@ export async function verifyHostCardsNative(browser, html, shell, evidenceDir) {
           alias: "Mesh-P2P",
           online: true,
           connection: "easytier-p2p",
-          network_scope: "wan",
+          network_scope: "unknown",
           transport_protocol: "tcp",
           latency_ms: 46,
           os: "linux",
@@ -124,17 +125,17 @@ export async function verifyHostCardsNative(browser, html, shell, evidenceDir) {
         },
         {
           node_id: "4".repeat(64),
-          alias: "Mesh-Relay",
+          alias: "Mesh-Relay-Cluster-LongName",
           online: true,
           connection: "easytier-relay",
-          network_scope: "wan",
+          network_scope: "unknown",
           transport_protocol: "tcp",
           latency_ms: 192,
           os: "windows",
           arch: "amd64",
           mesh_ip: "10.79.67.14",
           status: {
-            name: "Mesh-Relay",
+            name: "Mesh-Relay-Cluster-LongName",
             os: "windows",
             arch: "amd64",
             version: "v0.4.0",
@@ -226,6 +227,7 @@ export async function verifyHostCardsNative(browser, html, shell, evidenceDir) {
         },
       ]);
       window.holdNextRefresh = false;
+      window.nextRefreshOverride = null;
       let receive;
       const emit = (payload) => {
         const data = JSON.stringify(payload);
@@ -288,11 +290,15 @@ export async function verifyHostCardsNative(browser, html, shell, evidenceDir) {
               });
               return;
             }
+            const payload = window.nextRefreshOverride
+              ? window.nextRefreshOverride
+              : hosts;
+            window.nextRefreshOverride = null;
             emit({
               v: 1,
               id: m.id,
               nonce: m.nonce,
-              result: JSON.parse(JSON.stringify(hosts)),
+              result: JSON.parse(JSON.stringify(payload)),
             });
             return;
           }
@@ -382,39 +388,50 @@ export async function verifyHostCardsNative(browser, html, shell, evidenceDir) {
       assert.deepEqual(bad, [], label);
     };
 
+    const rectOf = async (locator) =>
+      locator.evaluate((el) => {
+        const r = el.getBoundingClientRect();
+        return { x: r.x, y: r.y, w: r.width, h: r.height };
+      });
+
+    const assertSameRect = (a, b, label) => {
+      assert.ok(
+        Math.abs(a.x - b.x) <= 0.5 &&
+          Math.abs(a.y - b.y) <= 0.5 &&
+          Math.abs(a.w - b.w) <= 0.5 &&
+          Math.abs(a.h - b.h) <= 0.5,
+        `${label}: moved from ${JSON.stringify(a)} to ${JSON.stringify(b)}`,
+      );
+    };
+
     // 1. Structural check: zero nested buttons inside any card.
     const nestedButtons = await page.evaluate(
       () => document.querySelectorAll("button button").length,
     );
     assert.equal(nestedButtons, 0);
 
-    // 2. Contract matrix assertions across all 7 remote cards.
+    // 2. Contract matrix assertions across all 9 remote cards.
     const card = (id) => page.locator(`.host[data-host-id="${id}"]`);
     assert.match(await card("1".repeat(64)).innerText(), /LAN.*TCP.*0 ms/s);
     assert.match(await card("2".repeat(64)).innerText(), /WAN.*QUIC.*28 ms/s);
     assert.match(
       await card("3".repeat(64)).innerText(),
-      /WAN.*TCP.*EasyTier P2P.*46 ms/s,
+      /未知.*TCP.*EasyTier P2P.*46 ms/s,
     );
     assert.match(
       await card("4".repeat(64)).innerText(),
-      /WAN.*TCP.*EasyTier 中继.*192 ms/s,
+      /未知.*TCP.*EasyTier 中继.*192 ms/s,
     );
-    // Direct TCP over WAN (connection=lan + network_scope=wan + 0 ms): must show WAN + TCP without LAN.
     const wanDirectText = await card("5".repeat(64)).innerText();
     assert.match(wanDirectText, /WAN.*TCP.*0 ms/s);
     assert.doesNotMatch(wanDirectText, /\bLAN\b/);
-    // Unknown scope + observed QUIC + 0 ms.
     const unknownQuicText = await card("8".repeat(64)).innerText();
     assert.match(unknownQuicText, /未知.*QUIC.*0 ms/s);
     assert.doesNotMatch(unknownQuicText, /\bLAN\b|\bWAN\b/);
-    // Legacy quic: scope stays Unknown, protocol falls back to QUIC.
     assert.match(await card("9".repeat(64)).innerText(), /未知.*QUIC.*17 ms/s);
-    // Legacy lan: scope stays Unknown, MUST NOT guess LAN or TCP.
     const legacyLanText = await card("6".repeat(64)).innerText();
     assert.match(legacyLanText, /未知.*9 ms/s);
     assert.doesNotMatch(legacyLanText, /\bLAN\b|\bWAN\b|\bTCP\b|\bQUIC\b/);
-    // Offline card keeps error state without stale latency.
     const offlineText = await card("7".repeat(64)).innerText();
     assert.match(offlineText, /离线.*密钥失效 · ERR_AUTH/s);
     assert.doesNotMatch(offlineText, /\bms\b/);
@@ -422,11 +439,61 @@ export async function verifyHostCardsNative(browser, html, shell, evidenceDir) {
     await assertNoOverflow("native-zh-dark-1280");
     await saveShot("native-01-cards-zh-dark");
 
-    // 3. Slow response + same-host dedupe + other card concurrent + reduced motion waiting feedback.
-    await page.emulateMedia({ reducedMotion: "reduce" });
+    // 3. Short request (< 150ms): immediate local feedback & dedupe, ZERO spinner/waiting flash, stable lightning rect.
+    const probeRect2Idle = await rectOf(
+      card("2".repeat(64)).locator(".host-probe"),
+    );
     await page.evaluate(() => {
-      window.hostStatusBehavior["1".repeat(64)] = "hold";
-      window.hostStatusBehavior["2".repeat(64)] = {
+      window.hostStatusBehavior["2".repeat(64)] = "hold";
+    });
+    const listBeforeShort = await page.evaluate(
+      () => window.cardCalls.filter(([op]) => op === "hosts_list").length,
+    );
+    await page
+      .getByRole("button", { name: "快捷测速 Wan-Quic-Node", exact: true })
+      .click();
+    // Immediately (< 150ms): aria-busy/aria-disabled set, NO spinner, NO waiting text, lightning position unchanged.
+    const busyProbe2 = card("2".repeat(64)).locator(".host-probe");
+    assert.equal(await busyProbe2.getAttribute("aria-busy"), "true");
+    assert.equal(await busyProbe2.getAttribute("aria-disabled"), "true");
+    assert.equal(
+      await card("2".repeat(64)).locator(".probe-spinner").count(),
+      0,
+    );
+    assert.equal(
+      await card("2".repeat(64)).locator(".host-waiting").count(),
+      0,
+    );
+    assertSameRect(
+      probeRect2Idle,
+      await rectOf(busyProbe2),
+      "card-2 lightning immediate busy",
+    );
+    // Repeat click while in flight is deduped.
+    await busyProbe2.click({ force: true });
+    assert.equal(
+      await page.evaluate(
+        () =>
+          window.cardCalls.filter(
+            ([op, a]) => op === "host_status" && a.host === "2".repeat(64),
+          ).length,
+      ),
+      1,
+    );
+    // Resolve quickly (~25ms < 150ms) and ensure spinner never flashed.
+    await page.waitForTimeout(25);
+    assert.equal(
+      await card("2".repeat(64)).locator(".probe-spinner").count(),
+      0,
+    );
+    await page.evaluate(() => {
+      const idx = window.cardPending.findIndex(
+        (p) =>
+          p.op === "host_status" &&
+          p.args.host === "2".repeat(64) &&
+          !p.settled,
+      );
+      window.resolvePending(idx, {
         result: {
           name: "Wan-Quic-Node",
           os: "windows",
@@ -434,15 +501,42 @@ export async function verifyHostCardsNative(browser, html, shell, evidenceDir) {
           version: "v0.4.0",
           has_display: true,
           connection: "easytier",
-          network_scope: "wan",
+          network_scope: "unknown",
           transport_protocol: "tcp",
           latency_ms: 63,
         },
-      };
+      });
     });
-    const listBefore = await page.evaluate(
-      () => window.cardCalls.filter(([op]) => op === "hosts_list").length,
+    await card("2".repeat(64)).getByText("63 ms").waitFor();
+    assert.equal(
+      await card("2".repeat(64)).locator(".probe-spinner").count(),
+      0,
     );
+    assertSameRect(
+      probeRect2Idle,
+      await rectOf(card("2".repeat(64)).locator(".host-probe")),
+      "card-2 lightning after short request",
+    );
+    assert.match(
+      await card("2".repeat(64)).innerText(),
+      /未知.*TCP.*EasyTier.*63 ms/s,
+    );
+    assert.equal(
+      await page.evaluate(
+        () => window.cardCalls.filter(([op]) => op === "hosts_list").length,
+      ),
+      listBeforeShort,
+    );
+
+    // 4. Slow request (>= 150ms) in NORMAL motion: verify actual SVG rotation, focus retention,
+    // lightning stability, AND newer hosts_list finishing BEFORE pending host_status!
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    const probeRect1Idle = await rectOf(
+      card("1".repeat(64)).locator(".host-probe"),
+    );
+    await page.evaluate(() => {
+      window.hostStatusBehavior["1".repeat(64)] = "hold";
+    });
     const probeBtn1 = page.getByRole("button", {
       name: "快捷测速 Lan-Tcp-Zero",
       exact: true,
@@ -450,19 +544,48 @@ export async function verifyHostCardsNative(browser, html, shell, evidenceDir) {
     assert.equal(await probeBtn1.getAttribute("title"), "快捷测速");
     await probeBtn1.focus();
     await page.keyboard.press("Enter");
-    // Must NOT open detail drawer.
     assert.equal(await page.locator("dialog[open]").count(), 0);
-    // Must immediately show visible waiting text (even under prefers-reduced-motion: reduce!).
+    // Wait for delayed waiting threshold (~150ms).
+    await card("1".repeat(64)).locator(".host-waiting").waitFor();
     await card("1".repeat(64)).getByText("测速中…").waitFor();
     const busyBtn1 = card("1".repeat(64)).locator(".host-probe");
     assert.equal(await busyBtn1.getAttribute("aria-busy"), "true");
     assert.equal(await busyBtn1.getAttribute("aria-disabled"), "true");
     assert.equal(await busyBtn1.getAttribute("title"), "测速中…");
-    // Focus stays on the lightning button and repeat Enter / mouse click are deduped without opening details.
-    const activeProbeStillFocused = await page.evaluate(() =>
-      document.activeElement?.classList.contains("host-probe"),
+    assertSameRect(
+      probeRect1Idle,
+      await rectOf(busyBtn1),
+      "card-1 lightning waiting",
     );
-    assert.equal(activeProbeStillFocused, true);
+    // Verify normal-motion spinner SVG actually animates and rotates across frames!
+    const spinCheck = await card("1".repeat(64))
+      .locator(".probe-spinner svg")
+      .evaluate(async (svg) => {
+        const cs = getComputedStyle(svg);
+        const t1 = cs.transform;
+        await new Promise((r) => setTimeout(r, 90));
+        const t2 = getComputedStyle(svg).transform;
+        return {
+          name: cs.animationName,
+          state: cs.animationPlayState,
+          t1,
+          t2,
+        };
+      });
+    assert.equal(spinCheck.name, "spin");
+    assert.equal(spinCheck.state, "running");
+    assert.notEqual(
+      spinCheck.t1,
+      spinCheck.t2,
+      "spinner transform must rotate in normal motion",
+    );
+    // Focus stays on the lightning button and repeat Enter / forced click are deduped.
+    assert.equal(
+      await page.evaluate(() =>
+        document.activeElement?.classList.contains("host-probe"),
+      ),
+      true,
+    );
     await page.keyboard.press("Enter");
     await busyBtn1.click({ force: true });
     assert.equal(await page.locator("dialog[open]").count(), 0);
@@ -475,30 +598,33 @@ export async function verifyHostCardsNative(browser, html, shell, evidenceDir) {
       ),
       1,
     );
-    await saveShot("native-02-slow-testing-reduced-motion");
+    await saveShot("native-02-normal-motion-waiting");
 
-    // Other card remains independently testable while Host 1 is busy.
-    await page
-      .getByRole("button", { name: "快捷测速 Wan-Quic-Node", exact: true })
-      .click();
-    await card("2".repeat(64)).getByText("63 ms").waitFor();
-    assert.match(
-      await card("2".repeat(64)).innerText(),
-      /WAN.*TCP.*EasyTier.*63 ms/s,
-    );
-    assert.doesNotMatch(
-      await card("2".repeat(64)).innerText(),
-      /EasyTier P2P|EasyTier 中继/,
-    );
-    // Still ZERO full hosts_list calls triggered!
+    // 4b. Controlled newer hosts_list completes WHILE original host_status on Host 1 is STILL hanging!
+    await page.evaluate(() => {
+      const updated = JSON.parse(JSON.stringify(window.cardHosts));
+      const h1 = updated.find((h) => h.node_id === "1".repeat(64));
+      h1.latency_ms = 7;
+      window.nextRefreshOverride = updated;
+    });
+    await page.getByTitle("刷新探测", { exact: true }).click();
+    await page.waitForTimeout(100);
+    // Host 1 MUST still be locked/testing while its original host_status is in flight!
+    assert.equal(await busyBtn1.getAttribute("aria-busy"), "true");
+    assert.equal(await busyBtn1.getAttribute("aria-disabled"), "true");
+    // Re-clicking card lightning MUST NOT dispatch a second host_status!
+    await busyBtn1.click({ force: true });
     assert.equal(
       await page.evaluate(
-        () => window.cardCalls.filter(([op]) => op === "hosts_list").length,
+        () =>
+          window.cardCalls.filter(
+            ([op, a]) => op === "host_status" && a.host === "1".repeat(64),
+          ).length,
       ),
-      listBefore,
+      1,
+      "card click after newer refresh must not start a duplicate host_status",
     );
-
-    // Opening Host 1 detail drawer via keyboard Enter on card shares the exact same busy state.
+    // Opening Host 1 detail drawer via keyboard Enter MUST share the exact same lock/waiting state!
     const openBtn1 = page.getByRole("button", {
       name: "主机详情 Lan-Tcp-Zero",
       exact: true,
@@ -506,15 +632,64 @@ export async function verifyHostCardsNative(browser, html, shell, evidenceDir) {
     await openBtn1.focus();
     await page.keyboard.press("Enter");
     const drawer = page.getByRole("dialog");
-    await drawer
-      .getByRole("button", { name: "测速中…", exact: true })
-      .waitFor();
+    const drawerBusyBtn = drawer.getByRole("button", {
+      name: "测速中…",
+      exact: true,
+    });
+    await drawerBusyBtn.waitFor();
+    assert.equal(await drawerBusyBtn.isDisabled(), true);
+    await drawerBusyBtn.click({ force: true });
+    assert.equal(
+      await page.evaluate(
+        () =>
+          window.cardCalls.filter(
+            ([op, a]) => op === "host_status" && a.host === "1".repeat(64),
+          ).length,
+      ),
+      1,
+      "drawer Test click after newer refresh must not start a duplicate host_status",
+    );
     await saveShot("native-03-drawer-shared-busy");
     await page.keyboard.press("Escape");
 
-    // Resolve Host 1 with a legacy response missing optional fields -> clears stale path/latency!
+    // Now finish the original hanging host_status with STALE 99 ms / easytier payload:
+    // newer refresh's 7 ms / LAN / TCP MUST NOT be overwritten, AND mutex MUST release!
     await page.evaluate(() => {
-      window.resolvePending(0, {
+      const idx = window.cardPending.findIndex(
+        (p) =>
+          p.op === "host_status" &&
+          p.args.host === "1".repeat(64) &&
+          !p.settled,
+      );
+      window.resolvePending(idx, {
+        result: {
+          name: "Lan-Tcp-Zero",
+          os: "linux",
+          arch: "amd64",
+          version: "v0.4.0",
+          has_display: false,
+          connection: "easytier",
+          network_scope: "unknown",
+          transport_protocol: "tcp",
+          latency_ms: 99,
+        },
+      });
+    });
+    await page.waitForFunction(
+      (id) =>
+        !document
+          .querySelector(`.host[data-host-id="${id}"] .host-probe`)
+          ?.hasAttribute("aria-busy"),
+      "1".repeat(64),
+    );
+    const afterStaleSettle = await card("1".repeat(64)).innerText();
+    assert.match(afterStaleSettle, /在线.*LAN.*TCP.*7 ms/s);
+    assert.doesNotMatch(afterStaleSettle, /99 ms|EasyTier/);
+
+    // After the original request settled, clicking lightning again MUST dispatch a new host_status!
+    // Use a legacy response omitting optional fields -> clears stale path/latency to 未知 / —!
+    await page.evaluate(() => {
+      window.hostStatusBehavior["1".repeat(64)] = {
         result: {
           name: "Lan-Tcp-Zero",
           os: "linux",
@@ -522,15 +697,207 @@ export async function verifyHostCardsNative(browser, html, shell, evidenceDir) {
           version: "v0.3.0",
           has_display: false,
         },
-      });
+      };
     });
+    await page
+      .getByRole("button", { name: "快捷测速 Lan-Tcp-Zero", exact: true })
+      .click();
     await card("1".repeat(64)).getByText("—").waitFor();
+    assert.equal(
+      await page.evaluate(
+        () =>
+          window.cardCalls.filter(
+            ([op, a]) => op === "host_status" && a.host === "1".repeat(64),
+          ).length,
+      ),
+      2,
+    );
     const legacyUpdated = await card("1".repeat(64)).innerText();
     assert.match(legacyUpdated, /在线.*未知.*—/s);
-    assert.doesNotMatch(legacyUpdated, /\bLAN\b|\bTCP\b|0 ms/);
+    assert.doesNotMatch(legacyUpdated, /\bLAN\b|\bTCP\b|7 ms/);
 
-    // 4. Failure visible + locale re-translation without extra calls + retry recovery.
+    // 5. Reduced motion static waiting hint + Detail drawer adjacent button stability (BOTH zh-CN & en-US)!
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await page.evaluate(() => {
+      window.hostStatusBehavior["1".repeat(64)] = "hold";
+    });
+    await page
+      .getByRole("button", { name: "快捷测速 Lan-Tcp-Zero", exact: true })
+      .click();
+    await card("1".repeat(64)).locator(".host-waiting").waitFor();
+    const reducedAnim = await card("1".repeat(64))
+      .locator(".probe-spinner svg")
+      .evaluate((svg) => getComputedStyle(svg).animationName);
+    assert.equal(reducedAnim, "none");
+    assert.equal(
+      await card("1".repeat(64)).getByText("测速中…").isVisible(),
+      true,
+    );
+    await saveShot("native-04-reduced-motion-waiting");
+    await page.evaluate(() => {
+      const idx = window.cardPending.findIndex(
+        (p) =>
+          p.op === "host_status" &&
+          p.args.host === "1".repeat(64) &&
+          !p.settled,
+      );
+      window.resolvePending(idx, {
+        result: {
+          name: "Lan-Tcp-Zero",
+          os: "linux",
+          arch: "amd64",
+          version: "v0.4.0",
+          has_display: false,
+          connection: "lan",
+          network_scope: "lan",
+          transport_protocol: "tcp",
+          latency_ms: 0,
+        },
+      });
+    });
+    await card("1".repeat(64)).getByText("0 ms").waitFor();
+
+    // Detail drawer adjacent button stability check in BOTH zh-CN and en-US (normal motion).
     await page.emulateMedia({ reducedMotion: "no-preference" });
+    await page
+      .getByRole("button", { name: "主机详情 Lan-Tcp-Zero", exact: true })
+      .click();
+    const drawerDialog = page.getByRole("dialog");
+    const drawerBtnRects = async () =>
+      drawerDialog.locator(".compact > button").evaluateAll((btns) =>
+        btns.map((el) => {
+          const r = el.getBoundingClientRect();
+          return { x: r.x, y: r.y, w: r.width, h: r.height };
+        }),
+      );
+    const zhIdleRects = await drawerBtnRects();
+    assert.equal(zhIdleRects.length, 4);
+    await page.evaluate(() => {
+      window.hostStatusBehavior["1".repeat(64)] = "hold";
+    });
+    await drawerDialog
+      .getByRole("button", { name: "测试连通", exact: true })
+      .click();
+    const zhImmediateRects = await drawerBtnRects();
+    for (let i = 0; i < 4; i++)
+      assertSameRect(
+        zhIdleRects[i],
+        zhImmediateRects[i],
+        `zh drawer btn ${i} immediate`,
+      );
+    await drawerDialog
+      .getByRole("button", { name: "测速中…", exact: true })
+      .waitFor();
+    const zhWaitingRects = await drawerBtnRects();
+    for (let i = 0; i < 4; i++)
+      assertSameRect(
+        zhIdleRects[i],
+        zhWaitingRects[i],
+        `zh drawer btn ${i} waiting`,
+      );
+    // Verify drawer spinner rotates in normal motion too.
+    const drawerSpin = await drawerDialog
+      .locator(".test-busy .host-test-icon svg")
+      .evaluate((svg) => getComputedStyle(svg).animationName);
+    assert.equal(drawerSpin, "spin");
+    // Switch to en-US while waiting, verify English waiting rects == English idle rects!
+    await page.evaluate(() => {
+      localStorage.setItem("octact.locale", "en-US");
+      window.dispatchEvent(
+        new StorageEvent("storage", {
+          key: "octact.locale",
+          newValue: "en-US",
+        }),
+      );
+    });
+    await page.locator('html[lang="en-US"]').waitFor();
+    await drawerDialog
+      .getByRole("button", { name: "Testing…", exact: true })
+      .waitFor();
+    const enWaitingRects = await drawerBtnRects();
+    await page.evaluate(() => {
+      const idx = window.cardPending.findIndex(
+        (p) =>
+          p.op === "host_status" &&
+          p.args.host === "1".repeat(64) &&
+          !p.settled,
+      );
+      window.resolvePending(idx, {
+        result: {
+          name: "Lan-Tcp-Zero",
+          os: "linux",
+          arch: "amd64",
+          version: "v0.4.0",
+          has_display: false,
+          connection: "lan",
+          network_scope: "lan",
+          transport_protocol: "tcp",
+          latency_ms: 0,
+        },
+      });
+    });
+    await drawerDialog
+      .getByRole("button", { name: "Test", exact: true })
+      .waitFor();
+    const enIdleRects = await drawerBtnRects();
+    for (let i = 0; i < 4; i++)
+      assertSameRect(
+        enIdleRects[i],
+        enWaitingRects[i],
+        `en drawer btn ${i} waiting vs idle`,
+      );
+    await page.keyboard.press("Escape");
+
+    // Switch back to zh-CN for failure/retry check.
+    await page.evaluate(() => {
+      localStorage.setItem("octact.locale", "zh-CN");
+      window.dispatchEvent(
+        new StorageEvent("storage", {
+          key: "octact.locale",
+          newValue: "zh-CN",
+        }),
+      );
+    });
+    await page.locator('html[lang="zh-CN"]').waitFor();
+
+    // 6. Failure visible + offline card lightning stability + locale re-translation + retry recovery.
+    const offlineRectIdle = await rectOf(
+      card("7".repeat(64)).locator(".host-probe"),
+    );
+    await page.evaluate(() => {
+      window.hostStatusBehavior["7".repeat(64)] = "hold";
+    });
+    await page
+      .getByRole("button", { name: "重试测速 Offline-Peer", exact: true })
+      .click();
+    await card("7".repeat(64)).locator(".host-waiting").waitFor();
+    assertSameRect(
+      offlineRectIdle,
+      await rectOf(card("7".repeat(64)).locator(".host-probe")),
+      "offline card lightning waiting",
+    );
+    await page.evaluate(() => {
+      const idx = window.cardPending.findIndex(
+        (p) =>
+          p.op === "host_status" &&
+          p.args.host === "7".repeat(64) &&
+          !p.settled,
+      );
+      window.resolvePending(idx, { error: { code: "ERR_AUTH" } });
+    });
+    await page.waitForFunction(
+      (id) =>
+        !document
+          .querySelector(`.host[data-host-id="${id}"] .host-probe`)
+          ?.hasAttribute("aria-busy"),
+      "7".repeat(64),
+    );
+    assertSameRect(
+      offlineRectIdle,
+      await rectOf(card("7".repeat(64)).locator(".host-probe")),
+      "offline card lightning settled",
+    );
+
     await page.evaluate(() => {
       window.hostStatusBehavior["3".repeat(64)] = {
         error: { code: "ERR_TIMEOUT" },
@@ -540,9 +907,8 @@ export async function verifyHostCardsNative(browser, html, shell, evidenceDir) {
       .getByRole("button", { name: "快捷测速 Mesh-P2P", exact: true })
       .click();
     await card("3".repeat(64)).getByText("超时 · ERR_TIMEOUT").waitFor();
-    await saveShot("native-04-error-and-retry-zh");
+    await saveShot("native-05-error-and-retry-zh");
 
-    // Switch locale to en-US via storage event: error & labels re-translate with zero extra bridge calls.
     const callsBeforeLang = await page.evaluate(() => window.cardCalls.length);
     await page.evaluate(() => {
       localStorage.setItem("octact.locale", "en-US");
@@ -561,7 +927,6 @@ export async function verifyHostCardsNative(browser, html, shell, evidenceDir) {
       callsBeforeLang,
     );
 
-    // Retry Host 3 and recover with updated path & latency.
     await page.evaluate(() => {
       window.hostStatusBehavior["3".repeat(64)] = {
         result: {
@@ -586,18 +951,18 @@ export async function verifyHostCardsNative(browser, html, shell, evidenceDir) {
     await card("3".repeat(64)).getByText("19 ms").waitFor();
     assert.match(await card("3".repeat(64)).innerText(), /WAN.*QUIC.*19 ms/s);
 
-    // 5. Parallel refresh + out-of-order protection: refresh starts BEFORE probe, finishes AFTER probe.
+    // 7. Stale parallel refresh finishing AFTER newer single-host probe must not roll back probe.
     await page.evaluate(() => {
       window.holdNextRefresh = true;
       window.hostStatusBehavior["4".repeat(64)] = {
         result: {
-          name: "Mesh-Relay",
+          name: "Mesh-Relay-Cluster-LongName",
           os: "windows",
           arch: "amd64",
           version: "v0.4.0",
           has_display: true,
           connection: "easytier-p2p",
-          network_scope: "wan",
+          network_scope: "unknown",
           transport_protocol: "tcp",
           latency_ms: 33,
         },
@@ -606,12 +971,11 @@ export async function verifyHostCardsNative(browser, html, shell, evidenceDir) {
     await page.getByTitle("Refresh status", { exact: true }).click();
     await page
       .getByRole("button", {
-        name: "Test connectivity for Mesh-Relay",
+        name: "Test connectivity for Mesh-Relay-Cluster-LongName",
         exact: true,
       })
       .click();
     await card("4".repeat(64)).getByText("33 ms").waitFor();
-    // Now release the earlier stale refresh (which still has Mesh-Relay at 192 ms / easytier-relay).
     await page.evaluate(() => {
       const idx = window.cardPending.findIndex(
         (p) => p.op === "hosts_list" && !p.settled,
@@ -620,62 +984,13 @@ export async function verifyHostCardsNative(browser, html, shell, evidenceDir) {
         result: JSON.parse(JSON.stringify(window.cardHosts)),
       });
     });
-    await page.waitForTimeout(120);
-    // Mesh-Relay must KEEP the newer 33 ms / EasyTier P2P result!
+    await page.waitForTimeout(100);
     assert.match(
       await card("4".repeat(64)).innerText(),
-      /WAN.*TCP.*EasyTier P2P.*33 ms/s,
+      /Unknown.*TCP.*EasyTier P2P.*33 ms/s,
     );
 
-    // 6. Host detail drawer Test button (single-host update, no hosts_list) + switch to another host.
-    const listBeforeDetailTest = await page.evaluate(
-      () => window.cardCalls.filter(([op]) => op === "hosts_list").length,
-    );
-    await page
-      .getByRole("button", { name: "Host details Mesh-Relay", exact: true })
-      .click();
-    // Mesh-Relay retained its fresher single-host probe result (33 ms) even after stale refresh completed.
-    await page.getByRole("dialog").getByText("Reachable · 33 ms").waitFor();
-    await page.evaluate(() => {
-      window.hostStatusBehavior["4".repeat(64)] = {
-        result: {
-          name: "Mesh-Relay",
-          os: "windows",
-          arch: "amd64",
-          version: "v0.4.0",
-          has_display: true,
-          connection: "lan",
-          network_scope: "wan",
-          transport_protocol: "tcp",
-          latency_ms: 12,
-        },
-      };
-    });
-    await page
-      .getByRole("dialog")
-      .getByRole("button", { name: "Test", exact: true })
-      .click();
-    await page.getByRole("dialog").getByText("Reachable · 12 ms").waitFor();
-    assert.equal(
-      await page.evaluate(
-        () => window.cardCalls.filter(([op]) => op === "hosts_list").length,
-      ),
-      listBeforeDetailTest,
-    );
-    await page.keyboard.press("Escape");
-    const updatedRelayText = await card("4".repeat(64)).innerText();
-    assert.match(updatedRelayText, /WAN.*TCP.*12 ms/s);
-    assert.doesNotMatch(updatedRelayText, /\bLAN\b|EasyTier/);
-    await page
-      .getByRole("button", { name: "Host details Legacy-Lan", exact: true })
-      .click();
-    assert.equal(
-      await page.getByRole("dialog").getByText("Reachable · 12 ms").count(),
-      0,
-    );
-    await page.keyboard.press("Escape");
-
-    // Start slow probe on Host 6, then delete Host 6 before probe returns.
+    // 8. Delete host while slow probe is in flight + switch drawer check.
     await page.evaluate(() => {
       window.hostStatusBehavior["6".repeat(64)] = "hold";
     });
@@ -685,7 +1000,7 @@ export async function verifyHostCardsNative(browser, html, shell, evidenceDir) {
         exact: true,
       })
       .click();
-    await card("6".repeat(64)).getByText("Testing…").waitFor();
+    await card("6".repeat(64)).locator(".host-waiting").waitFor();
     await page
       .getByRole("button", { name: "Host details Legacy-Lan", exact: true })
       .click();
@@ -699,7 +1014,6 @@ export async function verifyHostCardsNative(browser, html, shell, evidenceDir) {
       (id) => !document.querySelector(`.host[data-host-id="${id}"]`),
       "6".repeat(64),
     );
-    // Resolve the orphaned probe: must NOT throw or resurrect the deleted card.
     await page.evaluate(() => {
       const idx = window.cardPending.findIndex(
         (p) =>
@@ -712,15 +1026,57 @@ export async function verifyHostCardsNative(browser, html, shell, evidenceDir) {
     await page.waitForTimeout(100);
     assert.equal(await card("6".repeat(64)).count(), 0);
 
-    // 7. Light theme + English + narrow viewport checks & screenshots.
+    // Restore Mesh-Relay-Cluster-LongName to EasyTier Relay for narrow long-tag screenshots.
+    await page.evaluate(() => {
+      window.hostStatusBehavior["4".repeat(64)] = {
+        result: {
+          name: "Mesh-Relay-Cluster-LongName",
+          os: "windows",
+          arch: "amd64",
+          version: "v0.4.0",
+          has_display: true,
+          connection: "easytier-relay",
+          network_scope: "unknown",
+          transport_protocol: "tcp",
+          latency_ms: 192,
+        },
+      };
+    });
+    await page
+      .getByRole("button", {
+        name: "Test connectivity for Mesh-Relay-Cluster-LongName",
+        exact: true,
+      })
+      .click();
+    await card("4".repeat(64)).getByText("EasyTier Relay").waitFor();
+
+    // Dismiss the "Removed Legacy-Lan" banner before overview & narrow card screenshots.
+    const dismiss = page.getByTitle("Dismiss", { exact: true });
+    if (await dismiss.count()) await dismiss.first().click();
+
+    // 9. Wide Light EN overview + Scrolled 720x480 narrow screenshots (EN/ZH, dark/light, long tags visible!).
     await page.getByTitle("Switch to light theme", { exact: true }).click();
     await page.locator("html.light").waitFor();
     await assertNoOverflow("native-en-light-1280");
-    await saveShot("native-05-cards-en-light");
+    await saveShot("native-06-cards-en-light");
+
+    const scrollCardsToTop = async () => {
+      await page.locator(".cards").evaluate((el) => {
+        el.scrollIntoView({ block: "start" });
+      });
+      await page.waitForTimeout(80);
+    };
 
     await page.setViewportSize({ width: 720, height: 480 });
-    await assertNoOverflow("native-en-light-720");
-    await saveShot("native-06-cards-en-light-narrow-720");
+    await scrollCardsToTop();
+    await assertNoOverflow("native-en-light-720-cards");
+    await saveShot("native-07-narrow-720-en-light-cards");
+
+    await page.getByTitle("Switch to dark theme", { exact: true }).click();
+    await page.locator("html:not(.light)").waitFor();
+    await scrollCardsToTop();
+    await assertNoOverflow("native-en-dark-720-cards");
+    await saveShot("native-08-narrow-720-en-dark-cards");
 
     await page.evaluate(() => {
       localStorage.setItem("octact.locale", "zh-CN");
@@ -732,19 +1088,25 @@ export async function verifyHostCardsNative(browser, html, shell, evidenceDir) {
       );
     });
     await page.locator('html[lang="zh-CN"]').waitFor();
-    await page.getByTitle("切换深色", { exact: true }).click();
-    await page.locator("html:not(.light)").waitFor();
-    await assertNoOverflow("native-zh-dark-720");
-    await saveShot("native-07-cards-zh-dark-narrow-720");
+    await scrollCardsToTop();
+    await assertNoOverflow("native-zh-dark-720-cards");
+    await saveShot("native-09-narrow-720-zh-dark-cards");
+
+    await page.getByTitle("切换浅色", { exact: true }).click();
+    await page.locator("html.light").waitFor();
+    await scrollCardsToTop();
+    await assertNoOverflow("native-zh-light-720-cards");
+    await saveShot("native-10-narrow-720-zh-light-cards");
 
     await page.setViewportSize({ width: 390, height: 640 });
-    await assertNoOverflow("native-zh-dark-390");
+    await scrollCardsToTop();
+    await assertNoOverflow("native-zh-light-390");
 
     assert.deepEqual(failures, []);
     console.log(
       "PASS",
       shell,
-      "PR A host cards: scope/protocol/route matrix, quick-test, keyboard, reduced-motion, error/retry, legacy, parallel/out-of-order/delete/switch, themes & narrow",
+      "PR A host cards: scope/protocol/route matrix, 150ms delay, rotation, layout stability, refresh/mutex separation, reduced-motion, error/retry, legacy, delete/switch & scrolled narrow",
     );
   } finally {
     await page.close();

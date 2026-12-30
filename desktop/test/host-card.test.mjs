@@ -4,6 +4,7 @@ import { parse } from "../src/bridge/schema.ts";
 import { createDemo } from "../src/bridge/demo.ts";
 import {
   HostProbeTracker,
+  PROBE_WAIT_DELAY_MS,
   applyHostProbeFailure,
   applyHostProbeSuccess,
   formatHostConnectionLabels,
@@ -518,9 +519,21 @@ test("HostProbeTracker enforces per-host dedupe, ordering against parallel refre
   assert.equal(afterPBRecover.hosts[1].latency_ms, 35);
   assert.equal(afterPBRecover.hosts[1].connection, "easytier-p2p");
 
-  // Out-of-order: probe starts BEFORE newer refresh r2; r2 finishes first, late probe must be discarded.
+  // Out-of-order: probe starts BEFORE newer refresh r2; r2 finishes first.
+  // Newer refresh result is preserved, while real inFlight mutex and testing state
+  // stay locked until pSlow actually settles (no duplicate host_status allowed).
   const pSlow = tracker.beginProbe("node-a");
   assert.ok(pSlow !== null);
+  const probesWithSlow = tracker.markProbeWaiting("node-a", pSlow, {
+    ...afterPBRecover.probes,
+    "node-a": { testing: true, waiting: false, seq: pSlow },
+  });
+  assert.equal(probesWithSlow["node-a"]?.waiting, true);
+  // Stale seq must not flip waiting.
+  assert.equal(
+    tracker.markProbeWaiting("node-a", pSlow - 1, probesWithSlow),
+    probesWithSlow,
+  );
   const r2 = tracker.beginRefresh();
   const afterR2 = tracker.completeRefresh(
     r2,
@@ -534,11 +547,16 @@ test("HostProbeTracker enforces per-host dedupe, ordering against parallel refre
       },
       afterPBRecover.hosts[1],
     ],
-    { ...afterPBRecover.probes, "node-a": { testing: true, seq: pSlow } },
+    probesWithSlow,
   );
   assert.equal(afterR2.hosts[0].latency_ms, 5);
-  assert.equal(afterR2.probes["node-a"], undefined);
+  assert.equal(tracker.isTesting("node-a"), true);
+  assert.equal(tracker.beginProbe("node-a"), null);
+  assert.equal(afterR2.probes["node-a"]?.testing, true);
+  assert.equal(afterR2.probes["node-a"]?.waiting, true);
 
+  // When old pSlow finally settles late, it must NOT overwrite r2's 5 ms result,
+  // and it MUST release the mutex + testing state so a new probe can run.
   const lateRes = tracker.finishProbeFailure(
     "node-a",
     pSlow,
@@ -549,23 +567,55 @@ test("HostProbeTracker enforces per-host dedupe, ordering against parallel refre
   assert.equal(lateRes.applied, false);
   assert.equal(lateRes.hosts[0].online, true);
   assert.equal(lateRes.hosts[0].latency_ms, 5);
+  assert.equal(tracker.isTesting("node-a"), false);
+  assert.equal(lateRes.probes["node-a"], undefined);
+  const pAfterRelease = tracker.beginProbe("node-a");
+  assert.ok(pAfterRelease !== null);
+  const afterReleaseFinish = tracker.finishProbeSuccess(
+    "node-a",
+    pAfterRelease,
+    {
+      name: "Host-A",
+      os: "linux",
+      arch: "amd64",
+      version: "v0.4.0",
+      connection: "lan",
+      network_scope: "lan",
+      transport_protocol: "tcp",
+      latency_ms: 4,
+    },
+    lateRes.hosts,
+    {
+      ...lateRes.probes,
+      "node-a": { testing: true, waiting: false, seq: pAfterRelease },
+    },
+  );
+  assert.equal(afterReleaseFinish.applied, true);
+  assert.equal(afterReleaseFinish.hosts[0].latency_ms, 4);
 
-  // Host deletion during in-flight probe (including re-add with same node_id).
+  // Host deletion + re-add with same node_id while old probe pDel is still in flight
+  // AND a new probe pNew is active: pDel must neither overwrite nor release pNew.
   const pDel = tracker.beginProbe("node-b");
   assert.ok(pDel !== null);
   const probesBeforeDel = {
-    ...afterR2.probes,
-    "node-b": { testing: true, seq: pDel },
+    ...afterReleaseFinish.probes,
+    "node-b": { testing: true, waiting: true, seq: pDel },
   };
   const probesAfterForget = tracker.forgetHost("node-b", probesBeforeDel);
   assert.equal(probesAfterForget["node-b"], undefined);
   const r3 = tracker.beginRefresh();
   const afterReAdd = tracker.completeRefresh(
     r3,
-    [afterR2.hosts[0]],
-    [afterR2.hosts[0], { ...hostB, latency_ms: 50 }],
+    [afterReleaseFinish.hosts[0]],
+    [afterReleaseFinish.hosts[0], { ...hostB, latency_ms: 50 }],
     probesAfterForget,
   );
+  const pNew = tracker.beginProbe("node-b");
+  assert.ok(pNew !== null);
+  const probesWithNew = {
+    ...afterReAdd.probes,
+    "node-b": { testing: true, waiting: false, seq: pNew },
+  };
   const lateAfterDelete = tracker.finishProbeSuccess(
     "node-b",
     pDel,
@@ -580,10 +630,32 @@ test("HostProbeTracker enforces per-host dedupe, ordering against parallel refre
       latency_ms: 1,
     },
     afterReAdd.hosts,
-    afterReAdd.probes,
+    probesWithNew,
   );
   assert.equal(lateAfterDelete.applied, false);
   assert.equal(lateAfterDelete.hosts[1].latency_ms, 50);
+  assert.equal(tracker.isTesting("node-b"), true);
+  assert.equal(lateAfterDelete.probes["node-b"]?.seq, pNew);
+  assert.equal(lateAfterDelete.probes["node-b"]?.testing, true);
+  const afterNewFinish = tracker.finishProbeSuccess(
+    "node-b",
+    pNew,
+    {
+      name: "Host-B",
+      os: "linux",
+      arch: "amd64",
+      version: "v0.4.0",
+      connection: "easytier",
+      network_scope: "unknown",
+      transport_protocol: "tcp",
+      latency_ms: 31,
+    },
+    lateAfterDelete.hosts,
+    lateAfterDelete.probes,
+  );
+  assert.equal(afterNewFinish.applied, true);
+  assert.equal(afterNewFinish.hosts[1].latency_ms, 31);
+  assert.equal(tracker.isTesting("node-b"), false);
 });
 
 test("formatHostConnectionLabels produces bilingual labels, tooltips, aria and missing-latency states", () => {
@@ -610,21 +682,33 @@ test("formatHostConnectionLabels produces bilingual labels, tooltips, aria and m
   assert.equal(enIdle.probeTooltip, "Quick connectivity test");
   assert.equal(enIdle.probeAria, "Test connectivity for Lab-Server");
 
+  assert.equal(PROBE_WAIT_DELAY_MS, 150);
+  const zhImmediate = formatHostConnectionLabels(
+    relayHost,
+    { testing: true, waiting: false, seq: 1 },
+    "zh-CN",
+  );
+  assert.equal(zhImmediate.testing, true);
+  assert.equal(zhImmediate.waiting, false);
+  assert.equal(zhImmediate.probeAria, "正在测速 Lab-Server");
+
   const zhBusy = formatHostConnectionLabels(
     relayHost,
-    { testing: true, seq: 1 },
+    { testing: true, waiting: true, seq: 1 },
     "zh-CN",
   );
   assert.equal(zhBusy.testing, true);
+  assert.equal(zhBusy.waiting, true);
   assert.equal(zhBusy.waitingText, "测速中…");
   assert.equal(zhBusy.probeTooltip, "测速中…");
   assert.equal(zhBusy.probeAria, "正在测速 Lab-Server");
 
   const enBusy = formatHostConnectionLabels(
     relayHost,
-    { testing: true, seq: 1 },
+    { testing: true, waiting: true, seq: 1 },
     "en-US",
   );
+  assert.equal(enBusy.waiting, true);
   assert.equal(enBusy.waitingText, "Testing…");
   assert.equal(enBusy.probeAria, "Testing connectivity for Lab-Server");
 
@@ -661,17 +745,24 @@ test("formatHostConnectionLabels produces bilingual labels, tooltips, aria and m
   assert.equal(rawFail.probeAria, "Retry connectivity test for Broken");
 });
 
-test("demo bridge host_status returns contract fields matching hosts_list", async () => {
+test("demo bridge EasyTier hosts match production unknown network_scope and host_status contract", async () => {
   const d = createDemo();
   const list = await d("hosts_list", { ping: true });
-  const edge = list.find((h) => h.alias === "Edge-Box");
-  assert.ok(edge);
-  assert.equal(edge.network_scope, "wan");
-  assert.equal(edge.transport_protocol, "tcp");
-  assert.equal(edge.connection, "easytier-p2p");
-  const st = await d("host_status", { host: edge.node_id });
-  assert.equal(st.network_scope, "wan");
-  assert.equal(st.transport_protocol, "tcp");
-  assert.equal(st.connection, "easytier-p2p");
-  assert.equal(st.latency_ms, edge.latency_ms);
+  for (const alias of ["Edge-Box", "Lab-Server"]) {
+    const item = list.find((h) => h.alias === alias);
+    assert.ok(item, alias);
+    assert.equal(item.connection, "easytier");
+    assert.equal(item.network_scope, "unknown");
+    assert.equal(item.transport_protocol, "tcp");
+    const st = await d("host_status", { host: item.node_id });
+    assert.equal(st.connection, "easytier");
+    assert.equal(st.network_scope, "unknown");
+    assert.equal(st.transport_protocol, "tcp");
+    assert.equal(st.latency_ms, item.latency_ms);
+  }
+  const wanQuic = list.find((h) => h.alias === "Design-PC");
+  assert.ok(wanQuic);
+  assert.equal(wanQuic.connection, "quic");
+  assert.equal(wanQuic.network_scope, "wan");
+  assert.equal(wanQuic.transport_protocol, "quic");
 });

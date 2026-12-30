@@ -11,6 +11,8 @@ import {
   type MessageKey,
 } from "./i18n.ts";
 
+export const PROBE_WAIT_DELAY_MS = 150;
+
 export type ResolvedProtocol = "quic" | "tcp";
 
 export type HostRouteBadge =
@@ -46,6 +48,7 @@ export type HostConnectionSummary =
 
 export type HostProbeState = {
   testing: boolean;
+  waiting?: boolean;
   seq: number;
   outcome?: "ok" | "error";
   latencyMs?: number;
@@ -57,6 +60,7 @@ export type HostProbeMap = Record<string, HostProbeState>;
 export type HostConnectionLabels = {
   summary: HostConnectionSummary;
   testing: boolean;
+  waiting: boolean;
   statusLabel: string;
   scopeLabel: string;
   scopeTitle: string;
@@ -157,6 +161,7 @@ export function formatHostConnectionLabels(
     formatMessage(locale, key, params);
   const summary = summarizeHostConnection(h);
   const testing = !!probe?.testing;
+  const waiting = testing && !!probe?.waiting;
   const failed = !h.online || probe?.outcome === "error";
 
   let offlineText = "";
@@ -229,6 +234,7 @@ export function formatHostConnectionLabels(
   return {
     summary,
     testing,
+    waiting,
     statusLabel: h.online ? t("hosts.statusOnline") : t("hosts.statusOffline"),
     scopeLabel,
     scopeTitle,
@@ -288,6 +294,8 @@ export class HostProbeTracker {
   private seq = 0;
   private readonly lastApplied = new Map<string, number>();
   private readonly minValid = new Map<string, number>();
+  // Tracks the real in-flight single-host host_status request for wire-level
+  // mutual exclusion independently from result freshness (lastApplied).
   private readonly inFlight = new Map<string, number>();
 
   nextSeq(): number {
@@ -309,6 +317,26 @@ export class HostProbeTracker {
     return seq;
   }
 
+  markProbeWaiting(
+    nodeId: string,
+    probeSeq: number,
+    prevProbes: HostProbeMap,
+  ): HostProbeMap {
+    if (this.inFlight.get(nodeId) !== probeSeq) return prevProbes;
+    const current = prevProbes[nodeId];
+    if (
+      !current ||
+      !current.testing ||
+      current.seq !== probeSeq ||
+      current.waiting
+    )
+      return prevProbes;
+    return {
+      ...prevProbes,
+      [nodeId]: { ...current, waiting: true },
+    };
+  }
+
   forgetHost(nodeId: string, prevProbes: HostProbeMap): HostProbeMap {
     const cutoff = this.nextSeq();
     this.minValid.set(nodeId, cutoff);
@@ -325,7 +353,7 @@ export class HostProbeTracker {
     prevHosts: Host[],
     incoming: Host[],
     prevProbes: HostProbeMap,
-  ): { hosts: Host[]; probes: HostProbeMap } {
+  ): { hosts: Host[]; probes: HostProbeMap; prunedIds: string[] } {
     const prevById = new Map(prevHosts.map((h) => [h.node_id, h]));
     const incomingIds = new Set(incoming.map((h) => h.node_id));
     let probes = prevProbes;
@@ -348,7 +376,8 @@ export class HostProbeTracker {
     for (const id of Object.keys(prevProbes)) {
       if (!incomingIds.has(id)) removedIds.add(id);
     }
-    for (const id of removedIds) {
+    const prunedIds = Array.from(removedIds);
+    for (const id of prunedIds) {
       this.minValid.set(id, Math.max(this.minValid.get(id) ?? 0, refreshSeq));
       this.lastApplied.delete(id);
       this.inFlight.delete(id);
@@ -374,15 +403,15 @@ export class HostProbeTracker {
         };
       }
 
+      // Apply the newer refresh result. Keep any still-pending real host_status
+      // inFlight entry and testing state intact until that wire request settles,
+      // preventing duplicate concurrent host_status calls on the same host.
       this.lastApplied.set(id, refreshSeq);
       const flightSeq = this.inFlight.get(id);
-      if (flightSeq !== undefined && flightSeq < refreshSeq) {
-        this.inFlight.delete(id);
-        ensureMutableProbes();
-        delete probes[id];
-      } else if (
+      if (
         flightSeq === undefined &&
         probes[id] &&
+        !probes[id].testing &&
         probes[id].seq < refreshSeq
       ) {
         ensureMutableProbes();
@@ -391,7 +420,7 @@ export class HostProbeTracker {
       return inc;
     });
 
-    return { hosts, probes };
+    return { hosts, probes, prunedIds };
   }
 
   finishProbeSuccess(
@@ -423,6 +452,7 @@ export class HostProbeTracker {
       ...prevProbes,
       [nodeId]: {
         testing: false,
+        waiting: false,
         seq: probeSeq,
         outcome: "ok",
         latencyMs: updated.latency_ms,
@@ -460,6 +490,7 @@ export class HostProbeTracker {
       ...prevProbes,
       [nodeId]: {
         testing: false,
+        waiting: false,
         seq: probeSeq,
         outcome: "error",
         errorRaw: err,

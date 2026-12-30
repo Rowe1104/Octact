@@ -1,5 +1,5 @@
 import type { Host } from "./bridge/schema.ts";
-import { Btn, Icon, useI18n } from "./common.tsx";
+import { Icon, useI18n } from "./common.tsx";
 import {
   formatHostConnectionLabels,
   type HostProbeState,
@@ -16,7 +16,7 @@ export function HostConnection({
 }) {
   const { locale, t } = useI18n();
   const view = formatHostConnectionLabels(h, probe, locale);
-  const { summary, testing } = view;
+  const { summary, testing, waiting } = view;
 
   return (
     <div className="stats host-stats">
@@ -62,33 +62,42 @@ export function HostConnection({
         )}
       </span>
       <span className="host-metrics">
-        {testing ? (
-          <span className="host-waiting" role="status" aria-live="polite">
-            <span className="host-waiting-dot" aria-hidden="true" />
-            {view.waitingText}
-          </span>
-        ) : summary.kind !== "offline" ? (
-          summary.latencyMs !== undefined ? (
-            <small
-              className={"host-latency " + summary.latencyTone}
-              title={view.latencyTitle}
-            >
-              {view.latencyText}
-            </small>
+        <span
+          className="host-readout"
+          data-wait-sizer={view.waitingText}
+          data-latency-sizer={
+            summary.kind !== "offline" ? view.latencyText : undefined
+          }
+        >
+          {waiting ? (
+            <span className="host-waiting" role="status" aria-live="polite">
+              <span className="host-waiting-dot" aria-hidden="true" />
+              {view.waitingText}
+            </span>
           ) : (
-            <small
-              className="host-latency missing"
-              title={view.latencyTitle}
-              aria-label={view.latencyTitle}
-            >
-              {view.latencyText}
-            </small>
-          )
-        ) : null}
+            summary.kind !== "offline" && (
+              <small
+                className={"host-latency " + summary.latencyTone}
+                title={view.latencyTitle}
+                aria-label={
+                  summary.latencyMs === undefined
+                    ? view.latencyTitle
+                    : undefined
+                }
+              >
+                {view.latencyText}
+              </small>
+            )
+          )}
+        </span>
         {onTest && (
           <button
             type="button"
-            className={"host-probe" + (testing ? " testing" : "")}
+            className={
+              "host-probe" +
+              (testing ? " testing" : "") +
+              (waiting ? " waiting" : "")
+            }
             aria-disabled={testing || undefined}
             aria-busy={testing || undefined}
             title={view.probeTooltip}
@@ -98,7 +107,7 @@ export function HostConnection({
               if (!testing) onTest();
             }}
           >
-            {testing ? (
+            {waiting ? (
               <span className="probe-spinner" aria-hidden="true">
                 <Icon name="spinner" size={14} />
               </span>
@@ -174,22 +183,38 @@ export function HostCard({
 export function HostTestButton({
   busy,
   testing,
+  waiting,
   onTest,
 }: {
   busy: boolean;
   testing: boolean;
+  waiting: boolean;
   onTest: () => void;
 }) {
   const { t } = useI18n();
+  const idleLabel = t("hosts.testConnection");
+  const waitingLabel = t("hosts.testing");
   return (
-    <Btn
-      className={"primary" + (testing ? " test-busy" : "")}
+    <button
+      type="button"
+      className={
+        "primary host-test-btn" +
+        (testing ? " is-testing" : "") +
+        (waiting ? " test-busy" : "")
+      }
       disabled={busy || testing}
       aria-busy={testing || undefined}
-      icon={testing ? "spinner" : "ping"}
       onClick={onTest}
     >
-      {testing ? t("hosts.testing") : t("hosts.testConnection")}
-    </Btn>
+      <span className="host-test-icon" aria-hidden="true">
+        <Icon name={waiting ? "spinner" : "ping"} />
+      </span>
+      <span
+        className="host-test-label"
+        data-sizer={waiting ? idleLabel : waitingLabel}
+      >
+        <span>{waiting ? waitingLabel : idleLabel}</span>
+      </span>
+    </button>
   );
 }
