@@ -36,11 +36,17 @@ var oleAuto = syscall.NewLazyDLL("oleaut32.dll")
 const unavailableGUI ports.GUIError = "ERR_UNAVAILABLE"
 
 func (o *automation) number(slot int) int32 {
-	var v int32
-	if !o.call(slot, uintptr(unsafe.Pointer(&v))) {
+	v, ok := o.readNumber(slot)
+	if !ok {
 		return -1
 	}
 	return v
+}
+
+func (o *automation) readNumber(slot int) (int32, bool) {
+	var v int32
+	ok := o.call(slot, uintptr(unsafe.Pointer(&v)))
+	return v, ok
 }
 
 func (o *automation) text(slot int) (string, ports.GUIError) {
@@ -111,20 +117,25 @@ var patterns = []patternSpec{
 
 // GetCurrentPatternAs and GetCachedPatternAs return the requested interface.
 // The untyped methods only promise IUnknown, whose vtable may differ.
-func (o *automation) pattern(spec patternSpec, cached bool) *automation {
+// A successful null result or UIA_E_NOTSUPPORTED means the pattern is absent.
+// Other failures leave support unknown, even though they also return nil.
+func (o *automation) pattern(spec patternSpec, cached bool) (pat *automation, known bool) {
 	slot := 14
 	if cached {
 		slot = 15
 	}
-	var pat *automation
-	if !o.call(slot, spec.id, uintptr(unsafe.Pointer(&spec.iid)), uintptr(unsafe.Pointer(&pat))) {
-		return nil
+	const uiaNotSupported = 0x80040204
+	hr, _, _ := syscall.SyscallN(o.table[slot], uintptr(unsafe.Pointer(o)), spec.id, uintptr(unsafe.Pointer(&spec.iid)), uintptr(unsafe.Pointer(&pat)))
+	if int32(hr) < 0 {
+		return nil, uint32(hr) == uiaNotSupported
 	}
-	return pat
+	return pat, true
 }
 
 func (o *automation) describe(w ports.Window, c winRect, parent string) (ports.Element, ports.GUIError) {
-	el := ports.Element{Role: "unknown", Parent: parent, Enabled: o.number(60) == 1, Focused: o.number(58) == 1, Actions: []string{}}
+	enabled, focused := o.number(60), o.number(58)
+	el := ports.Element{Role: "unknown", Parent: parent, Enabled: enabled == 1, Focused: focused == 1,
+		EnabledUnknown: enabled < 0, FocusUnknown: focused < 0, Actions: []string{}}
 	if role := o.number(53) - 50000; role >= 0 && int(role) < len(controlRoles) {
 		el.Role = controlRoles[role]
 	}
@@ -146,9 +157,17 @@ func (o *automation) describe(w ports.Window, c winRect, parent string) (ports.E
 	if o.number(59) == 1 {
 		el.Actions = append(el.Actions, "focus")
 	}
+	code = o.describePatterns(&el)
+	return el, code
+}
+
+func (o *automation) describePatterns(el *ports.Element) ports.GUIError {
 	for _, spec := range patterns {
-		pat := o.pattern(spec, true)
+		pat, known := o.pattern(spec, true)
 		if pat == nil {
+			if spec.name == "set_value" {
+				el.WriteUnknown = !known
+			}
 			continue
 		}
 		switch spec.name {
@@ -158,10 +177,11 @@ func (o *automation) describe(w ports.Window, c winRect, parent string) (ports.E
 				el.Value = &value
 			} else if e != unavailableGUI {
 				pat.release()
-				return el, e
+				return e
 			}
-			writable := pat.number(7) == 0
-			if !writable {
+			readonly := pat.number(7)
+			el.WriteUnknown = readonly < 0
+			if readonly != 0 {
 				pat.release()
 				continue
 			}
@@ -176,7 +196,7 @@ func (o *automation) describe(w ports.Window, c winRect, parent string) (ports.E
 		pat.release()
 		el.Actions = append(el.Actions, spec.name)
 	}
-	return el, ""
+	return ""
 }
 
 // AutoSetFocus belongs to this IUIAutomation2 instance. Always verify the
@@ -207,7 +227,7 @@ func newAutomation(connection, transaction uintptr) (*automation, ports.GUIError
 	return uia, ""
 }
 
-func automationTree(ctx context.Context, w ports.Window, a *ports.Action, gate func() ports.GUIError) ([]ports.Element, ports.GUIError) {
+func automationTree(ctx context.Context, w ports.Window, forInput bool, a *ports.Action, gate func() ports.GUIError) ([]ports.Element, ports.GUIError) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	h, e := targetWindow(w)
@@ -251,7 +271,40 @@ func automationTree(ctx context.Context, w ports.Window, a *ports.Action, gate f
 		return nil, unavailableGUI
 	}
 	defer root.release()
+	return root.walkCached(ctx, w, c, forInput, a, func(target *automation) ports.GUIError {
+		if a.Action != "type_text" {
+			return target.act(*a, gate)
+		}
+		// Do not walk the tree or enumerate windows again between the
+		// last focus sample and SendInput. The provider itself may block.
+		ready := func() ports.GUIError {
+			if ctx.Err() != nil {
+				return "ERR_CANCELLED"
+			}
+			if win("GetForegroundWindow") != h {
+				return "ERR_WINDOW_NOT_FOCUSED"
+			}
+			if inputHeld() {
+				return "ERR_BUSY"
+			}
+			return ""
+		}
+		return target.typeText(w.PID, *a, gate, ready, sendInput)
+	})
+}
+
+// Keep any matched COM element alive until the entire cache has been
+// traversed and the action has finished on the caller's COM thread.
+func (root *automation) walkCached(ctx context.Context, w ports.Window, c winRect, forInput bool, a *ports.Action, submit func(*automation) ports.GUIError) ([]ports.Element, ports.GUIError) {
+	strict := forInput || a != nil
 	var out []ports.Element
+	var targetID string
+	if a != nil {
+		targetID = a.Ref
+		if targetID == "" && a.Action == "type_text" && a.Target != nil {
+			targetID = a.Target.ID
+		}
+	}
 	totalText := 0
 	var target *automation
 	defer func() {
@@ -269,16 +322,38 @@ func automationTree(ctx context.Context, w ports.Window, a *ports.Action, gate f
 		if ctx.Err() != nil {
 			return "ERR_CANCELLED"
 		}
-		if o.number(67) != 0 || o.number(52) != int32(w.PID) {
+		// An unreadable filter cannot establish that this branch is safe
+		// to omit from a focus or ref search. Snapshots remain best effort.
+		pid, ok := o.readNumber(52)
+		if !ok && strict {
+			return staleGUI
+		}
+		if !ok || pid != int32(w.PID) {
 			return ""
 		}
-		if o.number(70) == 0 {
+		password, ok := o.readNumber(67)
+		if !ok && strict {
+			return staleGUI
+		}
+		if !ok || password != 0 {
+			return ""
+		}
+		offscreen, ok := o.readNumber(70)
+		if !ok && strict {
+			return staleGUI
+		}
+		if ok && offscreen == 0 {
 			el, code := o.describe(w, c, parent)
 			if code != "" {
 				return code
 			}
-			if a != nil && el.ID == a.Ref {
+			if a != nil && el.ID == targetID {
 				if target != nil || !el.Enabled {
+					if target != nil && a.Ref != "" {
+						a.Report.InputReason = "ref_stale"
+					} else if target == nil && !el.EnabledUnknown {
+						a.Report.InputReason = "not_writable"
+					}
 					return staleGUI
 				}
 				target = o
@@ -295,7 +370,15 @@ func automationTree(ctx context.Context, w ports.Window, a *ports.Action, gate f
 			out = append(out, el)
 			parent = el.ID
 		}
-		children := o.get(19)
+		// GetCachedChildren can succeed with a null collection for a leaf.
+		// A failed HRESULT instead means we cannot account for descendants.
+		var children *automation
+		if !o.call(19, uintptr(unsafe.Pointer(&children))) {
+			if strict {
+				return staleGUI
+			}
+			return ""
+		}
 		if children == nil {
 			return ""
 		}
@@ -317,31 +400,22 @@ func automationTree(ctx context.Context, w ports.Window, a *ports.Action, gate f
 		}
 		return ""
 	}
-	if e = walk(root, "", 0); e != "" {
+	if e := walk(root, "", 0); e != "" {
 		return nil, e
 	}
 	if a != nil {
+		if a.Action == "type_text" && a.Ref == "" {
+			if code := focusedReceiver(out, a); code != "" {
+				return nil, code
+			}
+		}
 		if target == nil {
+			if a.Ref != "" {
+				a.Report.InputReason = "ref_stale"
+			}
 			return nil, staleGUI
 		}
-		if a.Action == "type_text" {
-			// Do not walk the tree or enumerate windows again between the
-			// last focus sample and SendInput. The provider itself may block.
-			ready := func() ports.GUIError {
-				if ctx.Err() != nil {
-					return "ERR_CANCELLED"
-				}
-				if win("GetForegroundWindow") != h {
-					return "ERR_WINDOW_NOT_FOCUSED"
-				}
-				if inputHeld() {
-					return "ERR_BUSY"
-				}
-				return ""
-			}
-			return nil, target.typeText(*a, gate, ready, sendInput)
-		}
-		return nil, target.act(*a, gate)
+		return nil, submit(target)
 	}
 	return out, ""
 }
@@ -383,7 +457,7 @@ func (o *automation) act(a ports.Action, gate func() ports.GUIError) ports.GUIEr
 		if spec.name != method && !(method == "collapse" && spec.name == "expand") {
 			continue
 		}
-		pat := o.pattern(spec, false)
+		pat, _ := o.pattern(spec, false)
 		if pat == nil {
 			return staleGUI
 		}
@@ -450,28 +524,66 @@ func (o *automation) act(a ports.Action, gate func() ports.GUIError) ports.GUIEr
 
 // Keep the original receiver alive on this COM thread through the final
 // check. Never reacquire a different focused element or move focus here.
-func (o *automation) typeText(a ports.Action, gate, ready func() ports.GUIError, send func([]winInput) int) ports.GUIError {
-	if a.Target.Value == nil || !slices.Contains(a.Target.Actions, "set_value") || o.number(26) != 1 {
+func (o *automation) typeText(pid int, a ports.Action, gate, ready func() ports.GUIError, send func([]winInput) int) ports.GUIError {
+	a.Report.InputReason = "input_check_failed"
+	if a.Target.WriteUnknown {
+		return staleGUI
+	}
+	if !slices.Contains(a.Target.Actions, "set_value") {
+		a.Report.InputReason = "not_writable"
+		return staleGUI
+	}
+	if a.Target.Value == nil {
+		return staleGUI
+	}
+	focused := func() bool {
+		focus := o.number(26)
+		if focus == 0 {
+			a.Report.InputReason = "focus_changed"
+		}
+		return focus == 1
+	}
+	if !focused() {
 		return staleGUI
 	}
 	batch, code := keyboard(a)
 	if code != "" {
 		return code
 	}
-	pat := o.pattern(valuePattern, false)
+	pat, known := o.pattern(valuePattern, false)
 	if pat == nil {
+		if known {
+			a.Report.InputReason = "not_writable"
+		}
 		return staleGUI
 	}
 	defer pat.release()
 	if code := gate(); code != "" {
 		return code
 	}
-	if pat.number(5) != 0 || o.number(28) != 1 || o.number(35) != 0 || o.number(38) != 0 || o.number(26) != 1 {
+	if readonly, enabled := pat.number(5), o.number(28); readonly != 0 || enabled != 1 {
+		if readonly == 1 || enabled == 0 {
+			a.Report.InputReason = "not_writable"
+		}
+		return staleGUI
+	}
+	if current, ok := o.readNumber(20); !ok || current != int32(pid) || o.number(35) != 0 || o.number(38) != 0 {
+		return staleGUI
+	}
+	if !focused() {
 		return staleGUI
 	}
 	if code := ready(); code != "" {
 		return code
 	}
 	a.Report.Method = "send_input"
-	return sendBatch(send, batch)
+	a.Report.InputReason = ""
+	code = sendBatch(send, batch)
+	switch code {
+	case failedInput:
+		a.Report.InputReason = "input_rejected"
+	case "ERR_OUTCOME_UNKNOWN":
+		a.Report.InputReason = "input_unknown"
+	}
+	return code
 }

@@ -208,15 +208,19 @@ func (e *Engine) handleProcessStart(ctx context.Context, data json.RawMessage) (
 	e.procs[id] = mp
 	e.mu.Unlock()
 	out := result{
-		"process_id": id,
-		"pid":        proc.PID(),
-		"started_at": mp.startedAt.Format(time.RFC3339),
+		"process_id":    id,
+		"pid":           proc.PID(),
+		"launch_status": "process_created",
+		"started_at":    mp.startedAt.Format(time.RFC3339),
 	}
 	if req.Visible {
 		out["visible_requested"] = true
-	}
-	if req.Foreground {
-		out["foreground_requested"] = true
+		request := "已请求显示，未请求前台。"
+		if req.Foreground {
+			out["foreground_requested"] = true
+			request = "已请求显示和前台。"
+		}
+		out["guidance"] = "仅确认已创建启动进程。" + request + "未验证窗口显示、置前或目标导航。请用 gui_windows 跨 PID 对比启动前后的窗口和标题，再核对实际窗口、标题和地址，勿盲目重启。"
 	}
 	return out, nil
 }

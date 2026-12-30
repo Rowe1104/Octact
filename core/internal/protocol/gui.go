@@ -8,6 +8,18 @@ import (
 	"strings"
 )
 
+// GUIHint is supplemental. Keep the first CLI line and MCP text item equal
+// to the original error code, including when talking to an older node.
+func GUIHint(err error) string {
+	if detail, ok := err.(interface {
+		GUIFeedback() (string, string, string)
+	}); ok {
+		reason, status, guidance := detail.GUIFeedback()
+		return strings.TrimSpace(reason+" "+status) + " — " + guidance
+	}
+	return ""
+}
+
 // GUIAction is shared by MCP and direct RPC validation. A path contains
 // alternating normalized client coordinates, never desktop pixels.
 type GUIAction struct {

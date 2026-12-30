@@ -79,6 +79,9 @@ func Execute(ctx context.Context, h ports.Host, args []string, in io.ReadCloser,
 	}
 	if err := runV2(ctx, h, args, in, out); err != nil {
 		fmt.Fprintln(diag, err)
+		if hint := protocol.GUIHint(err); hint != "" {
+			fmt.Fprintln(diag, hint)
+		}
 		return 50
 	}
 	return 0
