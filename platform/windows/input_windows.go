@@ -299,7 +299,65 @@ func foregroundReady(before uintptr) ports.GUIError {
 	return ""
 }
 
+// An unpinned request must have a unique focused element on both reads.
+// Count containers too: UIA focus reports do not establish which element
+// would receive SendInput. Never switch receivers between reads.
+func focusedReceiver(elems []ports.Element, a *ports.Action) ports.GUIError {
+	var target *ports.Element
+	unknown := false
+	for i := range elems {
+		unknown = unknown || elems[i].FocusUnknown
+		if elems[i].Focused {
+			if target != nil {
+				a.Report.InputReason = "focus_ambiguous"
+				return staleGUI
+			}
+			target = &elems[i]
+		}
+	}
+	if unknown {
+		a.Report.InputReason = "input_check_failed"
+		return staleGUI
+	}
+	if target == nil {
+		a.Report.InputReason = "focus_missing"
+		return staleGUI
+	}
+	if a.Target != nil && target.ID != a.Target.ID {
+		a.Report.InputReason = "focus_changed"
+		return staleGUI
+	}
+	a.Target = target
+	return ""
+}
+
+// Explicit refs are already bound by the node. Never fall back to current
+// focus when a requested receiver is missing.
+func withTextReceiver(a *ports.Action, read func() ([]ports.Element, ports.GUIError), submit func() ports.GUIError) ports.GUIError {
+	if a.Ref != "" {
+		if a.Target == nil || a.Target.ID != a.Ref {
+			a.Report.InputReason = "ref_stale"
+			return staleGUI
+		}
+	} else {
+		elems, code := read()
+		if code != "" {
+			return code
+		}
+		if code := focusedReceiver(elems, a); code != "" {
+			return code
+		}
+	}
+	return submit()
+}
+
 func (g *nativeGUI) Act(ctx context.Context, w ports.Window, a ports.Action) error {
+	if a.Report == nil {
+		a.Report = &ports.ActionReport{Verification: "unverified"}
+	}
+	if a.Action == "type_text" {
+		a.Report.InputReason = "input_check_failed"
+	}
 	if !g.acting.CompareAndSwap(false, true) {
 		return ports.GUIError("ERR_BUSY")
 	}
@@ -308,9 +366,6 @@ func (g *nativeGUI) Act(ctx context.Context, w ports.Window, a ports.Action) err
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	h := handleID(w.ID)
-	if a.Report == nil {
-		a.Report = &ports.ActionReport{Verification: "unverified"}
-	}
 	if a.Action == "activate" {
 		if code := g.activate(ctx, w, a.Report, a.ObservationScope); code != "" {
 			return code
@@ -326,6 +381,7 @@ func (g *nativeGUI) Act(ctx context.Context, w ports.Window, a ports.Action) err
 			return e
 		}
 		if w.Minimized || win("IsWindowEnabled", h) == 0 {
+			a.Report.InputReason = "window_disabled"
 			return staleGUI
 		}
 		if e := inputIntegrity(w.PID); e != "" {
@@ -352,32 +408,20 @@ func (g *nativeGUI) Act(ctx context.Context, w ports.Window, a ports.Action) err
 			a.Report.Delivery = "background"
 		}
 	}()
-	// Even without a supplied ref, require an editable focused receiver.
-	if a.Action == "type_text" && a.Target == nil {
-		elems, e := g.Controls(ctx, w)
-		if e != "" {
-			return e
-		}
-		for i := range elems {
-			if elems[i].Focused {
-				if a.Target != nil {
-					return staleGUI
-				}
-				a.Target = &elems[i]
-				a.Ref = elems[i].ID
-			}
-		}
-		if a.Target == nil {
-			return staleGUI
-		}
+	control := func() ports.GUIError {
+		_, code := automationTree(ctx, w, &a, gate)
+		return code
 	}
-	if a.Target != nil {
-		if _, e := automationTree(ctx, w, &a, gate); e != "" {
-			return e
-		}
-		return nil
+	var e ports.GUIError
+	switch {
+	case a.Action == "type_text":
+		e = withTextReceiver(&a, func() ([]ports.Element, ports.GUIError) { return g.Controls(ctx, w) }, control)
+	case a.Target != nil:
+		e = control()
+	default:
+		e = physicalInput(ctx, h, a, check)
 	}
-	if e := physicalInput(ctx, h, a, check); e != "" {
+	if e != "" {
 		return e
 	}
 	return nil

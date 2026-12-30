@@ -195,7 +195,8 @@ func (e *Engine) handleGUIWait(ctx context.Context, data json.RawMessage) (any, 
 	if err != nil {
 		return nil, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, time.Duration(req.Timeout)*time.Millisecond)
+	parent := ctx
+	ctx, cancel := context.WithTimeout(parent, time.Duration(req.Timeout)*time.Millisecond)
 	defer cancel()
 	if req.ForegroundCheck != "" {
 		observer, ok := d.(ports.ForegroundObserver)
@@ -223,9 +224,22 @@ func (e *Engine) handleGUIWait(ctx context.Context, data json.RawMessage) (any, 
 	}
 	var w ports.Window
 	needle := strings.ToLower(req.Text + req.Enabled + req.Title)
+	// Only a completed, unsuccessful observation followed by the target's
+	// own timeout is evidence of a filter miss. Never infer this on the client.
+	missed := false
+	waitFailure := func() error {
+		err := waitError(ctx)
+		if !missed || err != protocol.ErrTimeout || parent.Err() != nil {
+			return err
+		}
+		if req.PID != 0 {
+			return ports.WithGUIReason(err, "wait_pid_timeout")
+		}
+		return ports.WithGUIReason(err, "wait_timeout")
+	}
 	for {
 		if ctx.Err() != nil {
-			return nil, waitError(ctx)
+			return nil, waitFailure()
 		}
 		var matched []result
 		var code ports.GUIError
@@ -273,9 +287,10 @@ func (e *Engine) handleGUIWait(ctx context.Context, data json.RawMessage) (any, 
 		if len(matched) > 0 {
 			return result{"window": windowPayload(w), "elements": matched}, nil
 		}
+		missed = true
 		select {
 		case <-ctx.Done():
-			return nil, waitError(ctx)
+			return nil, waitFailure()
 		case <-time.After(150 * time.Millisecond):
 		}
 	}
@@ -371,6 +386,17 @@ func (e *Engine) handleGUIAct(ctx context.Context, data json.RawMessage) (respon
 		return nil, protocol.ErrParams
 	}
 	report := ports.ActionReport{Delivery: "unknown", Verification: "unverified", Method: "helper"}
+	if req.Action == "type_text" {
+		// Core validation is always pre-dispatch. Once Act is entered, only
+		// the provider can attest to whether it sent input.
+		report.InputReason = "input_check_failed"
+		defer func() {
+			if report.InputReason == "" {
+				report.InputReason = "input_unknown"
+			}
+			err = ports.WithGUIReason(err, report.InputReason)
+		}()
+	}
 	if req.Action == "activate" {
 		report.ActivationStage = "target"
 		defer func() {
@@ -417,16 +443,25 @@ func (e *Engine) handleGUIAct(ctx context.Context, data json.RawMessage) (respon
 		}
 		for i := range elems {
 			if elems[i].ID == req.Ref {
-				if act.Target != nil || !elems[i].Enabled {
+				if act.Target != nil {
+					report.InputReason = "ref_stale"
+					return nil, ports.GUIError("ERR_ELEMENT_STALE")
+				}
+				if !elems[i].Enabled {
+					if !elems[i].EnabledUnknown {
+						report.InputReason = "not_writable"
+					}
 					return nil, ports.GUIError("ERR_ELEMENT_STALE")
 				}
 				act.Target = &elems[i]
 			}
 		}
 		if act.Target == nil {
+			report.InputReason = "ref_stale"
 			return nil, ports.GUIError("ERR_ELEMENT_STALE")
 		}
 	}
+	report.InputReason = ""
 	if err := d.Act(ctx, w, act); err != nil {
 		return nil, ports.WithPointerReason(err, report.PointerReason)
 	}

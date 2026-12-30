@@ -44,7 +44,7 @@ octact v2 log_tail '{"host":"build-linux","path":"/srv/app/run.log","lines":20}'
 
 1. 用同一 host 的 host_status 和 gui_windows 核对桌面、记录原窗口。仅在用户要求打开时调用 `process_start {"host":"win","argv":["mspaint.exe"],"visible":true}`。visible 是可选布尔值，默认 false。true 只允许直接 argv，Windows 请求 SW_SHOWNOACTIVATE，控制台仍隐藏。托管作业的生命周期不变，根进程退出会终止作业内子进程。exec 和 pty_open 不支持此参数。
 2. 仅在用户明确要求打开后前台交互，且确认现场空闲时，改用 `process_start {"host":"win","argv":["mspaint.exe"],"visible":true,"foreground":true}`。两种启动方式只选一种。foreground 默认为 false，开启时必须显式传 host、visible=true 和直接 argv。目标端以 SW_SHOWNORMAL 请求应用正常显示并激活，不另行切换前台。控制端已解析的目标在节点间请求中记为 local，避免转发别名。目标端在启动和恢复挂起进程前检查交互桌面、前台和用户输入。最近 5 秒内有输入或检测到按住鼠标按钮或修饰键时返回 ERR_BUSY。此保护无法预知用户下一步，不能代替现场授权。
-3. process_id、pid、started_at 与 visible_requested=true 表示已请求可见启动。foreground_requested=true 也仅确认已请求前台。应用可能忽略显示要求、转交启动或复用窗口。对照前后列表，用实际 pid 调用 `gui_wait {"host":"win","pid":810,"window_title":"画图"}`，确认唯一新增窗口的 ID、PID 和标题，无法确定归属时停止输入。
+3. `launch_status=process_created` 只确认创建了托管进程。`process_id`、`pid` 和 `started_at` 属于启动进程。可见启动另有 `guidance`，`visible_requested=true`、`foreground_requested=true` 只确认相应请求。应用可能忽略显示要求、转交启动或复用窗口。可用 `gui_wait {"host":"win","pid":810,"window_title":"画图"}` 检查启动 PID，随后用 `gui_windows` 跨 PID 核对新增窗口、已有窗口标题变化和实际归属。核实地址和标题，目标已达就停止，无法确认归属时报告阻塞。见 [Edge 分步示例](../cli/SKILL.md#跨进程浏览器示例)。
 4. 用户明确授权前台交互且现场空闲时，若唯一核实的窗口仍在后台或最小化，即使 foreground_requested=true，也可执行一次 `gui_act {"host":"win","window":"42","pid":810,"action":"activate"}`。已有窗口也须明确授权。激活只接受精确 ID 和 PID，不接收标题、ref 或输入。Windows 仅还原最小化窗口。首次及末次 SetForegroundWindow 即使返回零也要回查实际前台与焦点。零返回不提供权限结论。普通和贴靠窗口不改尺寸。
 5. verified=true、focus_within=true 和返回的 window 只确认回读时前台及焦点归属。重新枚举并检查几何、DPI、遮挡，使用 `gui_wait {"host":"win","window":"42","pid":810,"text":"画布"}` 和新快照确认控件与焦点，重算坐标。ERR_BUSY、ERR_FOREGROUND_DENIED、ERR_FOREGROUND_CHANGED、ERR_WINDOW_NOT_FOCUSED、ERR_WINDOW_DISABLED（可能有模态框）、超时或任何不确定情况立即停止。ERR_WINDOW_NOT_FOCUSED 在 request 或 final_request 阶段表示未观察到前台切换，在 verify 阶段表示已观察到目标前台但焦点或客户区未通过复核。错误首项仍为原码，可选 activation_stage 在 MCP 第二条文本中指明 target、restore、request、window_pattern、final_request 或 verify。重申发出后遇到取消、过期、提供者失败、焦点不稳或现场变化，返回 ERR_OUTCOME_UNKNOWN，已发出的请求可能已改变前台或焦点。断开或取消后可能收不到响应，先只读核对当前状态。失败不重开、不重复激活、不输入，不向弹窗转投原动作。
 6. 升级两端。旧节点拒绝未知参数（ERR_INVALID_PARAMS），不要删参数重发。无显示、会话不可用、锁屏、权限不足和不支持分别可见 ERR_HEADLESS_DISPLAY、ERR_SESSION_UNAVAILABLE、ERR_DESKTOP_LOCKED、ERR_OS_PERMISSION_REQUIRED 和 ERR_UNAVAILABLE。应用启动与激活是两次独立操作，等待或激活失败不会撤销启动。
@@ -64,6 +64,23 @@ octact v2 log_tail '{"host":"build-linux","path":"/srv/app/run.log","lines":20}'
 复核不会申请前台、重发激活或输入。已在前台的同一窗口若尚未达到 5 秒空闲，则在本次调用内约每 50 ms 复核。若首次读取已经空闲，仍需取得连续稳定样本。窗口或焦点偏离、输入时戳再变、弹窗、菜单、捕获、会话、权限、几何、DPI 等异常均停止。成功返回最新 window、focus_within=true、idle_ms、foreground_ready=true 及 activation_outcome=unknown。就绪仅描述这次观察，不能替代原激活回执或下一次业务操作的授权和安全检查。
 
 ## GUI 参数和结果
+
+### 读取失败原因
+
+本机 API 和节点 RPC 保留 `error_code`。目标端可附带 `gui_reason`、`guidance`，输入失败还可带 `input_status`。CLI v2 保留非零退出码及 stderr 首行原码，说明在第二行。MCP tools/call 保留 isError 和首项原码，说明在第二项文本。接收端只按已知分类生成提示。旧端可能只有错误码，不能据此推断当时的焦点或是否已发送。审计只记错误码，不含控件、引用或输入正文。
+
+| 返回值 | 含义及下一步 |
+| --- | --- |
+| `ERR_TIMEOUT` + `wait_pid_timeout` | 目标端实际等待期间没有匹配指定 PID 和条件，已有实例可能复用其他 PID。先跨 PID 比较窗口，勿盲目重启。 |
+| `wait_timeout` | 未指定 PID 的条件等待超时。传输超时、窗口歧义、激活后的 foreground_check 复核不据此归因。 |
+| `focus_ambiguous`、`focus_missing`、`focus_changed` | Windows type_text 省略 ref 时需两次观察到同一唯一聚焦目标。多个元素（含容器）报告聚焦、无聚焦或目标变化均停止，不选第一个，不自动切换输入方式。 |
+| `ref_stale`、`not_writable`、`window_disabled` | 指定引用失效或不唯一、控件不可写、窗口最小化或禁用。先复查窗口和控件。 |
+| `input_check_failed`、`input_rejected` | 未通过读取或输入前检查，或系统未接受按键。按首项错误码核查焦点、权限和状态。 |
+| `not_sent` / `unknown` | 前者确认本次未发送按键。后者包括部分投递和回执不明，先核对结果，禁止自动重放。 |
+
+重新 `gui_snapshot` 后，键入建议指定实际可编辑控件的最新 ref 并核实前台与焦点。覆盖字段可用 `set_value` 并回读。带 ref 仍会在发键前复核原控件、实时焦点和可写性。仅在明确授权且目标唯一时继续。
+
+### 工具参数
 
 仅配置 MCP 即可从 tools/list 发现图形操作。目标节点在本机执行，远端无需安装 Skill。详见[平台约束](gui-helper.md)和[调用示例](../../skills/octact-computer-use/SKILL.md)。没有新增节点管理权限。升级两端后再使用新参数。
 

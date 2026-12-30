@@ -82,6 +82,10 @@ type Element struct {
 	Value                  *string  `json:",omitempty"`
 	State                  string   `json:",omitempty"`
 	AutomationID           string   `json:",omitempty"`
+
+	// Provider read failures must not count as a negative focus or a
+	// confirmed read-only state during keyboard target selection.
+	FocusUnknown, EnabledUnknown, WriteUnknown bool `json:"-"`
 }
 
 type Action struct {
@@ -100,6 +104,7 @@ type ActionReport struct {
 	Delivery, Verification, Method string
 	PointerPathObserved            bool
 	PointerReason                  string
+	InputReason                    string
 	ActivationStage                string
 	ForegroundCheck                string
 	Activated                      *Window

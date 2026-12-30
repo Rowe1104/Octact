@@ -7,7 +7,9 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
+	"octact/core/internal/localapi"
 	"octact/core/internal/mcp"
 	"octact/core/ports"
 )
@@ -100,6 +102,30 @@ type launchHost struct {
 	started []ports.ProcessRequest
 }
 
+func TestWaitConditionFeedback(t *testing.T) {
+	e := New(testGUIHost{d: new(testDesktop)}, t.TempDir(), "test")
+	e.ctx = t.Context()
+	for _, tc := range []struct{ args, code, reason string }{
+		{`{"window_title":"sample","pid":99,"timeout_ms":20}`, "ERR_TIMEOUT", "wait_pid_timeout"},
+		{`{"window":"2","text":"missing","pid":6,"timeout_ms":20}`, "ERR_TIMEOUT", "wait_pid_timeout"},
+		{`{"window_title":"missing","timeout_ms":20}`, "ERR_TIMEOUT", "wait_timeout"},
+		{`{"window_title":"sample"}`, "ERR_WINDOW_AMBIGUOUS", ""},
+		{`{"window":"2","text":"sample","pid":99}`, "ERR_WINDOW_NOT_FOUND", ""},
+		{`{"window_title":"sample","pid":0}`, "ERR_INVALID_PARAMS", ""},
+	} {
+		_, err := e.handleGUIWait(t.Context(), []byte(tc.args))
+		if err == nil || err.Error() != tc.code || localapi.ErrorResponse(err).GUIReason != tc.reason {
+			t.Fatal(tc, err)
+		}
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Millisecond*20)
+	defer cancel()
+	_, err := e.handleGUIWait(ctx, []byte(`{"window_title":"missing","pid":99}`))
+	if err == nil || err.Error() != "ERR_TIMEOUT" || localapi.ErrorResponse(err).GUIReason != "" {
+		t.Fatal("client deadline misclassified", err)
+	}
+}
+
 func (h *launchHost) StartProcess(req ports.ProcessRequest) (ports.ManagedProcess, error) {
 	h.started = append(h.started, req)
 	return h.fixture.StartProcess(req)
@@ -153,7 +179,10 @@ func TestVisibleProcessStart(t *testing.T) {
 		if err = e.procs[res["process_id"].(string)].killIfRunning(true); err != nil {
 			t.Fatal(err)
 		}
-		if h.started[i].Visible != (i == 1) || (res["visible_requested"] == true) != (i == 1) || res["foreground"] != nil {
+		if res["launch_status"] != "process_created" || (res["guidance"] != nil) != (i == 1) || h.started[i].Visible != (i == 1) || (res["visible_requested"] == true) != (i == 1) || res["foreground"] != nil {
+			t.Fatal(res)
+		}
+		if i == 1 && (!strings.Contains(res["guidance"].(string), "未请求前台") || res["foreground_requested"] != nil) {
 			t.Fatal(res)
 		}
 	}
@@ -194,7 +223,7 @@ func TestForegroundLaunchContract(t *testing.T) {
 	if err := e.procs[res["process_id"].(string)].killIfRunning(true); err != nil {
 		t.Fatal(err)
 	}
-	if len(h.started) != 1 || !h.started[0].Foreground || res["foreground_requested"] != true || res["visible_requested"] != true || res["foreground"] != nil || res["verified"] != nil {
+	if len(h.started) != 1 || !h.started[0].Foreground || res["foreground_requested"] != true || res["visible_requested"] != true || res["foreground"] != nil || res["verified"] != nil || !strings.Contains(res["guidance"].(string), "已请求显示和前台") {
 		t.Fatal(res)
 	}
 }

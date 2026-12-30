@@ -143,6 +143,10 @@ Reload the client and try this read-only request with your own alias.
 
 **Computer Use** can inspect controls, capture a window or display, and interact with an authorized desktop. Use `gui_wait` to check readiness without sending input. On Windows, verify the window and process before requesting activation, then recheck focus. [Desktop requirements](docs/architecture/gui-helper.md)
 
+For [browser launches](docs/cli/SKILL.md#跨进程浏览器示例), record `gui_windows` first. Supply the executable and URL as separate `argv` entries. `process_created` confirms process creation only. A browser can reuse another PID. Compare windows and changed titles across PIDs, even after a PID timeout. Check the address and title. Stop if already there or report a blocker if ownership is unclear.
+
+On Windows, `type_text` accepts an optional ref. Multiple focus reports without a ref block typing. Read the second CLI error line or MCP text item. On unknown delivery inspect state before any further input. To replace the address, use a fresh `gui_snapshot` ref and `set_value`. Verify the value, foreground and address bar focus before Enter. Verify navigation separately using the final address and title.
+
 **Resources** include `octact://hosts`, `octact://audit/recent`, the read-only guide `octact://computer-use` and the template `octact://host/{alias}/info`.
 
 **Prompts** return instructions for `multi_host_health_check`, `remote_debug_service`, `cross_host_deploy` and `computer_use`. Fetching a prompt does not run it.

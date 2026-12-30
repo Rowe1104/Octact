@@ -124,7 +124,9 @@ func (o *automation) pattern(spec patternSpec, cached bool) *automation {
 }
 
 func (o *automation) describe(w ports.Window, c winRect, parent string) (ports.Element, ports.GUIError) {
-	el := ports.Element{Role: "unknown", Parent: parent, Enabled: o.number(60) == 1, Focused: o.number(58) == 1, Actions: []string{}}
+	enabled, focused := o.number(60), o.number(58)
+	el := ports.Element{Role: "unknown", Parent: parent, Enabled: enabled == 1, Focused: focused == 1,
+		EnabledUnknown: enabled < 0, FocusUnknown: focused < 0, Actions: []string{}}
 	if role := o.number(53) - 50000; role >= 0 && int(role) < len(controlRoles) {
 		el.Role = controlRoles[role]
 	}
@@ -160,8 +162,9 @@ func (o *automation) describe(w ports.Window, c winRect, parent string) (ports.E
 				pat.release()
 				return el, e
 			}
-			writable := pat.number(7) == 0
-			if !writable {
+			readonly := pat.number(7)
+			el.WriteUnknown = readonly < 0
+			if readonly != 0 {
 				pat.release()
 				continue
 			}
@@ -252,6 +255,13 @@ func automationTree(ctx context.Context, w ports.Window, a *ports.Action, gate f
 	}
 	defer root.release()
 	var out []ports.Element
+	var targetID string
+	if a != nil {
+		targetID = a.Ref
+		if targetID == "" && a.Action == "type_text" && a.Target != nil {
+			targetID = a.Target.ID
+		}
+	}
 	totalText := 0
 	var target *automation
 	defer func() {
@@ -277,8 +287,13 @@ func automationTree(ctx context.Context, w ports.Window, a *ports.Action, gate f
 			if code != "" {
 				return code
 			}
-			if a != nil && el.ID == a.Ref {
+			if a != nil && el.ID == targetID {
 				if target != nil || !el.Enabled {
+					if target != nil && a.Ref != "" {
+						a.Report.InputReason = "ref_stale"
+					} else if target == nil && !el.EnabledUnknown {
+						a.Report.InputReason = "not_writable"
+					}
 					return staleGUI
 				}
 				target = o
@@ -321,7 +336,15 @@ func automationTree(ctx context.Context, w ports.Window, a *ports.Action, gate f
 		return nil, e
 	}
 	if a != nil {
+		if a.Action == "type_text" && a.Ref == "" {
+			if code := focusedReceiver(out, a); code != "" {
+				return nil, code
+			}
+		}
 		if target == nil {
+			if a.Ref != "" {
+				a.Report.InputReason = "ref_stale"
+			}
 			return nil, staleGUI
 		}
 		if a.Action == "type_text" {
@@ -451,7 +474,22 @@ func (o *automation) act(a ports.Action, gate func() ports.GUIError) ports.GUIEr
 // Keep the original receiver alive on this COM thread through the final
 // check. Never reacquire a different focused element or move focus here.
 func (o *automation) typeText(a ports.Action, gate, ready func() ports.GUIError, send func([]winInput) int) ports.GUIError {
-	if a.Target.Value == nil || !slices.Contains(a.Target.Actions, "set_value") || o.number(26) != 1 {
+	a.Report.InputReason = "input_check_failed"
+	if a.Target.WriteUnknown || a.Target.Value == nil {
+		return staleGUI
+	}
+	if !slices.Contains(a.Target.Actions, "set_value") {
+		a.Report.InputReason = "not_writable"
+		return staleGUI
+	}
+	focused := func() bool {
+		focus := o.number(26)
+		if focus == 0 {
+			a.Report.InputReason = "focus_changed"
+		}
+		return focus == 1
+	}
+	if !focused() {
 		return staleGUI
 	}
 	batch, code := keyboard(a)
@@ -466,12 +504,29 @@ func (o *automation) typeText(a ports.Action, gate, ready func() ports.GUIError,
 	if code := gate(); code != "" {
 		return code
 	}
-	if pat.number(5) != 0 || o.number(28) != 1 || o.number(35) != 0 || o.number(38) != 0 || o.number(26) != 1 {
+	if readonly, enabled := pat.number(5), o.number(28); readonly != 0 || enabled != 1 {
+		if readonly == 1 || enabled == 0 {
+			a.Report.InputReason = "not_writable"
+		}
+		return staleGUI
+	}
+	if o.number(35) != 0 || o.number(38) != 0 {
+		return staleGUI
+	}
+	if !focused() {
 		return staleGUI
 	}
 	if code := ready(); code != "" {
 		return code
 	}
 	a.Report.Method = "send_input"
-	return sendBatch(send, batch)
+	a.Report.InputReason = ""
+	code = sendBatch(send, batch)
+	switch code {
+	case failedInput:
+		a.Report.InputReason = "input_rejected"
+	case "ERR_OUTCOME_UNKNOWN":
+		a.Report.InputReason = "input_unknown"
+	}
+	return code
 }

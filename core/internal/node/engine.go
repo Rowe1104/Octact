@@ -891,7 +891,7 @@ func (e *Engine) callRemoteRPC(ctx context.Context, h config.Host, action string
 	if res.StatusCode != http.StatusOK {
 		var errBody localapi.ActionError
 		if json.Unmarshal(data, &errBody) == nil && strings.HasPrefix(errBody.Code, "ERR_") {
-			return nil, errBody.Err()
+			return nil, errBody.RequestError(action, body)
 		}
 		return nil, errOffline
 	}
@@ -1083,7 +1083,8 @@ func (e *Engine) dispatch(ctx context.Context, source, action string, data json.
 			if body == nil {
 				return nil, protocol.ErrParams
 			}
-			return e.callRemoteRPC(ctx, h, action, body)
+			reply, err := e.callRemoteRPC(ctx, h, action, body)
+			return reply, localapi.InputOutcome(err, action, body)
 		}
 		if action == "gui_snapshot" || action == "gui_act" || action == "gui_wait" {
 			switch source {
