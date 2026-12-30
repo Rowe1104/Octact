@@ -7,6 +7,8 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"path/filepath"
+	"strings"
 	"syscall"
 
 	"golang.org/x/sys/unix"
@@ -15,6 +17,117 @@ import (
 )
 
 var _ ports.Network = platform{}
+var _ ports.RouteObserver = platform{}
+
+// Ask the kernel for the resolved flow, including policy routing. A main
+// table dump (used for selecting candidate sockets below) isn't sufficient.
+func routeRequest(local, remote netip.AddrPort, udp bool) []byte {
+	b := make([]byte, unix.NLMSG_HDRLEN+unix.SizeofRtMsg)
+	binary.NativeEndian.PutUint16(b[4:], unix.RTM_GETROUTE)
+	binary.NativeEndian.PutUint16(b[6:], unix.NLM_F_REQUEST)
+	binary.NativeEndian.PutUint32(b[8:], 1)
+	rt := b[unix.NLMSG_HDRLEN:]
+	rt[0] = unix.AF_INET
+	if local.Addr().Is6() {
+		rt[0] = unix.AF_INET6
+	}
+	rt[1], rt[2] = byte(remote.Addr().BitLen()), byte(local.Addr().BitLen())
+	attr := func(kind uint16, data []byte) {
+		b = binary.NativeEndian.AppendUint16(b, uint16(4+len(data)))
+		b = binary.NativeEndian.AppendUint16(b, kind)
+		b = append(b, data...)
+		for len(b)%4 != 0 {
+			b = append(b, 0)
+		}
+	}
+	proto := byte(unix.IPPROTO_TCP)
+	if udp {
+		proto = unix.IPPROTO_UDP
+	}
+	attr(unix.RTA_SRC, local.Addr().AsSlice())
+	attr(unix.RTA_DST, remote.Addr().AsSlice())
+	attr(unix.RTA_IP_PROTO, []byte{proto})
+	attr(unix.RTA_SPORT, binary.BigEndian.AppendUint16(nil, local.Port()))
+	attr(unix.RTA_DPORT, binary.BigEndian.AppendUint16(nil, remote.Port()))
+	binary.NativeEndian.PutUint32(b, uint32(len(b)))
+	return b
+}
+
+func resolvedRoute(local, remote netip.AddrPort, udp bool) (int, netip.Addr) {
+	fd, err := unix.Socket(unix.AF_NETLINK, unix.SOCK_RAW|unix.SOCK_CLOEXEC|unix.SOCK_NONBLOCK, unix.NETLINK_ROUTE)
+	if err != nil {
+		return 0, netip.Addr{}
+	}
+	defer unix.Close(fd)
+	req := routeRequest(local, remote, udp)
+	if unix.Sendto(fd, req, 0, &unix.SockaddrNetlink{Family: unix.AF_NETLINK}) != nil {
+		return 0, netip.Addr{}
+	}
+	var buf [8192]byte
+	n, _, flags, from, err := unix.Recvmsg(fd, buf[:], nil, 0)
+	sender, ok := from.(*unix.SockaddrNetlink)
+	if err != nil || !ok || sender.Pid != 0 || flags&unix.MSG_TRUNC != 0 {
+		return 0, netip.Addr{}
+	}
+	msgs, err := syscall.ParseNetlinkMessage(buf[:n])
+	if err != nil || len(msgs) != 1 {
+		return 0, netip.Addr{}
+	}
+	m := msgs[0]
+	if m.Header.Seq != 1 || m.Header.Type != unix.RTM_NEWROUTE || len(m.Data) < unix.SizeofRtMsg ||
+		m.Data[0] != req[unix.NLMSG_HDRLEN] || m.Data[7] != unix.RTN_UNICAST {
+		return 0, netip.Addr{}
+	}
+	attrs, err := syscall.ParseNetlinkRouteAttr(&m)
+	if err != nil {
+		return 0, netip.Addr{}
+	}
+	var index int
+	hop := netip.IPv4Unspecified()
+	if remote.Addr().Is6() {
+		hop = netip.IPv6Unspecified()
+	}
+	for _, a := range attrs {
+		switch a.Attr.Type {
+		case unix.RTA_OIF:
+			if len(a.Value) == 4 {
+				index = int(binary.NativeEndian.Uint32(a.Value))
+			}
+		case unix.RTA_GATEWAY:
+			hop, _ = netip.AddrFromSlice(a.Value)
+		case unix.RTA_VIA, unix.RTA_MULTIPATH, unix.RTA_ENCAP, 30: // RTA_NH_ID
+			return 0, netip.Addr{}
+		}
+	}
+	return index, hop
+}
+
+func (platform) PhysicalRoute(local, remote netip.AddrPort, udp bool) (netip.Prefix, netip.Addr) {
+	index, hop := resolvedRoute(local, remote, udp)
+	if index == 0 {
+		return netip.Prefix{}, netip.Addr{}
+	}
+	dev, err := net.InterfaceByIndex(index)
+	if err != nil || dev.Flags&(net.FlagUp|net.FlagBroadcast|net.FlagLoopback|net.FlagPointToPoint) != net.FlagUp|net.FlagBroadcast {
+		return netip.Prefix{}, netip.Addr{}
+	}
+	// Bridges, veth, VLAN and tunnel devices lack a hardware device.
+	driver, err := os.Readlink(filepath.Join("/sys/class/net", dev.Name, "device/driver"))
+	if err != nil || strings.Contains(driver, "virtio") || strings.Contains(driver, "vmbus") ||
+		strings.Contains(driver, "xen") || strings.Contains(driver, "vmxnet") {
+		return netip.Prefix{}, netip.Addr{}
+	}
+	addrs, err := dev.Addrs()
+	if err == nil {
+		for _, a := range addrs {
+			p, err := netip.ParsePrefix(a.String())
+			if err == nil && p.Addr() == local.Addr() {
+				return p, hop
+			}
+		}
+	}
+	return netip.Prefix{}, netip.Addr{}
+}
 
 type outbound struct {
 	device string

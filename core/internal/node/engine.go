@@ -72,6 +72,8 @@ type Engine struct {
 	seq       atomic.Uint64
 
 	generation atomic.Uint64
+	routeEpoch atomic.Uint64
+	routeSlots chan struct{}
 	reprobing  atomic.Bool
 	networkMu  sync.Mutex
 	network    string
@@ -86,6 +88,8 @@ type Engine struct {
 
 func New(native Native, dir, version string) *Engine {
 	return &Engine{
+		routeSlots: make(chan struct{}, 16),
+
 		native:   native,
 		snapshot: networkSnapshot,
 		dir:      dir,
@@ -433,6 +437,15 @@ func (e *Engine) resetToken() error {
 }
 
 type Status struct {
+	peerStatus
+	connectionInfo
+	Connection string `json:"connection,omitempty"`
+	Latency    *int64 `json:"latency_ms,omitempty"`
+}
+
+// Only the peer's own machine details belong on the wire. Connection
+// observations are local to the caller, never supplied by a peer.
+type peerStatus struct {
 	NodeID            string `json:"node_id"`
 	Name              string `json:"name"`
 	Hostname          string `json:"hostname"`
@@ -471,7 +484,7 @@ func (e *Engine) localStatus() (Status, error) {
 		shell = "cmd.exe"
 	}
 	etConn := e.mesh != nil && e.mesh.Connected()
-	return Status{
+	return Status{peerStatus: peerStatus{
 		NodeID:            c.NodeID,
 		Name:              c.Name,
 		Hostname:          hostname,
@@ -489,7 +502,7 @@ func (e *Engine) localStatus() (Status, error) {
 		EasyTierEnabled:   c.EasyTierEnabled,
 		EasyTierConnected: etConn,
 		MeshIP:            c.MeshIP(),
-	}, nil
+	}}, nil
 }
 
 func (e *Engine) peerAuthorized(r *http.Request) bool {
@@ -791,9 +804,11 @@ func (e *Engine) probeStatus(parent context.Context, h config.Host, namedMCP boo
 		start := time.Now()
 		t.At("attempt", start, int64(p))
 		var local, remote netip.Addr
+		var sample connectionSample
 		trial = httptrace.WithClientTrace(trial, &httptrace.ClientTrace{GotConn: func(info httptrace.GotConnInfo) {
 			local = addrIP(info.Conn.LocalAddr())
 			remote = addrIP(info.Conn.RemoteAddr())
+			sample = e.observeConnection(p, info.Conn)
 		}})
 		wire := req.WithContext(trial)
 		if t != nil {
@@ -816,7 +831,7 @@ func (e *Engine) probeStatus(parent context.Context, h config.Host, namedMCP boo
 			data, readErr := io.ReadAll(io.LimitReader(res.Body, 16384))
 			res.Body.Close()
 			var status Status
-			valid := readErr == nil && len(data) < 16384 && res.StatusCode == http.StatusOK && json.Unmarshal(data, &status) == nil
+			valid := readErr == nil && len(data) < 16384 && res.StatusCode == http.StatusOK && json.Unmarshal(data, &status.peerStatus) == nil
 			if t != nil {
 				end := time.Now()
 				t.At("body", bodyStart, 0)
@@ -834,6 +849,8 @@ func (e *Engine) probeStatus(parent context.Context, h config.Host, namedMCP boo
 				t.Mark("verified")
 				stop()
 				pc.success(p, statusProbe, time.Since(start), 0)
+				// Never trust a peer's claims about the caller's connection.
+				status.connectionInfo = sample.result(pc)
 				if res.Header.Get(featureHeader) == "direct-1 blocks-1" {
 					pc.blocks.Store(true)
 					if e.networkPort() != nil {
@@ -904,18 +921,19 @@ func (e *Engine) callRemoteRPC(ctx context.Context, h config.Host, action string
 }
 
 type Entry struct {
-	Alias      string  `json:"alias"`
-	NodeID     string  `json:"node_id"`
-	Online     bool    `json:"online"`
-	OS         string  `json:"os,omitempty"`
-	Arch       string  `json:"arch,omitempty"`
-	Display    bool    `json:"has_display"`
-	Connection string  `json:"connection"`
-	LANAddr    string  `json:"lan_addr,omitempty"`
-	MeshIP     string  `json:"mesh_ip,omitempty"`
-	Latency    int64   `json:"latency_ms"`
-	Status     *Status `json:"status,omitempty"`
-	Error      string  `json:"error_code,omitempty"`
+	connectionInfo
+	Alias      string      `json:"alias"`
+	NodeID     string      `json:"node_id"`
+	Online     bool        `json:"online"`
+	OS         string      `json:"os,omitempty"`
+	Arch       string      `json:"arch,omitempty"`
+	Display    bool        `json:"has_display"`
+	Connection string      `json:"connection"`
+	LANAddr    string      `json:"lan_addr,omitempty"`
+	MeshIP     string      `json:"mesh_ip,omitempty"`
+	Latency    int64       `json:"latency_ms"`
+	Status     *peerStatus `json:"status,omitempty"`
+	Error      string      `json:"error_code,omitempty"`
 }
 
 func (e *Engine) listHosts(ctx context.Context, source string, ping bool) ([]Entry, error) {
@@ -933,7 +951,7 @@ func (e *Engine) listHosts(ctx context.Context, source string, ping bool) ([]Ent
 		Arch:       local.Arch,
 		Display:    local.Display,
 		Connection: "local",
-		Status:     &local,
+		Status:     &local.peerStatus,
 	}
 	var group sync.WaitGroup
 	slots := make(chan struct{}, 16)
@@ -965,7 +983,8 @@ func (e *Engine) listHosts(ctx context.Context, source string, ping bool) ([]Ent
 				item.OS = v.OS
 				item.Arch = v.Arch
 				item.Display = v.Display
-				item.Status = &v
+				item.connectionInfo = v.connectionInfo
+				item.Status = &v.peerStatus
 				item.Connection = mode
 			}
 			e.log.Record(audit.DirectionOutbound, source, h.NodeID, "host_status", time.Since(start), item.Error)
@@ -1076,7 +1095,12 @@ func (e *Engine) dispatch(ctx context.Context, source, action string, data json.
 		if !isLocal {
 			direction, hostID = audit.DirectionOutbound, h.NodeID
 			if action == "host_status" {
-				st, _, serr := e.probeStatus(ctx, h, source == "mcp")
+				probeStart := time.Now()
+				st, path, serr := e.probeStatus(ctx, h, source == "mcp")
+				if serr == nil {
+					elapsed := time.Since(probeStart).Milliseconds()
+					st.Connection, st.Latency = path, &elapsed
+				}
 				return st, serr
 			}
 			body := peerArgs(action, data)
