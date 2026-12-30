@@ -1,3 +1,5 @@
+import { feedbackEnUS, feedbackZhCN } from "./feedback-i18n.ts";
+
 export type LocalePreference = "system" | "zh-CN" | "en-US";
 export type Locale = "zh-CN" | "en-US";
 
@@ -407,6 +409,7 @@ const zhCN = {
   "update.err.ERR_UPDATE_OPEN": "无法打开系统文件管理器或浏览器。",
   "update.err.fallback": "更新失败 · {code}",
   "update.err.unknown": "未知错误",
+  ...feedbackZhCN,
 } as const;
 
 export type MessageKey = keyof typeof zhCN;
@@ -817,6 +820,7 @@ const enUS: Record<MessageKey, string> = {
   "update.err.ERR_UPDATE_OPEN": "Cannot open file manager or browser.",
   "update.err.fallback": "Update failed · {code}",
   "update.err.unknown": "Unknown error",
+  ...feedbackEnUS,
 };
 
 export const messages: Record<Locale, Record<MessageKey, string>> = {
@@ -893,6 +897,8 @@ export function formatMessage(
 
 const errorKeys: Record<string, MessageKey> = {
   ERR_AUTH: "error.ERR_AUTH",
+  ERR_BUSY: "error.ERR_BUSY",
+  ERR_CANCELLED: "error.ERR_CANCELLED",
   ERR_INVALID_PARAMS: "error.ERR_INVALID_PARAMS",
   ERR_INVALID_CONFIG: "error.ERR_INVALID_CONFIG",
   ERR_NODE_UNREACHABLE: "error.ERR_NODE_UNREACHABLE",

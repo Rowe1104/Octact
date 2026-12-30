@@ -1573,6 +1573,55 @@ async function verifyProbeTransitions(page, address, saveShot) {
     assert.equal(await drawer.locator("#code").inputValue(), code);
     await page.keyboard.press("Escape");
   }
+  // A save and a probe can be dispatched before React paints disabled.
+  // Once the save fails, testing the host must preserve the edit and error.
+  for (const rename of [true, false]) {
+    await reload();
+    await card.locator(".host-open").click();
+    await button(rename ? "修改别名" : "更新连接码").click();
+    const field = drawer.locator(rename ? "form input" : "#code");
+    const value = rename ? "Pending alias" : code;
+    await field.fill(value);
+    await behavior("hold");
+    const counts = () =>
+      page.evaluate(() =>
+        ["hosts_update", "host_status", "hosts_list"].map(
+          (op) => window.cardCalls.filter(([name]) => name === op).length,
+        ),
+      );
+    await drawer.evaluate((el) => {
+      window.holdEdit = true;
+      el.querySelector("form").requestSubmit();
+      el.querySelector(".host-test-btn").click();
+    });
+    const test = drawer.locator(".host-test-btn");
+    await drawer.locator("form [aria-busy=true]").waitFor();
+    assert.ok(await test.isDisabled());
+    assert.deepEqual(await counts(), [1, 0, 1]);
+    await settle("hosts_update", { error: { code: "ERR_TIMEOUT" } });
+    await drawer.getByText(/ERR_TIMEOUT/).waitFor();
+    await test.evaluate((el) => {
+      el.click();
+      el.click();
+    });
+    await drawer.locator(".test-busy").waitFor();
+    assert.deepEqual(await counts(), [1, 1, 1]);
+    await settle("host_status", success(23));
+    await drawer.getByText("测试成功 · 23 ms").waitFor();
+    assert.ok(
+      (await field.inputValue()) === value,
+      "probe replaced editor draft",
+    );
+    await drawer.getByText(/ERR_TIMEOUT/).waitFor();
+    assert.deepEqual(
+      await counts(),
+      [1, 1, 1],
+      "probe triggered a full refresh",
+    );
+  }
+  console.log(
+    "PASS same-turn save/probe exclusion, retry deduplication and no probe-triggered list",
+  );
   console.log(
     "PASS local rejection, filtered results and focus, hit targets, replacement races and edit drafts",
   );

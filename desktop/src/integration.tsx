@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import {
   api,
   Banner,
@@ -8,10 +8,17 @@ import {
   Icon,
   Modal,
   Toolbar,
-  useAction,
   useI18n,
 } from "./common.tsx";
 import type { Locale } from "./i18n.ts";
+import {
+  BusyLabel,
+  BusyStatus,
+  createRequestGate,
+  Spinner,
+  useTaskRunner,
+  useDelayedFlag,
+} from "./feedback.tsx";
 import { Connection, Capacity } from "./home.tsx";
 import {
   checkSetup,
@@ -46,12 +53,28 @@ export function IntegrationPage() {
   const { locale, t } = useI18n();
   const [snapshot, set] = useState<{ locale: Locale; info: Integration }>(),
     [revision, refresh] = useState(0),
-    [loading, pending] = useState(true),
+    [loadPending, pending] = useState(true),
     [readError, fail] = useState<{ raw: unknown; dismissed?: boolean }>(),
     [remove, ask] = useState<Client>(),
-    [feedback, notify] = useState<FeedbackItem[]>();
-  const { busy: changing, run, error } = useAction();
-  const busy = changing || loading;
+    [feedback, notify] = useState<FeedbackItem[]>(),
+    [batchProgress, setBatchProgress] = useState<{
+      current: number;
+      total: number;
+      name: string;
+    } | null>(null);
+  const tasks = useTaskRunner();
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  function load() {
+    pending(true);
+    refresh((n) => n + 1);
+  }
   const info = snapshot?.info;
   useEffect(() => {
     let ignore = false;
@@ -74,47 +97,78 @@ export function IntegrationPage() {
 
   const eligible = info?.clients.filter((c) => c.detected && !c.error) ?? [];
   const [expanded, expand] = useState("");
-  function change(clients: Client[], install: boolean) {
+  const loadLoading = useDelayedFlag(loadPending);
+  const setupBusy = tasks.groupBusy("setup");
+  const installAllPending = tasks.pending("install:all");
+  const installAllLoading = tasks.loading("install:all");
+  const removeKey = remove ? "remove:" + remove.id : "";
+  const removing = !!removeKey && tasks.pending(removeKey);
+  const removeLoading = !!removeKey && tasks.loading(removeKey);
+
+  function change(clients: Client[], install: boolean, actionKey: string) {
     notify(undefined);
-    void run(async () => {
-      const items: FeedbackItem[] = [];
-      try {
-        for (const client of clients) {
-          const agent = client.id;
-          try {
-            const response = install
-              ? await api("setup_apply", {
-                  agent,
-                  install_mcp: true,
-                  install_skills: true,
-                })
-              : await api("setup_remove", { agent });
-            checkSetup(response, agent, install);
-            const r = response.results[0];
-            items.push(
-              install
-                ? {
-                    kind: "installed",
-                    name: client.name,
-                    skillsWritten: r.skills_written,
-                    backupPath: r.backup_path,
-                  }
-                : {
-                    kind: "removed",
-                    name: client.name,
-                    backupPath: r.backup_path,
-                  },
-            );
-          } catch (e) {
-            items.push({ kind: "failed", name: client.name, error: e });
+    void tasks.run(
+      actionKey,
+      async () => {
+        const items: FeedbackItem[] = [];
+        try {
+          for (let i = 0; i < clients.length; i++) {
+            const client = clients[i];
+            if (mountedRef.current && clients.length > 1) {
+              setBatchProgress({
+                current: i + 1,
+                total: clients.length,
+                name: client.name,
+              });
+            }
+            const agent = client.id;
+            try {
+              const response = install
+                ? await api("setup_apply", {
+                    agent,
+                    install_mcp: true,
+                    install_skills: true,
+                  })
+                : await api("setup_remove", { agent });
+              checkSetup(response, agent, install);
+              const r = response.results[0];
+              items.push(
+                install
+                  ? {
+                      kind: "installed",
+                      name: client.name,
+                      skillsWritten: r.skills_written,
+                      backupPath: r.backup_path,
+                    }
+                  : {
+                      kind: "removed",
+                      name: client.name,
+                      backupPath: r.backup_path,
+                    },
+              );
+            } catch (e) {
+              items.push({ kind: "failed", name: client.name, error: e });
+            }
+          }
+          if (mountedRef.current) {
+            notify(items);
+            load();
+          }
+        } finally {
+          if (mountedRef.current) {
+            setBatchProgress(null);
+            ask(undefined);
           }
         }
-        notify(items);
-        refresh((n) => n + 1);
-      } finally {
-        ask(undefined);
-      }
-    });
+      },
+      { group: "setup", errorKey: "setup" },
+    );
+  }
+  const loadError = readError && !readError.dismissed ? readError : undefined;
+  const activeError = loadError ?? tasks.error("setup");
+  function dismissError() {
+    if (loadError) fail({ ...loadError, dismissed: true });
+    else tasks.clearError("setup");
   }
   const message = feedback && {
     alert: feedback.some((item) => item.kind === "failed"),
@@ -148,27 +202,47 @@ export function IntegrationPage() {
         <Btn
           title={t("integration.redetect")}
           icon="refresh"
-          disabled={busy}
-          onClick={() => refresh((n) => n + 1)}
+          className={loadLoading ? "spin" : ""}
+          aria-busy={loadPending || undefined}
+          data-pending={loadPending || undefined}
+          data-loading={loadLoading || undefined}
+          disabled={loadPending || setupBusy}
+          onClick={load}
         />
-        <Btn
+        <button
+          type="button"
           className="primary"
-          icon="plus"
-          disabled={busy || !eligible.length}
-          onClick={() => change(eligible, true)}
+          disabled={loadPending || setupBusy || !eligible.length}
+          aria-busy={installAllPending || undefined}
+          data-pending={installAllPending || undefined}
+          data-loading={installAllLoading || undefined}
+          onClick={() => change(eligible, true, "install:all")}
         >
-          {t("integration.installAll")}
-        </Btn>
+          {installAllLoading ? <Spinner size={16} /> : <Icon name="plus" />}
+          <span>{t("integration.installAll")}</span>
+        </button>
       </Toolbar>
       <div className="between">
         <h2>{t("integration.clientsHeading")}</h2>
-        <small>{t("integration.clientsHint")}</small>
+        {installAllLoading ? (
+          <small role="status" className="oct-batch-status">
+            {batchProgress
+              ? t("integration.installProgress", batchProgress)
+              : t("integration.installing")}
+          </small>
+        ) : (
+          <small>{t("integration.clientsHint")}</small>
+        )}
       </div>
       <small>{t("integration.mcpOptionalNote")}</small>
-      {error}
-      {readError && !readError.dismissed && (
-        <Banner alert close={() => fail({ ...readError, dismissed: true })}>
-          {describe(readError.raw, locale)}
+      {activeError && (
+        <Banner alert close={dismissError}>
+          {describe(activeError.raw, locale)}{" "}
+          {!setupBusy && (
+            <Btn icon="refresh" disabled={loadPending} onClick={load}>
+              {t("common.retry")}
+            </Btn>
+          )}
         </Banner>
       )}
       {message && (
@@ -176,9 +250,14 @@ export function IntegrationPage() {
           {message.text}
         </Banner>
       )}
+      {!info && loadPending && (
+        <div className="panel oct-panel-loading" aria-busy="true">
+          {loadLoading && <BusyStatus label={t("integration.loading")} />}
+        </div>
+      )}
       {info && (
         <>
-          <div className="panel clients">
+          <div className="panel clients" aria-busy={loadPending || undefined}>
             {!info.clients.length && (
               <div className="empty">{t("integration.noClients")}</div>
             )}
@@ -189,6 +268,9 @@ export function IntegrationPage() {
                 shared = info.clients.some(
                   (o) => o.id !== c.id && o.skills_dir === c.skills_dir,
                 );
+              const rowKey = "install:" + c.id;
+              const rowPending = tasks.pending(rowKey);
+              const rowLoading = tasks.loading(rowKey);
               return (
                 <div className="client" key={c.id}>
                   <button
@@ -238,22 +320,43 @@ export function IntegrationPage() {
                   </span>
                   <div className="row">
                     <button
+                      type="button"
                       className={c.mcp_installed ? "outline" : "primary"}
-                      disabled={busy || !c.detected || !!c.error}
-                      onClick={() => change([c], true)}
+                      disabled={
+                        loadPending || setupBusy || !c.detected || !!c.error
+                      }
+                      aria-busy={rowPending || undefined}
+                      data-pending={rowPending || undefined}
+                      data-loading={rowLoading || undefined}
+                      onClick={() => change([c], true, rowKey)}
                     >
-                      {full
-                        ? t("integration.actionUpdate")
-                        : mcpOnly
-                          ? t("integration.actionAddSkills")
-                          : active
-                            ? t("integration.actionComplete")
-                            : t("integration.actionInstall")}
+                      <BusyLabel
+                        active={rowLoading}
+                        busy={
+                          <>
+                            <Spinner size={14} />
+                            <span>
+                              {full
+                                ? t("integration.updating")
+                                : t("integration.installing")}
+                            </span>
+                          </>
+                        }
+                      >
+                        {full
+                          ? t("integration.actionUpdate")
+                          : mcpOnly
+                            ? t("integration.actionAddSkills")
+                            : active
+                              ? t("integration.actionComplete")
+                              : t("integration.actionInstall")}
+                      </BusyLabel>
                     </button>
                     {active && (
                       <button
+                        type="button"
                         className="delete"
-                        disabled={busy}
+                        disabled={loadPending || setupBusy}
                         onClick={() => ask(c)}
                       >
                         {t("integration.actionRemove")}
@@ -266,9 +369,19 @@ export function IntegrationPage() {
                         {c.error || t("integration.notDetectedHint")}
                       </small>
                       <button
-                        onClick={() =>
-                          document.getElementById("quick")?.focus()
-                        }
+                        type="button"
+                        onClick={() => {
+                          const el = document.getElementById("quick");
+                          el?.scrollIntoView({
+                            block: "nearest",
+                            behavior: matchMedia(
+                              "(prefers-reduced-motion: reduce)",
+                            ).matches
+                              ? "instant"
+                              : "smooth",
+                          });
+                          el?.focus({ preventScroll: true });
+                        }}
                       >
                         {t("integration.gotoQuick")}
                       </button>
@@ -302,7 +415,7 @@ export function IntegrationPage() {
           {remove && (
             <Modal
               title={t("integration.removeModalTitle")}
-              busy={busy}
+              busy={removing}
               close={() => ask(undefined)}
             >
               <p>{t("integration.removeModalBody", { name: remove.name })}</p>
@@ -311,18 +424,33 @@ export function IntegrationPage() {
               ) && <p>{t("integration.removeModalShared")}</p>}
               <div className="actions">
                 <button
-                  disabled={busy}
+                  type="button"
+                  disabled={removing}
                   className="outline"
                   onClick={() => ask(undefined)}
                 >
                   {t("common.cancel")}
                 </button>
                 <button
-                  disabled={busy}
+                  type="button"
+                  disabled={removing || setupBusy}
+                  aria-busy={removing || undefined}
+                  data-pending={removing || undefined}
+                  data-loading={removeLoading || undefined}
                   className="danger"
-                  onClick={() => change([remove], false)}
+                  onClick={() => change([remove], false, removeKey)}
                 >
-                  {t("integration.confirmRemove")}
+                  <BusyLabel
+                    active={removeLoading}
+                    busy={
+                      <>
+                        <Spinner size={14} />
+                        <span>{t("integration.removing")}</span>
+                      </>
+                    }
+                  >
+                    {t("integration.confirmRemove")}
+                  </BusyLabel>
                 </button>
               </div>
             </Modal>
@@ -330,9 +458,9 @@ export function IntegrationPage() {
           <Quick
             data={info}
             prompt={
-              snapshot.locale === locale ? info.ai_install_prompt : undefined
+              snapshot?.locale === locale ? info.ai_install_prompt : undefined
             }
-            translating={snapshot.locale !== locale && !readError}
+            translating={snapshot?.locale !== locale && !readError}
           />
           <Catalog data={info} />
         </>
@@ -450,7 +578,18 @@ function Catalog({ data }: { data: Integration }) {
     }>(),
     [raw, toggle] = useState(false),
     [tool, inspect] = useState("");
-  const { run, busy, error } = useAction();
+  const probeTasks = useTaskRunner();
+  const probeGate = useRef(createRequestGate());
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  const probePending = probeTasks.pending("probe");
+  const probeLoading = probeTasks.loading("probe");
+  const probeError = probeTasks.error("probe");
   const groups = toolGroups(data, locale);
   const selected = data.tools.find(
     (item) => typeof item !== "string" && item.name === tool,
@@ -466,37 +605,64 @@ function Catalog({ data }: { data: Integration }) {
             t("integration.tabResourcesPrompts"),
             t("integration.tabSkills"),
           ].map((name, i) => (
-            <button key={i} aria-pressed={tab === i} onClick={() => select(i)}>
+            <button
+              key={i}
+              aria-pressed={tab === i}
+              onClick={() => {
+                if (i !== 0) probeGate.current.invalidate();
+                select(i);
+              }}
+            >
               {name}
             </button>
           ))}
         </div>
         {tab === 0 && (
-          <Btn
-            icon="play"
+          <button
+            type="button"
             className="outline"
-            disabled={busy}
-            onClick={() =>
-              run(async () => {
+            disabled={probePending}
+            aria-busy={probePending || undefined}
+            data-pending={probePending || undefined}
+            data-loading={probeLoading || undefined}
+            onClick={() => {
+              const ticket = probeGate.current.next();
+              void probeTasks.run("probe", async () => {
                 const { result } = await api("mcp");
                 const text = result.content[0].text;
                 if (result.isError) throw Error(text);
                 const json = JSON.parse(text);
                 const hosts = parse("hosts_list", json);
+                if (!mountedRef.current || !ticket.isCurrent()) return;
                 toggle(false);
                 open({
                   hosts,
                   title: "hosts_list",
                   text: JSON.stringify(json, null, 2),
                 });
-              })
-            }
+              });
+            }}
           >
-            {t("integration.probeHosts")}
-          </Btn>
+            <BusyLabel
+              active={probeLoading}
+              busy={
+                <>
+                  <Spinner size={16} />
+                  <span>{t("integration.probingHosts")}</span>
+                </>
+              }
+            >
+              <Icon name="play" />
+              <span>{t("integration.probeHosts")}</span>
+            </BusyLabel>
+          </button>
         )}
       </div>
-      {error}
+      {probeError && (
+        <Banner alert close={() => probeTasks.clearError("probe")}>
+          {describe(probeError.raw, locale)}
+        </Banner>
+      )}
       {tab === 0 ? (
         <div className="tools">
           {groups.map((g) => (

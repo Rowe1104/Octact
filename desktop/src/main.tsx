@@ -6,15 +6,17 @@ import {
   Btn,
   describe,
   Banner,
+  Icon,
   Toast,
   native,
   useI18n,
 } from "./common.tsx";
 import { onInbound } from "./bridge/native.ts";
 import type { Settings, InboundStatus } from "./bridge/schema.ts";
+import { BusyLabel, Spinner, useDelayedFlag } from "./feedback.tsx";
 import { applyDocumentLocale, type MessageKey } from "./i18n.ts";
 import { useUpdater } from "./update.tsx";
-import { SettingsPage } from "./preferences.tsx";
+import { SettingsPage, useSettingsForm } from "./preferences.tsx";
 import { Home } from "./home.tsx";
 import {
   HostProbeTracker,
@@ -26,6 +28,7 @@ import { IntegrationPage } from "./integration.tsx";
 import { AuditPage } from "./audit.tsx";
 import "./styles.css";
 
+type RefreshMode = "manual" | "quiet" | "force";
 const pageKeys: Record<"hosts" | "mcp" | "audit" | "settings", MessageKey> = {
   hosts: "page.hosts",
   mcp: "page.mcp",
@@ -33,9 +36,30 @@ const pageKeys: Record<"hosts" | "mcp" | "audit" | "settings", MessageKey> = {
   settings: "page.settings",
 };
 type Page = keyof typeof pageKeys;
+
+// A read after an acknowledged save can still disagree with the patch
+// (for example, another writer changed the alias). Preserve such edits.
+function matchesSave(cfg: Settings, patch: Record<string, unknown>) {
+  return Object.entries(patch).every(([key, value]) => {
+    switch (key) {
+      case "listen_addr":
+        return cfg.configured_listen === value;
+      case "mesh_secret":
+        // Only a successful write can acknowledge a secret. Settings never
+        // returns the secret itself.
+        return cfg.mesh_secret_set;
+      case "relay_peers":
+        return JSON.stringify(cfg.relay_peers ?? []) === JSON.stringify(value);
+      default:
+        return cfg[key as keyof Settings] === value;
+    }
+  });
+}
+
 function App() {
   const { locale, t } = useI18n();
   const updater = useUpdater();
+  const form = useSettingsForm();
   const [page, go] = useState<Page>("hosts"),
     [auditDirection, filterAudit] = useState(""),
     [section, selectSection] = useState<"general" | "mesh">("general");
@@ -54,27 +78,45 @@ function App() {
   }
   const [error, fail] = useState<{ raw: unknown }>(),
     [probing, busy] = useState(false),
-    [notice, notify] = useState<{ raw: unknown }>();
+    [notice, notify] = useState<{ raw: unknown; source: "hosts" | "theme" }>();
   const [updatedAt, stamp] = useState<number>(),
     [systemLight, match] = useState(
       () => matchMedia("(prefers-color-scheme: light)").matches,
     );
   const theme = cfg?.theme ?? window.octact?.theme ?? "system",
-    [changing, toggle] = useState(false);
+    [themePending, setThemePending] = useState<string>(""),
+    [bannerRefreshing, setBannerRefreshing] = useState(false);
+  const themeLoading = useDelayedFlag(!!themePending);
+  const bannerLoading = useDelayedFlag(bannerRefreshing || probing);
   const pushed = useRef<InboundStatus | undefined>(undefined);
+  const closedRef = useRef(false);
+  const hasHostsRef = useRef(false);
+  const probe = useRef<RefreshMode | null>(null);
+  const bannerBusyRef = useRef(false);
+  const themeBusyRef = useRef(false);
   function acceptSettings(data: Settings, previous: InboundStatus | undefined) {
     // A poll already in flight must not roll back a more recent native event.
     save(previous === pushed.current ? data : { ...data, ...pushed.current });
   }
   const epoch = useRef(0),
-    revision = useRef(0);
-  async function refresh(quiet = false) {
+    settingsRead = useRef<Promise<void> | null>(null),
+    inFlightWrites = useRef(0),
+    needsResyncRef = useRef(false),
+    acknowledged = useRef<Record<string, unknown> | null>(null);
+  const [verification, verify] = useState<"waiting" | "failed">();
+  async function refresh(mode: RefreshMode) {
+    // Mutations always supersede older lists. The tracker independently
+    // orders per-host probes and retires deleted or replaced identities.
+    if (closedRef.current) return;
+    if (mode === "quiet" && probe.current) return;
+    if (mode === "manual" && probe.current && probe.current !== "quiet") return;
     const id = ++epoch.current;
+    probe.current = mode;
     const refreshSeq = tracker.current.beginRefresh();
-    if (!quiet) busy(true);
+    if (mode !== "quiet") busy(true);
     try {
       const data = await api("hosts_list", { ping: true });
-      if (id === epoch.current) {
+      if (!closedRef.current && id === epoch.current) {
         const merged = tracker.current.completeRefresh(
           refreshSeq,
           hostsRef.current,
@@ -86,13 +128,23 @@ function App() {
         probesRef.current = merged.probes;
         list(merged.hosts);
         setProbes(merged.probes);
+        hasHostsRef.current = true;
         stamp(Date.now());
-        notify(undefined);
+        notify((cur) => (cur?.source === "hosts" ? undefined : cur));
       }
     } catch (e) {
-      if (id === epoch.current) notify({ raw: e });
+      // Silent background probes must not pop error banners over existing data.
+      if (
+        !closedRef.current &&
+        id === epoch.current &&
+        (mode !== "quiet" || !hasHostsRef.current)
+      )
+        notify({ raw: e, source: "hosts" });
     } finally {
-      if (id === epoch.current) busy(false);
+      if (id === epoch.current) {
+        probe.current = null;
+        if (!closedRef.current && mode !== "quiet") busy(false);
+      }
     }
   }
   async function testHost(nodeId: string) {
@@ -178,21 +230,38 @@ function App() {
     hostsRef.current = nextHosts;
     list(nextHosts);
   }
+  // A timer tick joins the current read. Only a write invalidates it, so
+  // a slow but valid response can still enable the settings page.
+  function pollSettings(): Promise<void> {
+    if (inFlightWrites.current > 0) return Promise.resolve();
+    if (settingsRead.current) return settingsRead.current;
+    const previous = pushed.current;
+    if (needsResyncRef.current) verify("waiting");
+    const read = api("settings")
+      .then((data) => {
+        if (closedRef.current || settingsRead.current !== read) return;
+        acceptSettings(data, previous);
+        fail(undefined);
+        if (acknowledged.current && matchesSave(data, acknowledged.current))
+          form.remember(undefined);
+        acknowledged.current = null;
+        form.setWrite(undefined);
+        needsResyncRef.current = false;
+        verify(undefined);
+      })
+      .catch((e) => {
+        if (closedRef.current || settingsRead.current !== read) return;
+        if (needsResyncRef.current) verify("failed");
+        fail({ raw: e });
+      })
+      .finally(() => {
+        if (settingsRead.current === read) settingsRead.current = null;
+      });
+    settingsRead.current = read;
+    return read;
+  }
   useEffect(() => {
-    let closed = false;
-    async function poll() {
-      const id = revision.current,
-        previous = pushed.current;
-      try {
-        const data = await api("settings");
-        if (!closed && id === revision.current) {
-          acceptSettings(data, previous);
-          fail(undefined);
-        }
-      } catch (e) {
-        if (!closed) fail({ raw: e });
-      }
-    }
+    closedRef.current = false;
     const unsubscribe = onInbound((status) => {
       pushed.current = status;
       save((current) => current && { ...current, ...status });
@@ -205,16 +274,17 @@ function App() {
         !["window:tray:on", "window:tray:off"].includes(event.data)
       )
         return;
-      void poll();
+      void pollSettings();
     }
     window.addEventListener("message", trayChanged);
-    void poll();
-    void refresh();
+    void pollSettings();
+    void refresh("manual");
     const timer = setInterval(() => {
-      if (!document.hidden) void poll();
+      if (!document.hidden) void pollSettings();
     }, 15000);
     return () => {
-      closed = true;
+      closedRef.current = true;
+      settingsRead.current = null;
       unsubscribe();
       window.removeEventListener("message", trayChanged);
       clearInterval(timer);
@@ -244,27 +314,81 @@ function App() {
     if (page !== "hosts" || probing) return;
     const timer = setInterval(() => {
       if (!document.hidden && !document.querySelector("dialog[open]"))
-        void refresh(true);
+        void refresh("quiet");
     }, 30000);
     return () => clearInterval(timer);
   }, [page, probing]);
   const local = hosts.find((h) => h.connection === "local");
   async function update(patch: Record<string, unknown>) {
-    toggle(true);
-    revision.current++;
+    const credentials = "mesh_name" in patch || "mesh_secret" in patch;
+    if (!patch.theme) form.setWrite(credentials ? "credentials" : "ordinary");
+    settingsRead.current = null;
+    if (inFlightWrites.current > 0) needsResyncRef.current = true;
+    inFlightWrites.current++;
     const previous = pushed.current;
     try {
       const next = await api("settings_update", patch);
-      acceptSettings(next, previous);
-      fail(undefined);
-      if (!patch.theme) void refresh(true);
+      if (closedRef.current) return;
+      if (!needsResyncRef.current) {
+        if (!patch.theme) form.setWrite(undefined);
+        acceptSettings(next, previous);
+        fail(undefined);
+        if (!patch.theme && matchesSave(next, patch)) form.remember(undefined);
+      } else if (!patch.theme) {
+        // Another write's response may describe an older snapshot. Keep the
+        // submitted draft until a read started after both writes succeeds.
+        acknowledged.current = patch;
+        if (credentials) form.setWrite("acknowledged");
+      }
+      if (!patch.theme) void refresh("force");
+    } catch (e) {
+      // The write may have taken effect. Read back once, never replay it or
+      // discard an unacknowledged draft (especially a new mesh secret).
+      if (e instanceof Error && e.message === "ERR_TIMEOUT")
+        needsResyncRef.current = true;
+      else if (!patch.theme) form.setWrite(undefined);
+      throw e;
     } finally {
-      revision.current++;
-      toggle(false);
+      inFlightWrites.current--;
+      if (needsResyncRef.current && !closedRef.current) {
+        if (!inFlightWrites.current) void pollSettings();
+        else verify("waiting");
+      }
     }
   }
-  function changeTheme(theme: string) {
-    void update({ theme }).catch((e) => notify({ raw: e }));
+  function submit(patch: Record<string, unknown>) {
+    if (needsResyncRef.current) return;
+    void form.tasks.run("save", () => update(patch));
+  }
+  function changeTheme(nextTheme: string) {
+    if (themeBusyRef.current || needsResyncRef.current) return;
+    themeBusyRef.current = true;
+    setThemePending(nextTheme);
+    void update({ theme: nextTheme })
+      .then(() => {
+        if (!closedRef.current)
+          notify((cur) => (cur?.source === "theme" ? undefined : cur));
+      })
+      .catch((e) => {
+        if (!closedRef.current) notify({ raw: e, source: "theme" });
+      })
+      .finally(() => {
+        themeBusyRef.current = false;
+        if (!closedRef.current) setThemePending("");
+      });
+  }
+  async function retryBanner() {
+    if (bannerBusyRef.current) return;
+    bannerBusyRef.current = true;
+    setBannerRefreshing(true);
+    try {
+      const tasks: Promise<unknown>[] = [refresh("manual")];
+      if (error) tasks.push(pollSettings());
+      await Promise.all(tasks);
+    } finally {
+      bannerBusyRef.current = false;
+      if (!closedRef.current) setBannerRefreshing(false);
+    }
   }
   function settings(section: "general" | "mesh") {
     selectSection(section);
@@ -338,12 +462,34 @@ function App() {
               <i className="update-dot" title={t("nav.updateAvailable")} />
             )}
           </Btn>
-          <Btn
-            title={light ? t("nav.switchDark") : t("nav.switchLight")}
-            icon={light ? "moon" : "sun"}
-            disabled={!cfg || changing}
+          <button
+            type="button"
+            title={
+              themePending
+                ? t("settings.applyingTheme")
+                : light
+                  ? t("nav.switchDark")
+                  : t("nav.switchLight")
+            }
+            aria-label={
+              themePending
+                ? t("settings.applyingTheme")
+                : light
+                  ? t("nav.switchDark")
+                  : t("nav.switchLight")
+            }
+            aria-busy={!!themePending || undefined}
+            data-pending={!!themePending || undefined}
+            data-loading={themeLoading || undefined}
+            disabled={!cfg || !!themePending || !!verification}
             onClick={() => changeTheme(mode)}
-          />
+          >
+            {themeLoading ? (
+              <Spinner size={19} />
+            ) : (
+              <Icon name={light ? "moon" : "sun"} />
+            )}
+          </button>
         </footer>
       </aside>
       <main>
@@ -433,21 +579,27 @@ function App() {
                 }}
               >
                 {describe((error ?? notice)!.raw, locale)}
-                <Btn
-                  icon="refresh"
-                  onClick={() => {
-                    void refresh();
-                    if (error)
-                      api("settings")
-                        .then((s) => {
-                          save(s);
-                          fail(undefined);
-                        })
-                        .catch((e) => fail({ raw: e }));
-                  }}
+                <button
+                  type="button"
+                  disabled={bannerRefreshing || probing}
+                  aria-busy={bannerRefreshing || probing || undefined}
+                  data-pending={bannerRefreshing || probing || undefined}
+                  data-loading={bannerLoading || undefined}
+                  onClick={() => void retryBanner()}
                 >
-                  {t("common.refresh")}
-                </Btn>
+                  <BusyLabel
+                    active={bannerLoading}
+                    busy={
+                      <>
+                        <Spinner size={16} />
+                        <span>{t("common.refreshing")}</span>
+                      </>
+                    }
+                  >
+                    <Icon name="refresh" />
+                    <span>{t("common.refresh")}</span>
+                  </BusyLabel>
+                </button>
               </Banner>
             )}
             {page === "hosts" ? (
@@ -483,8 +635,12 @@ function App() {
                   version={local?.status?.version}
                   arch={local?.status?.arch ?? local?.arch}
                   changeTheme={changeTheme}
-                  changing={changing}
-                  update={update}
+                  changing={!!themePending || !!verification}
+                  changingTheme={themePending}
+                  form={form}
+                  submit={submit}
+                  verification={verification}
+                  verify={() => void pollSettings()}
                 />
               )
             )}

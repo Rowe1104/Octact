@@ -1,7 +1,15 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { UpdatePanel, type Updater } from "./update.tsx";
-import { api, Copy, Icon, useAction, useI18n } from "./common.tsx";
+import { api, Banner, Copy, describe, Icon, useI18n } from "./common.tsx";
 import type { Settings } from "./bridge/schema.ts";
+import {
+  BusyLabel,
+  BusyStatus,
+  createRequestGate,
+  Spinner,
+  useDelayedFlag,
+  useTaskRunner,
+} from "./feedback.tsx";
 import { LOCALE_PREFERENCES, type MessageKey } from "./i18n.ts";
 import { address, label, relays } from "./validation.ts";
 
@@ -11,6 +19,7 @@ type Draft = {
   listen: string;
   mesh: boolean;
   network: string;
+  secretNetwork: string;
   secret: string;
   relay: string;
 };
@@ -26,6 +35,16 @@ const themeOptionKeys: readonly MessageKey[] = [
   "settings.themeLight",
 ];
 
+// Only submitted fields and their save lifecycle survive page changes.
+export function useSettingsForm() {
+  const [submitted, remember] = useState<Partial<Draft>>();
+  const [write, setWrite] = useState<
+    "ordinary" | "credentials" | "acknowledged"
+  >();
+  const tasks = useTaskRunner();
+  return { submitted, remember, write, setWrite, tasks };
+}
+
 export function SettingsPage({
   updater,
   cfg,
@@ -34,7 +53,11 @@ export function SettingsPage({
   section,
   changeTheme,
   changing,
-  update,
+  changingTheme = "",
+  form,
+  submit,
+  verification,
+  verify,
 }: {
   updater: Updater;
   cfg: Settings;
@@ -43,14 +66,29 @@ export function SettingsPage({
   section: "general" | "mesh";
   changeTheme: (theme: string) => void;
   changing: boolean;
-  update: (patch: Record<string, unknown>) => Promise<void>;
+  changingTheme?: string;
+  form: ReturnType<typeof useSettingsForm>;
+  submit: (patch: Record<string, unknown>) => void;
+  verification?: "waiting" | "failed";
+  verify: () => void;
 }) {
   const { locale, preference, setPreference, t } = useI18n();
-  const [draft, edit] = useState<Partial<Draft>>({});
+  const [edits, setEdits] = useState<Partial<Draft>>();
+  const draft = edits ?? form.submitted ?? {};
   const [visible, reveal] = useState(false),
-    [stored, cache] = useState("");
-  const { busy, run, error, clear } = useAction();
+    [stored, cache] = useState(""),
+    [copyVersion, resetCopy] = useState(0);
+  const tasks = useTaskRunner();
+  const secretGate = useRef(createRequestGate());
+  const mountedRef = useRef(true);
+  const themeLoading = useDelayedFlag(changing);
   const target = useRef<HTMLElement>(null);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   useEffect(() => {
     if (section !== "mesh") return;
     target.current?.focus({ preventScroll: true });
@@ -62,14 +100,23 @@ export function SettingsPage({
     });
   }, [section]);
 
+  const saved = {
+    close: cfg.close_behavior,
+    name: cfg.name,
+    listen: cfg.configured_listen,
+    mesh: cfg.easytier_enabled,
+    network: cfg.mesh_name,
+    secret: "",
+    relay: cfg.relay_peers?.join("\n") ?? "",
+  };
   const {
-    close = cfg.close_behavior,
-    name = cfg.name,
-    listen = cfg.configured_listen,
-    mesh = cfg.easytier_enabled,
-    network = cfg.mesh_name,
-    secret = "",
-    relay = cfg.relay_peers?.join("\n") ?? "",
+    close = saved.close,
+    name = saved.name,
+    listen = saved.listen,
+    mesh = saved.mesh,
+    network = draft.secretNetwork ?? saved.network,
+    secret = saved.secret,
+    relay = saved.relay,
   } = draft;
   const { peers, error: invalid } = relays(relay, locale);
   // Live status polls and immediate theme changes must not overwrite edits.
@@ -79,7 +126,9 @@ export function SettingsPage({
     ...(name !== cfg.name && { name }),
     ...(listen !== cfg.configured_listen && { listen_addr: listen }),
     ...(mesh !== cfg.easytier_enabled && { easytier_enabled: mesh }),
-    ...(mesh && network !== cfg.mesh_name && { mesh_name: network }),
+    ...(mesh &&
+      draft.network !== undefined &&
+      network !== cfg.mesh_name && { mesh_name: network }),
     ...(mesh && secret && { mesh_secret: secret }),
     ...(mesh &&
       peers.join("\n") !== (cfg.relay_peers ?? []).join("\n") && {
@@ -96,16 +145,98 @@ export function SettingsPage({
           ? t("settings.invalidNetwork")
           : secret && !label(secret)
             ? t("settings.invalidSecret")
-            : invalid
+            : secret && draft.network === undefined && network !== cfg.mesh_name
+              ? t("settings.networkChanged")
+              : invalid
         : "";
-  async function key() {
-    return secret || stored || (await api("mesh_credentials")).mesh_secret;
-  }
-  function reset() {
-    edit({});
-    reveal(false);
+  const savePending = form.tasks.pending("save");
+  const saving = savePending || !!form.write;
+  const credentialWrite = form.write === "ordinary" ? undefined : form.write;
+  const saveLoading = form.tasks.loading("save");
+  const secretPending = tasks.pending("secret");
+  const secretLoading = tasks.loading("secret");
+  const saveError = form.tasks.error("save");
+  const secretError = tasks.error("secret");
+  const touchesMesh =
+    "name" in patch ||
+    "easytier_enabled" in patch ||
+    "mesh_name" in patch ||
+    "mesh_secret" in patch ||
+    "relay_peers" in patch;
+  function invalidateSecret(hide = true) {
+    secretGate.current.invalidate();
+    resetCopy((n) => n + 1);
+    tasks.clearError("secret");
+    if (hide) reveal(false);
     cache("");
-    clear();
+  }
+  useLayoutEffect(() => {
+    // Changing the source also invalidates a pending read or a previous
+    // copy confirmation when only the secret was rotated.
+    invalidateSecret();
+  }, [cfg.mesh_name, cfg.mesh_secret_set, credentialWrite]);
+
+  function edit<K extends keyof typeof saved>(field: K, value: Draft[K]) {
+    if (saving) return;
+    const next = { ...draft, [field]: value };
+    if (field === "secret") next.secretNetwork = value ? network : undefined;
+
+    // Reverting a single field also retracts it from the failed submission.
+    // A later, unsubmitted edit stays local and cannot revive the old value.
+    const restored = value === saved[field];
+    const sameRelays =
+      field === "relay" &&
+      relays(String(value), locale).peers.join("\n") === saved.relay;
+    if (restored || sameRelays) {
+      function retract(source: Partial<Draft>) {
+        const rest = { ...source };
+        delete rest[field];
+        if (field === "secret") delete rest.secretNetwork;
+        if (field === "network" && rest.secret)
+          rest.secretNetwork = cfg.mesh_name;
+        return rest;
+      }
+      form.remember((previous) => {
+        if (previous?.[field] === undefined) return previous;
+        const rest = retract(previous);
+        return Object.values(rest).some((v) => v !== undefined)
+          ? rest
+          : undefined;
+      });
+      // Keep whitespace while the user is still typing a relay list.
+      if (restored) {
+        setEdits(retract(next));
+        return;
+      }
+    }
+    setEdits(next);
+  }
+
+  function reset() {
+    invalidateSecret();
+    form.tasks.clearError("save");
+    form.remember(undefined);
+    setEdits(undefined);
+  }
+  // Theme verification and unrelated saves do not change the source.
+  // Once the credential write succeeds, read both fields from the server
+  // even if a concurrent theme change still needs verification.
+  const copyDraft = !credentialWrite && (!!secret || network !== cfg.mesh_name);
+  const copyBlocked =
+    credentialWrite === "credentials" ||
+    (copyDraft && (!label(network) || (!!secret && !label(secret))));
+  async function copyCredentials() {
+    if (copyDraft && secret)
+      return t("settings.credentialsText", { network, secret });
+    const current = await api("mesh_credentials");
+    // A name-only draft inherits the secret from its own saved network.
+    // Do not silently combine it with another network's credentials.
+    if (copyDraft && current.mesh_name !== cfg.mesh_name)
+      throw new Error("ERR_INVALID_CONFIG");
+    return t("settings.credentialsText", {
+      network: copyDraft ? network : current.mesh_name,
+      secret: current.mesh_secret,
+    });
   }
   const status = !cfg.easytier_enabled
     ? t("hosts.meshOff")
@@ -117,14 +248,24 @@ export function SettingsPage({
       className="prefs"
       onSubmit={(e) => {
         e.preventDefault();
-        if (dirty && !issue && !changing)
-          void run(async () => {
-            await update(patch);
-            reset();
+        if (dirty && !issue && !saving && !verification) {
+          // Exclude untouched defaults and edits hidden by disabling mesh.
+          form.remember({
+            name: patch.name,
+            listen: patch.listen_addr,
+            close: patch.close_behavior,
+            mesh: patch.easytier_enabled,
+            network: patch.mesh_name,
+            secret: patch.mesh_secret,
+            secretNetwork: patch.mesh_secret ? network : undefined,
+            relay: patch.relay_peers?.join("\n"),
           });
+          setEdits(undefined);
+          submit(patch);
+        }
       }}
     >
-      <fieldset disabled={busy || changing}>
+      <div className="settings-section">
         <section className="panel">
           <h2>
             <Icon name="settings" size={19} />
@@ -137,19 +278,28 @@ export function SettingsPage({
                 className="segment"
                 role="group"
                 aria-label={t("settings.themeLabel")}
+                aria-busy={!!changingTheme || undefined}
               >
-                {["system", "dark", "light"].map((mode, i) => (
-                  <button
-                    type="button"
-                    key={mode}
-                    aria-pressed={cfg.theme === mode}
-                    onClick={() => {
-                      if (cfg.theme !== mode) changeTheme(mode);
-                    }}
-                  >
-                    {t(themeOptionKeys[i])}
-                  </button>
-                ))}
+                {["system", "dark", "light"].map((mode, i) => {
+                  const activeMode = changingTheme === mode;
+                  return (
+                    <button
+                      type="button"
+                      key={mode}
+                      disabled={changing}
+                      aria-pressed={cfg.theme === mode}
+                      aria-busy={activeMode || undefined}
+                      data-pending={activeMode || undefined}
+                      data-loading={(activeMode && themeLoading) || undefined}
+                      onClick={() => {
+                        if (cfg.theme !== mode) changeTheme(mode);
+                      }}
+                    >
+                      {activeMode && themeLoading && <Spinner size={12} />}
+                      {t(themeOptionKeys[i])}
+                    </button>
+                  );
+                })}
               </div>
             </div>
             <div className="between">
@@ -184,11 +334,13 @@ export function SettingsPage({
                   <button
                     type="button"
                     key={value}
-                    disabled={value === "tray" && !cfg.tray_supported}
+                    disabled={
+                      saving || (value === "tray" && !cfg.tray_supported)
+                    }
                     aria-pressed={
                       (cfg.tray_supported ? close : "exit") === value
                     }
-                    onClick={() => edit({ ...draft, close: value })}
+                    onClick={() => edit("close", value)}
                   >
                     {value === "tray"
                       ? t("settings.closeTray")
@@ -208,8 +360,9 @@ export function SettingsPage({
               {t("settings.localAlias")}
               <input
                 required
+                disabled={saving}
                 value={name}
-                onChange={(e) => edit({ ...draft, name: e.target.value })}
+                onChange={(e) => edit("name", e.target.value)}
               />
             </label>
             <label>
@@ -217,8 +370,9 @@ export function SettingsPage({
               <small>{t("settings.restartTag")}</small>
               <input
                 required
+                disabled={saving}
                 value={listen}
-                onChange={(e) => edit({ ...draft, listen: e.target.value })}
+                onChange={(e) => edit("listen", e.target.value)}
               />
             </label>
           </div>
@@ -239,12 +393,12 @@ export function SettingsPage({
             <input
               type="checkbox"
               role="switch"
+              disabled={saving}
               aria-label={t("settings.meshSwitchAria")}
               checked={mesh}
               onChange={(e) => {
-                edit({ ...draft, mesh: e.target.checked });
-                reveal(false);
-                cache("");
+                invalidateSecret();
+                edit("mesh", e.target.checked);
               }}
             />
           </div>
@@ -274,20 +428,25 @@ export function SettingsPage({
                 {t("settings.networkName")}
                 <input
                   required={mesh}
+                  disabled={saving}
                   value={network}
-                  onChange={(e) => edit({ ...draft, network: e.target.value })}
+                  onChange={(e) => {
+                    invalidateSecret();
+                    edit("network", e.target.value);
+                  }}
                 />
               </label>
               <label>
                 {t("settings.networkSecret")}
                 <input
                   autoComplete="new-password"
+                  disabled={saving}
                   type={visible ? "text" : "password"}
                   value={secret || (visible ? stored : "")}
                   placeholder={t("settings.secretPlaceholder")}
                   onChange={(e) => {
-                    edit({ ...draft, secret: e.target.value });
-                    cache("");
+                    invalidateSecret(false);
+                    edit("secret", e.target.value);
                   }}
                 />
               </label>
@@ -295,82 +454,131 @@ export function SettingsPage({
             <div className="row compact">
               <button
                 type="button"
-                disabled={busy}
-                onClick={() =>
-                  run(async () => {
-                    if (!visible && !secret) cache(await key());
-                    else cache("");
-                    reveal(!visible);
-                  })
-                }
+                disabled={saving || secretPending}
+                aria-busy={secretPending || undefined}
+                data-pending={secretPending || undefined}
+                data-loading={secretLoading || undefined}
+                onClick={() => {
+                  if (visible) {
+                    invalidateSecret();
+                    return;
+                  }
+                  if (secret) {
+                    reveal(true);
+                    return;
+                  }
+                  const ticket = secretGate.current.next();
+                  void tasks.run("secret", async () => {
+                    try {
+                      const value = await api("mesh_credentials");
+                      if (!mountedRef.current || !ticket.isCurrent()) return;
+                      cache(value.mesh_secret);
+                      reveal(true);
+                    } catch (e) {
+                      if (mountedRef.current && ticket.isCurrent()) throw e;
+                    }
+                  });
+                }}
               >
-                {visible ? t("settings.hideSecret") : t("settings.showSecret")}
+                <BusyLabel
+                  active={secretLoading}
+                  busy={
+                    <>
+                      <Spinner size={14} />
+                      <span>{t("settings.readingSecret")}</span>
+                    </>
+                  }
+                >
+                  {visible
+                    ? t("settings.hideSecret")
+                    : t("settings.showSecret")}
+                </BusyLabel>
               </button>
               <button
                 type="button"
-                disabled={busy}
+                disabled={saving}
                 onClick={() => {
-                  edit({
-                    ...draft,
-                    secret: Array.from(
+                  invalidateSecret();
+                  edit(
+                    "secret",
+                    Array.from(
                       crypto.getRandomValues(new Uint8Array(32)),
                       (b) => b.toString(16).padStart(2, "0"),
                     ).join(""),
-                  });
-                  cache("");
-                  reveal(false);
+                  );
                 }}
               >
                 {t("settings.generateKey")}
               </button>
               <Copy
+                key={copyVersion}
                 label={t("settings.copyCredentials")}
-                value={async () =>
-                  t("settings.credentialsText", {
-                    network,
-                    secret: await key(),
-                  })
-                }
+                value={copyBlocked ? undefined : copyCredentials}
               />
               <small>
-                {secret || network !== cfg.mesh_name
+                {copyDraft
                   ? t("settings.copyCredentialsDraft")
                   : t("settings.copyCredentialsTrusted")}
               </small>
             </div>
+            {secretError && (
+              <Banner alert close={() => tasks.clearError("secret")}>
+                {describe(secretError.raw, locale)}
+              </Banner>
+            )}
             <label>
               {t("settings.customRelays")}
               <textarea
                 rows={2}
+                disabled={saving}
                 placeholder={t("settings.relaysPlaceholder")}
                 value={relay}
-                onChange={(e) => edit({ ...draft, relay: e.target.value })}
+                onChange={(e) => edit("relay", e.target.value)}
               />
             </label>
             <button
               type="button"
               className="outline"
-              disabled={!cfg.default_relays}
-              onClick={() =>
-                edit({ ...draft, relay: cfg.default_relays!.join("\n") })
-              }
+              disabled={saving || !cfg.default_relays}
+              onClick={() => edit("relay", cfg.default_relays!.join("\n"))}
             >
               {t("settings.restoreRelays")}
             </button>
           </div>
         </section>
-        <UpdatePanel
-          updater={updater}
-          version={version}
-          arch={arch}
-          peers={cfg.inbound_peers.length}
-        />
-      </fieldset>
+      </div>
+      <UpdatePanel
+        updater={updater}
+        version={version}
+        arch={arch}
+        peers={cfg.inbound_peers.length}
+      />
       <div className="save">
-        {error}
+        {saveError && (
+          <Banner alert close={() => form.tasks.clearError("save")}>
+            {describe(saveError.raw, locale)}
+          </Banner>
+        )}
         <div className="between">
-          {issue ? (
+          {verification === "failed" ? (
+            <div className="row">
+              <small role="status">{t("settings.unverified")}</small>
+              <button type="button" onClick={verify}>
+                {t("settings.retryRead")}
+              </button>
+            </div>
+          ) : issue ? (
             <span role="alert">{issue}</span>
+          ) : saveLoading ? (
+            <BusyStatus
+              label={
+                touchesMesh
+                  ? t("settings.savingMeshStatus")
+                  : t("settings.savingStatus")
+              }
+            />
+          ) : verification ? (
+            <BusyStatus label={t("settings.verifying")} />
           ) : (
             <small role="status">
               {dirty ? t("settings.dirty") : t("settings.synced")}
@@ -378,15 +586,28 @@ export function SettingsPage({
           )}
           <div className="row">
             {dirty && (
-              <button type="button" disabled={busy || changing} onClick={reset}>
+              <button type="button" disabled={saving} onClick={reset}>
                 {t("settings.discard")}
               </button>
             )}
             <button
               className={dirty ? "primary" : "outline"}
-              disabled={busy || changing || !dirty || !!issue}
+              disabled={saving || !!verification || !dirty || !!issue}
+              aria-busy={savePending || undefined}
+              data-pending={savePending || undefined}
+              data-loading={saveLoading || undefined}
             >
-              {t("settings.save")}
+              <BusyLabel
+                active={saveLoading}
+                busy={
+                  <>
+                    <Spinner size={14} />
+                    <span>{t("common.saving")}</span>
+                  </>
+                }
+              >
+                {t("settings.save")}
+              </BusyLabel>
             </button>
           </div>
         </div>
