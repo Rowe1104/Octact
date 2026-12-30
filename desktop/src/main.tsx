@@ -6,12 +6,14 @@ import {
   Btn,
   describe,
   Banner,
+  Icon,
   Toast,
   native,
   useI18n,
 } from "./common.tsx";
 import { onInbound } from "./bridge/native.ts";
 import type { Host, Settings, InboundStatus } from "./bridge/schema.ts";
+import { BusyLabel, Spinner, useDelayedFlag } from "./feedback.tsx";
 import { applyDocumentLocale, type MessageKey } from "./i18n.ts";
 import { useUpdater } from "./update.tsx";
 import { SettingsPage } from "./preferences.tsx";
@@ -43,45 +45,76 @@ function App() {
       () => matchMedia("(prefers-color-scheme: light)").matches,
     );
   const theme = cfg?.theme ?? window.octact?.theme ?? "system",
-    [changing, toggle] = useState(false);
+    [themePending, setThemePending] = useState<string>(""),
+    [bannerRefreshing, setBannerRefreshing] = useState(false);
+  const themeLoading = useDelayedFlag(!!themePending);
+  const bannerLoading = useDelayedFlag(bannerRefreshing);
   const pushed = useRef<InboundStatus | undefined>(undefined);
+  const closedRef = useRef(false);
+  const hasHostsRef = useRef(false);
+  const manualProbingRef = useRef(false);
+  const bannerBusyRef = useRef(false);
+  const themeBusyRef = useRef(false);
   function acceptSettings(data: Settings, previous: InboundStatus | undefined) {
     // A poll already in flight must not roll back a more recent native event.
     save(previous === pushed.current ? data : { ...data, ...pushed.current });
   }
   const epoch = useRef(0),
-    revision = useRef(0);
+    manualEpoch = useRef(0),
+    revision = useRef(0),
+    writeSeq = useRef(0),
+    inFlightWrites = useRef(0);
   async function refresh(quiet = false) {
+    if (manualProbingRef.current) return;
     const id = ++epoch.current;
-    if (!quiet) busy(true);
+    if (!quiet) {
+      manualProbingRef.current = true;
+      manualEpoch.current = id;
+      busy(true);
+    }
     try {
       const data = await api("hosts_list", { ping: true });
-      if (id === epoch.current) {
+      if (!closedRef.current && id === epoch.current) {
         list(data);
+        hasHostsRef.current = true;
         stamp(Date.now());
         notify(undefined);
       }
     } catch (e) {
-      if (id === epoch.current) notify({ raw: e });
+      // Silent background probes must not pop error banners over existing data.
+      if (
+        !closedRef.current &&
+        id === epoch.current &&
+        (!quiet || !hasHostsRef.current)
+      )
+        notify({ raw: e });
     } finally {
-      if (id === epoch.current) busy(false);
+      if (!quiet && id === manualEpoch.current) {
+        manualProbingRef.current = false;
+        if (!closedRef.current) busy(false);
+      }
+    }
+  }
+  async function pollSettings() {
+    if (inFlightWrites.current > 0) return;
+    const id = revision.current,
+      previous = pushed.current;
+    try {
+      const data = await api("settings");
+      if (
+        !closedRef.current &&
+        id === revision.current &&
+        inFlightWrites.current === 0
+      ) {
+        acceptSettings(data, previous);
+        fail(undefined);
+      }
+    } catch (e) {
+      if (!closedRef.current) fail({ raw: e });
     }
   }
   useEffect(() => {
-    let closed = false;
-    async function poll() {
-      const id = revision.current,
-        previous = pushed.current;
-      try {
-        const data = await api("settings");
-        if (!closed && id === revision.current) {
-          acceptSettings(data, previous);
-          fail(undefined);
-        }
-      } catch (e) {
-        if (!closed) fail({ raw: e });
-      }
-    }
+    closedRef.current = false;
     const unsubscribe = onInbound((status) => {
       pushed.current = status;
       save((current) => current && { ...current, ...status });
@@ -94,16 +127,16 @@ function App() {
         !["window:tray:on", "window:tray:off"].includes(event.data)
       )
         return;
-      void poll();
+      void pollSettings();
     }
     window.addEventListener("message", trayChanged);
-    void poll();
+    void pollSettings();
     void refresh();
     const timer = setInterval(() => {
-      if (!document.hidden) void poll();
+      if (!document.hidden) void pollSettings();
     }, 15000);
     return () => {
-      closed = true;
+      closedRef.current = true;
       unsubscribe();
       window.removeEventListener("message", trayChanged);
       clearInterval(timer);
@@ -136,21 +169,55 @@ function App() {
   }, [page, probing]);
   const local = hosts.find((h) => h.connection === "local");
   async function update(patch: Record<string, unknown>) {
-    toggle(true);
+    const seq = ++writeSeq.current;
+    inFlightWrites.current++;
     revision.current++;
     const previous = pushed.current;
+    let staleOverlap = false;
     try {
       const next = await api("settings_update", patch);
-      acceptSettings(next, previous);
-      fail(undefined);
+      if (!closedRef.current) {
+        if (seq === writeSeq.current) {
+          acceptSettings(next, previous);
+          fail(undefined);
+        } else {
+          staleOverlap = true;
+        }
+      }
       if (!patch.theme) void refresh(true);
     } finally {
+      inFlightWrites.current = Math.max(0, inFlightWrites.current - 1);
       revision.current++;
-      toggle(false);
+      if (staleOverlap && inFlightWrites.current === 0 && !closedRef.current) {
+        void pollSettings();
+      }
     }
   }
-  function changeTheme(theme: string) {
-    void update({ theme }).catch((e) => notify({ raw: e }));
+  function changeTheme(nextTheme: string) {
+    if (themeBusyRef.current) return;
+    themeBusyRef.current = true;
+    setThemePending(nextTheme);
+    void update({ theme: nextTheme })
+      .catch((e) => {
+        if (!closedRef.current) notify({ raw: e });
+      })
+      .finally(() => {
+        themeBusyRef.current = false;
+        if (!closedRef.current) setThemePending("");
+      });
+  }
+  async function retryBanner() {
+    if (bannerBusyRef.current) return;
+    bannerBusyRef.current = true;
+    setBannerRefreshing(true);
+    try {
+      const tasks: Promise<unknown>[] = [refresh()];
+      if (error) tasks.push(pollSettings());
+      await Promise.all(tasks);
+    } finally {
+      bannerBusyRef.current = false;
+      if (!closedRef.current) setBannerRefreshing(false);
+    }
   }
   function settings(section: "general" | "mesh") {
     selectSection(section);
@@ -224,12 +291,34 @@ function App() {
               <i className="update-dot" title={t("nav.updateAvailable")} />
             )}
           </Btn>
-          <Btn
-            title={light ? t("nav.switchDark") : t("nav.switchLight")}
-            icon={light ? "moon" : "sun"}
-            disabled={!cfg || changing}
+          <button
+            type="button"
+            title={
+              themePending
+                ? t("settings.applyingTheme")
+                : light
+                  ? t("nav.switchDark")
+                  : t("nav.switchLight")
+            }
+            aria-label={
+              themePending
+                ? t("settings.applyingTheme")
+                : light
+                  ? t("nav.switchDark")
+                  : t("nav.switchLight")
+            }
+            aria-busy={!!themePending || undefined}
+            data-pending={!!themePending || undefined}
+            data-loading={themeLoading || undefined}
+            disabled={!cfg || !!themePending}
             onClick={() => changeTheme(mode)}
-          />
+          >
+            {themeLoading ? (
+              <Spinner size={19} />
+            ) : (
+              <Icon name={light ? "moon" : "sun"} />
+            )}
+          </button>
         </footer>
       </aside>
       <main>
@@ -319,21 +408,27 @@ function App() {
                 }}
               >
                 {describe((error ?? notice)!.raw, locale)}
-                <Btn
-                  icon="refresh"
-                  onClick={() => {
-                    void refresh();
-                    if (error)
-                      api("settings")
-                        .then((s) => {
-                          save(s);
-                          fail(undefined);
-                        })
-                        .catch((e) => fail({ raw: e }));
-                  }}
+                <button
+                  type="button"
+                  disabled={bannerRefreshing || probing}
+                  aria-busy={bannerRefreshing || probing || undefined}
+                  data-pending={bannerRefreshing || probing || undefined}
+                  data-loading={bannerLoading || probing || undefined}
+                  onClick={() => void retryBanner()}
                 >
-                  {t("common.refresh")}
-                </Btn>
+                  <BusyLabel
+                    active={bannerLoading || probing}
+                    busy={
+                      <>
+                        <Spinner size={16} />
+                        <span>{t("common.refreshing")}</span>
+                      </>
+                    }
+                  >
+                    <Icon name="refresh" />
+                    <span>{t("common.refresh")}</span>
+                  </BusyLabel>
+                </button>
               </Banner>
             )}
             {page === "hosts" ? (
@@ -364,7 +459,8 @@ function App() {
                   version={local?.status?.version}
                   arch={local?.status?.arch ?? local?.arch}
                   changeTheme={changeTheme}
-                  changing={changing}
+                  changing={!!themePending}
+                  changingTheme={themePending}
                   update={update}
                 />
               )

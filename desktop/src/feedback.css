@@ -1,0 +1,149 @@
+.oct-spinner {
+  flex: none;
+  display: inline-block;
+  vertical-align: middle;
+  animation: oct-spin 0.8s linear infinite;
+}
+
+.oct-spinner-track {
+  opacity: 0.24;
+}
+
+@keyframes oct-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.oct-btn-stack {
+  display: inline-grid;
+  align-items: center;
+  justify-items: center;
+}
+
+.oct-btn-stack > * {
+  grid-area: 1 / 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  white-space: nowrap;
+}
+
+.oct-btn-idle[aria-hidden="true"] {
+  visibility: hidden;
+}
+
+.oct-busy-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--accent);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.oct-panel-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 112px;
+  padding: 28px 16px;
+  margin-top: 12px;
+}
+
+.oct-fieldset {
+  display: contents;
+  border: 0;
+  margin: 0;
+  padding: 0;
+}
+
+.oct-progress-line {
+  position: relative;
+  height: 2px;
+  width: 100%;
+  overflow: hidden;
+  background: var(--edge);
+}
+
+.oct-progress-line::after {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 36%;
+  background: var(--accent);
+  animation: oct-sweep 1.15s ease-in-out infinite;
+}
+
+@keyframes oct-sweep {
+  0% {
+    transform: translateX(-110%);
+  }
+
+  100% {
+    transform: translateX(300%);
+  }
+}
+
+button[data-pending="true"]:not(.primary):not(.danger),
+button[data-loading="true"]:not(.primary):not(.danger) {
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  background: var(--wash);
+  color: var(--accent);
+  opacity: 0.92;
+}
+
+button[data-pending="true"].primary,
+button[data-loading="true"].primary,
+button[data-pending="true"].danger,
+button[data-loading="true"].danger {
+  opacity: 0.85;
+}
+
+.prefs .settings-section {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+
+@media (max-width: 900px) {
+  .prefs .settings-section {
+    gap: 12px;
+  }
+}
+
+@media (min-width: 621px) and (max-height: 530px) {
+  .prefs .settings-section {
+    gap: 10px;
+  }
+}
+
+.audit-count {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 20px;
+}
+
+.update-status-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .oct-spinner-arc {
+    stroke-dasharray: 10 8;
+  }
+
+  .oct-progress-line::after {
+    width: 100%;
+    transform: none;
+    opacity: 0.55;
+  }
+}

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   api,
   Banner,
@@ -10,6 +10,7 @@ import {
   useAction,
   useI18n,
 } from "./common.tsx";
+import { BusyLabel, BusyStatus, Spinner, useDelayedFlag } from "./feedback.tsx";
 import type { MessageKey } from "./i18n.ts";
 import { previewCode } from "./validation.ts";
 import type { Host, Settings, InboundPeer } from "./bridge/schema.ts";
@@ -224,6 +225,9 @@ export function Home({
           title={t("hosts.refreshProbe")}
           icon="refresh"
           className={probing ? "spin" : ""}
+          aria-busy={probing || undefined}
+          data-pending={probing || undefined}
+          data-loading={probing || undefined}
           disabled={probing}
           onClick={() => refresh()}
         />
@@ -525,19 +529,24 @@ function HostDetails({
 }) {
   const { t } = useI18n();
   const { busy, error, run, clear } = useAction();
+  const edit = useAction();
   const [mode, set] = useState(""),
     [alias, rename] = useState(h.alias),
     [code, change] = useState(""),
     [tested, result] = useState("");
   const s = h.status,
     display = s?.has_display ?? (h.online ? h.has_display : undefined);
+  const drawerBusy = busy || edit.busy;
   function select(m: string) {
     clear();
+    edit.clear();
+    if (m === "alias") rename(h.alias);
+    if (m === "code") change("");
     set(m);
     result("");
   }
   return (
-    <Modal drawer title={h.alias} close={close} busy={busy}>
+    <Modal drawer title={h.alias} close={close} busy={drawerBusy}>
       <div className="stack">
         <Connection h={h} />
         <dl className="kv">
@@ -613,21 +622,21 @@ function HostDetails({
           </Btn>
           <button
             className="outline"
-            disabled={busy}
+            disabled={drawerBusy}
             onClick={() => select("alias")}
           >
             {t("hosts.rename")}
           </button>
           <button
             className="outline"
-            disabled={busy}
+            disabled={drawerBusy}
             onClick={() => select("code")}
           >
             {t("hosts.updateCode")}
           </button>
           <button
             className="bad"
-            disabled={busy}
+            disabled={drawerBusy}
             onClick={() => select("delete")}
           >
             {t("hosts.removeHost")}
@@ -641,7 +650,7 @@ function HostDetails({
           <form
             onSubmit={(e) => {
               e.preventDefault();
-              void run(async () => {
+              void edit.run(async () => {
                 await api("hosts_update", {
                   node_id: h.node_id,
                   ...(mode === "alias"
@@ -656,33 +665,57 @@ function HostDetails({
               });
             }}
           >
-            {mode === "alias" ? (
-              <label>
-                {t("hosts.aliasLabel")}
-                <input
-                  required
-                  value={alias}
-                  onChange={(e) => rename(e.target.value)}
+            <fieldset className="oct-fieldset" disabled={edit.busy}>
+              {mode === "alias" ? (
+                <label>
+                  {t("hosts.aliasLabel")}
+                  <input
+                    required
+                    value={alias}
+                    onChange={(e) => rename(e.target.value)}
+                  />
+                </label>
+              ) : (
+                <CodeField
+                  value={code}
+                  set={change}
+                  expected={h.node_id}
+                  disabled={edit.busy}
                 />
-              </label>
-            ) : (
-              <CodeField value={code} set={change} expected={h.node_id} />
-            )}
+              )}
+            </fieldset>
             <div className="actions">
               <button
                 className="outline"
                 type="button"
-                disabled={busy}
+                disabled={edit.busy}
                 onClick={() => select("")}
               >
                 {t("common.cancel")}
               </button>
-              <button disabled={busy} className="primary">
-                {t("common.save")}
+              <button
+                disabled={edit.busy}
+                aria-busy={edit.busy || undefined}
+                data-pending={edit.busy || undefined}
+                data-loading={edit.loading || undefined}
+                className="primary"
+              >
+                <BusyLabel
+                  active={edit.loading}
+                  busy={
+                    <>
+                      <Spinner size={14} />
+                      <span>{t("common.saving")}</span>
+                    </>
+                  }
+                >
+                  {t("common.save")}
+                </BusyLabel>
               </button>
             </div>
           </form>
         )}
+        {edit.error}
         {error}
       </div>
     </Modal>
@@ -692,10 +725,12 @@ function CodeField({
   value,
   set,
   expected,
+  disabled = false,
 }: {
   value: string;
   set: (s: string) => void;
   expected?: string;
+  disabled?: boolean;
 }) {
   const { t } = useI18n();
   const data = previewCode(value.trim());
@@ -706,22 +741,55 @@ function CodeField({
         ? t("hosts.codeMismatch")
         : "";
   const [hint, warn] = useState("");
+  const [pasting, setPasting] = useState(false);
+  const pastingRef = useRef(false);
+  const mountedRef = useRef(true);
+  const pasteLoading = useDelayedFlag(pasting);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  async function paste() {
+    if (disabled || pastingRef.current) return;
+    pastingRef.current = true;
+    setPasting(true);
+    try {
+      const text = await navigator.clipboard.readText();
+      if (!mountedRef.current) return;
+      set(text);
+      warn("");
+    } catch {
+      if (mountedRef.current) warn(t("hosts.codeClipboardError"));
+    } finally {
+      pastingRef.current = false;
+      if (mountedRef.current) setPasting(false);
+    }
+  }
   return (
     <div>
       <div className="between">
         <label htmlFor="code">{t("hosts.codeLabel")}</label>
         <button
           type="button"
-          onClick={async () => {
-            try {
-              set(await navigator.clipboard.readText());
-              warn("");
-            } catch {
-              warn(t("hosts.codeClipboardError"));
-            }
-          }}
+          disabled={disabled || pasting}
+          aria-busy={pasting || undefined}
+          data-pending={pasting || undefined}
+          data-loading={pasteLoading || undefined}
+          onClick={() => void paste()}
         >
-          {t("hosts.codePaste")}
+          <BusyLabel
+            active={pasteLoading}
+            busy={
+              <>
+                <Spinner size={12} />
+                <span>{t("common.pasting")}</span>
+              </>
+            }
+          >
+            {t("hosts.codePaste")}
+          </BusyLabel>
         </button>
       </div>
       <textarea
@@ -769,7 +837,7 @@ function HostDialog({
   const [manual, switchTo] = useState(false);
   const [visible, reveal] = useState(false),
     [code, set] = useState("");
-  const { busy, error, run, clear } = useAction();
+  const { busy, loading, error, run, clear } = useAction();
   const add = dialog === "add",
     reset = dialog === "reset";
   return (
@@ -810,7 +878,7 @@ function HostDialog({
         }}
       >
         {add ? (
-          <>
+          <fieldset className="oct-fieldset" disabled={busy}>
             <div className="segment">
               {[t("hosts.tabCode"), t("hosts.tabManual")].map((name, i) => (
                 <button
@@ -846,26 +914,30 @@ function HostDialog({
                 <button
                   type="button"
                   className="outline"
+                  disabled={busy}
                   onClick={() => reveal(!visible)}
                 >
                   {visible ? t("hosts.hideToken") : t("hosts.showToken")}
                 </button>
               </>
             ) : (
-              <CodeField value={code} set={set} />
+              <CodeField value={code} set={set} disabled={busy} />
             )}
             <label>
               {t("hosts.aliasLabel")}{" "}
               {<small>{t("hosts.aliasOptional")}</small>}
               <input name="alias" placeholder={t("hosts.aliasPlaceholder")} />
             </label>
-          </>
+          </fieldset>
         ) : (
           <p>
             {reset
               ? t("hosts.resetConfirmBody")
               : t("hosts.deleteConfirmBody", { alias: dialog.alias })}
           </p>
+        )}
+        {add && manual && loading && (
+          <BusyStatus label={t("hosts.addingVerify")} />
         )}
         {error}
         <div className="actions">
@@ -877,12 +949,34 @@ function HostDialog({
           >
             {t("common.cancel")}
           </button>
-          <button disabled={busy} className={add ? "primary" : "danger"}>
-            {add
-              ? t("hosts.confirmAdd")
-              : reset
-                ? t("hosts.confirmReset")
-                : t("hosts.confirmDelete")}
+          <button
+            disabled={busy}
+            aria-busy={busy || undefined}
+            data-pending={busy || undefined}
+            data-loading={loading || undefined}
+            className={add ? "primary" : "danger"}
+          >
+            <BusyLabel
+              active={loading}
+              busy={
+                <>
+                  <Spinner size={14} />
+                  <span>
+                    {add
+                      ? t("hosts.adding")
+                      : reset
+                        ? t("hosts.resetting")
+                        : t("hosts.deleting")}
+                  </span>
+                </>
+              }
+            >
+              {add
+                ? t("hosts.confirmAdd")
+                : reset
+                  ? t("hosts.confirmReset")
+                  : t("hosts.confirmDelete")}
+            </BusyLabel>
           </button>
         </div>
       </form>

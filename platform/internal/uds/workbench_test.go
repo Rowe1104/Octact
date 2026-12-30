@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -193,5 +194,59 @@ func TestHelperActSendsExplicitBlockMSZero(t *testing.T) {
 	}
 	if err := <-errCh; err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestSurfaceConcurrentDeliverPreservesFrames(t *testing.T) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	s := &Surface{stdin: w}
+	const workers = 16
+	const perWorker = 4
+	payload := strings.Repeat("A", 6144) // Exceeds POSIX PIPE_BUF (4096).
+	done := make(chan int, 1)
+	errCh := make(chan error, 1)
+	go func() {
+		scan := bufio.NewScanner(r)
+		scan.Buffer(nil, 256<<10)
+		count := 0
+		for scan.Scan() {
+			raw, e := base64.StdEncoding.DecodeString(scan.Text())
+			if e != nil {
+				errCh <- e
+				return
+			}
+			if !strings.HasSuffix(string(raw), payload) {
+				errCh <- fmt.Errorf("corrupted frame %d", count)
+				return
+			}
+			count++
+		}
+		if e := scan.Err(); e != nil {
+			errCh <- e
+			return
+		}
+		done <- count
+	}()
+	var wg sync.WaitGroup
+	for i := range workers {
+		wg.Go(func() {
+			for j := range perWorker {
+				s.Deliver(fmt.Sprintf("%d-%d:%s", i, j, payload))
+			}
+		})
+	}
+	wg.Wait()
+	_ = w.Close()
+	select {
+	case e := <-errCh:
+		t.Fatal(e)
+	case count := <-done:
+		if count != workers*perWorker {
+			t.Fatalf("got %d frames, want %d", count, workers*perWorker)
+		}
 	}
 }

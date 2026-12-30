@@ -62,6 +62,7 @@ type document struct {
 	client     localapi.Runtime
 	host       ports.Host
 	dir        string
+	timeout    time.Duration
 }
 
 var dragRegion = regexp.MustCompile("^drag:[0-9]{1,5}:[0-9]{1,3}$")
@@ -148,7 +149,11 @@ func (d *document) receive(ctx context.Context, s Surface, line string) {
 			reply(nil, p.ErrParams)
 			return
 		}
-		c, cancel := context.WithTimeout(ctx, 60*time.Second)
+		limit := d.timeout
+		if limit <= 0 {
+			limit = 60 * time.Second
+		}
+		c, cancel := context.WithTimeout(ctx, limit)
 		defer cancel()
 		// The verified document is deliberately offline. Only this native adapter
 		// can POST to the authenticated loopback runtime. Never follow a renderer URL.
@@ -157,6 +162,9 @@ func (d *document) receive(ctx context.Context, s Surface, line string) {
 			raw = json.RawMessage(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"hosts_list","arguments":{"ping":true}}}`)
 		}
 		res, err := d.client.Call(c, "ui", op, raw)
+		if err != nil && ctx.Err() == nil && errors.Is(c.Err(), context.DeadlineExceeded) && err.Error() == "ERR_NODE_UNREACHABLE" {
+			err = p.ErrTimeout
+		}
 		if err == nil && op == "audit_export" {
 			res, err = saveAudit(d.dir, res)
 		}

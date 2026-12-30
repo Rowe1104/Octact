@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -75,7 +76,9 @@ type webSurface struct {
 	hwnd                  uintptr
 	env, controller, view *webCOM
 	callbacks             []*webHandler
-	answers               chan string
+	deliverMu             sync.Mutex
+	deliverQueue          []string
+	deliverPosted         bool
 	failure               error
 	received              bool
 	light                 bool
@@ -94,11 +97,46 @@ func (s *webSurface) on(p *webCOM, index int, f func(*webCOM)) bool {
 	return p.call(index, s.callback(func(_ uintptr, args *webCOM) { f(args) }), uintptr(unsafe.Pointer(&token))) == 0
 }
 
+// Deliver queues replies without blocking the caller, including when
+// invoked synchronously from the Windows STA UI thread (e.g. captionState).
 func (s *webSurface) Deliver(message string) {
-	select {
-	case s.answers <- message:
-		win("PostMessageW", s.hwnd, 0x8051, 0, 0)
-	case <-s.ctx.Done():
+	if s.ctx != nil && s.ctx.Err() != nil {
+		return
+	}
+	s.deliverMu.Lock()
+	s.deliverQueue = append(s.deliverQueue, message)
+	post := !s.deliverPosted && s.hwnd != 0
+	if post {
+		s.deliverPosted = true
+	}
+	s.deliverMu.Unlock()
+	if post && win("PostMessageW", s.hwnd, 0x8051, 0, 0) == 0 {
+		s.deliverMu.Lock()
+		s.deliverPosted = false
+		s.deliverMu.Unlock()
+	}
+}
+
+func (s *webSurface) drainDeliveries() {
+	for {
+		s.deliverMu.Lock()
+		if len(s.deliverQueue) == 0 {
+			s.deliverPosted = false
+			s.deliverMu.Unlock()
+			return
+		}
+		batch := s.deliverQueue
+		s.deliverQueue = nil
+		s.deliverMu.Unlock()
+		for _, reply := range batch {
+			if s.view == nil {
+				continue
+			}
+			if s.view.call(33, uintptr(unsafe.Pointer(wideText(reply)))) != 0 {
+				s.fail()
+				return
+			}
+		}
 	}
 }
 
@@ -281,13 +319,7 @@ func (s *webSurface) Run(ctx context.Context, html []byte, receive func(string))
 				s.controller.call(12, 0)
 			}
 		case 0x8051:
-			select {
-			case reply := <-s.answers:
-				if s.view.call(33, uintptr(unsafe.Pointer(wideText(reply)))) != 0 {
-					s.fail()
-				}
-			default:
-			}
+			s.drainDeliveries()
 			return true
 		}
 		return s.trayEvent(m)

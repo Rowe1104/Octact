@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"fmt"
 	"runtime"
 	"slices"
 	"syscall"
@@ -124,5 +126,46 @@ func TestCompatibilityRegion(t *testing.T) {
 	s.clipWindow(false)
 	if win("GetWindowRgn", hwnd, region) == 0 {
 		t.Fatal("restored window has no region")
+	}
+}
+
+func TestWebSurfaceDeliverNonBlockingAndFIFO(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var got []string
+	var s webSurface
+	s.ctx = ctx
+	view := &webCOM{table: new([80]uintptr)}
+	view.table[33] = syscall.NewCallback(func(_ *webCOM, ptr *uint16) uintptr {
+		var n int
+		for ; n < 1024; n++ {
+			if *(*uint16)(unsafe.Add(unsafe.Pointer(ptr), n*2)) == 0 {
+				break
+			}
+		}
+		text := syscall.UTF16ToString(unsafe.Slice(ptr, n))
+		got = append(got, text)
+		if text == "msg-0" {
+			// Verify re-entrant Deliver on the UI thread never deadlocks.
+			s.Deliver("reentrant")
+		}
+		return 0
+	})
+	s.view = view
+
+	const count = 64
+	for i := range count {
+		s.Deliver(fmt.Sprintf("msg-%d", i))
+	}
+	s.drainDeliveries()
+	if len(got) != count+1 || got[0] != "msg-0" || got[count-1] != fmt.Sprintf("msg-%d", count-1) || got[count] != "reentrant" {
+		t.Fatalf("unexpected delivery order: len=%d first=%q last=%q", len(got), got[0], got[len(got)-1])
+	}
+
+	cancel()
+	s.Deliver("after-cancel")
+	s.drainDeliveries()
+	if len(got) != count+1 {
+		t.Fatalf("delivered after cancel: %d", len(got))
 	}
 }
