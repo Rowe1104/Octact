@@ -111,16 +111,19 @@ var patterns = []patternSpec{
 
 // GetCurrentPatternAs and GetCachedPatternAs return the requested interface.
 // The untyped methods only promise IUnknown, whose vtable may differ.
-func (o *automation) pattern(spec patternSpec, cached bool) *automation {
+// A successful null result or UIA_E_NOTSUPPORTED means the pattern is absent.
+// Other failures leave support unknown, even though they also return nil.
+func (o *automation) pattern(spec patternSpec, cached bool) (pat *automation, known bool) {
 	slot := 14
 	if cached {
 		slot = 15
 	}
-	var pat *automation
-	if !o.call(slot, spec.id, uintptr(unsafe.Pointer(&spec.iid)), uintptr(unsafe.Pointer(&pat))) {
-		return nil
+	const uiaNotSupported = 0x80040204
+	hr, _, _ := syscall.SyscallN(o.table[slot], uintptr(unsafe.Pointer(o)), spec.id, uintptr(unsafe.Pointer(&spec.iid)), uintptr(unsafe.Pointer(&pat)))
+	if int32(hr) < 0 {
+		return nil, uint32(hr) == uiaNotSupported
 	}
-	return pat
+	return pat, true
 }
 
 func (o *automation) describe(w ports.Window, c winRect, parent string) (ports.Element, ports.GUIError) {
@@ -148,9 +151,17 @@ func (o *automation) describe(w ports.Window, c winRect, parent string) (ports.E
 	if o.number(59) == 1 {
 		el.Actions = append(el.Actions, "focus")
 	}
+	code = o.describePatterns(&el)
+	return el, code
+}
+
+func (o *automation) describePatterns(el *ports.Element) ports.GUIError {
 	for _, spec := range patterns {
-		pat := o.pattern(spec, true)
+		pat, known := o.pattern(spec, true)
 		if pat == nil {
+			if spec.name == "set_value" {
+				el.WriteUnknown = !known
+			}
 			continue
 		}
 		switch spec.name {
@@ -160,7 +171,7 @@ func (o *automation) describe(w ports.Window, c winRect, parent string) (ports.E
 				el.Value = &value
 			} else if e != unavailableGUI {
 				pat.release()
-				return el, e
+				return e
 			}
 			readonly := pat.number(7)
 			el.WriteUnknown = readonly < 0
@@ -179,7 +190,7 @@ func (o *automation) describe(w ports.Window, c winRect, parent string) (ports.E
 		pat.release()
 		el.Actions = append(el.Actions, spec.name)
 	}
-	return el, ""
+	return ""
 }
 
 // AutoSetFocus belongs to this IUIAutomation2 instance. Always verify the
@@ -406,7 +417,7 @@ func (o *automation) act(a ports.Action, gate func() ports.GUIError) ports.GUIEr
 		if spec.name != method && !(method == "collapse" && spec.name == "expand") {
 			continue
 		}
-		pat := o.pattern(spec, false)
+		pat, _ := o.pattern(spec, false)
 		if pat == nil {
 			return staleGUI
 		}
@@ -475,11 +486,14 @@ func (o *automation) act(a ports.Action, gate func() ports.GUIError) ports.GUIEr
 // check. Never reacquire a different focused element or move focus here.
 func (o *automation) typeText(a ports.Action, gate, ready func() ports.GUIError, send func([]winInput) int) ports.GUIError {
 	a.Report.InputReason = "input_check_failed"
-	if a.Target.WriteUnknown || a.Target.Value == nil {
+	if a.Target.WriteUnknown {
 		return staleGUI
 	}
 	if !slices.Contains(a.Target.Actions, "set_value") {
 		a.Report.InputReason = "not_writable"
+		return staleGUI
+	}
+	if a.Target.Value == nil {
 		return staleGUI
 	}
 	focused := func() bool {
@@ -496,8 +510,11 @@ func (o *automation) typeText(a ports.Action, gate, ready func() ports.GUIError,
 	if code != "" {
 		return code
 	}
-	pat := o.pattern(valuePattern, false)
+	pat, known := o.pattern(valuePattern, false)
 	if pat == nil {
+		if known {
+			a.Report.InputReason = "not_writable"
+		}
 		return staleGUI
 	}
 	defer pat.release()

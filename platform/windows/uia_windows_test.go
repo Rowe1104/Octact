@@ -33,14 +33,14 @@ func TestAutomationPatternInterfaces(t *testing.T) {
 		requested = spec
 		for _, c := range []bool{true, false} {
 			cached = c
-			got := root.pattern(spec, c)
-			if got != typed {
+			got, known := root.pattern(spec, c)
+			if got != typed || !known {
 				t.Fatalf("%s cached=%t: wrong interface", spec.name, c)
 			}
 			got.release()
 			bad := spec
 			bad.iid.Data1++
-			if root.pattern(bad, c) != nil {
+			if wrong, known := root.pattern(bad, c); wrong != nil || known {
 				t.Fatal("accepted wrong IID")
 			}
 		}
@@ -123,6 +123,83 @@ func TestTypeTextRechecksOriginalReceiver(t *testing.T) {
 			code := o.typeText(a, gate, ready, send)
 			if code != tc.want || sent != tc.sends || released != 1 || a.Report.InputReason != tc.reason {
 				t.Fatalf("code=%q reason=%q sent=%d released=%d", code, a.Report.InputReason, sent, released)
+			}
+		})
+	}
+}
+
+func TestTypeTextCachedCapability(t *testing.T) {
+	// Exercise the cached property path and final live pattern lookup without
+	// creating a desktop or sending input to Windows.
+	o := &automation{table: new([84]uintptr)}
+	value := &automation{table: new([84]uintptr)}
+	const unsupported = 0x80040204 // UIA_E_NOTSUPPORTED
+	const failed = 0x80004005      // E_FAIL
+	var cachedHR, liveHR, textHR, readonlyHR uintptr
+	var absent, readonly bool
+	var releases int
+	for _, slot := range []int{14, 15} {
+		o.table[slot] = syscall.NewCallback(func(_ *automation, id uintptr, _ *syscall.GUID, out **automation) uintptr {
+			if id != valuePattern.id {
+				return unsupported
+			}
+			hr := liveHR
+			if slot == 15 {
+				hr = cachedHR
+			}
+			if hr == 0 && !absent {
+				*out = value
+			}
+			return hr
+		})
+	}
+	value.table[2] = syscall.NewCallback(func(_ *automation) uintptr { releases++; return 0 })
+	value.table[6] = syscall.NewCallback(func(_ *automation, _ **uint16) uintptr { return textHR })
+	value.table[7] = syscall.NewCallback(func(_ *automation, out *int32) uintptr {
+		if readonly {
+			*out = 1
+		}
+		return readonlyHR
+	})
+	o.table[26] = syscall.NewCallback(func(_ *automation, out *int32) uintptr { *out = 1; return 0 })
+	o.table[28] = o.table[26]
+	o.table[35] = syscall.NewCallback(func(_ *automation, out *int32) uintptr { *out = 0; return 0 })
+	o.table[38], value.table[5] = o.table[35], o.table[35]
+	for _, tc := range []struct {
+		name                           string
+		cached, live, text, capability uintptr
+		absent, readonly               bool
+		reason                         string
+		releases                       int
+	}{
+		{name: "no ValuePattern", absent: true, reason: "not_writable"},
+		{name: "unsupported", cached: unsupported, reason: "not_writable"},
+		{name: "pattern lookup failed", cached: failed, reason: "input_check_failed"},
+		{name: "read only without value", text: failed, readonly: true, reason: "not_writable", releases: 1},
+		{name: "read only", readonly: true, reason: "not_writable", releases: 1},
+		{name: "value read failed", text: failed, reason: "input_check_failed", releases: 1},
+		{name: "capability read failed", capability: failed, reason: "input_check_failed", releases: 1},
+		{name: "live unsupported", live: unsupported, reason: "not_writable", releases: 1},
+		{name: "live lookup failed", live: failed, reason: "input_check_failed", releases: 1},
+		{name: "writable empty value", releases: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cachedHR, liveHR, textHR, readonlyHR = tc.cached, tc.live, tc.text, tc.capability
+			absent, readonly, releases = tc.absent, tc.readonly, 0
+			el := ports.Element{ID: "field", Enabled: true, Focused: true}
+			if code := o.describePatterns(&el); code != "" {
+				t.Fatal(code)
+			}
+			sent := 0
+			a := ports.Action{Action: "type_text", Text: "示例 + 🧭", Ref: el.ID, Target: &el, Report: &ports.ActionReport{}}
+			gate := func() ports.GUIError { return "" }
+			code := o.typeText(a, gate, gate, func(batch []winInput) int { sent++; return len(batch) })
+			wantCode, wantSent := staleGUI, 0
+			if tc.reason == "" {
+				wantCode, wantSent = "", 1
+			}
+			if code != wantCode || a.Report.InputReason != tc.reason || sent != wantSent || releases != tc.releases {
+				t.Fatalf("code=%s reason=%s sent=%d releases=%d", code, a.Report.InputReason, sent, releases)
 			}
 		})
 	}

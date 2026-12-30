@@ -254,7 +254,7 @@ func (e *Engine) handleGUIWait(ctx context.Context, data json.RawMessage) (any, 
 			}
 			current, err := e.resolveWindow(ctx, d, selector)
 			if ctx.Err() != nil {
-				return nil, waitError(ctx)
+				return nil, waitFailure()
 			}
 			if err != nil {
 				return nil, err
@@ -276,7 +276,7 @@ func (e *Engine) handleGUIWait(ctx context.Context, data json.RawMessage) (any, 
 			}
 		}
 		if ctx.Err() != nil {
-			return nil, waitError(ctx)
+			return nil, waitFailure()
 		}
 		if code != "" {
 			return nil, code

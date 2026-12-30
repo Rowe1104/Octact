@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"octact/core/internal/localapi"
@@ -123,6 +124,86 @@ func TestWaitConditionFeedback(t *testing.T) {
 	_, err := e.handleGUIWait(ctx, []byte(`{"window_title":"missing","pid":99}`))
 	if err == nil || err.Error() != "ERR_TIMEOUT" || localapi.ErrorResponse(err).GUIReason != "" {
 		t.Fatal("client deadline misclassified", err)
+	}
+}
+
+// Force a deadline inside either window enumeration or control observation,
+// rather than during the delay between polls.
+type waitDeadlineDesktop struct {
+	testDesktop
+	blockAt      int
+	controls     bool
+	failure      ports.GUIError
+	observations int
+}
+
+func (d *waitDeadlineDesktop) observe(ctx context.Context) ports.GUIError {
+	d.observations++
+	if d.observations != d.blockAt {
+		return ""
+	}
+	if d.failure != "" {
+		return d.failure
+	}
+	<-ctx.Done()
+	return "ERR_CANCELLED"
+}
+
+func (d *waitDeadlineDesktop) Windows(ctx context.Context, session string) ([]ports.Window, ports.GUIError) {
+	if !d.controls {
+		if code := d.observe(ctx); code != "" {
+			return nil, code
+		}
+	}
+	return d.testDesktop.Windows(ctx, session)
+}
+
+func (d *waitDeadlineDesktop) Controls(ctx context.Context, w ports.Window) ([]ports.Element, ports.GUIError) {
+	if d.controls {
+		if code := d.observe(ctx); code != "" {
+			return nil, code
+		}
+	}
+	return d.testDesktop.Controls(ctx, w)
+}
+
+func TestGUIWaitDeadlineDuringObservation(t *testing.T) {
+	for _, tc := range []struct {
+		name, fields   string
+		controls       bool
+		blockAt        int
+		parentDeadline bool
+		failure        ports.GUIError
+		code, reason   string
+	}{
+		{"title pid", `"window_title":"missing","pid":6`, false, 2, false, "", "ERR_TIMEOUT", "wait_pid_timeout"},
+		{"title", `"window_title":"missing"`, false, 2, false, "", "ERR_TIMEOUT", "wait_timeout"},
+		{"text window lookup", `"window":"2","text":"missing","pid":6`, false, 2, false, "", "ERR_TIMEOUT", "wait_pid_timeout"},
+		{"enabled window lookup", `"window":"2","enabled":"missing"`, false, 2, false, "", "ERR_TIMEOUT", "wait_timeout"},
+		{"enabled control read", `"window":"2","enabled":"missing","pid":6`, true, 2, false, "", "ERR_TIMEOUT", "wait_pid_timeout"},
+		{"text control read", `"window":"2","text":"missing"`, true, 2, false, "", "ERR_TIMEOUT", "wait_timeout"},
+		{"first read incomplete", `"window_title":"missing","pid":6`, false, 1, false, "", "ERR_TIMEOUT", ""},
+		{"first control read incomplete", `"window":"2","text":"missing"`, true, 1, false, "", "ERR_TIMEOUT", ""},
+		{"parent deadline", `"window":"2","text":"missing","pid":6`, false, 2, true, "", "ERR_TIMEOUT", ""},
+		{"provider failure", `"window":"2","enabled":"missing","pid":6`, true, 2, false, "ERR_UNAVAILABLE", "ERR_UNAVAILABLE", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				d := &waitDeadlineDesktop{blockAt: tc.blockAt, controls: tc.controls, failure: tc.failure}
+				e := New(testGUIHost{d: d}, t.TempDir(), "test")
+				e.ctx = t.Context()
+				ctx := t.Context()
+				if tc.parentDeadline {
+					var cancel context.CancelFunc
+					ctx, cancel = context.WithTimeout(ctx, 175*time.Millisecond)
+					defer cancel()
+				}
+				_, err := e.handleGUIWait(ctx, []byte(`{"timeout_ms":200,`+tc.fields+`}`))
+				if d.observations != tc.blockAt || err == nil || err.Error() != tc.code || localapi.ErrorResponse(err).GUIReason != tc.reason {
+					t.Fatalf("observations=%d error=%v expected %s %s", d.observations, err, tc.code, tc.reason)
+				}
+			})
+		})
 	}
 }
 
