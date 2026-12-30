@@ -34,6 +34,9 @@ type ActionError struct {
 	ActivationStage string `json:"activation_stage,omitempty"`
 	ForegroundCheck string `json:"foreground_check,omitempty"`
 	PointerReason   string `json:"pointer_reason,omitempty"`
+	GUIReason       string `json:"gui_reason,omitempty"`
+	InputStatus     string `json:"input_status,omitempty"`
+	Guidance        string `json:"guidance,omitempty"`
 }
 
 func ErrorResponse(err error) ActionError {
@@ -47,8 +50,49 @@ func ErrorResponse(err error) ActionError {
 	if detail, ok := err.(interface{ ForegroundCheck() string }); ok {
 		body.ForegroundCheck = detail.ForegroundCheck()
 	}
+	if detail, ok := err.(interface {
+		GUIFeedback() (string, string, string)
+	}); ok {
+		body.GUIReason, body.InputStatus, body.Guidance = detail.GUIFeedback()
+	}
 	return body
 }
+
+// Bind observations to the original operation. Never use peer-supplied
+// guidance or infer a completed wait from a transport deadline.
+func (body ActionError) RequestError(action string, args []byte) error {
+	err := body.Err()
+	if body.GUIReason == "" {
+		return err
+	}
+	var req struct {
+		Action, Ref string
+		PID         int
+		Check       string `json:"foreground_check"`
+	}
+	if json.Unmarshal(args, &req) != nil {
+		return err
+	}
+	switch body.GUIReason {
+	case "wait_timeout", "wait_pid_timeout":
+		if action != "gui_wait" || req.Check != "" || (req.PID > 0) != (body.GUIReason == "wait_pid_timeout") {
+			return err
+		}
+	default:
+		if action != "gui_act" || req.Action != "type_text" || body.GUIReason == "ref_stale" && req.Ref == "" {
+			return err
+		}
+		if req.Ref != "" && (body.GUIReason == "focus_ambiguous" || body.GUIReason == "focus_missing") {
+			return err
+		}
+	}
+	detail := ports.WithGUIReason(err, body.GUIReason)
+	if ErrorResponse(detail).InputStatus != body.InputStatus {
+		return err
+	}
+	return detail
+}
+
 func (body ActionError) Err() error {
 	return ports.WithActivationCheck(ports.WithPointerReason(errors.New(body.Code), body.PointerReason), body.ActivationStage, body.ForegroundCheck)
 }
@@ -306,7 +350,26 @@ func Client(fs config.Files, dir string) (Runtime, error) {
 	return r, nil
 }
 
-func (r Runtime) Call(ctx context.Context, source, action string, args json.RawMessage) (json.RawMessage, error) {
+// InputOutcome supplies conservative guidance for lost replies and old
+// targets. A bare error code cannot identify a UIA branch or prove no send.
+func InputOutcome(err error, action string, args []byte) error {
+	if err == nil || action != "gui_act" {
+		return err
+	}
+	if _, ok := err.(interface {
+		GUIFeedback() (string, string, string)
+	}); ok {
+		return err
+	}
+	var req struct{ Action string }
+	if json.Unmarshal(args, &req) == nil && req.Action == "type_text" {
+		return ports.WithGUIReason(err, "input_unknown")
+	}
+	return err
+}
+
+func (r Runtime) Call(ctx context.Context, source, action string, args json.RawMessage) (reply json.RawMessage, err error) {
+	defer func() { err = InputOutcome(err, action, args) }()
 	if len(bytes.TrimSpace(args)) == 0 {
 		args = json.RawMessage("{}")
 	}
@@ -381,7 +444,7 @@ func (r Runtime) Call(ctx context.Context, source, action string, args json.RawM
 	if res.StatusCode != http.StatusOK {
 		var body ActionError
 		if json.Unmarshal(data, &body) == nil && strings.HasPrefix(body.Code, "ERR_") {
-			return nil, body.Err()
+			return nil, body.RequestError(action, args)
 		}
 		if acquired.Load() {
 			return nil, ports.GUIError("ERR_OUTCOME_UNKNOWN")

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -71,6 +72,23 @@ func TestComputerUseStdio(t *testing.T) {
 				}
 			}
 			checkText("process_start", descriptions["process_start"], "visible=true", "visible_requested", "foreground=true", "foreground_requested", "gui_wait", "pid")
+			checkText("process_start", descriptions["process_start"], "across all PIDs", "ownership is unclear", "Stop if already there", `msedge.exe","https://github.com/Rowe1104/Octact"`)
+			checkText("gui_act", descriptions["gui_act"], "ref is optional", "multiple focus reports", "address bar focus", "Recheck both address and title", `"keys":["Enter"]`)
+			checkText("gui_wait", descriptions["gui_wait"], "reuse another process", "across PIDs")
+			// Parse the examples actually exposed by tools/list, without Skills.
+			calls := regexp.MustCompile(`(process_start|gui_windows|gui_snapshot|gui_wait|gui_act) (\{[^{}]*\})`)
+			for name, min := range map[string]int{"process_start": 2, "gui_windows": 1, "gui_snapshot": 1, "gui_wait": 1, "gui_act": 2} {
+				examples := calls.FindAllStringSubmatch(descriptions[name], -1)
+				if len(examples) < min {
+					t.Fatalf("missing %s examples", name)
+				}
+				for _, example := range examples {
+					args, err := protocol.ParseObject([]byte(example[2]))
+					if err != nil || !normalize(lookup(example[1]), args) {
+						t.Errorf("invalid tools/list example %s", example[0])
+					}
+				}
+			}
 			checkText("gui_act", descriptions["gui_act"], "activate once", "window ID", "pid", "stop input", "even after foreground_requested=true", "DPI", "ERR_WINDOW_NOT_FOCUSED", "returns zero", "3.5 s", "ERR_OUTCOME_UNKNOWN", "never replay")
 			if Allowed("gui_wait") {
 				checkText("gui_wait", descriptions["gui_wait"], "foreground_check", "idle_ms >= 5000", "Linux", "never authorizes input")
