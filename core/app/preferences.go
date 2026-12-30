@@ -131,9 +131,14 @@ func (d *desktopPreferences) sync(now time.Time) error {
 	return nil
 }
 
-func (d *desktopPreferences) snapshot(now time.Time) preferences {
+func (d *desktopPreferences) snapshot(now time.Time, refreshLogin bool) preferences {
 	v := preferences{Revision: d.last.Revision, Access: "unsupported", Auto: d.saved.Auto}
-	if d.login != nil {
+	// Native login state may require several registry or filesystem reads.
+	// Refresh on explicit reads (including focus/visibility changes) and writes,
+	// never on unrelated background activity ticks.
+	if !refreshLogin && d.last.Revision > 0 {
+		v.Autostart, v.Access = d.last.Autostart, d.last.Access
+	} else if d.login != nil {
 		on, err := d.login.LoginEnabled()
 		switch {
 		case err == nil:
@@ -223,7 +228,7 @@ func (d *desktopPreferences) action(url string, args p.Object) (preferences, err
 		if len(args) != 1 || kind != "auto_check" && kind != "star" {
 			return preferences{}, p.ErrParams
 		}
-		v := d.snapshot(now)
+		v := d.snapshot(now, false)
 		if kind == "star" && v.StarPrompt {
 			next.StarDone = true
 		} else if kind == "auto_check" && v.AutoPrompt {
@@ -258,7 +263,7 @@ func (d *desktopPreferences) action(url string, args p.Object) (preferences, err
 			return preferences{}, p.Code("ERR_UPDATE_OPEN")
 		}
 	}
-	return d.snapshot(now), nil
+	return d.snapshot(now, url == "window:preferences-status" || url == "window:set-autostart"), nil
 }
 
 func (d *desktopPreferences) run(ctx context.Context, notify func(preferences)) {
@@ -281,7 +286,7 @@ func (d *desktopPreferences) run(ctx context.Context, notify func(preferences)) 
 		if !now.Before(d.start) && d.saved.due(now) {
 			_ = d.updates.Automatic(ctx, d.recorded)
 		}
-		v := d.snapshot(now)
+		v := d.snapshot(now, false)
 		d.mu.Unlock()
 		if v.Revision > sent {
 			sent = v.Revision

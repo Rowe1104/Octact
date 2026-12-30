@@ -12,13 +12,14 @@ import (
 )
 
 type loginFixture struct {
+	reads int
 	bridgeUpdateHost
 	enabled, failWrite, failOpen bool
 	access                       error
 	openedURL                    string
 }
 
-func (h *loginFixture) LoginEnabled() (bool, error) { return h.enabled, h.access }
+func (h *loginFixture) LoginEnabled() (bool, error) { h.reads++; return h.enabled, h.access }
 func (h *loginFixture) SetLoginEnabled(on bool) error {
 	if h.access != nil {
 		return h.access
@@ -49,6 +50,27 @@ func preferenceFixture(t *testing.T, fresh bool) (*desktopPreferences, *loginFix
 	}
 	m := update.NewManager(h, "dev", dir, nil)
 	return newPreferences(h, dir, fresh, true, m, func() (string, uint64) { return "idle", 0 }), h
+}
+
+func TestPreferencesNoIdleLoginIO(t *testing.T) {
+	d, h := preferenceFixture(t, true)
+	v, err := d.action("window:preferences-status", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.enabled = true
+	for i := range 120 {
+		if d.snapshot(time.Now().Add(time.Duration(i)*time.Second), false) != v {
+			t.Fatal("background login I/O")
+		}
+	}
+	if h.reads != 1 {
+		t.Fatal(h.reads)
+	}
+	next, err := d.action("window:preferences-status", nil)
+	if err != nil || !next.Autostart || next.Revision <= v.Revision || h.reads != 2 {
+		t.Fatal(next, h.reads, err)
+	}
 }
 
 func TestPreferencesMigrationAndReadback(t *testing.T) {

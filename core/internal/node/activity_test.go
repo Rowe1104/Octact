@@ -3,6 +3,8 @@ package node
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"net/http"
 	"octact/core/ports"
 	"sync"
 	"testing"
@@ -90,6 +92,57 @@ func TestDesktopBusinessActivity(t *testing.T) {
 	}
 	release()
 	expect("idle", 2)
+}
+
+func TestRemoteTerminalExitAndDisconnect(t *testing.T) {
+	a, rt, _ := launch(t)
+	a.AttachWindow(func(context.Context) error { return nil }, nil)
+	b, _, _ := launch(t)
+	peer := b.store.Settings()
+	callJSON(t, rt, "hosts_add", map[string]any{"alias": "terminal", "code": peer.Code(b.Addr())})
+	id := callJSON(t, rt, "pty_open", map[string]any{"host": "terminal", "command": "终端"})["pty_id"].(string)
+	check := func(want string) {
+		t.Helper()
+		if got, _ := a.Activity(); got != want {
+			t.Fatalf("activity %s want %s", got, want)
+		}
+	}
+	check("busy")
+	header := make(http.Header)
+	a.terminalProbe(peer.NodeID, header)("")
+	if header.Get(terminalHeader) != id {
+		t.Fatal("missing probe")
+	}
+	check("unknown")
+	if _, ok := a.ReserveInstall(); ok {
+		t.Fatal("disconnect is not proof of exit")
+	}
+	callJSON(t, rt, "host_status", map[string]any{"host": "terminal"})
+	check("busy")
+	b.mu.Lock()
+	sess := b.ptys[id].sess
+	b.mu.Unlock()
+	if err := sess.Close(); err != nil {
+		t.Fatal(err)
+	}
+	callJSON(t, rt, "host_status", map[string]any{"host": "terminal"})
+	check("idle")
+	// A late status response cannot release a new terminal with a reused ID.
+	msg, _ := json.Marshal(map[string]string{"pty_id": id})
+	a.remoteTerminal(peer.NodeID, "pty_open", nil, msg, nil)
+	late := a.terminalProbe(peer.NodeID, header)
+	a.remoteTerminal(peer.NodeID, "pty_open", nil, msg, nil)
+	late("0")
+	check("busy")
+	a.remoteTerminal(peer.NodeID, "pty_io", msg, nil, errors.New("ERR_NOT_FOUND"))
+	check("idle")
+	a.remoteTerminal(peer.NodeID, "pty_open", nil, msg, nil)
+	stopped, _ := json.Marshal(map[string]any{"pty_id": id, "running": false, "closed": false})
+	a.remoteTerminal(peer.NodeID, "pty_io", msg, stopped, nil)
+	check("idle")
+	if b.terminalStatus("pty_1,other") != "" {
+		t.Fatal("accepted invalid id")
+	}
 }
 
 func TestInstallGate(t *testing.T) {

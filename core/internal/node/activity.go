@@ -3,6 +3,8 @@ package node
 import (
 	"encoding/json"
 	"net/http"
+	"strconv"
+	"strings"
 	"sync/atomic"
 )
 
@@ -12,7 +14,7 @@ import (
 type activity struct {
 	requests   int
 	installing bool
-	remotePTY  map[[2]string]bool
+	remotePTY  map[[2]string]*terminalState
 	blocks     atomic.Int32
 	successes  atomic.Uint64
 }
@@ -49,7 +51,7 @@ func (e *Engine) activityLocked() string {
 	if e.ctx == nil || e.ctx.Err() != nil || e.closing {
 		return "unknown"
 	}
-	if a.installing || a.requests != 0 || a.blocks.Load() != 0 || len(a.remotePTY)+len(e.tunnels)+len(e.hijacked) > 0 {
+	if a.installing || a.requests != 0 || a.blocks.Load() != 0 || len(e.tunnels)+len(e.hijacked) > 0 {
 		return "busy"
 	}
 	for _, p := range e.ptys {
@@ -63,6 +65,14 @@ func (e *Engine) activityLocked() string {
 		default:
 			return "busy"
 		}
+	}
+	for _, state := range a.remotePTY {
+		if state.known {
+			return "busy"
+		}
+	}
+	if len(a.remotePTY) > 0 {
+		return "unknown"
 	}
 	return "idle"
 }
@@ -85,15 +95,18 @@ func (e *Engine) ReserveInstall() (func(), bool) {
 	return func() { e.mu.Lock(); e.activity.installing = false; e.mu.Unlock() }, true
 }
 
-func (e *Engine) remoteTerminal(host, action string, args, reply json.RawMessage) {
+type terminalState struct{ known bool }
+
+func (e *Engine) remoteTerminal(host, action string, args, reply json.RawMessage, err error) {
 	if action != "pty_open" && action != "pty_close" && action != "pty_io" {
 		return
 	}
 	var v struct {
-		ID     string `json:"pty_id"`
-		Closed bool
+		ID      string `json:"pty_id"`
+		Closed  bool
+		Running *bool
 	}
-	if action == "pty_close" {
+	if err != nil || action == "pty_close" {
 		reply = args
 	}
 	if json.Unmarshal(reply, &v) != nil || v.ID == "" {
@@ -102,17 +115,99 @@ func (e *Engine) remoteTerminal(host, action string, args, reply json.RawMessage
 	key := [2]string{host, v.ID}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if action == "pty_close" || v.Closed {
+	if err != nil && err.Error() != "ERR_NOT_FOUND" {
+		if e.activity.remotePTY[key] != nil {
+			e.activity.remotePTY[key] = &terminalState{}
+		}
+		return
+	}
+	if err != nil || action == "pty_close" || v.Closed || v.Running != nil && !*v.Running {
 		delete(e.activity.remotePTY, key)
 		return
 	}
-	if action == "pty_io" {
+	if action == "pty_io" && e.activity.remotePTY[key] == nil {
 		return
 	}
 	if e.activity.remotePTY == nil {
-		e.activity.remotePTY = make(map[[2]string]bool)
+		e.activity.remotePTY = make(map[[2]string]*terminalState)
 	}
-	e.activity.remotePTY[key] = true
+	e.activity.remotePTY[key] = &terminalState{known: true}
+}
+
+// Piggyback a bounded liveness query on existing authenticated status probes.
+// PTY I/O would drain buffered output. No extra network or polling loop.
+const terminalHeader = "X-Octact-PTY-Status"
+
+func validTerminalID(id string) bool {
+	n, ok := strings.CutPrefix(id, "pty_")
+	if !ok || len(n) > 20 {
+		return false
+	}
+	_, err := strconv.ParseUint(n, 10, 64)
+	return err == nil
+}
+
+func (e *Engine) terminalStatus(ids string) string {
+	if ids == "" || len(ids) > 1600 {
+		return ""
+	}
+	list := strings.Split(ids, ",")
+	if len(list) > 64 {
+		return ""
+	}
+	var bits strings.Builder
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, id := range list {
+		if !validTerminalID(id) {
+			return ""
+		}
+		if p := e.ptys[id]; p != nil && p.running() {
+			bits.WriteByte('1')
+		} else {
+			bits.WriteByte('0')
+		}
+	}
+	return bits.String()
+}
+
+func (e *Engine) terminalProbe(host string, header http.Header) func(string) {
+	if e.showWindow == nil {
+		return nil
+	}
+	e.mu.Lock()
+	var ids []string
+	var states []*terminalState
+	for key, state := range e.activity.remotePTY {
+		if key[0] == host && validTerminalID(key[1]) {
+			ids = append(ids, key[1])
+			states = append(states, state)
+			if len(ids) == 64 {
+				break
+			}
+		}
+	}
+	e.mu.Unlock()
+	if len(ids) == 0 {
+		return nil
+	}
+	header.Set(terminalHeader, strings.Join(ids, ","))
+	return func(bits string) {
+		known := len(bits) == len(ids) && strings.Trim(bits, "01") == ""
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		for i, id := range ids {
+			key := [2]string{host, id}
+			if e.activity.remotePTY[key] != states[i] {
+				continue
+			}
+			if known && bits[i] == '0' {
+				delete(e.activity.remotePTY, key)
+			} else {
+				e.activity.remotePTY[key] = &terminalState{known: known}
+			}
+		}
+	}
 }
 
 // Count completed operations, never probes, block fragments, PTY polling,

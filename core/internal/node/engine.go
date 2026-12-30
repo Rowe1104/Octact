@@ -613,6 +613,9 @@ func (e *Engine) handlePeerStatus(w http.ResponseWriter, r *http.Request) {
 	e.log.RecordTimed(t, audit.DirectionInbound, source, "local", "host_status", time.Since(start), "")
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
+	if bits := e.terminalStatus(r.Header.Get(terminalHeader)); bits != "" {
+		w.Header().Set(terminalHeader, bits)
+	}
 	t.Mark("write")
 	_, err = w.Write(append(raw, '\n'))
 	t.Result("wrote", err)
@@ -768,6 +771,10 @@ func (e *Engine) probeStatus(parent context.Context, h config.Host, namedMCP boo
 	}
 	req.Header.Set("Authorization", "Bearer "+h.Token)
 	setPeerHeaders(req, e.store.Settings())
+	var bits string
+	if apply := e.terminalProbe(h.NodeID, req.Header); apply != nil {
+		defer func() { apply(bits) }()
+	}
 	paths := pc.order(statusProbe, time.Now())
 	for i, p := range paths {
 		if parent.Err() != nil || !time.Now().Before(deadline) {
@@ -863,6 +870,7 @@ func (e *Engine) probeStatus(parent context.Context, h config.Host, namedMCP boo
 			}
 			if valid && trial.Err() == nil {
 				t.Mark("verified")
+				bits = res.Header.Get(terminalHeader)
 				stop()
 				pc.success(p, statusProbe, time.Since(start), 0)
 				// Never trust a peer's claims about the caller's connection.
@@ -1151,8 +1159,10 @@ func (e *Engine) dispatch(ctx context.Context, source, action string, data json.
 				return nil, protocol.ErrParams
 			}
 			reply, err := e.callRemoteRPC(ctx, h, action, body)
-			if err == nil && e.showWindow != nil {
-				e.remoteTerminal(h.NodeID, action, body, reply)
+			if e.showWindow != nil {
+				e.remoteTerminal(h.NodeID, action, body, reply, err)
+			}
+			if err == nil {
 				e.succeeded(h.NodeID, action, reply)
 			}
 			return reply, localapi.InputOutcome(err, action, body)
