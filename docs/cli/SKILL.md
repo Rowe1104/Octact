@@ -51,3 +51,36 @@ Windows 示例使用 CLI 的绝对路径。已有旧版接入时，先备份客�
 ```
 
 更多示例见[本机 API 和 MCP](../architecture/protocol-and-mcp.md)。
+
+## 跨进程浏览器示例
+
+先核实实际安装路径、授权和桌面空闲。下例假定已获前台操作授权，`lab` 是主机别名。每行给出工具名和参数，按观察结果逐步执行，勿整段重放。CLI 可用 `.\octact-cli.exe v2 <工具名> -` 从标准输入读取该行的 UTF-8 JSON 对象。
+
+1. 对比启动前后所有 PID 的窗口、标题变化及已有窗口。路径与 URL 是两个独立参数。`810` 代表示例启动 PID，替换成返回值。
+
+```text
+gui_windows {"host":"lab"}
+process_start {"host":"lab","argv":["C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe","https://github.com/Rowe1104/Octact"],"visible":true,"foreground":true}
+gui_wait {"host":"lab","pid":810,"window_title":"Edge"}
+gui_windows {"host":"lab"}
+```
+
+2. PID 等待超时只说明条件未确认。浏览器可能沿用其他 PID。示例中，实际核实的窗口为 `42`、PID 为 `720`。用现场值替换，查地址栏值和窗口标题。目标已达即停止，归属不明或多个候选就报告阻塞，勿重启或输入。
+
+```text
+gui_snapshot {"host":"lab","window":"42"}
+```
+
+3. 仅在仍需导航且允许修改该窗口时，确认窗口 PID、地址栏身份、enabled 和 actions 中的 set_value。把 `uia-address` 换成新 ref。覆盖后重新读值，`verified=true` 只确认写值。失败或结果不明时先检查状态。
+
+```text
+gui_act {"host":"lab","window":"42","pid":720,"action":"set_value","ref":"uia-address","text":"https://github.com/Rowe1104/Octact"}
+gui_snapshot {"host":"lab","window":"42"}
+```
+
+4. 仅在确认同一窗口仍在前台、地址正确、焦点确在地址栏且无弹窗时按一次 Enter。焦点不明就停。最终复查实际地址和页面标题，证据不足报告未验证。
+
+```text
+gui_act {"host":"lab","window":"42","pid":720,"action":"press_key","keys":["Enter"]}
+gui_snapshot {"host":"lab","window":"42"}
+```

@@ -19,6 +19,12 @@ type Desktop interface {
 	Act(context.Context, Window, Action) error
 }
 
+// InputControlReader separates a possibly partial read-only view from the
+// complete enumeration required to bind a control before an action.
+type InputControlReader interface {
+	InputControls(context.Context, Window) ([]Element, GUIError)
+}
+
 type DisplayCapturer interface {
 	CaptureDisplay(context.Context, SessionInfo, Display) (image.Image, GUIError)
 }
@@ -82,6 +88,10 @@ type Element struct {
 	Value                  *string  `json:",omitempty"`
 	State                  string   `json:",omitempty"`
 	AutomationID           string   `json:",omitempty"`
+
+	// Provider read failures must not count as a negative focus or a
+	// confirmed read-only state during keyboard target selection.
+	FocusUnknown, EnabledUnknown, WriteUnknown bool `json:"-"`
 }
 
 type Action struct {
@@ -100,6 +110,7 @@ type ActionReport struct {
 	Delivery, Verification, Method string
 	PointerPathObserved            bool
 	PointerReason                  string
+	InputReason                    string
 	ActivationStage                string
 	ForegroundCheck                string
 	Activated                      *Window

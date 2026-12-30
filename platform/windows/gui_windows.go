@@ -418,10 +418,20 @@ func normalized(r, c winRect) ports.Bounds {
 	return ports.Bounds{Start: point(r.l, r.t), End: point(r.r, r.b)}
 }
 func (g *nativeGUI) Controls(ctx context.Context, w ports.Window) ([]ports.Element, ports.GUIError) {
+	return g.controls(ctx, w, false)
+}
+
+var _ ports.InputControlReader = (*nativeGUI)(nil)
+
+func (g *nativeGUI) InputControls(ctx context.Context, w ports.Window) ([]ports.Element, ports.GUIError) {
+	return g.controls(ctx, w, true)
+}
+
+func (g *nativeGUI) controls(ctx context.Context, w ports.Window, forInput bool) ([]ports.Element, ports.GUIError) {
 	if e := g.check(ctx, w.Session); e != "" {
 		return nil, e
 	}
-	elements, code := automationTree(ctx, w, nil, nil)
+	elements, code := automationTree(ctx, w, forInput, nil, nil)
 	if code != "" {
 		return nil, code
 	}
