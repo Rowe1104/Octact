@@ -18,6 +18,7 @@ import (
 
 	"octact/core/internal/config"
 	"octact/core/internal/protocol"
+	"octact/core/internal/statusdiag"
 	"octact/core/internal/transport"
 )
 
@@ -343,16 +344,20 @@ func (e *Engine) clearPeerPools() {
 	}
 }
 
-func (e *Engine) getPeerClient(h config.Host) *peerClient {
+func (e *Engine) getPeerClient(h config.Host) *peerClient { return e.peerFor(h, nil) }
+
+func (e *Engine) peerFor(h config.Host, t *statusdiag.Trace) *peerClient {
 	e.sampleNetwork()
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if old := e.cache[h.NodeID]; old != nil {
 		if old.host == h {
+			t.Mark("peer_reuse")
 			return old
 		}
 		old.closeIdle()
 	}
+	t.Mark("peer_create")
 	pc := &peerClient{host: h, engine: e, born: time.Now()}
 	pc.dialCtx, pc.retire = context.WithCancel(context.Background())
 	if h.LANAddr != "" && e.dialer.LANDial != nil {
@@ -414,7 +419,11 @@ func (pc *peerClient) dial(ctx context.Context, p peerPath) (net.Conn, error) {
 	conn := tls.Client(raw, cfg)
 	handshake, stop := context.WithTimeout(ctx, 5*time.Second)
 	defer stop()
-	if err = conn.HandshakeContext(handshake); err != nil {
+	t := statusdiag.From(ctx)
+	t.Remaining("tls", handshake)
+	err = conn.HandshakeContext(handshake)
+	t.Result("tls_return", err)
+	if err != nil {
 		raw.Close()
 		return nil, err
 	}
@@ -433,10 +442,22 @@ func (pc *peerClient) pool(p peerPath) *http.Transport {
 		MaxResponseHeaderBytes: 16384,
 		DisableCompression:     true,
 		DialTLSContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			var t *statusdiag.Trace
+			if statusdiag.From(ctx) != nil {
+				ctx, t = statusdiag.Begin(ctx, "dial")
+				defer t.Mark("dial_return")
+			}
 			if owner, ok := ctx.Value(peerDialKey{}).(context.Context); ok {
 				child, cancel := context.WithCancel(ctx)
 				defer cancel()
-				stop := context.AfterFunc(owner, cancel)
+				cancelOwner := cancel
+				if t != nil {
+					cancelOwner = func() {
+						t.Mark("owner_cancel")
+						cancel()
+					}
+				}
+				stop := context.AfterFunc(owner, cancelOwner)
 				defer stop()
 				if owner.Err() != nil {
 					return nil, owner.Err()
@@ -476,6 +497,8 @@ func networkTime(res *http.Response, elapsed time.Duration) time.Duration {
 }
 
 func (pc *peerClient) send(req *http.Request, p peerPath) (*http.Response, bool, error) {
+	t := statusdiag.From(req.Context())
+	t.Value("pool", int64(p))
 	tr := pc.pools[p]
 	if (req.URL.Path == "/v2/stream/fs" || req.URL.Path == blockPath+"part") && pc.data[p] != nil {
 		tr = pc.data[p]
@@ -497,10 +520,14 @@ func (pc *peerClient) send(req *http.Request, p peerPath) (*http.Response, bool,
 	}
 	var link *inlineOffer
 	if p == mesh && isControlPath(req.URL.Path) && pc.engine.networkPort() != nil {
+		t.Mark("offer")
 		link = pc.offerLinks(wire)
+		t.Mark("offered")
 	}
 	start := time.Now()
+	t.At("roundtrip", start, 0)
 	res, err := tr.RoundTrip(wire)
+	t.Result("headers", err)
 	if isControlPath(req.URL.Path) {
 		pc.budget.control(p, networkTime(res, time.Since(start)), err != nil)
 		if err == nil && res.StatusCode == 200 && res.Header.Get(syncHeader) == "1" {
