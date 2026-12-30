@@ -5,6 +5,7 @@ import {
   Toolbar,
   Btn,
   Copy,
+  describe,
   Icon,
   Modal,
   useAction,
@@ -13,6 +14,10 @@ import {
 import type { MessageKey } from "./i18n.ts";
 import { previewCode } from "./validation.ts";
 import type { Host, Settings, InboundPeer } from "./bridge/schema.ts";
+import { HostCard, HostConnection, HostTestButton } from "./host-card.tsx";
+import type { HostProbeMap, HostProbeState } from "./host-probe.ts";
+
+export { HostConnection as Connection };
 function Network() {
   return (
     <svg className="network" viewBox="0 0 360 200" fill="none" aria-hidden>
@@ -169,6 +174,10 @@ type Props = {
   cfg?: Settings;
   local?: Host;
   hosts: Host[];
+  probes: HostProbeMap;
+  testHost: (nodeId: string) => Promise<void>;
+  clearProbeFeedback: (nodeId: string) => void;
+  forgetHost: (nodeId: string) => void;
   online: boolean;
   probing: boolean;
   refresh: () => Promise<void>;
@@ -179,6 +188,10 @@ export function Home({
   cfg,
   local,
   hosts,
+  probes,
+  testHost,
+  clearProbeFeedback,
+  forgetHost,
   online,
   probing,
   refresh,
@@ -351,7 +364,13 @@ export function Home({
       {note && <Banner close={() => notify("")}>{note}</Banner>}
       <div className="cards">
         {shown.map((h) => (
-          <HostCard key={h.node_id} h={h} open={() => show(h.node_id)} />
+          <HostCard
+            key={h.node_id}
+            h={h}
+            probe={probes[h.node_id]}
+            open={() => show(h.node_id)}
+            onTest={(id) => void testHost(id)}
+          />
         ))}
       </div>
       {!shown.length &&
@@ -380,110 +399,21 @@ export function Home({
         ))}
       {current && (
         <HostDetails
+          key={current.node_id}
           h={current}
+          probe={probes[current.node_id]}
           version={local?.status?.version}
           close={close}
           done={done}
-          refresh={refresh}
+          onTest={() => void testHost(current.node_id)}
+          clearProbe={() => clearProbeFeedback(current.node_id)}
+          onDeleted={() => forgetHost(current.node_id)}
         />
       )}
       {(dialog === "add" || dialog === "reset") && (
         <HostDialog dialog={dialog} close={close} done={done} />
       )}
     </>
-  );
-}
-export function Connection({ h }: { h: Host }) {
-  const { t } = useI18n();
-  const mode = h.connection,
-    ms = h.latency_ms;
-  const reasonKey = (
-    {
-      ERR_AUTH: "hosts.reasonAuth",
-      ERR_NODE_UNREACHABLE: "hosts.reasonUnreachable",
-      ERR_TIMEOUT: "hosts.reasonTimeout",
-    } as Record<string, MessageKey>
-  )[h.error_code ?? ""];
-  return (
-    <span className="row stats">
-      <i className={h.online ? "online" : ""} />
-      {h.online ? t("hosts.statusOnline") : t("hosts.statusOffline")}
-      {h.online ? (
-        <>
-          {mode && (
-            <small
-              className={
-                "tag " +
-                (mode === "lan"
-                  ? "inbound"
-                  : mode === "easytier"
-                    ? "outbound"
-                    : "")
-              }
-            >
-              {mode === "lan"
-                ? "LAN"
-                : mode === "easytier"
-                  ? "EasyTier"
-                  : mode === "local"
-                    ? t("common.local")
-                    : mode}
-            </small>
-          )}
-          <small className={ms < 30 ? "yes" : ms <= 150 ? "medium" : "bad"}>
-            {ms} ms
-          </small>
-        </>
-      ) : (
-        <small className="bad" title={h.error_code}>
-          {reasonKey ? t(reasonKey) : t("hosts.reasonFailed")}
-          {h.error_code &&
-            h.error_code !== "ERR_NODE_UNREACHABLE" &&
-            " · " + h.error_code}
-        </small>
-      )}
-    </span>
-  );
-}
-function HostCard({ h, open }: { h: Host; open: () => void }) {
-  const { t } = useI18n();
-  return (
-    <button
-      className="panel host"
-      onClick={open}
-      aria-label={t("hosts.cardAria", { alias: h.alias })}
-    >
-      <span className="row">
-        <span className={"tile " + h.os}>
-          <Icon
-            name={
-              h.os === "linux"
-                ? "linux"
-                : h.os === "windows"
-                  ? "windows"
-                  : "hosts"
-            }
-            size={21}
-          />
-        </span>
-        <span className="identity">
-          <b title={h.alias}>{h.alias}</b>
-          <small>
-            {h.os === "windows"
-              ? "Windows"
-              : h.os === "linux"
-                ? "Linux"
-                : t("hosts.osUnknown")}
-            {h.arch && " · " + h.arch}
-          </small>
-        </span>
-        {h.online && (h.status?.has_display ?? h.has_display) === false && (
-          <small className="tag">{t("hosts.headless")}</small>
-        )}
-        <Icon name="arrow" />
-      </span>
-      <Connection h={h} />
-    </button>
   );
 }
 export function Capacity({
@@ -512,34 +442,52 @@ export function Capacity({
 }
 function HostDetails({
   h,
+  probe,
   version,
   close,
   done,
-  refresh,
+  onTest,
+  clearProbe,
+  onDeleted,
 }: {
   h: Host;
+  probe?: HostProbeState;
   version?: string;
   close: () => void;
   done: (msg: string) => void;
-  refresh: () => Promise<void>;
+  onTest: () => void;
+  clearProbe: () => void;
+  onDeleted: () => void;
 }) {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const { busy, error, run, clear } = useAction();
   const [mode, set] = useState(""),
     [alias, rename] = useState(h.alias),
-    [code, change] = useState(""),
-    [tested, result] = useState("");
+    [code, change] = useState("");
+  const testing = !!probe?.testing;
+  const tested =
+    !testing && probe?.outcome === "ok"
+      ? probe.latencyMs !== undefined
+        ? t("hosts.testSuccess", { ms: probe.latencyMs })
+        : t("hosts.testSuccessNoLatency")
+      : "";
+  const probeError =
+    !testing && probe?.outcome === "error" && probe.errorRaw !== undefined ? (
+      <Banner alert close={clearProbe}>
+        {describe(probe.errorRaw, locale)}
+      </Banner>
+    ) : null;
   const s = h.status,
     display = s?.has_display ?? (h.online ? h.has_display : undefined);
   function select(m: string) {
     clear();
+    clearProbe();
     set(m);
-    result("");
   }
   return (
     <Modal drawer title={h.alias} close={close} busy={busy}>
       <div className="stack">
-        <Connection h={h} />
+        <HostConnection h={h} probe={probe} />
         <dl className="kv">
           {[
             [
@@ -588,29 +536,14 @@ function HostDetails({
           free={s?.disk_free_bytes}
         />
         <div className="row compact">
-          <Btn
-            className="primary"
-            disabled={busy}
-            icon="ping"
-            onClick={() =>
-              run(async () => {
-                select("");
-                const start = performance.now();
-                try {
-                  await api("host_status", { host: h.node_id });
-                  result(
-                    t("hosts.testSuccess", {
-                      ms: Math.round(performance.now() - start),
-                    }),
-                  );
-                } finally {
-                  await refresh();
-                }
-              })
-            }
-          >
-            {t("hosts.testConnection")}
-          </Btn>
+          <HostTestButton
+            busy={busy}
+            testing={testing}
+            onTest={() => {
+              select("");
+              onTest();
+            }}
+          />
           <button
             className="outline"
             disabled={busy}
@@ -634,8 +567,14 @@ function HostDetails({
           </button>
         </div>
         {tested && <p role="status">{tested}</p>}
+        {probeError}
         {mode === "delete" && (
-          <HostDialog dialog={h} close={() => select("")} done={done} />
+          <HostDialog
+            dialog={h}
+            close={() => select("")}
+            done={done}
+            onDeleted={onDeleted}
+          />
         )}
         {(mode === "alias" || mode === "code") && (
           <form
@@ -760,10 +699,12 @@ function HostDialog({
   dialog,
   close,
   done,
+  onDeleted,
 }: {
   dialog: Dialog;
   close: () => void;
   done: (msg: string) => void;
+  onDeleted?: () => void;
 }) {
   const { t } = useI18n();
   const [manual, switchTo] = useState(false);
@@ -804,6 +745,7 @@ function HostDialog({
               done(t("hosts.keyResetDone"));
             } else {
               await api("hosts_delete", { node_id: dialog.node_id });
+              onDeleted?.();
               done(t("hosts.hostDeleted", { alias: dialog.alias }));
             }
           });

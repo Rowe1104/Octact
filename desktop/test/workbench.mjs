@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { readFileSync } from "node:fs";
 import { chromium } from "playwright-core";
 import assert from "node:assert/strict";
+import { verifyHostCardsNative } from "./host-card-workbench.mjs";
 const address = "https://octact.invalid/index.html";
 const html = readFileSync("dist/workbench.html", "utf8")
   .replaceAll("OCTACT_DOCUMENT_TOKEN", "n".repeat(43))
@@ -1128,6 +1129,14 @@ try {
     assert.deepEqual(afterCounts, initCounts);
     assert.deepEqual(initFailures, []);
     await initPage.close();
+    await verifyHostCardsNative(
+      browser,
+      html,
+      shell,
+      process.env.OCTACT_EVIDENCE
+        ? join(process.env.OCTACT_EVIDENCE, "native-cards")
+        : "",
+    );
     console.log(
       "PASS",
       shell,

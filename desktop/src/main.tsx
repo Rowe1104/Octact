@@ -16,6 +16,7 @@ import { applyDocumentLocale, type MessageKey } from "./i18n.ts";
 import { useUpdater } from "./update.tsx";
 import { SettingsPage } from "./preferences.tsx";
 import { Home } from "./home.tsx";
+import { HostProbeTracker, type HostProbeMap } from "./host-probe.ts";
 import { IntegrationPage } from "./integration.tsx";
 import { AuditPage } from "./audit.tsx";
 import "./styles.css";
@@ -34,7 +35,11 @@ function App() {
     [auditDirection, filterAudit] = useState(""),
     [section, selectSection] = useState<"general" | "mesh">("general");
   const [cfg, save] = useState<Settings>(),
-    [hosts, list] = useState<Host[]>([]);
+    [hosts, list] = useState<Host[]>([]),
+    [probes, setProbes] = useState<HostProbeMap>({});
+  const hostsRef = useRef<Host[]>([]),
+    probesRef = useRef<HostProbeMap>({}),
+    tracker = useRef(new HostProbeTracker());
   const [error, fail] = useState<{ raw: unknown }>(),
     [probing, busy] = useState(false),
     [notice, notify] = useState<{ raw: unknown }>();
@@ -53,11 +58,21 @@ function App() {
     revision = useRef(0);
   async function refresh(quiet = false) {
     const id = ++epoch.current;
+    const refreshSeq = tracker.current.beginRefresh();
     if (!quiet) busy(true);
     try {
       const data = await api("hosts_list", { ping: true });
       if (id === epoch.current) {
-        list(data);
+        const merged = tracker.current.completeRefresh(
+          refreshSeq,
+          hostsRef.current,
+          data,
+          probesRef.current,
+        );
+        hostsRef.current = merged.hosts;
+        probesRef.current = merged.probes;
+        list(merged.hosts);
+        setProbes(merged.probes);
         stamp(Date.now());
         notify(undefined);
       }
@@ -66,6 +81,59 @@ function App() {
     } finally {
       if (id === epoch.current) busy(false);
     }
+  }
+  async function testHost(nodeId: string) {
+    if (!hostsRef.current.some((h) => h.node_id === nodeId)) return;
+    const seq = tracker.current.beginProbe(nodeId);
+    if (seq === null) return;
+    const starting: HostProbeMap = {
+      ...probesRef.current,
+      [nodeId]: { testing: true, seq },
+    };
+    probesRef.current = starting;
+    setProbes(starting);
+    try {
+      const res = await api("host_status", { host: nodeId });
+      const next = tracker.current.finishProbeSuccess(
+        nodeId,
+        seq,
+        res,
+        hostsRef.current,
+        probesRef.current,
+      );
+      hostsRef.current = next.hosts;
+      probesRef.current = next.probes;
+      list(next.hosts);
+      setProbes(next.probes);
+    } catch (e) {
+      const next = tracker.current.finishProbeFailure(
+        nodeId,
+        seq,
+        e,
+        hostsRef.current,
+        probesRef.current,
+      );
+      hostsRef.current = next.hosts;
+      probesRef.current = next.probes;
+      list(next.hosts);
+      setProbes(next.probes);
+    }
+  }
+  function clearProbeFeedback(nodeId: string) {
+    const current = probesRef.current[nodeId];
+    if (!current || current.testing) return;
+    const next = { ...probesRef.current };
+    delete next[nodeId];
+    probesRef.current = next;
+    setProbes(next);
+  }
+  function forgetHost(nodeId: string) {
+    const nextProbes = tracker.current.forgetHost(nodeId, probesRef.current);
+    probesRef.current = nextProbes;
+    setProbes(nextProbes);
+    const nextHosts = hostsRef.current.filter((h) => h.node_id !== nodeId);
+    hostsRef.current = nextHosts;
+    list(nextHosts);
   }
   useEffect(() => {
     let closed = false;
@@ -347,6 +415,10 @@ function App() {
                 openMesh={() => settings("mesh")}
                 cfg={cfg}
                 hosts={hosts.filter((h) => h !== local)}
+                probes={probes}
+                testHost={testHost}
+                clearProbeFeedback={clearProbeFeedback}
+                forgetHost={forgetHost}
                 online={!error && !!cfg}
                 refresh={refresh}
                 probing={probing}
