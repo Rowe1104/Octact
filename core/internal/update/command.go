@@ -229,7 +229,7 @@ func (c command) execute(ctx context.Context, op, id string) error {
 			return nil
 		}
 		if op == "check" {
-			c.show(summary + "\n可运行 " + program(c.system) + " update apply 安装")
+			c.show(summary + c.text("\n可运行 "+program(c.system)+" update apply 安装", "\nRun "+program(c.system)+" update apply to install."))
 			return nil
 		}
 		question := c.text(warning+"\n确认下载并安装 "+r.Tag+"？",

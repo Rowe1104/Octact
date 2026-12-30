@@ -109,22 +109,35 @@ func (s *webSurface) tooltip(light bool) (uintptr, string) {
 	return id, title
 }
 
+func (data *iconData) setTooltip(title string) bool {
+	tip, err := syscall.UTF16FromString(title)
+	if err != nil {
+		return false
+	}
+	// Reserve the terminator and never split a UTF-16 surrogate pair.
+	n := min(len(tip)-1, len(data.tip)-1)
+	if n > 0 && tip[n-1] >= 0xd800 && tip[n-1] <= 0xdbff {
+		n--
+	}
+	copy(data.tip[:], tip[:n])
+	clear(data.tip[n:])
+	return true
+}
+
 func (s *webSurface) iconCommand(op uintptr) bool {
 	data := iconData{hwnd: s.hwnd, id: 1}
 	data.size = uint32(unsafe.Sizeof(data))
 	if op != nimDelete {
 		id, title := s.tooltip(lightPreference("SystemUsesLightTheme"))
+		if !data.setTooltip(title) {
+			return false
+		}
 		module, _, _ := kernel.NewProc("GetModuleHandleW").Call(0)
 		data.icon = loadShellIcon(module, id, smCXSmIcon, uintptr(s.dpi()))
 		if data.icon == 0 {
 			return false
 		}
 		data.flags, data.message = 7, trayMessage // NIF_MESSAGE | NIF_ICON | NIF_TIP
-		tip, err := syscall.UTF16FromString(title)
-		if err != nil || len(tip) > len(data.tip) {
-			return false
-		}
-		copy(data.tip[:], tip)
 	}
 	ok, _, _ := notifyIcon.Call(op, uintptr(unsafe.Pointer(&data)))
 	return ok != 0

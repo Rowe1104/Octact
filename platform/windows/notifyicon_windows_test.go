@@ -133,6 +133,33 @@ func TestTrayLanguages(t *testing.T) {
 	}
 }
 
+func TestTrayTooltipUTF16Limit(t *testing.T) {
+	var data iconData
+	s := &webSurface{frame: &ports.WindowState{}}
+	s.Window("locale:en-US")
+	const prefix = "Octact "
+	room := len(data.tip) - 1 - len(prefix)
+	for _, tc := range []struct{ name, version, want string }{
+		{"long version", strings.Repeat("版", 300), strings.Repeat("版", room)},
+		{"pair fits", strings.Repeat("a", room-2) + "🚀more", strings.Repeat("a", room-2) + "🚀"},
+		{"pair straddles limit", strings.Repeat("a", room-1) + "🚀more", strings.Repeat("a", room-1)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s.frame.Version = tc.version
+			_, title := s.tooltip(false)
+			if !data.setTooltip(title) {
+				t.Fatal("long tooltip rejected")
+			}
+			if got := syscall.UTF16ToString(data.tip[:]); got != prefix+tc.want || data.tip[len(data.tip)-1] != 0 {
+				t.Fatalf("invalid tooltip %q, last unit %#x", got, data.tip[len(data.tip)-1])
+			}
+		})
+	}
+	if data.setTooltip("invalid\x00title") {
+		t.Fatal("embedded NUL accepted")
+	}
+}
+
 func TestConcurrentTrayLocale(t *testing.T) {
 	s := &webSurface{frame: &ports.WindowState{Version: "v0.4.0"}}
 	var wg sync.WaitGroup
