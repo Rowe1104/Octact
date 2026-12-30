@@ -97,8 +97,8 @@ func TestAdaptiveNoReplayUpload(t *testing.T) {
 }
 func TestAdaptiveFastHandshakeStalledStatus(t *testing.T) {
 	e, h, _ := adaptivePair(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { <-r.Context().Done() }))
-	if _, path, err := e.remoteStatus(t.Context(), h); err != nil || path != "easytier" {
-		t.Fatalf("response stall: %q %v", path, err)
+	if st, path, err := e.remoteStatus(t.Context(), h); err != nil || path != "easytier" || st.connectionInfo != (connectionInfo{"unknown", "tcp"}) {
+		t.Fatalf("response stall: %q %+v %v", path, st.connectionInfo, err)
 	}
 }
 func TestAdaptiveDirectionAndRecovery(t *testing.T) {

@@ -260,7 +260,7 @@ func (pc *peerClient) promote(ctx context.Context, d *directSession, inbound boo
 	}
 	data, err := io.ReadAll(io.LimitReader(reply.Body, 16384))
 	reply.Body.Close()
-	var status Status
+	var status peerStatus
 	if err != nil || reply.StatusCode != 200 || json.Unmarshal(data, &status) != nil || status.NodeID != pc.host.NodeID {
 		return false
 	}
