@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"syscall"
 
 	"octact/core/app"
@@ -16,6 +17,18 @@ import (
 type platform struct{}
 
 func (platform) Target() (string, string) { return runtime.GOOS, runtime.GOARCH }
+
+func (platform) SystemLocale() string {
+	for _, key := range []string{"LC_ALL", "LC_MESSAGES", "LANG", "LANGUAGE"} {
+		if value := strings.TrimSpace(os.Getenv(key)); value != "" {
+			if strings.HasPrefix(strings.ToLower(value), "zh") {
+				return "zh-CN"
+			}
+			break
+		}
+	}
+	return "en-US"
+}
 
 var desktop *uds.Surface
 
@@ -48,7 +61,11 @@ func main() {
 		if e := runDesktop(); e != nil {
 			fmt.Fprintln(os.Stderr, e)
 			if desktop != nil && (os.Getenv("DISPLAY") != "" || os.Getenv("WAYLAND_DISPLAY") != "") {
-				desktop.Prompt(context.Background(), "info", "Octact · "+e.Error())
+				message := "Failed to start the Octact workbench"
+				if (platform{}).SystemLocale() == "zh-CN" {
+					message = "Octact 工作台启动失败"
+				}
+				desktop.Prompt(context.Background(), "info", message+" · "+e.Error())
 			}
 			os.Exit(50)
 		}

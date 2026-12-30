@@ -295,3 +295,21 @@ func TestRetiredTargets(t *testing.T) {
 		}
 	}
 }
+
+func TestDesktopLocaleContract(t *testing.T) {
+	protocol, err := os.ReadFile("../docs/architecture/protocol-and-mcp.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, locale := range []string{"zh-CN", "en-US"} {
+		args, err := json.Marshal(map[string]string{"locale": locale})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, term := range []string{"locale:" + locale, string(args), "ai_install_prompt", "/v2/integration_status"} {
+			if !bytes.Contains(protocol, []byte(term)) {
+				t.Errorf("missing desktop locale contract %q", term)
+			}
+		}
+	}
+}

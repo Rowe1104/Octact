@@ -38,6 +38,14 @@ try {
       if (!localStorage.getItem("octact.locale"))
         localStorage.setItem("octact.locale", "zh-CN");
       const events = (window.events = []);
+      if (shell === "windows")
+        Object.defineProperty(navigator, "clipboard", {
+          value: {
+            writeText: async (value) => {
+              events.push(["clipboard_write", value]);
+            },
+          },
+        });
       const failOnce = (window.failOnce = {});
       let receive;
       let legacy = true;
@@ -103,6 +111,8 @@ try {
               m.authorization !== "Bearer " + "t".repeat(43) ||
               ![
                 "[]",
+                "Connect Octact · hosts_list",
+                "接入 Octact · hosts_list",
                 "sudo apt install ./Octact-desktop-v0.4.0-linux-amd64.deb",
               ].includes(m.args.text)
             )
@@ -254,6 +264,10 @@ try {
                   ],
                   tools: [{ name: "hosts_list" }],
                   mcp_command: ["bin", "mcp"],
+                  ai_install_prompt:
+                    m.args.locale === "en-US"
+                      ? "Connect Octact · hosts_list"
+                      : "接入 Octact · hosts_list",
                 },
             setup_apply: {
               results: [
@@ -276,8 +290,14 @@ try {
             nonce: m.nonce,
             result: results[op],
           });
-          if (shell === "windows") receive({ data });
-          else window.postMessage(data, location.origin);
+          const deliver = () => {
+            if (shell === "windows") receive({ data });
+            else window.postMessage(data, location.origin);
+          };
+          if (op === "integration_status" && window.holdIntegration) {
+            window.releaseIntegration = deliver;
+            window.holdIntegration = false;
+          } else deliver();
         },
       };
       if (shell === "windows") window.chrome.webview = runtime;
@@ -285,6 +305,13 @@ try {
     }, shell);
     await page.goto(address, { timeout: 30000 });
     await page.getByText("本机服务运行中").waitFor();
+    const lastLocale = () =>
+      page.evaluate(() =>
+        window.events
+          .filter((e) => typeof e === "string" && e.startsWith("locale:"))
+          .at(-1),
+      );
+    assert.equal(await lastLocale(), "locale:zh-CN");
     await page.getByText("暂无设备连入").waitFor();
     const push = async (nonce, count) =>
       page.evaluate(
@@ -497,6 +524,7 @@ try {
     assert.ok(await save.isDisabled());
     await page.getByRole("button", { name: "English", exact: true }).click();
     await page.locator('html[lang="en-US"]').waitFor();
+    assert.equal(await lastLocale(), "locale:en-US");
     assert.equal(await page.title(), "Octact · Settings");
     assert.ok(await page.getByText("Save settings").isDisabled());
     for (const [width, height] of [
@@ -880,6 +908,96 @@ try {
     await page.getByTitle("重新检测").click();
     await page.getByRole("button", { name: "一键安装", exact: true }).click();
     await page.getByText("ERR_CONFIG_WRITE").waitFor();
+    const quick = page.locator("#quick");
+    const switchLocale = (value) =>
+      page.evaluate((newValue) => {
+        localStorage.setItem("octact.locale", newValue);
+        window.dispatchEvent(
+          new StorageEvent("storage", { key: "octact.locale", newValue }),
+        );
+      }, value);
+    await quick.getByText("接入 Octact · hosts_list").waitFor();
+    await page.locator(".client-name").click();
+    for (const [locale, prompt, label] of [
+      ["en-US", "Connect Octact · hosts_list", "Copy AI Install Prompt"],
+      ["zh-CN", "接入 Octact · hosts_list", "复制 AI 安装提示词"],
+    ]) {
+      await switchLocale(locale);
+      await quick.getByText(prompt).waitFor();
+      assert.equal(await lastLocale(), "locale:" + locale);
+      assert.equal(
+        await page.locator(".client-name").getAttribute("aria-expanded"),
+        "true",
+      );
+      assert.deepEqual(
+        await page.evaluate(
+          () =>
+            window.events
+              .filter((e) => e[0] === "integration_status")
+              .at(-1)[1],
+        ),
+        { locale },
+      );
+      if (process.env.OCTACT_EVIDENCE)
+        await quick.screenshot({
+          path: join(
+            process.env.OCTACT_EVIDENCE,
+            shell + "-" + locale + "-prompt.png",
+          ),
+        });
+      await quick.getByRole("button", { name: label }).click();
+      await page.waitForFunction(
+        (text) =>
+          window.events.some(
+            ([op, value]) => op === "clipboard_write" && value === text,
+          ),
+        prompt,
+      );
+    }
+    // Hold an English response across another switch. Never copy or restore it.
+    await page.evaluate(() => {
+      window.holdIntegration = true;
+    });
+    await switchLocale("en-US");
+    await page.waitForFunction(() => !!window.releaseIntegration);
+    assert.equal(
+      await quick.locator("pre").textContent(),
+      "Loading install prompt…",
+    );
+    assert.ok(
+      await quick
+        .getByRole("button", { name: "Copy AI Install Prompt" })
+        .isDisabled(),
+    );
+    await switchLocale("zh-CN");
+    await quick.getByText("接入 Octact · hosts_list").waitFor();
+    await page.evaluate(() => window.releaseIntegration());
+    await page.evaluate(() => new Promise(requestAnimationFrame));
+    assert.equal(
+      await quick.locator("pre").textContent(),
+      "接入 Octact · hosts_list",
+    );
+    assert.equal(
+      await page.evaluate(
+        () => window.events.filter((e) => e[0] === "setup_apply").length,
+      ),
+      1,
+    );
+    await page.evaluate(() => {
+      window.failOnce.integration_status = "ERR_UNAVAILABLE";
+    });
+    await switchLocale("en-US");
+    await page.getByText("Service unavailable · ERR_UNAVAILABLE").waitFor();
+    assert.ok(
+      await quick
+        .getByRole("button", { name: "Copy AI Install Prompt" })
+        .isDisabled(),
+    );
+    assert.doesNotMatch(await quick.locator("pre").textContent(), /接入/);
+    await page.getByTitle("Re-detect").click();
+    await quick.getByText("Connect Octact · hosts_list").waitFor();
+    await switchLocale("zh-CN");
+    await quick.getByText("接入 Octact · hosts_list").waitFor();
     await page.getByTitle("最大化").click();
     await page.evaluate(() =>
       window.postMessage("window:maximized", location.origin),

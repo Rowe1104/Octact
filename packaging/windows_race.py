@@ -9,7 +9,7 @@ import sys
 CASES = {
     "core/app": ("TestRun",),
     "core/internal/node": ("TestMultiNodeEndToEndAndSecurity",),
-    "platform/windows": ("TestFrameHitZones",),
+    "platform/windows": ("TestFrameHitZones", "TestConcurrentTrayLocale"),
 }
 ERRORS = {
     "race": r"DATA RACE|race detected|ThreadSanitizer:|RACE detector",

@@ -31,6 +31,20 @@ func TestIntegrationContract(t *testing.T) {
 		t.Fatal(cmd)
 	}
 	prompt := status["ai_install_prompt"].(string)
+	for locale, want := range map[string]string{"en-US": "Standard stdio MCP works standalone", "zh-CN": "标准 stdio MCP 可单独使用"} {
+		data := callJSON(t, rt, "integration_status", map[string]any{"locale": locale})
+		if !strings.Contains(data["ai_install_prompt"].(string), want) || data["mcp_json_snippet"] != status["mcp_json_snippet"] || data["mcp_toml_snippet"] != status["mcp_toml_snippet"] {
+			t.Fatal(locale)
+		}
+	}
+	if callJSON(t, rt, "integration_status", map[string]any{})["ai_install_prompt"] != prompt {
+		t.Fatal("locale leaked into later reads")
+	}
+	for _, bad := range []string{`{"locale":null}`, `{"locale":""}`, `{"locale":"system"}`, `{"locale":true}`, `{"locale":"en-US","other":1}`} {
+		if _, err := rt.Call(t.Context(), "ui", "integration_status", json.RawMessage(bad)); err == nil || err.Error() != "ERR_INVALID_PARAMS" {
+			t.Fatal(bad, err)
+		}
+	}
 	if !strings.Contains(prompt, bin) || strings.Count(prompt, "\n") >= 5 || !json.Valid([]byte(status["mcp_json_snippet"].(string))) || !strings.Contains(status["mcp_toml_snippet"].(string), "[mcp_servers.octact]") {
 		t.Fatal(prompt)
 	}

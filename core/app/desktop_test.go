@@ -44,16 +44,42 @@ func (*testFrame) ForceQuit()          {}
 func (*testFrame) TraySupported() bool { return true }
 func (*testFrame) SetInbound(int, int) {}
 
+func TestWindowLocaleRequiresValidFrame(t *testing.T) {
+	d := document{nonce: "test"}
+	s := new(testFrame)
+	for _, line := range []string{
+		`W{"v":1,"nonce":"wrong","id":"1","action":"locale:zh-CN"}`,
+		`W{"v":1,"nonce":"test","id":"1","action":"locale:en-US"}`,
+		`W{"v":1,"nonce":"test","id":"1","action":"locale:zh-CN"}`,
+		`W{"v":1,"nonce":"test","id":"2","action":"locale:en"}`,
+		`W{"v":1,"nonce":"test","id":"3","action":"locale:zh-CN","extra":0}`,
+		`W{"v":1,"nonce":"test","id":"4","action":"locale:zh-CN"}`,
+	} {
+		d.receive(t.Context(), s, line)
+	}
+	if strings.Join(s.commands, ",") != "locale:en-US,locale:zh-CN" {
+		t.Fatal(s.commands)
+	}
+}
+
 type wakeHost struct {
 	loopbackHost
-	pid atomic.Int64
+	locale string
+	pid    atomic.Int64
 }
+
+func (h *wakeHost) SystemLocale() string { return h.locale }
 
 func (h *wakeHost) AllowForeground(pid int) { h.pid.Store(int64(pid)) }
 
 func TestWakeDesktop(t *testing.T) {
-	for _, headless := range []bool{false, true} {
-		h := &wakeHost{}
+	for _, tc := range []struct{ locale, wantErr string }{
+		{"", ""},
+		{"zh-CN", "当前实例正以无头服务模式运行，请先停止服务再启动工作台。ERR_HEADLESS_DISPLAY"},
+		{"en-US", "ERR_HEADLESS_DISPLAY · Stop the headless service for this instance before starting the workbench"},
+	} {
+		headless := tc.wantErr != ""
+		h := &wakeHost{locale: tc.locale}
 		dir := t.TempDir()
 		if shown, err := wakeDesktop(t.Context(), h, dir, false); shown || err != nil {
 			t.Fatal(shown, err)
@@ -76,7 +102,7 @@ func TestWakeDesktop(t *testing.T) {
 			t.Fatal(err)
 		}
 		shown, err := wakeDesktop(t.Context(), h, dir, true)
-		if calls.Load() != 1 || shown == headless || (headless && (err == nil || !strings.Contains(err.Error(), "无头服务"))) || (!headless && err != nil) {
+		if calls.Load() != 1 || shown == headless || (headless && (err == nil || err.Error() != tc.wantErr)) || (!headless && err != nil) {
 			t.Fatal(shown, err)
 		}
 		if err := server.Close(t.Context()); err != nil {

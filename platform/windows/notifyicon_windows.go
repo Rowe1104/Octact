@@ -40,6 +40,7 @@ type iconData struct {
 type notificationArea struct {
 	enabled, force     atomic.Bool
 	counts             atomic.Uint64
+	language           atomic.Uint32
 	taskbarCreated     uintptr
 	hidden, confirming bool // Only touched on the window thread.
 }
@@ -65,32 +66,71 @@ func (s *webSurface) ForceQuit() {
 	}
 }
 
-func (n *notificationArea) status(light bool) (uintptr, string) {
+func (n *notificationArea) lang() uiLanguage {
+	return uiLanguage(n.language.Load())
+}
+
+func (n *notificationArea) status(light bool, lang uiLanguage) (uintptr, string) {
 	value := n.counts.Load()
 	peers, sessions := uint32(value>>32), uint32(value)
 	if peers == 0 && sessions == 0 {
 		if light {
-			return trayLightIconID, "当前无远程连接"
+			return trayLightIconID, lang.text("当前无远程连接", "No remote connections")
 		}
-		return trayDarkIconID, "当前无远程连接"
+		return trayDarkIconID, lang.text("当前无远程连接", "No remote connections")
 	}
 	id := uintptr(trayDarkActiveIconID)
 	if light {
 		id = trayLightActiveIconID
 	}
 	if peers == 0 {
-		return id, fmt.Sprintf("有 %d 个活动连接", sessions)
+		if lang == english && sessions == 1 {
+			return id, "1 active connection"
+		}
+		return id, fmt.Sprintf(lang.text("有 %d 个活动连接", "%d active connections"), sessions)
 	}
-	return id, fmt.Sprintf("已被 %d 台设备连接", peers)
+	if lang == english && peers == 1 {
+		return id, "1 device connected"
+	}
+	return id, fmt.Sprintf(lang.text("已被 %d 台设备连接", "%d devices connected"), peers)
+}
+
+func (lang uiLanguage) heading(version string) string {
+	return "Octact " + version + " · " + lang.text("服务运行中", "Running")
+}
+
+func (s *webSurface) tooltip(light bool) (uintptr, string) {
+	lang := s.tray.lang()
+	id, status := s.tray.status(light, lang)
+	title := lang.heading(s.frame.Version)
+	if id == trayDarkActiveIconID || id == trayLightActiveIconID {
+		title += " · " + status
+	}
+	return id, title
+}
+
+func (data *iconData) setTooltip(title string) bool {
+	tip, err := syscall.UTF16FromString(title)
+	if err != nil {
+		return false
+	}
+	// Reserve the terminator and never split a UTF-16 surrogate pair.
+	n := min(len(tip)-1, len(data.tip)-1)
+	if n > 0 && tip[n-1] >= 0xd800 && tip[n-1] <= 0xdbff {
+		n--
+	}
+	copy(data.tip[:], tip[:n])
+	clear(data.tip[n:])
+	return true
 }
 
 func (s *webSurface) iconCommand(op uintptr) bool {
 	data := iconData{hwnd: s.hwnd, id: 1}
 	data.size = uint32(unsafe.Sizeof(data))
 	if op != nimDelete {
-		id, status := s.tray.status(lightPreference("SystemUsesLightTheme"))
-		if id == trayDarkIconID || id == trayLightIconID {
-			status = "服务运行中"
+		id, title := s.tooltip(lightPreference("SystemUsesLightTheme"))
+		if !data.setTooltip(title) {
+			return false
 		}
 		module, _, _ := kernel.NewProc("GetModuleHandleW").Call(0)
 		data.icon = loadShellIcon(module, id, smCXSmIcon, uintptr(s.dpi()))
@@ -98,8 +138,6 @@ func (s *webSurface) iconCommand(op uintptr) bool {
 			return false
 		}
 		data.flags, data.message = 7, trayMessage // NIF_MESSAGE | NIF_ICON | NIF_TIP
-		tip, _ := syscall.UTF16FromString("Octact · " + status)
-		copy(data.tip[:], tip)
 	}
 	ok, _, _ := notifyIcon.Call(op, uintptr(unsafe.Pointer(&data)))
 	return ok != 0
@@ -149,13 +187,14 @@ func (s *webSurface) newTrayMenu() uintptr {
 	add := func(flags, id uintptr, label string) {
 		win("AppendMenuW", menu, flags, id, uintptr(unsafe.Pointer(wideText(label))))
 	}
-	_, status := s.tray.status(false)
-	add(1, 0, "Octact "+s.frame.Version+" · 服务运行中")
+	lang := s.tray.lang()
+	_, status := s.tray.status(false, lang)
+	add(1, 0, lang.heading(s.frame.Version))
 	add(1, 0, status)
 	add(0x800, 0, "")
-	add(0, 1, "打开 Octact")
+	add(0, 1, lang.text("打开 Octact", "Open Octact"))
 	add(0x800, 0, "")
-	add(0, 2, "退出 Octact")
+	add(0, 2, lang.text("退出 Octact", "Exit Octact"))
 	win("SetMenuDefaultItem", menu, 1, 0)
 	return menu
 }
@@ -196,7 +235,10 @@ func (s *webSurface) requestClose(exit bool) {
 	if s.frame.Active != nil && s.frame.Active() > 0 {
 		s.showWindow()
 		s.tray.confirming = true
-		answer := box(s.hwnd, "仍有活动入站连接。退出 Octact 会中断远程任务，确认关闭？", 0x124)
+		lang := s.tray.lang()
+		answer := lang.box(s.hwnd, lang.text("退出 Octact", "Exit Octact"),
+			lang.text("仍有活动入站连接。退出 Octact 会中断远程任务，确认关闭？",
+				"There are active inbound connections. Exiting Octact will interrupt remote tasks. Exit anyway?"), 0x124)
 		s.tray.confirming = false
 		if answer != 6 {
 			return

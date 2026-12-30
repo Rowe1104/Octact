@@ -255,7 +255,10 @@ export type Host = Result<"hosts_list">[number];
 export type Audit = Result<"audit_query">[number];
 export type Integration = Result<"integration_status">;
 export type Args = Record<string, unknown>;
-export type Call = <K extends Op>(op: K, args?: Args) => Promise<Result<K>>;
+export type Call = <K extends Op>(
+  op: K,
+  args?: K extends "integration_status" ? { locale?: Locale } : Args,
+) => Promise<Result<K>>;
 export function parse<K extends Op>(op: K, input: unknown): Result<K> {
   const parsed = v.safeParse(results[op], input);
   if (!parsed.success) throw Error("ERR_LOCAL_API");
