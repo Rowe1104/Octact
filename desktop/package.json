@@ -9,7 +9,7 @@
     "test": "node --test test/*.test.mjs",
     "native": "tsc --noEmit && vite build --mode native && node scripts/package.mjs && node scripts/native.mjs",
     "visual": "node test/browser.mjs",
-    "test:workbench": "node test/workbench.mjs && node test/connect-workbench.mjs"
+    "test:workbench": "node test/workbench.mjs && node test/connect-workbench.mjs && node test/segmented-workbench.mjs"
   },
   "dependencies": {
     "react": "19.3.1",

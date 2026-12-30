@@ -22,6 +22,7 @@ import type { MessageKey } from "./i18n.ts";
 import { previewCode } from "./validation.ts";
 import type { Settings, InboundPeer } from "./bridge/schema.ts";
 import { HostCard, HostConnection, HostTestButton } from "./host-card.tsx";
+import { SegmentedControl } from "./segmented.tsx";
 import {
   formatHiddenProbeResult,
   type Host,
@@ -847,23 +848,22 @@ function HostDialog({
       >
         {add ? (
           <fieldset className="oct-fieldset" disabled={busy}>
-            <div className="segment">
-              {[t("hosts.tabCode"), t("hosts.tabManual")].map((name, i) => (
-                <button
-                  type="button"
-                  key={i}
-                  aria-pressed={manual === !!i}
-                  disabled={busy}
-                  onClick={() => {
-                    switchTo(!!i);
-                    clear();
-                    reveal(false);
-                  }}
-                >
-                  {name}
-                </button>
-              ))}
-            </div>
+            <SegmentedControl
+              equalWidth
+              size="compact"
+              ariaLabel={t("hosts.dialogAddTitle")}
+              value={manual ? "manual" : "code"}
+              disabled={busy}
+              options={[
+                { value: "code", label: t("hosts.tabCode") },
+                { value: "manual", label: t("hosts.tabManual") },
+              ]}
+              onChange={(mode) => {
+                switchTo(mode === "manual");
+                clear();
+                reveal(false);
+              }}
+            />
             {manual ? (
               <>
                 <label>

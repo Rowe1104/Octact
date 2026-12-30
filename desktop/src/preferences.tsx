@@ -11,6 +11,7 @@ import {
   useTaskRunner,
 } from "./feedback.tsx";
 import { LOCALE_PREFERENCES, type MessageKey } from "./i18n.ts";
+import { SegmentedControl } from "./segmented.tsx";
 import { address, label, relays } from "./validation.ts";
 
 type Draft = {
@@ -272,82 +273,59 @@ export function SettingsPage({
             {t("settings.generalHeading")}
           </h2>
           <div className="settings-options">
-            <div className="between">
+            <div className="between settings-option-row">
               <b>{t("settings.themeLabel")}</b>
-              <div
-                className="segment"
-                role="group"
-                aria-label={t("settings.themeLabel")}
-                aria-busy={!!changingTheme || undefined}
-              >
-                {["system", "dark", "light"].map((mode, i) => {
-                  const activeMode = changingTheme === mode;
-                  return (
-                    <button
-                      type="button"
-                      key={mode}
-                      disabled={changing}
-                      aria-pressed={cfg.theme === mode}
-                      aria-busy={activeMode || undefined}
-                      data-pending={activeMode || undefined}
-                      data-loading={(activeMode && themeLoading) || undefined}
-                      onClick={() => {
-                        if (cfg.theme !== mode) changeTheme(mode);
-                      }}
-                    >
-                      {activeMode && themeLoading && <Spinner size={12} />}
-                      {t(themeOptionKeys[i])}
-                    </button>
-                  );
-                })}
-              </div>
+              <SegmentedControl
+                equalWidth
+                ariaLabel={t("settings.themeLabel")}
+                value={cfg.theme}
+                disabled={changing}
+                busy={!!changingTheme}
+                options={(["system", "dark", "light"] as const).map(
+                  (mode, i) => ({
+                    value: mode,
+                    label: t(themeOptionKeys[i]),
+                    pending: changingTheme === mode,
+                    loading: changingTheme === mode && themeLoading,
+                  }),
+                )}
+                onChange={(mode) => {
+                  if (cfg.theme !== mode) changeTheme(mode);
+                }}
+              />
             </div>
-            <div className="between">
+            <div className="between settings-option-row">
               <b>{t("settings.languageLabel")}</b>
-              <div
-                className="segment"
-                role="group"
-                aria-label={t("settings.languageLabel")}
-              >
-                {LOCALE_PREFERENCES.map((pref, i) => (
-                  <button
-                    type="button"
-                    key={pref}
-                    aria-pressed={preference === pref}
-                    onClick={() => {
-                      if (preference !== pref) setPreference(pref);
-                    }}
-                  >
-                    {t(languageOptionKeys[i])}
-                  </button>
-                ))}
-              </div>
+              <SegmentedControl
+                equalWidth
+                ariaLabel={t("settings.languageLabel")}
+                value={preference}
+                options={LOCALE_PREFERENCES.map((pref, i) => ({
+                  value: pref,
+                  label: t(languageOptionKeys[i]),
+                }))}
+                onChange={(pref) => {
+                  if (preference !== pref) setPreference(pref);
+                }}
+              />
             </div>
-            <div className="between">
+            <div className="between settings-option-row">
               <b>{t("settings.closeLabel")}</b>
-              <div
-                className="segment"
-                role="group"
-                aria-label={t("settings.closeLabel")}
-              >
-                {(["tray", "exit"] as const).map((value) => (
-                  <button
-                    type="button"
-                    key={value}
-                    disabled={
-                      saving || (value === "tray" && !cfg.tray_supported)
-                    }
-                    aria-pressed={
-                      (cfg.tray_supported ? close : "exit") === value
-                    }
-                    onClick={() => edit("close", value)}
-                  >
-                    {value === "tray"
+              <SegmentedControl
+                equalWidth
+                ariaLabel={t("settings.closeLabel")}
+                value={cfg.tray_supported ? close : "exit"}
+                disabled={saving}
+                options={(["tray", "exit"] as const).map((value) => ({
+                  value,
+                  label:
+                    value === "tray"
                       ? t("settings.closeTray")
-                      : t("settings.closeExit")}
-                  </button>
-                ))}
-              </div>
+                      : t("settings.closeExit"),
+                  disabled: value === "tray" && !cfg.tray_supported,
+                }))}
+                onChange={(value) => edit("close", value)}
+              />
             </div>
           </div>
           {!cfg.tray_supported && (
@@ -580,7 +558,10 @@ export function SettingsPage({
           ) : verification ? (
             <BusyStatus label={t("settings.verifying")} />
           ) : (
-            <small role="status">
+            <small
+              role="status"
+              className={dirty ? "save-status dirty" : "save-status"}
+            >
               {dirty ? t("settings.dirty") : t("settings.synced")}
             </small>
           )}

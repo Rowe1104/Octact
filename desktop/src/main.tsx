@@ -514,6 +514,8 @@ function App() {
                   height="10"
                   fill="none"
                   stroke="currentColor"
+                  strokeWidth="1.15"
+                  focusable="false"
                   aria-hidden
                 >
                   <path d="M0 5.5H10" />
@@ -529,6 +531,8 @@ function App() {
                   height="10"
                   fill="none"
                   stroke="currentColor"
+                  strokeWidth="1.15"
+                  focusable="false"
                   aria-hidden
                 >
                   <path d="M.5.5h9v9h-9z" />
@@ -544,6 +548,8 @@ function App() {
                   height="10"
                   fill="none"
                   stroke="currentColor"
+                  strokeWidth="1.15"
+                  focusable="false"
                   aria-hidden
                 >
                   <path d="M.5 2.5h7v7h-7zM2.5 2V.5h7v7H8" />
@@ -559,6 +565,8 @@ function App() {
                   height="10"
                   fill="none"
                   stroke="currentColor"
+                  strokeWidth="1.15"
+                  focusable="false"
                   aria-hidden
                 >
                   <path d="M.5.5l9 9m0-9-9 9" />

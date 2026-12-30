@@ -1,0 +1,199 @@
+:root {
+  --seg-track-bg: #17191c;
+  --seg-thumb-bg: #32363e;
+  --seg-thumb-shadow: 0 1px 2px rgba(0, 0, 0, 0.28);
+  --seg-thumb-drag-bg: #393e47;
+  --seg-thumb-drag-shadow: 0 2px 5px rgba(0, 0, 0, 0.34);
+  --seg-focus-bg: rgba(255, 255, 255, 0.075);
+  --seg-text-idle: #939aa6;
+  --seg-text-hover: #d8dde6;
+  --seg-text-active: #f4f6f9;
+}
+
+:root.light {
+  --seg-track-bg: #eaedf1;
+  --seg-thumb-bg: #fff;
+  --seg-thumb-shadow: 0 1px 2.5px rgba(15, 23, 42, 0.08);
+  --seg-thumb-drag-bg: #fff;
+  --seg-thumb-drag-shadow: 0 2px 6px rgba(15, 23, 42, 0.12);
+  --seg-focus-bg: rgba(15, 23, 42, 0.06);
+  --seg-text-idle: #5a6270;
+  --seg-text-hover: #1e2430;
+  --seg-text-active: #11161f;
+}
+
+.segment {
+  position: relative;
+  display: inline-flex;
+  align-items: stretch;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 8px;
+  background: var(--seg-track-bg);
+  border: 0;
+  isolation: isolate;
+  touch-action: pan-y;
+  user-select: none;
+  max-width: 100%;
+}
+
+.segment-equal {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+}
+
+.segment[data-disabled="true"] {
+  opacity: 0.65;
+}
+
+.segment[data-dragging="true"] {
+  cursor: grabbing;
+}
+
+.segment-thumb {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: var(--seg-w, 0px);
+  height: var(--seg-h, 0px);
+  transform: translate3d(var(--seg-x, 0px), var(--seg-y, 0px), 0);
+  border-radius: 6px;
+  background: var(--seg-thumb-bg);
+  border: 0;
+  box-shadow: var(--seg-thumb-shadow);
+  pointer-events: none;
+  z-index: 0;
+  opacity: 0;
+  will-change: transform, width;
+}
+
+.segment[data-ready="true"] .segment-thumb {
+  opacity: 1;
+}
+
+.segment[data-motion="instant"] .segment-thumb {
+  transition: none;
+}
+
+.segment[data-motion="glide"] .segment-thumb {
+  transition:
+    transform 210ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    width 210ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    height 180ms ease,
+    background 140ms ease,
+    box-shadow 140ms ease;
+}
+
+.segment[data-motion="drag"] .segment-thumb {
+  transition:
+    transform 32ms linear,
+    width 140ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    background 120ms ease,
+    box-shadow 120ms ease;
+}
+
+.segment[data-dragging="true"]:not([data-cancelled="true"]) .segment-thumb {
+  background: var(--seg-thumb-drag-bg);
+  box-shadow: var(--seg-thumb-drag-shadow);
+}
+
+.segment .segment-option {
+  position: relative;
+  z-index: 1;
+  flex: 1 0 auto;
+  min-width: 0;
+  min-height: 26px;
+  padding: 3px 12px;
+  gap: 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--seg-text-idle);
+  font-size: 13px;
+  font-weight: 450;
+  line-height: 1.25;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    color 140ms ease,
+    opacity 140ms ease;
+}
+
+.segment-compact .segment-option {
+  min-height: 24px;
+  padding: 2px 10px;
+  font-size: 12.5px;
+}
+
+.segment .segment-option:enabled:hover {
+  background: transparent;
+  color: var(--seg-text-hover);
+}
+
+.segment .segment-option:active {
+  transform: none;
+}
+
+.segment .segment-option[data-active="true"],
+.segment .segment-option[data-active="true"]:enabled:hover {
+  background: transparent;
+  color: var(--seg-text-active);
+  text-shadow: 0 0 0.2px currentColor;
+}
+
+.segment .segment-option[data-pending="true"],
+.segment .segment-option[data-loading="true"] {
+  background: transparent;
+  border-color: transparent;
+  color: var(--seg-text-hover);
+  opacity: 0.92;
+}
+
+.segment .segment-option:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.segment .segment-option:focus-visible {
+  outline: none;
+  background: var(--seg-focus-bg);
+  color: var(--seg-text-active);
+}
+
+.segment .segment-option[data-active="true"]:focus-visible {
+  background: transparent;
+}
+
+.segment .segment-option:focus:not(:focus-visible) {
+  outline: none;
+}
+
+.segment-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Fallback active fill before first layout measurement only. */
+.segment[data-ready="false"] .segment-option[aria-pressed="true"] {
+  background: var(--seg-thumb-bg);
+  color: var(--seg-text-active);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .segment .segment-thumb,
+  .segment .segment-option {
+    transition: none !important;
+  }
+}
+
+@media (forced-colors: active) {
+  .segment-thumb {
+    display: none;
+  }
+
+  .segment .segment-option[aria-pressed="true"] {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+}

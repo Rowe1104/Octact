@@ -16,6 +16,7 @@ import {
 } from "./common.tsx";
 
 import { Connection, Capacity } from "./home.tsx";
+import { SegmentedControl } from "./segmented.tsx";
 import {
   parse,
   toolGroups,
@@ -265,20 +266,19 @@ export function Catalog({ data }: { data: Integration }) {
           {preview.hosts ? (
             <>
               <div className="between">
-                <div className="segment">
-                  {[
-                    t("integration.previewOverview"),
-                    t("integration.previewRawJson"),
-                  ].map((l, i) => (
-                    <button
-                      key={i}
-                      aria-pressed={!!i === raw}
-                      onClick={() => toggle(!!i)}
-                    >
-                      {l}
-                    </button>
-                  ))}
-                </div>
+                <SegmentedControl
+                  size="compact"
+                  ariaLabel={preview.title}
+                  value={raw ? "raw" : "overview"}
+                  options={[
+                    {
+                      value: "overview",
+                      label: t("integration.previewOverview"),
+                    },
+                    { value: "raw", label: t("integration.previewRawJson") },
+                  ]}
+                  onChange={(mode) => toggle(mode === "raw")}
+                />
                 <Copy label={t("integration.copyJson")} value={preview.text} />
               </div>
               {raw || !preview.hosts.length ? (
