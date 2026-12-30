@@ -1421,37 +1421,37 @@ table {
 }
 
 .audit-col-time {
-  width: 15.5%;
+  width: 14.8%;
 }
 
 .audit-col-direction {
-  width: 9.5%;
+  width: 9%;
 }
 
 .audit-col-route {
-  width: 22.5%;
+  width: 21.4%;
 }
 
 .audit-col-action {
-  width: 15%;
+  width: 14.5%;
 }
 
 .audit-col-summary {
-  width: 13%;
+  width: 15.3%;
 }
 
 .audit-col-duration {
-  width: 8%;
+  width: 7.5%;
 }
 
 .audit-col-status {
-  width: 16.5%;
+  width: 17.5%;
 }
 
 th,
 td {
   text-align: left;
-  padding: 10px 8px;
+  padding: 10px 7px;
 }
 
 th {

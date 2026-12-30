@@ -130,8 +130,8 @@ try {
         direction: "outbound",
         source: "mcp",
         host: "b".repeat(64),
-        action: "exec",
-        summary: "执行命令",
+        action: "settings_update",
+        summary: "更新界面偏好设置",
         duration_ms: 42,
         status: "ok",
         error_code: "",
@@ -143,8 +143,8 @@ try {
         source: "remote:" + "b".repeat(64),
         host: "local",
         action: "gui_capture",
-        summary: "截取屏幕",
-        duration_ms: 19,
+        summary: "执行构建校验命令",
+        duration_ms: 312,
         status: "error",
         error_code: "ERR_TIMEOUT",
       },
@@ -518,6 +518,42 @@ try {
   );
   assert.equal(longTextCheck.hasLongErr, true);
   assert.equal(longTextCheck.hasLongSummary, true);
+
+  // Common 8-char Chinese summaries, standard routes, actions, durations, and
+  // short error statuses must stay single-line at 1194x700 while long summaries wrap.
+  const lineCheckZh = await page.evaluate(() => {
+    const rows = Array.from(document.querySelectorAll(".audit-table tbody tr"));
+    const heights = rows.map((tr) => ({
+      text: tr.innerText,
+      height: tr.getBoundingClientRect().height,
+    }));
+    const baseline = heights.find((r) => r.text.includes("列出主机"));
+    const eightChar1 = heights.find((r) => r.text.includes("更新界面偏好设置"));
+    const eightChar2 = heights.find((r) => r.text.includes("执行构建校验命令"));
+    const longRow = heights.find((r) =>
+      r.text.includes("跨机传输较长路径构建产物并校验完整性"),
+    );
+    return {
+      baseline: baseline?.height ?? 0,
+      eightChar1: eightChar1?.height ?? 0,
+      eightChar2: eightChar2?.height ?? 0,
+      longRow: longRow?.height ?? 0,
+    };
+  });
+  assert.ok(lineCheckZh.baseline > 0);
+  assert.ok(
+    Math.abs(lineCheckZh.eightChar1 - lineCheckZh.baseline) <= 2,
+    `8-char summary '更新界面偏好设置' wrapped: ${lineCheckZh.eightChar1}px vs baseline ${lineCheckZh.baseline}px`,
+  );
+  assert.ok(
+    Math.abs(lineCheckZh.eightChar2 - lineCheckZh.baseline) <= 2,
+    `8-char summary '执行构建校验命令' + ERR_TIMEOUT wrapped: ${lineCheckZh.eightChar2}px vs baseline ${lineCheckZh.baseline}px`,
+  );
+  assert.ok(
+    lineCheckZh.longRow > lineCheckZh.baseline + 8,
+    `long summary should wrap cleanly instead of clipping: ${lineCheckZh.longRow}px vs ${lineCheckZh.baseline}px`,
+  );
+
   // Return to 24h for subsequent drag/cancel tests.
   await periodGroup
     .getByRole("button", { name: "24 小时", exact: true })
@@ -691,11 +727,38 @@ try {
     );
   }
 
-  // Switch to Audit in English Light and verify thumb matches resized compact English labels ("All").
+  // Switch to Audit in English Light and verify thumb matches resized compact English labels ("All")
+  // and standard English rows (Outbound / Removed · ... / settings_update / Failed · ERR_TIMEOUT) stay single-line.
   await page.getByTitle("Audit", { exact: true }).click();
   const periodEn = page.getByRole("group", { name: "Time range" });
   await periodEn.waitFor();
   await thumbMatchesActive(periodEn, "audit-en-light");
+  const lineCheckEn = await page.evaluate(() => {
+    const rows = Array.from(document.querySelectorAll(".audit-table tbody tr"));
+    const baseline = rows
+      .find((tr) => tr.innerText.includes("列出主机"))
+      ?.getBoundingClientRect().height;
+    const settingsRow = rows
+      .find((tr) => tr.innerText.includes("settings_update"))
+      ?.getBoundingClientRect().height;
+    const timeoutRow = rows
+      .find((tr) => tr.innerText.includes("Failed · ERR_TIMEOUT"))
+      ?.getBoundingClientRect().height;
+    return {
+      baseline: baseline ?? 0,
+      settingsRow: settingsRow ?? 0,
+      timeoutRow: timeoutRow ?? 0,
+    };
+  });
+  assert.ok(lineCheckEn.baseline > 0);
+  assert.ok(
+    Math.abs(lineCheckEn.settingsRow - lineCheckEn.baseline) <= 2,
+    `en-US settings_update/Outbound/8-char row wrapped: ${lineCheckEn.settingsRow}px vs ${lineCheckEn.baseline}px`,
+  );
+  assert.ok(
+    Math.abs(lineCheckEn.timeoutRow - lineCheckEn.baseline) <= 2,
+    `en-US Failed · ERR_TIMEOUT row wrapped: ${lineCheckEn.timeoutRow}px vs ${lineCheckEn.baseline}px`,
+  );
 
   // 7. Reduced motion check: instant motion with zero CSS transition duration.
   await page.emulateMedia({ reducedMotion: "reduce" });
