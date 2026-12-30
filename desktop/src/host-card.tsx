@@ -20,6 +20,7 @@ export function HostConnection({
   const { summary, testing, waiting } = view;
   const showLatency = summary.kind === "remote" || summary.kind === "local";
   const localError = probe?.outcome === "local-error";
+  const hidePrevious = localError && !probe.refreshed;
 
   return (
     <div className="stats host-stats">
@@ -31,7 +32,7 @@ export function HostConnection({
         {summary.kind === "local" && (
           <small className="tag local">{t("common.local")}</small>
         )}
-        {summary.kind === "remote" && !localError && (
+        {summary.kind === "remote" && !hidePrevious && (
           <>
             <small
               className={"tag scope-" + summary.scope}
@@ -54,7 +55,7 @@ export function HostConnection({
             )}
           </>
         )}
-        {summary.kind === "offline" && !localError && (
+        {summary.kind === "offline" && !hidePrevious && (
           <small
             className="bad host-error"
             role={probe?.outcome === "error" ? "alert" : undefined}
@@ -69,7 +70,7 @@ export function HostConnection({
           className="host-readout"
           data-wait-sizer={view.waitingText}
           data-latency-sizer={
-            showLatency && !localError ? view.latencyText : undefined
+            showLatency && !hidePrevious ? view.latencyText : undefined
           }
         >
           {waiting ? (
@@ -79,7 +80,7 @@ export function HostConnection({
             </span>
           ) : (
             showLatency &&
-            !localError && (
+            !hidePrevious && (
               <small
                 className={"host-latency " + summary.latencyTone}
                 title={view.latencyTitle}
@@ -123,6 +124,7 @@ export function HostConnection({
       </span>
       {localError && (
         <small className="bad host-error local-probe-error" role="alert">
+          {probe.refreshed && t("hosts.listObservation") + " · "}
           {probe.errorRaw instanceof Error &&
           probe.errorRaw.message === "ERR_BUSY"
             ? t("hosts.localBusy")

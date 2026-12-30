@@ -52,6 +52,8 @@ export type HostProbeState = {
   testing: boolean;
   waiting?: boolean;
   retired?: boolean;
+  // A matching list observation arrived during or after this test.
+  refreshed?: boolean;
   seq: number;
   outcome?: "ok" | "error" | "local-error";
   latencyMs?: number;
@@ -296,18 +298,17 @@ function localRejection(err: unknown) {
 }
 
 export function applyHostProbeFailure(prev: Host, err: unknown): Host {
-  // A bridge rejection supplies no evidence about reachability.
-  const local = localRejection(err);
+  if (localRejection(err)) return prev;
   return {
     ...prev,
-    online: local ? prev.online : false,
-    unverified: local && prev.unverified,
+    online: false,
+    unverified: false,
     connection: "",
     latency_ms: undefined,
     network_scope: undefined,
     transport_protocol: undefined,
-    status: local ? prev.status : undefined,
-    error_code: local ? prev.error_code : extractErrorCode(err),
+    status: undefined,
+    error_code: extractErrorCode(err),
   };
 }
 
@@ -468,15 +469,22 @@ export class HostProbeTracker {
       // inFlight entry and testing state intact until that wire request settles,
       // preventing duplicate concurrent host_status calls on the same host.
       this.lastApplied.set(id, refreshSeq);
-      const flightSeq = this.inFlight.get(id);
+      const probe = probes[id];
       if (
-        flightSeq === undefined &&
-        probes[id] &&
-        !probes[id].testing &&
-        probes[id].seq < refreshSeq
+        probe &&
+        !this.inFlight.has(id) &&
+        !probe.testing &&
+        probe.seq < refreshSeq
       ) {
         ensureMutableProbes();
         delete probes[id];
+      } else if (
+        probe &&
+        probe.seq > refreshSeq &&
+        (probe.testing || probe.outcome === "local-error")
+      ) {
+        ensureMutableProbes();
+        probes[id] = { ...probe, refreshed: true };
       }
       return inc;
     });
@@ -543,17 +551,22 @@ export class HostProbeTracker {
       };
     }
 
-    this.lastApplied.set(nodeId, probeSeq);
-    const updated = applyHostProbeFailure(prevHosts[index], err);
-    const hosts = prevHosts.slice();
-    hosts[index] = updated;
+    // Only a remote observation can supersede an earlier hosts_list.
+    const local = localRejection(err);
+    let hosts = prevHosts;
+    if (!local) {
+      this.lastApplied.set(nodeId, probeSeq);
+      hosts = prevHosts.slice();
+      hosts[index] = applyHostProbeFailure(prevHosts[index], err);
+    }
     const probes: HostProbeMap = {
       ...prevProbes,
       [nodeId]: {
         testing: false,
         waiting: false,
         seq: probeSeq,
-        outcome: localRejection(err) ? "local-error" : "error",
+        outcome: local ? "local-error" : "error",
+        refreshed: local && prevProbes[nodeId]?.refreshed,
         errorRaw: err,
       },
     };

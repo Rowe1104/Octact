@@ -1283,6 +1283,94 @@ async function verifyProbeTransitions(page, address, saveShot) {
     id +
     "&name=lab&lan=192.0.2.45%3A7680&tok=" +
     "A".repeat(43);
+  await reload();
+  await behavior(success(14));
+  await bolt.click();
+  await card.getByText("14 ms").waitFor();
+  await behavior("hold");
+  for (const action of ["refresh", "replace", "add"]) {
+    for (const online of [false, true]) {
+      for (const error of ["ERR_BUSY", "ERR_LOCAL_API"]) {
+        for (const listFirst of [false, true]) {
+          await page.evaluate(() => {
+            window.holdNextRefresh = true;
+          });
+          const alias = action === "add" ? "Replacement" : "Lan-Tcp-Zero";
+          if (action === "refresh") {
+            await button("刷新探测").click();
+          } else {
+            if (action === "add") {
+              await button("添加主机").click();
+              await drawer.locator('[name="alias"]').fill(alias);
+            } else {
+              await card.locator(".host-open").click();
+              await button("更新连接码").click();
+            }
+            await drawer.locator("#code").fill(code);
+            await button(action === "add" ? "添加" : "保存更改").click();
+            await card.getByText("待核实").waitFor();
+          }
+          await bolt.click();
+          const result = await page.evaluate(
+            ([online, alias]) => {
+              const rows = structuredClone(window.cardHosts);
+              rows[1] = online
+                ? {
+                    ...rows[1],
+                    alias,
+                    connection: "quic",
+                    network_scope: "wan",
+                    transport_protocol: "quic",
+                    latency_ms: 68,
+                  }
+                : {
+                    node_id: rows[1].node_id,
+                    alias,
+                    online: false,
+                    connection: "",
+                    error_code: "ERR_AUTH",
+                    latency_ms: 99,
+                  };
+              return rows;
+            },
+            [online, alias],
+          );
+          const list = () => settle("hosts_list", { result });
+          if (listFirst) {
+            await list();
+            await page
+              .locator(".toolbar button.spin")
+              .waitFor({ state: "detached" });
+            assert.equal(await bolt.getAttribute("aria-busy"), "true");
+          }
+          await settle(
+            "host_status",
+            error === "ERR_BUSY"
+              ? { error: { code: error } }
+              : { result: { invalid: true } },
+          );
+          await card.getByRole("alert").filter({ hasText: error }).waitFor();
+          if (!listFirst) await list();
+          await card.getByText(/显示列表结果/).waitFor();
+          assert.equal(await count(), online ? "8" : "7");
+          await card.locator(".host-open").click();
+          for (const el of [card, drawer]) {
+            const text = await el.innerText();
+            assert.match(
+              text,
+              online ? /在线.*WAN.*QUIC.*68 ms/s : /离线.*ERR_AUTH/s,
+            );
+            assert.ok(text.includes(error));
+            assert.doesNotMatch(text, /待核实|测试成功|99 ms|14 ms/);
+          }
+          await page.keyboard.press("Escape");
+        }
+      }
+    }
+  }
+  console.log(
+    "PASS 24 concurrent list/local rejection cases: refresh, replace, add, both arrival orders",
+  );
   for (const add of [false, true]) {
     await reload();
     await behavior("hold");

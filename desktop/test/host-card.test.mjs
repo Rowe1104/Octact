@@ -539,8 +539,9 @@ test("local probe rejection preserves reachability and machine details without r
       assert.equal(probe.outcome, "local-error");
       assert.equal(result.hosts[0].online, online);
       assert.equal(result.hosts[0].status, h.status);
-      assert.equal(result.hosts[0].latency_ms, undefined);
-      assert.equal(result.hosts[0].transport_protocol, undefined);
+      assert.equal(result.hosts[0], h);
+      assert.ok(!probe.refreshed);
+      assert.equal(probe.latencyMs, undefined);
       assert.equal(tracker.isTesting(h.node_id), false);
     }
   }
@@ -550,6 +551,110 @@ test("local probe rejection preserves reachability and machine details without r
   );
   assert.equal(remote.online, false);
   assert.equal(remote.status, undefined);
+});
+
+test("a rejected local test never outranks the concurrent list observation", () => {
+  const original = sampleHost();
+  const id = original.node_id;
+  const online = sampleHost({
+    connection: "quic",
+    network_scope: "wan",
+    transport_protocol: "quic",
+    latency_ms: 68,
+  });
+  const offline = sampleHost({
+    online: false,
+    connection: "",
+    status: undefined,
+    error_code: "ERR_AUTH",
+    latency_ms: 99,
+  });
+  for (const replaced of [false, true]) {
+    for (const incoming of [online, offline]) {
+      for (const code of ["ERR_BUSY", "ERR_LOCAL_API"]) {
+        for (const listFirst of [false, true]) {
+          const tracker = new HostProbeTracker();
+          let state = tracker.completeRefresh(
+            tracker.beginRefresh(),
+            [],
+            [original],
+            {},
+          );
+          if (replaced)
+            state = tracker.replaceHost(
+              id,
+              original.alias,
+              state.hosts,
+              state.probes,
+            );
+          const refresh = tracker.beginRefresh();
+          const seq = tracker.beginProbe(id);
+          state.probes = { [id]: { testing: true, seq } };
+          const list = () =>
+            tracker.completeRefresh(
+              refresh,
+              state.hosts,
+              [incoming],
+              state.probes,
+            );
+          if (listFirst) {
+            state = list();
+            assert.equal(tracker.beginProbe(id), null);
+          }
+          state = tracker.finishProbeFailure(
+            id,
+            seq,
+            Error(code),
+            state.hosts,
+            state.probes,
+          );
+          assert.equal(tracker.isTesting(id), false);
+          if (!listFirst) state = list();
+          assert.deepEqual(state.hosts, [incoming]);
+          assert.equal(state.probes[id].outcome, "local-error");
+          assert.equal(state.probes[id].errorRaw.message, code);
+          assert.equal(state.probes[id].refreshed, true);
+          assert.equal(state.probes[id].latencyMs, undefined);
+        }
+      }
+    }
+  }
+});
+
+test("local rejection cannot erase the priority of a real probe over an older list", () => {
+  for (const failure of [false, true]) {
+    const tracker = new HostProbeTracker();
+    const h = sampleHost();
+    const id = h.node_id;
+    const list = tracker.beginRefresh();
+    const first = tracker.beginProbe(id);
+    const real = failure
+      ? tracker.finishProbeFailure(id, first, Error("ERR_AUTH"), [h], {})
+      : tracker.finishProbeSuccess(
+          id,
+          first,
+          { ...h.status, latency_ms: 14 },
+          [h],
+          {},
+        );
+    const retry = tracker.beginProbe(id);
+    const denied = tracker.finishProbeFailure(
+      id,
+      retry,
+      Error("ERR_BUSY"),
+      real.hosts,
+      { [id]: { testing: true, seq: retry } },
+    );
+    const merged = tracker.completeRefresh(
+      list,
+      denied.hosts,
+      [h],
+      denied.probes,
+    );
+    assert.deepEqual(merged.hosts, real.hosts);
+    assert.ok(!merged.probes[id].refreshed);
+    assert.equal(merged.probes[id].outcome, "local-error");
+  }
 });
 
 test("HostProbeTracker enforces per-host dedupe, ordering against parallel refresh, delete and retry", () => {
