@@ -58,6 +58,16 @@ func Current() (Manager, error) {
 	if err != nil {
 		return Manager{}, err
 	}
+	// A versioned Windows core must always configure clients with the
+	// stable installation entry. Never persist the selected version directory.
+	dir := filepath.Dir(bin)
+	versions := filepath.Dir(dir)
+	if filepath.Base(bin) == "octact-cli.exe" && filepath.Base(versions) == "versions" && filepath.Base(filepath.Dir(versions)) == "resources" && len(filepath.Base(dir)) == 64 {
+		root := filepath.Dir(filepath.Dir(versions))
+		if _, err := os.Stat(filepath.Join(root, "resources", "current.dat")); err == nil {
+			bin = filepath.Join(root, "octact-cli.exe")
+		}
+	}
 	m := Manager{Home: os.Getenv("OCTACT_SETUP_HOME"), Binary: bin}
 	if m.Home == "" {
 		m.Home, err = os.UserHomeDir()

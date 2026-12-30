@@ -17,12 +17,11 @@ UsePreviousAppDir=yes
 UninstallFilesDir={app}\resources\uninstall
 UninstallDisplayIcon={app}\{#Icon}
 UninstallDisplayName={#Title} ({#CPU})
-#if Edition == "desktop"
-CloseApplications=yes
-CloseApplicationsFilter=*.exe,*.dll
-#else
 CloseApplications=no
-#endif
+; Older desktops explicitly pass /CLOSEAPPLICATIONS. Never register payloads
+; with Restart Manager even when that switch overrides CloseApplications.
+CloseApplicationsFilter=*.octact-no-close
+SetupMutex=Octact.Setup.{#Edition}.{#CPU}
 RestartApplications=no
 WizardStyle=modern
 LanguageDetectionMethod=uilanguage
@@ -90,12 +89,8 @@ zhcn.ReadyMemoDir=安装位置
 zhcn.WizardPreparing=正在准备安装
 zhcn.PreparingDesc=正在准备安装 [name]。
 zhcn.CannotContinue=安装无法继续，请点击“取消”退出。
-zhcn.ApplicationsFound=以下应用正在使用需要更新的文件。请保存工作，建议允许安装程序自动关闭这些应用。
-zhcn.CloseApplications=自动关闭这些应用(&A)
-zhcn.DontCloseApplications=保持这些应用运行(&D)
 zhcn.WizardInstalling=正在安装
 zhcn.InstallingLabel=正在安装 [name]，请稍候。
-zhcn.StatusClosingApplications=正在关闭应用...
 zhcn.StatusCreateDirs=正在创建文件夹...
 zhcn.StatusExtractFiles=正在解压文件...
 zhcn.StatusCreateIcons=正在创建快捷方式...
@@ -139,22 +134,227 @@ en.PreviousLocation=Reinstall in the original location or uninstall the previous
 zhcn.PreviousLocation=请在原目录重新安装，或先卸载旧版。
 en.ExistingShortcut=Move the existing Octact shortcut before installing.
 zhcn.ExistingShortcut=请先移走开始菜单中已有的 Octact 快捷方式。
+en.StageFailed=Could not stage or verify Octact. Check free space, folder access and the installer checksum, then retry.
+zhcn.StageFailed=无法写入或验证新版本。请检查剩余空间、目录权限及安装包校验值后重试。
+en.Busy=Octact could not replace its files. After tasks finish, exit Octact and all clients using its CLI or MCP, then run Setup again in the same folder.
+zhcn.Busy=无法替换 Octact 文件。请等待任务完成，退出 Octact 和所有使用其 CLI 或 MCP 的客户端，再在原目录运行安装程序。
+en.Recovery=Update incomplete. Keep any .octact-pending folder. Check resources\update.log and retry with the same verified installer.
+zhcn.Recovery=更新未完成。请保留已有的 .octact-pending 目录，检查 resources\update.log，使用同一已校验安装包重试。
 
 [Files]
-#include "payload.iss"
+Source: "payload.bin"; Flags: dontcopy
+Source: "setup-agent.exe"; Flags: dontcopy
+#if Edition == "desktop"
+Source: "setup-gui.exe"; Flags: dontcopy
+#endif
+Source: "{tmp}\setup-agent.exe"; DestDir: "{app}"; DestName: "octact-cli.exe"; Flags: external ignoreversion; Check: ReplaceEntries
+#if Edition == "desktop"
+Source: "{tmp}\setup-gui.exe"; DestDir: "{app}"; DestName: "Octact.exe"; Flags: external ignoreversion; Check: ReplaceEntries
+#endif
+
+Source: "{tmp}\setup-agent.exe"; DestDir: "{app}\resources\uninstall"; DestName: "agent-{#AgentHash}.exe"; Flags: external onlyifdoesntexist
+
+[Dirs]
+Name: "{app}"; Flags: uninsalwaysuninstall
+Name: "{app}\resources"; Flags: uninsalwaysuninstall
+
+[UninstallDelete]
+Type: files; Name: "{app}\resources\switch.lock"
+Type: dirifempty; Name: "{app}\resources\versions"
 
 #if Edition == "desktop"
-[UninstallDelete]
 Type: files; Name: "{userdesktop}\Octact.lnk"
 
 [Icons]
-Name: "{userprograms}\Octact"; Filename: "{app}\Octact.exe"; WorkingDir: "{app}"
+Name: "{userprograms}\Octact"; Filename: "{app}\Octact.exe"; WorkingDir: "{app}"; Check: NeedStartShortcut
 #endif
 
 [Code]
+var
+  Targets: TStringList;
+  Pending, Retired: String;
+  RecoveryRequired, Maintenance, Staged, Managed, ResumeStage, RecoverEntries: Boolean;
+  PreviousTag: String;
+  AgentStaged: Boolean;
+
+function ReplaceEntries: Boolean;
+begin
+  Result := Maintenance;
+end;
+
+function RunAgent(Operation: String): Boolean;
+var
+  Code: Integer;
+  Agent, Args: String;
+begin
+  Agent := ExpandConstant('{tmp}\setup-agent.exe');
+  Args := Operation + ' "' + ExpandConstant('{app}') + '" {#PackHash}';
+  Result := (GetSHA256OfFile(Agent) = '{#AgentHash}') and
+    Exec(Agent, Args, ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0);
+  Log('Octact ' + Operation + ' exit ' + IntToStr(Code));
+end;
+
+
+function OpenForWrite(Path: String; Access, Share, Security, Creation,
+  Flags, Template: Cardinal): Integer;
+  external 'CreateFileW@kernel32.dll stdcall';
+function ReleaseHandle(Handle: Cardinal): Boolean;
+  external 'CloseHandle@kernel32.dll stdcall';
+function TimedMessage(Window: HWND; Text, Caption: String; Flags,
+  Language, Timeout: Cardinal): Integer;
+  external 'MessageBoxTimeoutW@user32.dll stdcall delayload';
+
+function Writable(Path: String): Boolean;
+var
+  Handle: Integer;
+begin
+  // GENERIC_WRITE, OPEN_EXISTING. A mapped desktop DLL or OCR image is busy.
+  Handle := OpenForWrite(Path, $40000000, 7, 0, 3, 0, 0);
+  Result := Handle <> -1;
+  if Result then ReleaseHandle(Handle);
+end;
+
+function FinishUpgrade(Commit: Boolean): Boolean;
+var
+  I: Integer;
+  Saved, Dest: String;
+begin
+  Result := True;
+  if Pending = '' then exit;
+  for I := Targets.Count - 1 downto 0 do
+  begin
+    Saved := Pending + '\' + IntToStr(I);
+    if not FileExists(Saved) then continue;
+    Dest := ExpandConstant('{app}\') + Targets[I];
+    if not Commit then
+    begin
+      // Never replace a file created by another process during rollback.
+      if FileExists(Dest) and
+         (((Targets[I] = 'octact-cli.exe') and (GetSHA256OfFile(Dest) = '{#AgentHash}')) or
+          ((Targets[I] = 'Octact.exe') and (GetSHA256OfFile(Dest) = '{#GuiHash}'))) then
+        DeleteFile(Dest);
+      if not RenameFile(Saved, Dest) then Result := False;
+    end
+    else if not DeleteFile(Saved) then
+    begin
+      // A running MCP still maps the old image. The next CLI startup can
+      // remove this exact file once Windows releases the last mapping.
+      if (Targets[I] <> 'octact-cli.exe') or not RenameFile(Saved, Retired) then
+        Result := False;
+    end;
+  end;
+  if Result then
+  begin
+    DeleteFile(Pending + '\targets.txt');
+    Result := RemoveDir(Pending);
+    if Result then DeleteFile(ExpandConstant('{app}\resources\entries.dat'));
+  end;
+  Pending := '';
+  RecoveryRequired := not Result;
+end;
+
+function ReserveUpgrade(Dir: String): String;
+var
+  I, Retries: Integer;
+  Path, Guard: String;
+begin
+  Result := CustomMessage('Busy');
+  Guard := Dir + '\.octact-pending';
+  // v0.4 and later already reject new CLI and desktop sessions while
+  // this guard exists. Never adopt a pre-existing transaction.
+  if not CreateDir(Guard) then exit;
+  Pending := Guard;
+  if not RunAgent('journal') then exit;
+  // Keep the zero-based backup index readable after an external interruption.
+  Targets.SaveToFile(Guard + '\targets.txt');
+  Retries := 50;
+  for I := 0 to Targets.Count - 1 do
+  begin
+    Path := Dir + '\' + Targets[I];
+    if DirExists(Path) then exit;
+    if not FileExists(Path) then continue;
+    // Permit the original desktop to release WebView on a normal exit.
+    // The CLI alone may remain mapped. Renaming it is the actual test of
+    // delete sharing, even for a process started during this check.
+    if (Targets[I] = 'octact-cli.exe') and not Managed then
+    begin
+      Retired := Path + '.' + GetSHA256OfFile(Path) + '.old';
+      if FileExists(Retired) or DirExists(Retired) then exit;
+    end
+    else
+      while not Writable(Path) do
+      begin
+        if Retries = 0 then exit;
+        Retries := Retries - 1;
+        Sleep(100);
+      end;
+  end;
+  for I := 0 to Targets.Count - 1 do
+  begin
+    Path := Dir + '\' + Targets[I];
+    if FileExists(Path) and not RenameFile(Path, Guard + '\' + IntToStr(I)) then exit;
+  end;
+  Result := '';
+end;
+
+procedure ReportFailure(Message: String);
+begin
+  Log(Message);
+#if Edition == "desktop"
+  // /SUPPRESSMSGBOXES hides PrepareToInstall errors on automatic updates.
+  if WizardSilent and (ExpandConstant('{param:OCTACT_RELAUNCH|0}') = '1') then
+    TimedMessage(0, Message, 'Octact', $10, 0, 10000);
+#endif
+  if RecoveryRequired and not WizardSilent then
+    MsgBox(Message, mbError, MB_OK);
+end;
+
+function GetCustomSetupExitCode: Integer;
+begin
+  Result := 0;
+  if RecoveryRequired then Result := 10;
+end;
+
+procedure DeinitializeSetup;
+begin
+  if Pending <> '' then
+  begin
+    if FinishUpgrade(False) then ReportFailure(CustomMessage('Busy'))
+    else ReportFailure(CustomMessage('Recovery'));
+  end;
+  if AgentStaged then RunAgent('abort');
+  if Targets <> nil then Targets.Free;
+end;
+
+<event('CurStepChanged')>
+procedure CommitUpgrade(CurStep: TSetupStep);
+begin
+  if (CurStep <> ssPostInstall) or not Staged then exit;
+  if RunAgent('commit') then
+  begin
+    AgentStaged := False;
+    if not FinishUpgrade(True) then ReportFailure(CustomMessage('Recovery'));
+  end
+  else
+  begin
+    if PreviousTag <> '' then
+      RegWriteStringValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\Octact.{#Edition}.{#CPU}_is1',
+        'DisplayVersion', PreviousTag);
+    RecoveryRequired := True;
+    ReportFailure(CustomMessage('Recovery'));
+  end;
+end;
+
 #if Edition == "desktop"
 var
   OpenOctact, AddShortcut: TNewCheckBox;
+
+function NeedStartShortcut: Boolean;
+begin
+  // Rollback removes links written by Setup, including overwritten links.
+  // The launcher path is unchanged on an in-place upgrade.
+  Result := not FileExists(ExpandConstant('{userprograms}\Octact.lnk'));
+end;
 
 function FinishOption(Caption: String): TNewCheckBox;
 begin
@@ -207,9 +407,6 @@ function TokenInfo(Token, InfoClass: Cardinal; var Value: Cardinal;
 function LaunchAsUser(Token, Flags: Cardinal; App: String; Cmd, CreationFlags,
   Environment: Cardinal; Dir: String; var Startup: TStartup; var Info: TProcessInfo): Boolean;
   external 'CreateProcessWithTokenW@advapi32.dll stdcall';
-function ReleaseHandle(Handle: Cardinal): Boolean;
-  external 'CloseHandle@kernel32.dll stdcall';
-
 function StartOctact(App, Dir: String): Boolean;
 var
   Code: Integer;
@@ -259,6 +456,7 @@ var
   Launch: Boolean;
 begin
   if CurStep <> ssDone then exit;
+  if RecoveryRequired then exit;
   App := ExpandConstant('{app}\Octact.exe');
   Dir := ExpandConstant('{app}');
   if WizardSilent then
@@ -284,20 +482,59 @@ begin
 end;
 #endif
 
-function PrepareToInstall(var NeedsRestart: Boolean): String;
+function EmptyResourceDir(Dir: String): Boolean;
 var
-  Prev, Dir: String;
   Find: TFindRec;
 begin
-  Dir := ExpandConstant('{app}');
+  Result := False;
+  if not DirExists(Dir) then exit;
+  if FindFirst(Dir + '\*', Find) then
+  try
+    repeat
+      if (Find.Name <> '.') and (Find.Name <> '..') then exit;
+    until not FindNext(Find);
+  finally
+    FindClose(Find);
+  end;
+  Result := True;
+end;
+
+function CheckLocation(Dir: String): String;
+var
+  Prev, Key: String;
+  Find: TFindRec;
+begin
+  Key := 'Software\Microsoft\Windows\CurrentVersion\Uninstall\Octact.{#Edition}.{#CPU}_is1';
+  Maintenance := True;
+  Managed := False;
+  ResumeStage := False;
+  RecoverEntries := False;
+  PreviousTag := '';
   Result := CustomMessage('EmptyFolder');
-  if RegQueryStringValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\Octact.{#Edition}.{#CPU}_is1',
-                         'Inno Setup: App Path', Prev) then
+  if RegQueryStringValue(HKCU, Key, 'Inno Setup: App Path', Prev) then
   begin
-    if (CompareText(Prev, Dir) = 0) and FileExists(Dir + '\resources\metadata\INSTALL.json') then
-      Result := ''
-    else
-      Result := CustomMessage('PreviousLocation');
+    Result := CustomMessage('PreviousLocation');
+    if CompareText(Prev, Dir) <> 0 then exit;
+    RegQueryStringValue(HKCU, Key, 'DisplayVersion', PreviousTag);
+    Result := CustomMessage('Recovery');
+    if FileExists(Dir + '\.octact-pending') then exit;
+    if DirExists(Dir + '\.octact-pending') then
+    begin
+      if not FileExists(Dir + '\resources\entries.dat') then exit;
+      RecoverEntries := True;
+    end;
+    if FileExists(Dir + '\resources\current.dat') or FileExists(Dir + '\resources\good.dat') then
+    begin
+      Managed := True;
+      Maintenance := ExpandConstant('{param:OCTACT_MAINTAIN|0}') = '1';
+      if not RecoverEntries and not Maintenance and not FileExists(Dir + '\octact-cli.exe') then exit;
+#if Edition == "desktop"
+      if not RecoverEntries and not Maintenance and not FileExists(Dir + '\Octact.exe') then exit;
+#endif
+    end
+    else if not FileExists(Dir + '\resources\metadata\INSTALL.json') and
+            not FileExists(Dir + '\resources\pending.dat') then exit;
+    Result := '';
     exit;
   end;
 #if Edition == "desktop"
@@ -307,13 +544,89 @@ begin
     exit;
   end;
 #endif
+  if FileExists(Dir + '\resources\staged.dat') and FileExists(Dir + '\resources\switch.lock') then
+  begin
+    ResumeStage := True;
+    Result := '';
+    exit;
+  end;
   if DirExists(Dir) and FindFirst(Dir + '\*', Find) then
   try
     repeat
-      if (Find.Name <> '.') and (Find.Name <> '..') then exit;
+      if (Find.Name <> '.') and (Find.Name <> '..') and
+         not ((Find.Name = 'resources') and EmptyResourceDir(Dir + '\resources')) then exit;
     until not FindNext(Find);
   finally
     FindClose(Find);
   end;
   Result := '';
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Dir: String;
+begin
+  Dir := ExpandConstant('{app}');
+  Result := CheckLocation(Dir);
+  if Result = '' then
+  try
+    if not FileExists(ExpandConstant('{tmp}\payload.bin')) then
+    begin
+      ExtractTemporaryFile('payload.bin');
+      ExtractTemporaryFile('setup-agent.exe');
+#if Edition == "desktop"
+      ExtractTemporaryFile('setup-gui.exe');
+#endif
+    end;
+    if RecoverEntries and not RunAgent('recover') then Result := CustomMessage('Recovery')
+    else if ResumeStage and not RunAgent('resume') then Result := CustomMessage('Recovery')
+    else
+    begin
+      AgentStaged := RunAgent('stage');
+      if not AgentStaged then Result := CustomMessage('StageFailed');
+    end;
+    if AgentStaged and Maintenance and (PreviousTag <> '') then
+    begin
+      if Targets = nil then
+      begin
+        Targets := TStringList.Create;
+        Targets.Add('octact-cli.exe');
+#if Edition == "desktop"
+        Targets.Add('Octact.exe');
+#endif
+      end;
+      Result := ReserveUpgrade(Dir);
+    end;
+  except
+    Result := CustomMessage('Busy');
+  end;
+  Staged := Result = '';
+  if not Staged then
+  begin
+    if not FinishUpgrade(False) then Result := CustomMessage('Recovery');
+    if AgentStaged then RunAgent('abort');
+    AgentStaged := False;
+    ReportFailure(Result);
+  end;
+end;
+
+procedure CurUninstallStepChanged(Step: TUninstallStep);
+var
+  Agent, Dir: String;
+  Code: Integer;
+begin
+  if Step <> usUninstall then exit;
+  if CheckForMutexes('Octact.Setup.{#Edition}.{#CPU}') then Abort;
+  CreateMutex('Octact.Setup.{#Edition}.{#CPU}');
+  Dir := ExpandConstant('{app}');
+  Agent := ExpandConstant('{tmp}\setup-agent.exe');
+  if not FileCopy(Dir + '\resources\uninstall\agent-{#AgentHash}.exe', Agent, True) or
+     (GetSHA256OfFile(Agent) <> '{#AgentHash}') or
+     not Exec(Agent, 'uninstall "' + Dir + '"', ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, Code)
+     or (Code <> 0) then
+  begin
+    Log(CustomMessage('Busy'));
+    SuppressibleMsgBox(CustomMessage('Busy'), mbError, MB_OK, IDOK);
+    Abort;
+  end;
 end;

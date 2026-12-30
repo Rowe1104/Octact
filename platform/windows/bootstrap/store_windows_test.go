@@ -1,0 +1,236 @@
+package main
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+
+	"golang.org/x/sys/windows"
+)
+
+func fixture(t *testing.T) (store, version) {
+	t.Helper()
+	root := filepath.Join(t.TempDir(), "安装 # [x]")
+	previousProduct := product
+	product = "OctactUnitTestUnregistered"
+	t.Cleanup(func() { product = previousProduct })
+	s := store{root, "cli"}
+	lock, err := s.lock(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lock.Close()
+	return s, fixtureVersion(t, s, "v1.2.3")
+}
+func fixtureVersion(t *testing.T, s store, tag string) version {
+	t.Helper()
+	body := []byte("payload" + tag)
+	raw, err := json.Marshal(map[string]any{"OctactInstaller": "Octact cli " + tag + " " + runtime.GOARCH + " " + strings.Repeat("a", 40),
+		"Files": []any{map[string]any{"Path": "octact-cli.exe", "SHA256": digest(body), "Size": len(body)}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, v, err := s.decode(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := put(s.dir(v), inventory, raw); err != nil {
+		t.Fatal(err)
+	}
+	if err := put(s.dir(v), "octact-cli.exe", body); err != nil {
+		t.Fatal(err)
+	}
+	return v
+}
+
+func TestPointerIntegrityAndRollback(t *testing.T) {
+	s, old := fixture(t)
+	newer := fixtureVersion(t, s, "v2.1.0")
+	if e := s.write("good.dat", selection{Current: old}); e != nil {
+		t.Fatal(e)
+	}
+	if e := s.publish(selection{Current: newer, Previous: old}); e != nil {
+		t.Fatal(e)
+	}
+	if _, e := (store{s.root, "desktop"}).read("current.dat"); e == nil {
+		t.Fatal("cross-edition pointer")
+	}
+	if e := os.WriteFile(s.path("current.dat"), []byte("bad"), 0600); e != nil {
+		t.Fatal(e)
+	}
+	a, e := s.load()
+	if e != nil || a.Current != old {
+		t.Fatal(a, e)
+	}
+	if e := os.WriteFile(filepath.Join(s.dir(newer), "octact-cli.exe"), []byte("altered"), 0600); e != nil {
+		t.Fatal(e)
+	}
+	if s.publish(selection{Current: newer}) == nil {
+		t.Fatal("accepted tampered core")
+	}
+	a, e = s.load()
+	if e != nil || a.Current != old {
+		t.Fatal("lost known good")
+	}
+	if e = s.write("current.dat", selection{Current: version{strings.Repeat("../", 20), "dev"}}); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = s.read("current.dat"); e == nil {
+		t.Fatal("accepted path")
+	}
+}
+
+func TestPinnedCollection(t *testing.T) {
+	s, old := fixture(t)
+	current := fixtureVersion(t, s, "v2.0.0")
+	previous := fixtureVersion(t, s, "v1.5.0")
+	a := selection{Current: current, Previous: previous, Retired: []version{old, current, previous}}
+	held, e := s.verify(old)
+	if e != nil {
+		t.Fatal(e)
+	}
+	s.collect(a)
+	if !exists(s.dir(old)) {
+		t.Fatal("removed active version")
+	}
+	held.close()
+	s.collect(a)
+	if exists(s.dir(old)) || !exists(s.dir(previous)) || !exists(s.dir(current)) {
+		t.Fatal("collection boundary")
+	}
+}
+
+func TestBootstrapChild(t *testing.T) {
+	if os.Getenv("OCTACT_BOOT_TEST") != "yes" {
+		return
+	}
+	var args []string
+	for i, k := range os.Args {
+		if k == "--" {
+			args = os.Args[i+1:]
+			break
+		}
+	}
+	if len(args) != 3 || args[0] != "中文 & $ 空格" || args[1] != "" || args[2] != "a\"b\\" {
+		os.Exit(89)
+	}
+	if os.Getenv("OCTACT_WAIT") == "yes" {
+		time.Sleep(30 * time.Second)
+	}
+	os.Exit(37)
+}
+func TestExitAndJob(t *testing.T) {
+	t.Setenv("OCTACT_BOOT_TEST", "yes")
+	self, e := os.Executable()
+	if e != nil {
+		t.Fatal(e)
+	}
+	for _, wait := range []string{"no", "yes"} {
+		t.Setenv("OCTACT_WAIT", wait)
+		child, job, e := launchCLI(self, []string{"-test.run=^TestBootstrapChild$", "--", "中文 & $ 空格", "", "a\"b\\"})
+		if e != nil {
+			t.Fatal(e)
+		}
+		defer windows.CloseHandle(child)
+		if wait == "yes" {
+			windows.CloseHandle(job)
+		} else {
+			defer windows.CloseHandle(job)
+		}
+		w, e := windows.WaitForSingleObject(child, 5000)
+		if w != 0 || e != nil {
+			t.Fatal("orphan", w, e)
+		}
+		var exit uint32
+		if e = windows.GetExitCodeProcess(child, &exit); e != nil || wait == "no" && exit != 37 {
+			t.Fatal(exit, e)
+		}
+	}
+}
+
+func TestInterruptedEntryExchange(t *testing.T) {
+	s, v := fixture(t)
+	exe := filepath.Join(s.root, "octact-cli.exe")
+	saved := filepath.Join(s.root, ".octact-pending", "0")
+	if err := os.Mkdir(filepath.Dir(saved), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(exe, []byte("old"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.journal(v); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(exe, saved); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(exe, []byte("unrelated"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	m := manifest{Entries: map[string]string{"setup-agent.exe": digest([]byte("next"))}}
+	if s.recoverEntries(m, v) == nil {
+		t.Fatal("overwrote unknown entry")
+	}
+	if err := os.WriteFile(exe, []byte("next"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.recoverEntries(m, v); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(exe); string(got) != "old" || exists(saved) {
+		t.Fatal("incomplete rollback")
+	}
+}
+
+func TestRejectUnsafeMemberAndHardlink(t *testing.T) {
+	s, v := fixture(t)
+	raw, err := os.ReadFile(filepath.Join(s.dir(v), inventory))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"../target", "/target", "a/../target", "C:/target", "foo:bar", "CON", "foo./bar"} {
+		if _, _, e := s.decode([]byte(strings.Replace(string(raw), "octact-cli.exe", name, 1))); e == nil {
+			t.Fatal("accepted", name)
+		}
+	}
+	alias := filepath.Join(s.root, "outside")
+	if err := os.Link(filepath.Join(s.dir(v), "octact-cli.exe"), alias); err != nil {
+		t.Fatal(err)
+	}
+	if s.removable(v) {
+		t.Fatal("unexpected hardlink removal")
+	}
+	if !exists(alias) {
+		t.Fatal("removed unrelated file")
+	}
+}
+
+func TestDiskBudgetAndBadPack(t *testing.T) {
+	for _, tc := range []struct {
+		free, need uint64
+		ok         bool
+	}{{1, 1, false}, {1 << 20, 80 << 20, false}, {96 << 20, 80 << 20, true}} {
+		if (checkSpace(tc.free, tc.need) == nil) != tc.ok {
+			t.Fatal(tc)
+		}
+	}
+	s, old := fixture(t)
+	if err := s.publish(selection{Current: old}); err != nil {
+		t.Fatal(err)
+	}
+	pack := filepath.Join(s.root, "bad.bin")
+	if err := os.WriteFile(pack, []byte("not a verified payload"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if s.install("stage", pack, strings.Repeat("a", 64)) == nil {
+		t.Fatal("accepted altered payload")
+	}
+	a, err := s.load()
+	if err != nil || a.Current != old {
+		t.Fatal("changed selection", err)
+	}
+}

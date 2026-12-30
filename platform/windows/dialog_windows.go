@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"unsafe"
@@ -56,7 +57,19 @@ func (lang uiLanguage) startupFailure(err error, stage string) string {
 		"Failed to start the workbench · %s\nOctactStage %s\nCheck WebView2 and the permissions on the instance directory."), err, stage)
 }
 
+func (s *webSurface) DesktopReady() {
+	if readyHandle != 0 {
+		kernel.NewProc("SetEvent").Call(readyHandle)
+		syscall.CloseHandle(syscall.Handle(readyHandle))
+	}
+}
+
+var readyHandle uintptr
+
 func launchWorkbench() int {
+	h, _ := strconv.ParseUint(os.Getenv("OCTACT_READY_HANDLE"), 10, 64)
+	os.Unsetenv("OCTACT_READY_HANDLE")
+	readyHandle = uintptr(h)
 	s := &webSurface{}
 	s.tray.language.Store(uint32(systemLanguage()))
 	s.StartupStage("session")
@@ -92,6 +105,9 @@ func launchWorkbench() int {
 		e = app.Desktop(platform{}, s, dir, s.resources)
 	}
 	if e != nil {
+		if readyHandle != 0 {
+			return 50
+		}
 		lang := s.tray.lang()
 		lang.box(0, "Octact", lang.startupFailure(e, s.stage.Load().(string)), 0x10)
 		return 50

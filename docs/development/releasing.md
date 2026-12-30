@@ -75,3 +75,9 @@
 2. 所有者在受保护的 main 手动运行 [Publish Octact to MCP Registry](../../.github/workflows/publish-mcp.yml)，填入带 v 的标签并保留 `dry_run=true`。先核对版本，按[官方流程](https://modelcontextprotocol.io/registry/github-actions)验证固定版发布器的 Sigstore 签名，再将公开元数据送到 Registry 执行 `validate`。演练不登录、不登记，允许在打标签前运行。
 3. 取得登记授权后，在 main 仍指向标签提交、同版稳定 Release 已公开且不可变时，关闭 dry run 再运行。仅此路径使用 GitHub OIDC 登录并发布。核对 Registry 中名称、版本和安装链接，响应不明时先查询已有记录。
 4. 首次演练与登记通过前保持独立手动触发。日后若获准联动，可将登记步骤封装为可复用工作流，由 publish.yml 在公开下载回验成功后单独调用，传入已验证的标签和提交，保留来源校验及最小权限。直接监听标签推送会早于正式资产可用。
+
+## Windows 入口和升级验收
+
+发布前按[构建指南](build.md)同时生成桌面和独立 CLI 安装包，在回读中检查版本清单、各成员摘要及启动器的 PE 架构。启动器由 platform/windows/bootstrap 生成。版本目录和选择记录的格式是跨版本契约，新包必须兼容已经安装的固定入口。若确实需要变更它，先使用原版入口验证可读性，另行安排停用客户端后的受控维护安装，并在发布说明中注明维护参数、回退版本及恢复步骤。
+
+至少覆盖原 v0.4.0 / v0.5.0、混版迁移、同版重装、跨两个版本的常驻 MCP、损坏指针、首次工作台失败、客户端退出回收、卸载重装。核对原路径的 version、工作台就绪记录、系统卸载版本、真实任务输出及用户数据，不能只看启动器 PE 版本或安装进程退出码。Windows 单用户隔离验证方法见[安装维护说明](../../packaging/windows/README.md)。

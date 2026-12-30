@@ -58,6 +58,8 @@ type Engine struct {
 
 	mu        sync.Mutex
 	closing   bool
+	updating  bool
+	requests  int
 	transfers sync.WaitGroup
 	sockets   map[net.Conn]struct{}
 	hijacked  map[net.Conn]net.Conn // peer to target
@@ -521,6 +523,11 @@ func (e *Engine) peerSource(r *http.Request) string {
 }
 
 func (e *Engine) handlePeer(w http.ResponseWriter, r *http.Request) {
+	if !e.admitRequest() {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		return
+	}
+	defer e.finishRequest()
 	conn, _ := r.Context().Value(peerConnKey{}).(net.Conn)
 	stream, quicStream := conn.(*directStream)
 	var t *statusdiag.Trace
@@ -1065,6 +1072,10 @@ func peerArgs(action string, raw json.RawMessage) json.RawMessage {
 }
 
 func (e *Engine) dispatch(ctx context.Context, source, action string, data json.RawMessage) (v any, err error) {
+	if !e.admitRequest() {
+		return nil, protocol.ErrBusy
+	}
+	defer e.finishRequest()
 	start := time.Now()
 	var trace *statusdiag.Trace
 	if action == "host_status" && source == "mcp" {

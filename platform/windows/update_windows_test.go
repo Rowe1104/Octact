@@ -1,17 +1,94 @@
 package main
 
 import (
+	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"octact/core/testdata/updatetest"
 )
 
 func TestUpdateLockAndSharedImage(t *testing.T) { updatetest.FileOperations(t, platform{}) }
 func TestNativeUpdateTransaction(t *testing.T)  { updatetest.Transaction(t, platform{}) }
+
+func TestRetiredCLI(t *testing.T) {
+	if os.Getenv("OCTACT_RETIRED_TEST") == "1" {
+		_, _ = io.Copy(io.Discard, os.Stdin)
+		return
+	}
+	dir := filepath.Join(t.TempDir(), "升级 [a]")
+	meta := filepath.Join(dir, "resources", "metadata")
+	if err := os.MkdirAll(meta, 0700); err != nil {
+		t.Fatal(err)
+	}
+	write := func(path string, data []byte) {
+		if err := os.WriteFile(path, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exe := filepath.Join(dir, "octact-cli.exe")
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(self)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(exe, data)
+	write(filepath.Join(meta, "INSTALL.json"), []byte("{}"))
+	retired := fmt.Sprintf("%s.%x.old", exe, sha256.Sum256(data))
+	unrelated := exe + "." + strings.Repeat("0", 64) + ".old"
+	write(unrelated, []byte("keep"))
+	// Cleanups run in reverse order, after both child processes exit.
+	t.Cleanup(func() {
+		cleanRetiredCLI(exe)
+		if _, err := os.Stat(retired); !os.IsNotExist(err) {
+			t.Error("retired image still present", err)
+		}
+		for name, want := range map[string]string{exe: "new", unrelated: "keep"} {
+			if got, err := os.ReadFile(name); err != nil || string(got) != want {
+				t.Error("unexpected cleanup", name, err)
+			}
+		}
+	})
+	// t.Context is canceled before t.Cleanup. Let stdin EOF end the children.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	t.Cleanup(cancel)
+	for range 2 {
+		cmd := exec.CommandContext(ctx, exe, "-test.run=^TestRetiredCLI$")
+		cmd.Env = append(os.Environ(), "OCTACT_RETIRED_TEST=1")
+		in, err := cmd.StdinPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			in.Close()
+			if err := cmd.Wait(); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	if err := os.Rename(exe, retired); err != nil {
+		t.Fatal(err)
+	}
+	write(exe, []byte("new"))
+	cleanRetiredCLI(exe)
+	if _, err := os.Stat(retired); err != nil {
+		t.Fatal("lost mapped CLI", err)
+	}
+}
 
 func TestUpdateReadDenied(t *testing.T) {
 	// Deny only FILE_READ_DATA on a private throwaway file. Leave delete

@@ -63,3 +63,49 @@ func (e *Engine) windowShow(ctx context.Context, source string, data json.RawMes
 	}
 	return result{"ok": true}, nil
 }
+
+// ReserveUpdate checks and closes admission under the same lock. A busy
+// desktop remains usable and the caller can retry once work has drained.
+func (e *Engine) ReserveUpdate() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.closing || e.updating || e.requests != 0 || len(e.tunnels) != 0 || len(e.hijacked) != 0 {
+		return false
+	}
+	if !e.blocks.mu.TryLock() {
+		return false
+	}
+	active := len(e.blocks.slots) != 0
+	e.blocks.mu.Unlock()
+	if active {
+		return false
+	}
+	for _, p := range e.procs {
+		if p.running() {
+			return false
+		}
+	}
+	for _, t := range e.ptys {
+		if t.running() {
+			return false
+		}
+	}
+	e.updating = true
+	return true
+}
+
+func (e *Engine) ResumeAfterUpdateFailure() {
+	e.mu.Lock()
+	e.updating = false
+	e.mu.Unlock()
+}
+func (e *Engine) admitRequest() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.updating {
+		return false
+	}
+	e.requests++
+	return true
+}
+func (e *Engine) finishRequest() { e.mu.Lock(); e.requests--; e.mu.Unlock() }

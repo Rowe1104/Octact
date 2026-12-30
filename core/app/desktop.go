@@ -59,6 +59,7 @@ const DesktopConcurrency = 16
 
 type document struct {
 	updates    *update.Manager
+	engine     *node.Engine
 	nonce      string
 	last       uint64
 	windowLast uint64
@@ -205,7 +206,13 @@ func (d *document) updateAction(ctx context.Context, action string) (update.Stat
 			}
 			return status, nil
 		}
+		if d.engine != nil && !d.engine.ReserveUpdate() {
+			return status, p.Code("ERR_UPDATE_ACTIVE")
+		}
 		err = m.Install(ctx)
+		if err != nil && d.engine != nil {
+			d.engine.ResumeAfterUpdateFailure()
+		}
 	case "window:update-open-dir", "window:open-release":
 		opener, ok := d.host.(ports.UpdateOpener)
 		if !ok {
@@ -247,6 +254,9 @@ func (d *document) attachUpdates(ctx context.Context, s Surface) {
 		data, err := json.Marshal(p.Object{"v": 1, "nonce": d.nonce, "event": "window:update", "result": state})
 		if err == nil {
 			s.Deliver(string(data))
+		}
+		if state.State == "error" && d.engine != nil {
+			d.engine.ResumeAfterUpdateFailure()
 		}
 		if state.InstallerStarted {
 			s.ForceQuit()
@@ -386,6 +396,7 @@ func Desktop(h ports.Host, s Surface, dir, folder string) (err error) {
 	var random [32]byte
 	rand.Read(random[:])
 	d = document{
+		engine: engine,
 		nonce:  base64.RawURLEncoding.EncodeToString(random[:]),
 		busy:   make(chan struct{}, DesktopConcurrency),
 		client: client,
@@ -432,6 +443,9 @@ func Desktop(h ports.Host, s Surface, dir, folder string) (err error) {
 	// The first bridge call establishes that the native surface is ready.
 	watch := sync.OnceFunc(func() {
 		close(ready)
+		if started, ok := s.(interface{ DesktopReady() }); ok {
+			started.DesktopReady()
+		}
 		go engine.WatchInbound(ctx, func(state node.InboundStatus) {
 			s.SetInbound(len(state.Peers), state.ActiveSessions)
 			raw, err := json.Marshal(p.Object{"v": 1, "nonce": d.nonce, "event": "window:inbound", "result": state})
