@@ -10,7 +10,6 @@ import (
 	"net"
 	"net/netip"
 	"net/url"
-	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -24,6 +23,7 @@ import (
 
 	"octact/core/internal/config"
 	p "octact/core/internal/protocol"
+	"octact/core/internal/statusdiag"
 	"octact/core/ports"
 )
 
@@ -300,6 +300,7 @@ type meshNode interface {
 // Mesh wraps a live embedded EasyTier WASM instance capable of both listening
 // for inbound virtual connections and dialing any peer IPv4 on the same mesh.
 type Mesh struct {
+	traceID       int64
 	cfg           MeshConfig
 	host          *et.Host
 	node          meshNode
@@ -352,6 +353,9 @@ func openMesh(ctx context.Context, cfg MeshConfig, network ports.Network) (*Mesh
 		return nil, p.ErrUnavailable
 	}
 	m := &Mesh{cfg: cfg, host: host}
+	if statusdiag.Enabled() {
+		m.traceID = statusdiag.Next()
+	}
 	ready := false
 	defer func() {
 		if !ready {
@@ -390,8 +394,11 @@ func awaitTarget(ctx context.Context, ip string, list func(context.Context) ([]*
 	want := binary.BigEndian.Uint32(v[:])
 	ticker := time.NewTicker(150 * time.Millisecond)
 	defer ticker.Stop()
+	t := statusdiag.From(ctx)
 	for {
+		t.Mark("list")
 		routes, err := list(ctx)
+		t.Result("listed", err)
 		if err != nil {
 			return false
 		}
@@ -421,9 +428,16 @@ func (s *MeshSupervisor) prepareStatus(ctx context.Context, h config.Host) (bool
 	if primary {
 		return false, nil
 	}
+	t := statusdiag.From(ctx)
 	start := time.Now()
+	t.At("open", start, 0)
 	m, err := s.getOrOpenClientMesh(ctx, h, h.MeshName+"\x00"+h.MeshSecret, nil)
 	opened := time.Now()
+	if err == nil {
+		t.At("opened", opened, m.traceID)
+	} else {
+		t.Mark("open_error")
+	}
 	seen := false
 	cold := err == nil && m.warming()
 	if cold && m.node != nil {
@@ -439,9 +453,10 @@ func (s *MeshSupervisor) prepareStatus(ctx context.Context, h config.Host) (bool
 			stop()
 		}
 	}
-	if os.Getenv("OCTACT_TRACE_STATUS") == "1" {
-		fmt.Fprintf(os.Stderr, "octact status open_ms=%d opened=%t route_ms=%d target_seen=%t\n",
-			opened.Sub(start).Milliseconds(), err == nil, time.Since(opened).Milliseconds(), seen)
+	if statusdiag.Enabled() {
+		end := time.Now()
+		t.At("route_done", end, 0)
+		statusdiag.Prepared(opened.Sub(start), err == nil, end.Sub(opened), seen)
 	}
 	return cold, err
 }
@@ -465,6 +480,8 @@ func (s *MeshSupervisor) Prime(ctx context.Context, h config.Host) {
 	if h.MeshName == "" || h.MeshSecret == "" || h.MeshIP == "" {
 		return
 	}
+	ctx, t := statusdiag.Begin(ctx, "prime")
+	defer t.Mark("prime_done")
 	key := h.MeshName + "\x00" + h.MeshSecret
 	s.mu.Lock()
 	skip := !s.enabled || s.runCtx == nil || s.cfg.MeshName == h.MeshName && s.cfg.MeshSecret == h.MeshSecret || s.clients[key] != nil
@@ -481,6 +498,8 @@ func (m *Mesh) Dial(ctx context.Context, targetIP string, port int) (net.Conn, e
 	if m.dialFn != nil {
 		return m.dialFn(ctx, targetIP, port)
 	}
+	t := statusdiag.From(ctx)
+	t.Value("instance", m.traceID)
 	addr := net.JoinHostPort(targetIP, strconv.Itoa(port))
 	until, prepared := ctx.Value(preparedStatusKey{}).(time.Time)
 	if !prepared {
@@ -492,23 +511,43 @@ func (m *Mesh) Dial(ctx context.Context, targetIP string, port int) (net.Conn, e
 		// Wait briefly for the target route. An absent or old management
 		// snapshot is not a hard veto on the actual virtual dial.
 		wait, stop := context.WithTimeout(dialCtx, routeWait)
-		awaitTarget(wait, targetIP, m.node.ListRoute)
+		if awaitTarget(wait, targetIP, m.node.ListRoute) {
+			t.Mark("seen")
+		} else {
+			t.Mark("unseen")
+		}
 		stop()
 	}
 	for {
 		if dialCtx.Err() != nil {
 			return nil, p.ErrUnreachable
 		}
+		t.Remaining("budget", dialCtx)
 		trial, end := context.WithTimeout(dialCtx, 2500*time.Millisecond)
+		var stopWatch func() bool
+		if t != nil {
+			stopWatch = context.AfterFunc(trial, func() { t.Result("trial_cancel", trial.Err()) })
+			t.Remaining("tcp", trial)
+		}
 		c, err := m.node.Dial(trial, "tcp4", addr)
+		t.Result("tcp_return", err)
+		if t != nil {
+			stopWatch()
+			if cause := trial.Err(); cause != nil {
+				t.Result("trial_end", cause)
+			}
+		}
 		end()
 		if err == nil {
 			return c, nil
 		}
+		t.Mark("backoff")
 		select {
 		case <-dialCtx.Done():
+			t.Mark("interrupted")
 			return nil, p.ErrUnreachable
 		case <-time.After(300 * time.Millisecond):
+			t.Mark("retry")
 		}
 	}
 
@@ -681,6 +720,10 @@ func (s *MeshSupervisor) runPrimary(ctx context.Context, cfg MeshConfig, done ch
 		})
 		for {
 			c, err := ln.Accept()
+			var accepted time.Time
+			if statusdiag.Enabled() {
+				accepted = time.Now()
+			}
 			if err != nil {
 				break
 			}
@@ -691,9 +734,10 @@ func (s *MeshSupervisor) runPrimary(ctx context.Context, cfg MeshConfig, done ch
 					_ = c.Close()
 					continue
 				}
-				c = s.trackLocked(m, c)
+				tracked := s.trackLocked(m, c)
+				tracked.accepted = accepted
 				s.mu.Unlock()
-				s.onAccept(c)
+				s.onAccept(tracked)
 			} else {
 				_ = c.Close()
 			}
@@ -764,15 +808,17 @@ func (s *MeshSupervisor) DialMesh(ctx context.Context, h config.Host) (net.Conn,
 			_ = c.Close()
 			return nil, p.ErrCancelled
 		}
-		c = s.trackLocked(m, c)
+		tracked := s.trackLocked(m, c)
+		tracked.dialID = statusdiag.From(ctx).ID()
 		s.mu.Unlock()
-		return c, nil
+		return tracked, nil
 	}
 	key := h.MeshName + "\x00" + h.MeshSecret
 	cached := s.clients[key]
 	s.mu.Unlock()
 
 	if cached != nil {
+		statusdiag.From(ctx).Value("cached", cached.traceID)
 		c, err := s.dialClient(ctx, cached, key, h.MeshIP)
 		if err == nil || ctx.Err() != nil || cached.warming() {
 			return c, err
@@ -788,9 +834,19 @@ func (s *MeshSupervisor) DialMesh(ctx context.Context, h config.Host) (net.Conn,
 // IsMesh identifies a connection accepted by the virtual listener.
 func IsMesh(c net.Conn) bool { _, ok := c.(*clientConn); return ok }
 
+// MeshTiming identifies a virtual connection without exposing either endpoint.
+func MeshTiming(c net.Conn) (time.Time, int64) {
+	if v, ok := c.(*clientConn); ok {
+		return v.accepted, v.dialID
+	}
+	return time.Time{}, 0
+}
+
 type clientConn struct {
 	net.Conn
-	release func()
+	accepted time.Time
+	dialID   int64
+	release  func()
 }
 
 func (c *clientConn) Close() error {
@@ -812,12 +868,13 @@ func (s *MeshSupervisor) dialClient(ctx context.Context, m *Mesh, key, ip string
 		_ = c.Close()
 		return nil, p.ErrCancelled
 	}
-	c = s.trackLocked(m, c)
+	tracked := s.trackLocked(m, c)
+	tracked.dialID = statusdiag.From(ctx).ID()
 	s.mu.Unlock()
-	return c, nil
+	return tracked, nil
 }
 
-func (s *MeshSupervisor) trackLocked(m *Mesh, c net.Conn) net.Conn {
+func (s *MeshSupervisor) trackLocked(m *Mesh, c net.Conn) *clientConn {
 	m.clientConns++
 	return &clientConn{Conn: c, release: sync.OnceFunc(func() {
 		s.mu.Lock()
@@ -834,6 +891,7 @@ func (s *MeshSupervisor) getOrOpenClientMesh(ctx context.Context, h config.Host,
 	}
 	if cur := s.clients[key]; cur != nil && cur != stale {
 		s.mu.Unlock()
+		statusdiag.From(ctx).Value("reuse", cur.traceID)
 		return cur, nil
 	}
 	if ctx.Err() != nil {
@@ -844,8 +902,13 @@ func (s *MeshSupervisor) getOrOpenClientMesh(ctx context.Context, h config.Host,
 		s.mu.Unlock()
 		return nil, p.ErrUnreachable
 	}
+	t := statusdiag.From(ctx)
 	call := s.opening[key]
+	if call != nil {
+		t.Mark("join")
+	}
 	if call == nil {
+		t.Mark("create")
 		call = &meshOpenCall{done: make(chan struct{})}
 		s.opening[key] = call
 		runCtx := s.runCtx
@@ -862,6 +925,7 @@ func (s *MeshSupervisor) getOrOpenClientMesh(ctx context.Context, h config.Host,
 		go func() {
 			defer s.wg.Done()
 			m, err := openFn(runCtx, clientCfg)
+			t.Result("created", err)
 			var toClose *Mesh
 			s.mu.Lock()
 			if err != nil {

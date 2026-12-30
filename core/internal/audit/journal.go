@@ -21,6 +21,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"octact/core/internal/statusdiag"
 )
 
 // Direction identifies the trust boundary of an audited event.
@@ -116,7 +118,13 @@ var summaries = map[string]string{
 }
 
 func (j *Journal) Record(direction Direction, source, host, action string, elapsed time.Duration, code string) {
+	j.RecordTimed(nil, direction, source, host, action, elapsed, code)
+}
+
+func (j *Journal) RecordTimed(t *statusdiag.Trace, direction Direction, source, host, action string, elapsed time.Duration, code string) {
+	t.Mark("audit_wait")
 	j.mu.Lock()
+	t.Mark("audit_locked")
 	defer j.mu.Unlock()
 	// Accept enumerated metadata and public certificate fingerprints only.
 	if direction != DirectionLocal && direction != DirectionInbound && direction != DirectionOutbound {
@@ -153,7 +161,10 @@ func (j *Journal) Record(direction Direction, source, host, action string, elaps
 		}
 		event.ErrorCode = code
 	}
-	if err := j.append(event); err != nil {
+	t.Mark("append")
+	err := j.append(event)
+	t.Result("appended", err)
+	if err != nil {
 		fmt.Fprintln(j.diag, "Octact: audit write failed")
 	}
 }

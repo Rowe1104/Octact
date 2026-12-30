@@ -41,7 +41,18 @@ QUIC 使用内置 TLS 1.3，双方按节点 ID 校验对方证书。每条双向
 
 先核对目标已运行、地址和端口正确，再用 `octact hosts list` 和 `octact status <别名>` 观察实际连接。跨网异常时检查双方开关、网络名、密钥、虚拟地址、引导节点和出站连通性。组网在线不能证明特定主机已经通过认证。不要把完整连接码贴入工单。
 
+### 点名状态计时
+
 排查 MCP 首次点名时，可仅在处理请求的本机进程设置 `OCTACT_TRACE_STATUS=1` 并单独收集标准错误。独立 stdio 在 MCP 进程输出，复用节点时由节点进程输出。一次只查一台，按顺序对照结果。外部组网准备记录等待客户端的 `open_ms`、实例是否可用的 `opened`、观察路由的 `route_ms` 和是否看到目标的 `target_seen`。各次尝试记录 `path`、是否取得连接的 `acquired` 和到响应头或失败的 `attempt_ms`。进入正文处理后还记录读取和解析耗时 `body_ms`、是否成功读取并解析 HTTP 200 状态数据 `decoded` 和此时是否已取消或超时 `expired`。这些字段不代表身份校验结果。只有最终状态成功时，最后一次尝试才表示该状态请求所用路径。不能据此推断其他请求或物理出口。
+
+同一开关也可用于目标节点和发起请求的 stdio 进程。默认关闭。开启后另有 `octact step` 行，按进程内单调偏移 `us` 排序。短期序号 `id` 和 `parent` 仅在本进程有效，跨机不能相减时间或直接匹配序号。协议和请求头保持不变。请在独立、单目标环境逐次操作，用路径、请求顺序、连接复用和 QUIC 流序号核对两端。并发无法唯一对应时保留未知。
+
+- `role` 区分 stdio、节点点名 named、拨号 dial、添加主机时的 preflight 与 prime、后台 upgrade 与 verify、入站 socket 与 inbound。独立 stdio 的点名共用 stdio 序号。服务模式还要收集节点的 stderr。
+- `attempt` 到 `sent` 对应一次尝试，路径值 0、1、2 分别为 LAN、EasyTier 和 QUIC。`create/join/reuse/cached` 记录实例取得方式，`opened/instance` 的值可核对实例。观察路由只提供快照。
+- `offer/offered` 是内联候选准备。`get` 后可能从池中 `reused` 或新建后 `got`。虚拟连接的值指向最初的 dial 序号。每个 `tcp` 到 `tcp_return` 对应一次虚拟拨号，`budget/tcp/tls` 的值是当时相应期限剩余微秒。`backoff/retry` 标出等待，`trial_cancel` 是异步取消回调被调度的时刻，可能晚于返回或缺失。`tls/tls_return` 包围实际握手。
+- `written` 到 `first` 包含写缓冲、双向传输和目标处理。`headers` 到 `sent` 包含响应头后处理。`body/decoded` 之后仍须身份匹配且未过期。`stdio_return` 只表示写响应调用返回，交付以客户端读完并核验为准。
+- 对端 `accepted/handoff` 记录虚拟连接交给 HTTP，`accept/http_conn` 在状态请求上重复该连接的时刻，复用时不能当作本次握手。`begin` 是处理入口，随后有授权、answer、collect、编码、audit_wait、audit_locked、append、appended、write、wrote 和 handler_return。写回可能仍有缓冲。不要把对端耗时再次加到首字节等待。
+- 返回事件如 `tcp_return`、`tls_return` 和 `appended` 的值为 0 成功、1 上下文到期、2 取消、3 管道或文件已关闭、4 其他超时、5 其他错误。每个序号上限 128 个事件，异步队列容量 512，`lost` 是进程累计丢弃数。退出最多等待 100 ms 排空，尾部可能丢失。缺事件不能按零耗时结算，重叠区间只计一次。诊断独立于同步审计，不输出凭据、请求正文、地址和原始错误。
 
 ## 传输与超时
 

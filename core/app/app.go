@@ -13,6 +13,7 @@ import (
 	"octact/core/cmd/octact"
 	"octact/core/internal/cli"
 	"octact/core/internal/protocol"
+	"octact/core/internal/statusdiag"
 	"octact/core/internal/update"
 	"octact/core/ports"
 )
@@ -24,6 +25,7 @@ var Version = "dev"
 var revision, modified = "unknown", "unknown"
 
 func Run(p ports.Platform, args []string, stdout, stderr io.Writer) int {
+	defer statusdiag.Drain()
 	system, arch := p.Target()
 	build := octact.Build{Version: Version, OS: system, Architecture: arch, Go: runtime.Version(), Revision: revision, Modified: modified}
 	if info, ok := debug.ReadBuildInfo(); ok {
