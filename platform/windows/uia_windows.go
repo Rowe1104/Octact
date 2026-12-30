@@ -36,11 +36,17 @@ var oleAuto = syscall.NewLazyDLL("oleaut32.dll")
 const unavailableGUI ports.GUIError = "ERR_UNAVAILABLE"
 
 func (o *automation) number(slot int) int32 {
-	var v int32
-	if !o.call(slot, uintptr(unsafe.Pointer(&v))) {
+	v, ok := o.readNumber(slot)
+	if !ok {
 		return -1
 	}
 	return v
+}
+
+func (o *automation) readNumber(slot int) (int32, bool) {
+	var v int32
+	ok := o.call(slot, uintptr(unsafe.Pointer(&v)))
+	return v, ok
 }
 
 func (o *automation) text(slot int) (string, ports.GUIError) {
@@ -221,7 +227,7 @@ func newAutomation(connection, transaction uintptr) (*automation, ports.GUIError
 	return uia, ""
 }
 
-func automationTree(ctx context.Context, w ports.Window, a *ports.Action, gate func() ports.GUIError) ([]ports.Element, ports.GUIError) {
+func automationTree(ctx context.Context, w ports.Window, forInput bool, a *ports.Action, gate func() ports.GUIError) ([]ports.Element, ports.GUIError) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	h, e := targetWindow(w)
@@ -265,6 +271,32 @@ func automationTree(ctx context.Context, w ports.Window, a *ports.Action, gate f
 		return nil, unavailableGUI
 	}
 	defer root.release()
+	return root.walkCached(ctx, w, c, forInput, a, func(target *automation) ports.GUIError {
+		if a.Action != "type_text" {
+			return target.act(*a, gate)
+		}
+		// Do not walk the tree or enumerate windows again between the
+		// last focus sample and SendInput. The provider itself may block.
+		ready := func() ports.GUIError {
+			if ctx.Err() != nil {
+				return "ERR_CANCELLED"
+			}
+			if win("GetForegroundWindow") != h {
+				return "ERR_WINDOW_NOT_FOCUSED"
+			}
+			if inputHeld() {
+				return "ERR_BUSY"
+			}
+			return ""
+		}
+		return target.typeText(w.PID, *a, gate, ready, sendInput)
+	})
+}
+
+// Keep any matched COM element alive until the entire cache has been
+// traversed and the action has finished on the caller's COM thread.
+func (root *automation) walkCached(ctx context.Context, w ports.Window, c winRect, forInput bool, a *ports.Action, submit func(*automation) ports.GUIError) ([]ports.Element, ports.GUIError) {
+	strict := forInput || a != nil
 	var out []ports.Element
 	var targetID string
 	if a != nil {
@@ -290,10 +322,27 @@ func automationTree(ctx context.Context, w ports.Window, a *ports.Action, gate f
 		if ctx.Err() != nil {
 			return "ERR_CANCELLED"
 		}
-		if o.number(67) != 0 || o.number(52) != int32(w.PID) {
+		// An unreadable filter cannot establish that this branch is safe
+		// to omit from a focus or ref search. Snapshots remain best effort.
+		pid, ok := o.readNumber(52)
+		if !ok && strict {
+			return staleGUI
+		}
+		if !ok || pid != int32(w.PID) {
 			return ""
 		}
-		if o.number(70) == 0 {
+		password, ok := o.readNumber(67)
+		if !ok && strict {
+			return staleGUI
+		}
+		if !ok || password != 0 {
+			return ""
+		}
+		offscreen, ok := o.readNumber(70)
+		if !ok && strict {
+			return staleGUI
+		}
+		if ok && offscreen == 0 {
 			el, code := o.describe(w, c, parent)
 			if code != "" {
 				return code
@@ -321,7 +370,15 @@ func automationTree(ctx context.Context, w ports.Window, a *ports.Action, gate f
 			out = append(out, el)
 			parent = el.ID
 		}
-		children := o.get(19)
+		// GetCachedChildren can succeed with a null collection for a leaf.
+		// A failed HRESULT instead means we cannot account for descendants.
+		var children *automation
+		if !o.call(19, uintptr(unsafe.Pointer(&children))) {
+			if strict {
+				return staleGUI
+			}
+			return ""
+		}
 		if children == nil {
 			return ""
 		}
@@ -343,7 +400,7 @@ func automationTree(ctx context.Context, w ports.Window, a *ports.Action, gate f
 		}
 		return ""
 	}
-	if e = walk(root, "", 0); e != "" {
+	if e := walk(root, "", 0); e != "" {
 		return nil, e
 	}
 	if a != nil {
@@ -358,24 +415,7 @@ func automationTree(ctx context.Context, w ports.Window, a *ports.Action, gate f
 			}
 			return nil, staleGUI
 		}
-		if a.Action == "type_text" {
-			// Do not walk the tree or enumerate windows again between the
-			// last focus sample and SendInput. The provider itself may block.
-			ready := func() ports.GUIError {
-				if ctx.Err() != nil {
-					return "ERR_CANCELLED"
-				}
-				if win("GetForegroundWindow") != h {
-					return "ERR_WINDOW_NOT_FOCUSED"
-				}
-				if inputHeld() {
-					return "ERR_BUSY"
-				}
-				return ""
-			}
-			return nil, target.typeText(*a, gate, ready, sendInput)
-		}
-		return nil, target.act(*a, gate)
+		return nil, submit(target)
 	}
 	return out, ""
 }
@@ -484,7 +524,7 @@ func (o *automation) act(a ports.Action, gate func() ports.GUIError) ports.GUIEr
 
 // Keep the original receiver alive on this COM thread through the final
 // check. Never reacquire a different focused element or move focus here.
-func (o *automation) typeText(a ports.Action, gate, ready func() ports.GUIError, send func([]winInput) int) ports.GUIError {
+func (o *automation) typeText(pid int, a ports.Action, gate, ready func() ports.GUIError, send func([]winInput) int) ports.GUIError {
 	a.Report.InputReason = "input_check_failed"
 	if a.Target.WriteUnknown {
 		return staleGUI
@@ -527,7 +567,7 @@ func (o *automation) typeText(a ports.Action, gate, ready func() ports.GUIError,
 		}
 		return staleGUI
 	}
-	if o.number(35) != 0 || o.number(38) != 0 {
+	if current, ok := o.readNumber(20); !ok || current != int32(pid) || o.number(35) != 0 || o.number(38) != 0 {
 		return staleGUI
 	}
 	if !focused() {

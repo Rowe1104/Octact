@@ -409,13 +409,13 @@ func (g *nativeGUI) Act(ctx context.Context, w ports.Window, a ports.Action) err
 		}
 	}()
 	control := func() ports.GUIError {
-		_, code := automationTree(ctx, w, &a, gate)
+		_, code := automationTree(ctx, w, true, &a, gate)
 		return code
 	}
 	var e ports.GUIError
 	switch {
 	case a.Action == "type_text":
-		e = withTextReceiver(&a, func() ([]ports.Element, ports.GUIError) { return g.Controls(ctx, w) }, control)
+		e = withTextReceiver(&a, func() ([]ports.Element, ports.GUIError) { return g.InputControls(ctx, w) }, control)
 	case a.Target != nil:
 		e = control()
 	default:

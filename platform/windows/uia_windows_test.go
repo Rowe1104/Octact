@@ -66,6 +66,7 @@ func TestTypeTextRechecksOriginalReceiver(t *testing.T) {
 	value.table[2] = syscall.NewCallback(func(_ *automation) uintptr { released++; return 0 })
 	value.table[5] = syscall.NewCallback(func(_ *automation, out *int32) uintptr { *out = readonly; return 0 })
 	o.table[26] = syscall.NewCallback(func(_ *automation, out *int32) uintptr { *out = focused; return 0 })
+	o.table[20] = syscall.NewCallback(func(_ *automation, out *int32) uintptr { *out = 720; return 0 })
 	o.table[28] = syscall.NewCallback(func(_ *automation, out *int32) uintptr { *out = 1; return 0 })
 	o.table[35] = syscall.NewCallback(func(_ *automation, out *int32) uintptr { *out = 0; return 0 })
 	o.table[38] = o.table[35]
@@ -120,7 +121,7 @@ func TestTypeTextRechecksOriginalReceiver(t *testing.T) {
 			}
 			a := ports.Action{Action: "type_text", Ref: "A", Text: "中文🧭", Report: &ports.ActionReport{}}
 			a.Target = &ports.Element{ID: a.Ref, Value: new(string), Actions: []string{"set_value"}}
-			code := o.typeText(a, gate, ready, send)
+			code := o.typeText(720, a, gate, ready, send)
 			if code != tc.want || sent != tc.sends || released != 1 || a.Report.InputReason != tc.reason {
 				t.Fatalf("code=%q reason=%q sent=%d released=%d", code, a.Report.InputReason, sent, released)
 			}
@@ -162,6 +163,7 @@ func TestTypeTextCachedCapability(t *testing.T) {
 		return readonlyHR
 	})
 	o.table[26] = syscall.NewCallback(func(_ *automation, out *int32) uintptr { *out = 1; return 0 })
+	o.table[20] = syscall.NewCallback(func(_ *automation, out *int32) uintptr { *out = 720; return 0 })
 	o.table[28] = o.table[26]
 	o.table[35] = syscall.NewCallback(func(_ *automation, out *int32) uintptr { *out = 0; return 0 })
 	o.table[38], value.table[5] = o.table[35], o.table[35]
@@ -193,7 +195,7 @@ func TestTypeTextCachedCapability(t *testing.T) {
 			sent := 0
 			a := ports.Action{Action: "type_text", Text: "示例 + 🧭", Ref: el.ID, Target: &el, Report: &ports.ActionReport{}}
 			gate := func() ports.GUIError { return "" }
-			code := o.typeText(a, gate, gate, func(batch []winInput) int { sent++; return len(batch) })
+			code := o.typeText(720, a, gate, gate, func(batch []winInput) int { sent++; return len(batch) })
 			wantCode, wantSent := staleGUI, 0
 			if tc.reason == "" {
 				wantCode, wantSent = "", 1

@@ -437,7 +437,11 @@ func (e *Engine) handleGUIAct(ctx context.Context, data json.RawMessage) (respon
 		act.Key = req.Keys[len(req.Keys)-1]
 	}
 	if req.Ref != "" {
-		elems, code := d.Controls(ctx, w)
+		read := d.Controls
+		if input, ok := d.(ports.InputControlReader); ok {
+			read = input.InputControls
+		}
+		elems, code := read(ctx, w)
 		if code != "" {
 			return nil, code
 		}

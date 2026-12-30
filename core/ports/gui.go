@@ -19,6 +19,12 @@ type Desktop interface {
 	Act(context.Context, Window, Action) error
 }
 
+// InputControlReader separates a possibly partial read-only view from the
+// complete enumeration required to bind a control before an action.
+type InputControlReader interface {
+	InputControls(context.Context, Window) ([]Element, GUIError)
+}
+
 type DisplayCapturer interface {
 	CaptureDisplay(context.Context, SessionInfo, Display) (image.Image, GUIError)
 }

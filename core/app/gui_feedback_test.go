@@ -24,6 +24,7 @@ import (
 type browserHost struct {
 	loopbackHost
 	started, written, entered atomic.Bool
+	incomplete                atomic.Bool
 	types                     atomic.Int32
 }
 
@@ -79,6 +80,13 @@ func (h *browserHost) Controls(context.Context, ports.Window) ([]ports.Element, 
 		{ID: "uia-address", Name: "地址和搜索栏", Enabled: true, Role: "input", Focused: true, Actions: []string{"set_value"}, Value: &value},
 	}, ""
 }
+func (h *browserHost) InputControls(ctx context.Context, w ports.Window) ([]ports.Element, ports.GUIError) {
+	if h.incomplete.Load() {
+		return nil, "ERR_ELEMENT_STALE"
+	}
+	return h.Controls(ctx, w)
+}
+
 func (h *browserHost) Act(_ context.Context, w ports.Window, a ports.Action) error {
 	if w.ID != "42" || w.PID != 720 {
 		return ports.GUIError("ERR_WINDOW_NOT_FOUND")
@@ -265,6 +273,14 @@ func TestBrowserFeedbackThroughCLIAndStdio(t *testing.T) {
 			const pin = `,"window":"42","pid":720`
 			const typing = pin + `,"action":"type_text"`
 			call("gui_act", typing+`,"text":"PRIVATE"`, "ERR_ELEMENT_STALE", "focus_ambiguous not_sent", "多个元素报告聚焦", "未发送按键", "gui_snapshot", "set_value")
+			target.incomplete.Store(true)
+			call("gui_snapshot", `,"window":"42"`, "", "uia-address")
+			call("gui_act", typing+`,"ref":"PRIVATE-old","text":"PRIVATE"`, "ERR_ELEMENT_STALE", "input_check_failed not_sent", "未发送按键")
+			call("gui_act", typing+`,"ref":"uia-address","text":"PRIVATE"`, "ERR_ELEMENT_STALE", "input_check_failed not_sent", "未发送按键")
+			if target.types.Load() != 1 {
+				t.Fatal("incomplete input binding reached provider")
+			}
+			target.incomplete.Store(false)
 			call("gui_act", typing+`,"ref":"PRIVATE-old","text":"PRIVATE"`, "ERR_ELEMENT_STALE", "ref_stale not_sent")
 			if target.types.Load() != 1 {
 				t.Fatal("stale ref reached provider or action replayed")
@@ -285,7 +301,7 @@ func TestBrowserFeedbackThroughCLIAndStdio(t *testing.T) {
 				if err != nil || !bytes.Contains(data, []byte("ERR_ELEMENT_STALE")) {
 					t.Fatal("missing code in audit")
 				}
-				for _, secret := range []string{"PRIVATE", "uia-address", "focus_ambiguous", "未发送按键", browserURL, "中文 +"} {
+				for _, secret := range []string{"PRIVATE", "uia-address", "focus_ambiguous", "input_check_failed", "未发送按键", browserURL, "中文 +"} {
 					if bytes.Contains(data, []byte(secret)) {
 						t.Fatal("unexpected detail in audit")
 					}
