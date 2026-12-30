@@ -284,7 +284,6 @@ export function SettingsPage({
             <Icon name="settings" size={19} />
             {t("settings.generalHeading")}
           </h2>
-          <OptionSwitch field="autostart" options={options} />
           <div className="settings-options">
             <div className="between settings-option-row">
               <b>{t("settings.themeLabel")}</b>
@@ -322,6 +321,7 @@ export function SettingsPage({
                 }}
               />
             </div>
+            <OptionSwitch field="autostart" options={options} />
             <div className="between settings-option-row">
               <b>{t("settings.closeLabel")}</b>
               <SegmentedControl

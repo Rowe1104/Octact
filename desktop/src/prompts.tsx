@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Btn, Icon, describe, toast, useI18n } from "./common.tsx";
-import { ProjectLinks, type DesktopOptions } from "./desktop-options.tsx";
+import type { DesktopOptions } from "./desktop-options.tsx";
 import { BusyButton } from "./feedback.tsx";
 import { nextPrompt, releaseSummary } from "./prompt-core.ts";
 import { formatUpdateFailure, type Updater } from "./update.tsx";
@@ -8,16 +8,15 @@ import { formatUpdateFailure, type Updater } from "./update.tsx";
 const QUIET_MS = 5000;
 
 function canShow() {
-  // Copy's manual fallback belongs to this card. Unmounting the card here
-  // would close its own dialog before the user could copy the URL.
-  const manualCopy = document.querySelector(".desktop-prompt dialog[open]");
+  // Tab may pass through search and form fields on the way to a visible
+  // prompt. Actual input still dismisses it. Never launch while editing.
   return (
     !document.hidden &&
     document.hasFocus() &&
     !document.querySelector(
-      'dialog[open]:not(.desktop-prompt dialog), .toast, [data-editing], main [aria-busy="true"], aside [aria-busy="true"]',
+      'dialog[open], .toast, [data-editing], header [aria-busy="true"], .scroll [aria-busy="true"], aside [aria-busy="true"]',
     ) &&
-    (!!manualCopy ||
+    (!!document.querySelector(".desktop-prompt") ||
       !document.activeElement?.matches(
         'input:not([type="checkbox"]), textarea, select, [contenteditable="true"]',
       ))
@@ -61,12 +60,24 @@ function useForegroundIdle(blocked: boolean) {
       if (
         shown &&
         (event.type === "pointermove" ||
-          (event instanceof KeyboardEvent && event.key === "Tab"))
+          event.type === "wheel" ||
+          event.type === "pointerdown" ||
+          (event instanceof KeyboardEvent &&
+            ["Tab", "Shift"].includes(event.key)))
       )
         return;
       reset();
     }
-    const events = ["pointerdown", "pointermove", "keydown", "wheel", "input"];
+    // Reclaim space only after click dispatch. Removing the prompt on
+    // pointerdown can move a scrolled target between press and release.
+    const events = [
+      "pointerdown",
+      "click",
+      "pointermove",
+      "keydown",
+      "wheel",
+      "input",
+    ];
     const observer = new MutationObserver(sync);
     observer.observe(document.body, {
       subtree: true,
@@ -137,7 +148,6 @@ export function DesktopPrompt({
     if (!kind || !idle || !canShow()) return;
     if (kind === "update") {
       attempted.current = true;
-      dismiss(true);
       return;
     }
     if (kind === claimed) presented.current = true;
@@ -190,11 +200,7 @@ export function DesktopPrompt({
       aria-labelledby="prompt-heading"
       data-kind={kind}
       onKeyDown={(event) => {
-        if (
-          event.key === "Escape" &&
-          !(event.target as Element).closest("dialog")
-        )
-          close();
+        if (event.key === "Escape") close();
       }}
     >
       <div className="prompt-heading">
@@ -221,51 +227,60 @@ export function DesktopPrompt({
       {!star && error && (
         <small role="alert">{describe(error.raw, locale)}</small>
       )}
-      {star ? (
-        <ProjectLinks options={options} onOpen={() => void open()} />
-      ) : (
-        <div className="row prompt-actions">
-          {update && (
-            <BusyButton
-              className="release-notes"
-              disabled={pending}
-              pending={updater.pendingAction === "open_release"}
-              loading={
-                updater.pendingLoading &&
-                updater.pendingAction === "open_release"
-              }
-              icon={<Icon name="external" />}
-              onClick={() => void updater.act("open_release")}
-            >
-              {t("update.notes")}
-            </BusyButton>
+      <div className="row prompt-actions">
+        {update && (
+          <BusyButton
+            className="release-notes"
+            disabled={pending}
+            pending={updater.pendingAction === "open_release"}
+            loading={
+              updater.pendingLoading && updater.pendingAction === "open_release"
+            }
+            icon={<Icon name="external" />}
+            onClick={() => void updater.act("open_release")}
+          >
+            {t("update.notes")}
+          </BusyButton>
+        )}
+        <BusyButton
+          disabled={pending}
+          pending={tasks.pending("snooze")}
+          loading={tasks.loading("snooze")}
+          busyLabel={t("common.saving")}
+          onClick={close}
+        >
+          {t(
+            update
+              ? "update.later"
+              : star
+                ? "settings.neverRemind"
+                : "settings.keepManual",
           )}
-          <BusyButton
-            disabled={pending}
-            pending={tasks.pending("snooze")}
-            loading={tasks.loading("snooze")}
-            busyLabel={t("common.saving")}
-            onClick={close}
-          >
-            {t(update ? "update.later" : "settings.keepManual")}
-          </BusyButton>
-          <BusyButton
-            className="primary"
-            disabled={pending}
-            pending={tasks.pending("auto_check")}
-            loading={tasks.loading("auto_check")}
-            busyLabel={t("common.saving")}
-            onClick={() => {
-              if (update) {
-                showDownload();
-                void updater.act("update_download");
-              } else void options.change("auto_check", true);
-            }}
-          >
-            {t(update ? "update.now" : "settings.enable")}
-          </BusyButton>
-        </div>
-      )}
+        </BusyButton>
+        <BusyButton
+          className="primary"
+          disabled={pending}
+          pending={tasks.pending(star ? "github" : "auto_check")}
+          loading={tasks.loading(star ? "github" : "auto_check")}
+          busyLabel={t(star ? "common.opening" : "common.saving")}
+          icon={star ? <Icon name="external" /> : undefined}
+          onClick={() => {
+            if (star) void open();
+            else if (update) {
+              showDownload();
+              void updater.act("update_download");
+            } else void options.change("auto_check", true);
+          }}
+        >
+          {t(
+            update
+              ? "update.now"
+              : star
+                ? "settings.visitGitHub"
+                : "settings.enable",
+          )}
+        </BusyButton>
+      </div>
     </section>
   );
 }

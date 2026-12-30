@@ -373,8 +373,7 @@ const zhCN = {
   "settings.closeTray": "最小化到系统托盘",
   "settings.closeExit": "直接退出 Octact",
   "settings.startup": "开机自启动",
-  "settings.startupHint":
-    "当前用户登录后启动 Octact。选择最小化到托盘且托盘可用时，将在后台启动。",
+  "settings.startupHint": "登录后启动。已选择托盘且托盘可用时在后台运行。",
   "settings.autoCheck": "自动检查更新",
   "settings.autoCheckHint": "每天检查一次正式版。下载和安装前会征求你的同意。",
   "settings.readFailed": "无法确认设置，请重新读取。",
@@ -386,6 +385,8 @@ const zhCN = {
   "settings.starInvite":
     "如果 Octact 帮到了你，欢迎在 GitHub 上点亮一颗 Star。",
   "settings.star": "Star on GitHub",
+  "settings.visitGitHub": "前往 GitHub",
+  "settings.neverRemind": "不再提醒",
   "settings.copyLink": "复制链接",
   "settings.optIn": "开启自动检查更新？",
   "settings.enable": "开启",
@@ -860,7 +861,7 @@ const enUS: Record<MessageKey, string> = {
   "settings.closeExit": "Quit Octact",
   "settings.startup": "Start at sign-in",
   "settings.startupHint":
-    "Start Octact when you sign in. It starts in the background if Minimize to tray is selected and the tray is available.",
+    "Start in the background when the tray is selected and available.",
   "settings.autoCheck": "Automatically check for updates",
   "settings.autoCheckHint":
     "Check for stable releases daily. Octact asks before downloading or installing.",
@@ -874,6 +875,8 @@ const enUS: Record<MessageKey, string> = {
   "settings.starInvite":
     "If Octact has helped you, consider giving it a star on GitHub.",
   "settings.star": "Star on GitHub",
+  "settings.visitGitHub": "Go to GitHub",
+  "settings.neverRemind": "Don’t remind me again",
   "settings.copyLink": "Copy link",
   "settings.optIn": "Automatically check for updates?",
   "settings.enable": "Enable",

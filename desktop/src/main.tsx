@@ -665,25 +665,25 @@ function App() {
             )}
           </div>
         </div>
+        <DesktopPrompt
+          updater={updater}
+          options={options}
+          blocked={
+            !cfg ||
+            !!error ||
+            !!notice ||
+            probing ||
+            !!themePending ||
+            !!verification ||
+            !!form.write ||
+            !!form.submitted ||
+            form.tasks.anyPending ||
+            setup.action.busy ||
+            Object.values(probes).some((probe) => probe.testing)
+          }
+          showDownload={() => settings("update")}
+        />
       </main>
-      <DesktopPrompt
-        updater={updater}
-        options={options}
-        blocked={
-          !cfg ||
-          !!error ||
-          !!notice ||
-          probing ||
-          !!themePending ||
-          !!verification ||
-          !!form.write ||
-          !!form.submitted ||
-          form.tasks.anyPending ||
-          setup.action.busy ||
-          Object.values(probes).some((probe) => probe.testing)
-        }
-        showDownload={() => settings("update")}
-      />
       <Toast />
     </>
   );

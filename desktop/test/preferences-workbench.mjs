@@ -32,6 +32,7 @@ async function load({
   width = 1000,
   height = 700,
   prefs = {},
+  hostCount = 0,
 } = {}) {
   const page = await browser.newPage({
     viewport: { width, height },
@@ -52,7 +53,7 @@ async function load({
   });
   await page.clock.install();
   await page.addInitScript(
-    ({ shell, theme, locale, prefs }) => {
+    ({ shell, theme, locale, prefs, hostCount }) => {
       localStorage.setItem("octact.locale", locale);
       const cfg = {
         name: "Lab",
@@ -171,6 +172,17 @@ async function load({
                       version: "v0.5.0",
                     },
                   },
+                  ...Array.from({ length: hostCount }, (_, i) => ({
+                    node_id: String(i + 1).repeat(64),
+                    alias: "Lab-" + (i + 1),
+                    online: true,
+                    os: "linux",
+                    arch: "amd64",
+                    connection: "quic",
+                    network_scope: "lan",
+                    transport_protocol: "quic",
+                    latency_ms: 3,
+                  })),
                 ]);
               case "window:preferences-status":
                 return send(state);
@@ -224,7 +236,7 @@ async function load({
       if (shell === "windows") window.chrome.webview = channel;
       else window.octactFrame = channel;
     },
-    { shell, locale, theme, prefs },
+    { shell, locale, theme, prefs, hostCount },
   );
   await page.goto(url, { timeout: 30000 });
   await page.locator("footer button:first-child:enabled").waitFor();
@@ -240,6 +252,55 @@ const card = (page) => page.locator(".desktop-prompt");
 const panel = (page) => page.locator("#settings-update");
 const button = (where, name) =>
   where.getByRole("button", { name, exact: true });
+async function assertReachable(page, target, label) {
+  const result = await target.evaluate((el) => {
+    const box = el.getBoundingClientRect();
+    const scroll = document
+      .querySelector("main .scroll")
+      .getBoundingClientRect();
+    const prompt = document
+      .querySelector(".desktop-prompt")
+      .getBoundingClientRect();
+    const hit = document.elementFromPoint(
+      box.x + box.width / 2,
+      box.y + box.height / 2,
+    );
+    return {
+      separate: scroll.bottom <= prompt.top,
+      visible: box.top >= scroll.top && box.bottom <= scroll.bottom + 1,
+      clickable: el.contains(hit),
+      promptVisible: prompt.bottom <= innerHeight && prompt.height > 0,
+    };
+  });
+  assert.ok(
+    Object.values(result).every(Boolean),
+    label + " " + JSON.stringify(result),
+  );
+  await target.click({ trial: true });
+  await card(page).waitFor();
+}
+
+async function openHostAction(page, target, field) {
+  await target.click();
+  await page.getByRole("dialog").locator(field).waitFor();
+  await page.keyboard.press("Escape");
+  await page.getByRole("dialog").waitFor({ state: "hidden" });
+  await idle(page);
+  assert.equal(
+    await card(page).count(),
+    0,
+    "the handled invitation must not reappear",
+  );
+}
+
+async function tabToPrompt(page) {
+  for (let i = 0; i < 48; i++) {
+    await page.keyboard.press("Tab");
+    if (await card(page).locator(".prompt-heading button:focus").count())
+      return;
+  }
+  assert.fail("Tab never reached the visible prompt");
+}
 async function idle(page) {
   await page.waitForTimeout(70);
   await page.clock.fastForward(5200);
@@ -483,26 +544,11 @@ try {
     .waitFor();
   assert.equal(await star.locator("dialog[open]").count(), 0);
   assert.equal(await card(star).locator(":focus").count(), 0);
-  await star.evaluate(() => {
-    window.fail["window:clipboard"] = "ERR_UNAVAILABLE";
-  });
-  await button(card(star), "Copy link").click();
-  await star.locator("dialog[open] textarea").waitFor();
-  assert.equal(
-    await star.locator("dialog[open] textarea").inputValue(),
-    "https://github.com/Rowe1104/Octact",
-  );
-  await star.keyboard.press("Escape");
-  await star.getByRole("dialog").waitFor({ state: "hidden" });
-  await button(card(star), "Copy link").click();
-  assert.equal(
-    await star.evaluate(() => window.copied),
-    "https://github.com/Rowe1104/Octact",
-  );
+  assert.equal(await button(card(star), "Copy link").count(), 0);
   await star.evaluate(() => {
     window.fail["window:open-github"] = "ERR_UPDATE_OPEN";
   });
-  await button(card(star), "Star on GitHub").click();
+  await button(card(star), "Go to GitHub").click();
   await star
     .locator(".toast")
     .getByText(/ERR_UPDATE_OPEN/)
@@ -510,7 +556,24 @@ try {
   await idle(star);
   assert.equal(await card(star).count(), 0);
   await settings(star);
-  await button(star.locator("#settings-about"), "Star on GitHub").click();
+  const about = star.locator("#settings-about");
+  await star.evaluate(() => {
+    window.fail["window:clipboard"] = "ERR_UNAVAILABLE";
+  });
+  await button(about, "Copy link").click();
+  await star.locator("dialog[open] textarea").waitFor();
+  assert.equal(
+    await star.locator("dialog[open] textarea").inputValue(),
+    "https://github.com/Rowe1104/Octact",
+  );
+  await star.keyboard.press("Escape");
+  await star.getByRole("dialog").waitFor({ state: "hidden" });
+  await button(about, "Copy link").click();
+  assert.equal(
+    await star.evaluate(() => window.copied),
+    "https://github.com/Rowe1104/Octact",
+  );
+  await button(about, "Star on GitHub").click();
   assert.deepEqual(await calls(star, "window:open-github"), [{}, {}]);
   assert.deepEqual(await calls(star, "window:claim-prompt"), [
     { kind: "star" },
@@ -536,18 +599,35 @@ try {
       prefs: { star_prompt: true },
     });
     const key = locale + "-" + theme + "-" + width + "-" + scale;
+    const en = locale === "en-US";
     await idle(p);
-    await button(card(p), "Star on GitHub").waitFor();
+    const visit = button(card(p), en ? "Go to GitHub" : "前往 GitHub");
+    const decline = button(card(p), en ? "Don’t remind me again" : "不再提醒");
+    await visit.waitFor();
+    assert.equal(await card(p).locator(".prompt-actions button").count(), 2);
+    const addFirst = p.locator(".empty .primary");
+    await assertReachable(p, addFirst, key + " Star");
     await shot(p, "star-" + key);
-    await button(card(p), "Star on GitHub").focus();
-    await p.keyboard.press("Escape");
+    await tabToPrompt(p);
+    await p.keyboard.press("Tab");
+    assert.ok(await decline.evaluate((el) => el === document.activeElement));
+    await p.keyboard.press("Tab");
+    assert.ok(await visit.evaluate((el) => el === document.activeElement));
+    if (width === 720) {
+      await p.keyboard.press("Shift+Tab");
+      await p.keyboard.press("Enter");
+    } else if (width === 390) {
+      await button(card(p), en ? "Close" : "关闭").click();
+    } else await p.keyboard.press("Escape");
     await idle(p);
     assert.equal(await card(p).count(), 0);
+    assert.deepEqual(await calls(p, "window:open-github"), []);
     await available(p);
     await idle(p);
     await card(p)
       .getByText(/v0.6.0/)
       .waitFor();
+    await assertReachable(p, addFirst, key + " update");
     await shot(p, "update-" + key);
     await button(
       card(p),
@@ -556,6 +636,14 @@ try {
     await card(p).waitFor({ state: "hidden" });
     await settings(p);
     await p.locator("#autostart:enabled").waitFor();
+    assert.deepEqual(
+      await p
+        .locator(".settings-options > *")
+        .evaluateAll((rows) =>
+          rows.map((row) => row.querySelector("input")?.id ?? "segment"),
+        ),
+      ["segment", "segment", "autostart", "segment"],
+    );
     await shot(p, "general-" + key);
     await p.locator(".settings-scroll").evaluate((el) => {
       el.scrollTop = el.scrollHeight;
@@ -564,6 +652,53 @@ try {
     assert.deepEqual(await calls(p, "window:claim-prompt"), [{ kind: "star" }]);
     await p.close();
   }
+  for (const [width, height, locale, hostCount] of [
+    [720, 480, "zh-CN", 0],
+    [390, 640, "en-US", 0],
+    [720, 480, "en-US", 6],
+    [390, 640, "zh-CN", 6],
+    [1194, 659, "zh-CN", 6],
+  ]) {
+    const p = await load({
+      width,
+      height,
+      locale,
+      hostCount,
+      theme: locale === "en-US" ? "light" : "dark",
+      prefs: hostCount
+        ? { star_prompt: true }
+        : { auto_check: false, auto_check_prompt: true },
+    });
+    await idle(p);
+    await card(p).waitFor();
+    const target = hostCount
+      ? p.locator(".host-open").last()
+      : p.locator(".empty .primary");
+    const name =
+      (hostCount ? "hosts-star-" : "empty-auto-check-") + locale + "-" + width;
+    if (hostCount) {
+      await p.locator(".hero button.primary").focus();
+      await tabToPrompt(p);
+      await p.keyboard.press("Shift+Tab");
+      assert.ok(
+        await p
+          .locator(".host-probe")
+          .last()
+          .evaluate((el) => el === document.activeElement),
+      );
+      await target.scrollIntoViewIfNeeded();
+    }
+    await assertReachable(p, target, name);
+    await shot(p, name);
+    await openHostAction(p, target, hostCount ? "h2" : "textarea[name=code]");
+    assert.deepEqual(await calls(p, "window:claim-prompt"), [
+      { kind: hostCount ? "star" : "auto_check" },
+    ]);
+    await p.close();
+  }
+  console.log(
+    "PASS empty and populated host actions open the intended dialogs, Tab traverses filters and reaches the prompt, no repeated claim",
+  );
   console.log(
     "PASS 100/125/150/200% scaling, narrow windows, both themes, locales, keyboard and reduced motion",
   );

@@ -1904,22 +1904,22 @@ progress {
 }
 
 .desktop-prompt {
-  position: fixed;
-  z-index: 3;
-  right: 20px;
-  bottom: 20px;
-  width: min(404px, calc(100vw - 40px));
-  max-height: calc(100dvh - 96px);
+  /* Reserve space below the main scrollport, including above mobile navigation. */
+  flex: none;
+  align-self: flex-end;
+  width: min(414px, calc(100% - 2 * var(--gap)));
+  margin: 10px var(--gap) 16px;
+  max-height: 40dvh;
   overflow: auto;
   overflow-wrap: anywhere;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 12px;
-  padding: 16px 18px;
+  gap: 10px;
+  padding: 12px 16px;
   background: var(--card);
   border: 1px solid var(--stroke);
   border-radius: 12px;
-  box-shadow: 0 6px 28px rgba(0, 0, 0, 0.2);
+  box-shadow: var(--card-shadow);
 }
 
 .prompt-heading {
@@ -1935,8 +1935,7 @@ progress {
   color: var(--accent);
 }
 
-.prompt-actions,
-.desktop-prompt .project-links {
+.prompt-actions {
   justify-content: flex-end;
   gap: 6px;
 }
@@ -1952,13 +1951,76 @@ progress {
   outline: 2px solid var(--accent);
 }
 
-@media (max-width: 530px) {
+@media (max-height: 700px) {
+  .scroll:has(+ .desktop-prompt) .empty.panel {
+    padding-block: 24px;
+  }
+}
+
+@media (max-height: 540px), (max-width: 530px) {
   .desktop-prompt {
-    bottom: 76px;
-    right: 12px;
-    width: calc(100vw - 24px);
-    max-height: calc(100dvh - 148px);
-    padding: 14px;
+    margin-block: 6px 10px;
+    padding: 9px 12px;
+    gap: 7px;
+  }
+
+  .prompt-actions button {
+    padding-inline: 8px;
+  }
+
+  .scroll:has(+ .desktop-prompt) .heading {
+    margin-block: 10px;
+  }
+
+  .scroll:has(+ .desktop-prompt) .hero {
+    padding-block: 6px 10px;
+  }
+
+  .scroll:has(+ .desktop-prompt) .facts {
+    margin-bottom: 8px;
+  }
+
+  .scroll:has(+ .desktop-prompt) .empty.panel {
+    padding: 12px;
+  }
+
+  .scroll:has(+ .desktop-prompt) .empty .row {
+    margin-top: 8px;
+  }
+}
+
+@media (min-width: 621px) and (max-height: 540px) {
+  .desktop-prompt {
+    width: min(720px, calc(100% - 2 * var(--gap)));
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+  }
+
+  .prompt-heading,
+  .desktop-prompt small,
+  .desktop-prompt[data-kind="update"] p,
+  .desktop-prompt[data-kind="update"] .prompt-actions {
+    grid-column: 1 / -1;
+  }
+
+  .scroll:has(+ .desktop-prompt) .heading > div:first-child {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    column-gap: 12px;
+  }
+
+  .scroll:has(+ .desktop-prompt) .empty.panel {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    column-gap: 12px;
+    text-align: left;
+  }
+
+  .scroll:has(+ .desktop-prompt) .empty .row {
+    grid-area: 1 / 2 / 4;
+    flex-direction: column;
+    margin: 0;
   }
 }
 
@@ -2429,18 +2491,6 @@ article code {
 }
 
 @media (min-width: 621px) and (max-height: 530px) {
-  .prefs .settings-general {
-    grid-template-columns: auto minmax(0, 1fr);
-  }
-
-  .settings-general > :not(h2, .desktop-option) {
-    grid-column: 1 / -1;
-  }
-
-  .settings-general .desktop-option {
-    justify-self: end;
-  }
-
   .settings-general .desktop-switch[title] small {
     position: absolute;
     clip-path: inset(50%);
@@ -2460,14 +2510,13 @@ article code {
   }
 
   .settings-options {
-    grid-template-columns: minmax(0, 0.96fr) minmax(0, 1.16fr) minmax(0, 1.24fr);
-    gap: 6px;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr);
+    gap: 4px 12px;
   }
 
   .settings-option-row {
     display: flex;
-    flex-direction: column;
-    align-items: stretch;
+    flex-wrap: nowrap;
     gap: 4px;
     min-height: 0;
     padding: 0;
@@ -2478,11 +2527,13 @@ article code {
     background: transparent;
   }
 
-  .settings-option-row b {
+  .settings-option-row b,
+  .desktop-switch label {
     font-size: 12.5px;
   }
 
   .settings-options .segment-equal {
+    width: auto;
     display: flex;
     padding: 2px;
     gap: 1px;
@@ -2536,6 +2587,10 @@ article code {
 }
 
 @media (max-width: 530px) {
+  .prompt-actions .release-notes svg:not(.oct-spinner) {
+    display: none;
+  }
+
   #root {
     display: flex;
     flex-direction: column-reverse;

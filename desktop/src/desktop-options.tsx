@@ -213,31 +213,6 @@ export function OptionSwitch({
   );
 }
 
-export function ProjectLinks({
-  options,
-  onOpen,
-}: {
-  options: DesktopOptions;
-  onOpen: () => void;
-}) {
-  const { t } = useI18n();
-  return (
-    <div className="row project-links">
-      <BusyButton
-        className="outline"
-        pending={options.tasks.pending("github")}
-        loading={options.tasks.loading("github")}
-        icon={<Icon name="external" />}
-        busyLabel={t("common.opening")}
-        onClick={onOpen}
-      >
-        {t("settings.star")}
-      </BusyButton>
-      <Copy label={t("settings.copyLink")} value={project} />
-    </div>
-  );
-}
-
 export function About({ options }: { options: DesktopOptions }) {
   const { t, locale } = useI18n();
   const error = options.tasks.error("github");
@@ -249,7 +224,19 @@ export function About({ options }: { options: DesktopOptions }) {
       </h2>
       <div className="about-content">
         <p>{t("settings.starInvite")}</p>
-        <ProjectLinks options={options} onOpen={() => void options.open()} />
+        <div className="row project-links">
+          <BusyButton
+            className="outline"
+            pending={options.tasks.pending("github")}
+            loading={options.tasks.loading("github")}
+            icon={<Icon name="external" />}
+            busyLabel={t("common.opening")}
+            onClick={() => void options.open()}
+          >
+            {t("settings.star")}
+          </BusyButton>
+          <Copy label={t("settings.copyLink")} value={project} />
+        </div>
         {error && (
           <Banner alert close={() => options.tasks.clearError("github")}>
             {describe(error.raw, locale)}
