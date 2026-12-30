@@ -1328,14 +1328,24 @@ func (e *Engine) dispatch(ctx context.Context, source, action string, data json.
 		return result{"format": a.Format, "content": text}, nil
 
 	case "integration_status":
-		if err := decodeStrict(data, &struct{}{}); err != nil {
+		var args map[string]any
+		if err := decodeStrict(data, &args); err != nil {
 			return nil, err
+		}
+		locale := ports.SystemLocale(e.native)
+		if len(args) != 0 {
+			value, _ := args["locale"].(string)
+			if len(args) != 1 || (value != "zh-CN" && value != "en-US") {
+				return nil, protocol.ErrParams
+			}
+			locale = value
 		}
 		m, err := setup.Current()
 		if err != nil {
 			return nil, config.ErrInvalid
 		}
 		m.InstanceDir = e.setupInstanceDir()
+		m.Locale = locale
 		return m.Status(localapi.MCPURL(ctx)), nil
 	case "setup_apply", "setup_remove":
 		var req setup.Request

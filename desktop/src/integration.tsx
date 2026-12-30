@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect } from "react";
 import {
   api,
   Banner,
@@ -7,11 +7,11 @@ import {
   describe,
   Icon,
   Modal,
-  native,
   Toolbar,
   useAction,
   useI18n,
 } from "./common.tsx";
+import type { Locale } from "./i18n.ts";
 import { Connection, Capacity } from "./home.tsx";
 import {
   checkSetup,
@@ -44,30 +44,33 @@ type FeedbackItem =
 
 export function IntegrationPage() {
   const { locale, t } = useI18n();
-  const [info, set] = useState<Integration>(),
+  const [snapshot, set] = useState<{ locale: Locale; info: Integration }>(),
+    [revision, refresh] = useState(0),
+    [loading, pending] = useState(true),
+    [readError, fail] = useState<{ raw: unknown; dismissed?: boolean }>(),
     [remove, ask] = useState<Client>(),
     [feedback, notify] = useState<FeedbackItem[]>();
-  const { busy, run, error } = useAction();
-  async function load() {
-    set(await api("integration_status"));
-  }
+  const { busy: changing, run, error } = useAction();
+  const busy = changing || loading;
+  const info = snapshot?.info;
   useEffect(() => {
-    void run(load);
-  }, []);
-  const lastLocale = useRef(locale);
-  useEffect(() => {
-    if (native || lastLocale.current === locale) return;
-    lastLocale.current = locale;
     let ignore = false;
-    void api("integration_status")
-      .then((next) => {
-        if (!ignore) set(next);
+    pending(true);
+    fail(undefined);
+    void api("integration_status", { locale })
+      .then((info) => {
+        if (!ignore) set({ locale, info });
       })
-      .catch(() => {});
+      .catch((raw: unknown) => {
+        if (!ignore) fail({ raw });
+      })
+      .finally(() => {
+        if (!ignore) pending(false);
+      });
     return () => {
       ignore = true;
     };
-  }, [locale]);
+  }, [locale, revision]);
 
   const eligible = info?.clients.filter((c) => c.detected && !c.error) ?? [];
   const [expanded, expand] = useState("");
@@ -107,7 +110,7 @@ export function IntegrationPage() {
           }
         }
         notify(items);
-        await load();
+        refresh((n) => n + 1);
       } finally {
         ask(undefined);
       }
@@ -146,7 +149,7 @@ export function IntegrationPage() {
           title={t("integration.redetect")}
           icon="refresh"
           disabled={busy}
-          onClick={() => run(load)}
+          onClick={() => refresh((n) => n + 1)}
         />
         <Btn
           className="primary"
@@ -163,6 +166,11 @@ export function IntegrationPage() {
       </div>
       <small>{t("integration.mcpOptionalNote")}</small>
       {error}
+      {readError && !readError.dismissed && (
+        <Banner alert close={() => fail({ ...readError, dismissed: true })}>
+          {describe(readError.raw, locale)}
+        </Banner>
+      )}
       {message && (
         <Banner alert={message.alert} close={() => notify(undefined)}>
           {message.text}
@@ -319,26 +327,36 @@ export function IntegrationPage() {
               </div>
             </Modal>
           )}
-          <Quick data={info} />
+          <Quick
+            data={info}
+            prompt={
+              snapshot.locale === locale ? info.ai_install_prompt : undefined
+            }
+            translating={snapshot.locale !== locale && !readError}
+          />
           <Catalog data={info} />
         </>
       )}
     </>
   );
 }
-function Quick({ data }: { data: Integration }) {
-  const { t } = useI18n();
+function Quick({
+  data,
+  prompt,
+  translating,
+}: {
+  data: Integration;
+  prompt?: string;
+  translating: boolean;
+}) {
+  const { locale, t } = useI18n();
   const [tab, select] = useState(0);
   const labels = [
     t("integration.tabPrompt"),
     t("integration.tabJson"),
     t("integration.tabToml"),
   ];
-  const text = [
-    data.ai_install_prompt,
-    data.mcp_json_snippet,
-    data.mcp_toml_snippet,
-  ][tab];
+  const text = [prompt, data.mcp_json_snippet, data.mcp_toml_snippet][tab];
   return (
     <section className="panel quick" id="quick" tabIndex={-1}>
       <div className="between">
@@ -356,12 +374,20 @@ function Quick({ data }: { data: Integration }) {
           ))}
         </div>
         <Copy
+          key={tab === 0 ? locale : tab}
           primary
           label={t("integration.copySnippet", { label: labels[tab] })}
           value={text}
         />
       </div>
-      <pre>{text || t("integration.snippetUnavailable")}</pre>
+      <pre>
+        {text ||
+          t(
+            tab === 0 && translating
+              ? "integration.loadingPrompt"
+              : "integration.snippetUnavailable",
+          )}
+      </pre>
     </section>
   );
 }

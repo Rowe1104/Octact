@@ -36,7 +36,7 @@ octact audit --host build-linux --limit 10
 {"mcpServers":{"octact":{"command":"/usr/lib/octact-desktop/octact","args":["mcp"]}}}
 ```
 
-Codex 使用 TOML。Linux CLI 独立版请将路径换为 `/usr/bin/octact`。
+Codex 使用 TOML。Linux CLI 的 deb 使用 `/usr/bin/octact`。静态版填实际绝对路径，例如 `/home/alice/.local/bin/octact` 或 `/usr/local/bin/octact`，自定义前缀时填该目录下的 `bin/octact`。
 
 ```toml
 [mcp_servers.octact]

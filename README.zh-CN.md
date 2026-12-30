@@ -59,18 +59,29 @@ flowchart LR
 
 ### 选择下载包
 
-在[正式发布页](https://github.com/Rowe1104/Octact/releases/latest)为每台机器选**一个**包。桌面版已含 CLI。`<tag>` 保留前缀 `v`，`<arch>` 选 `amd64`（x64）或 `arm64`。用同一版本的 `SHA256SUMS` 核对文件。
+<!-- octact:download:start -->
+源码快照 **v0.4.0** · [最新正式版](https://github.com/Rowe1104/Octact/releases/latest) · [同版发布页（发布后可用）](https://github.com/Rowe1104/Octact/releases/tag/v0.4.0)
 
-| 版本 | Windows | Linux |
+> [!IMPORTANT]
+> **从 v0.3.0 升级** · **请手动升级。** 新增 Linux 归档会让各平台 v0.3.0 更新器报 `ERR_UPDATE_INVALID`。备份实例数据和客户端配置，退出 Octact 并停止 MCP 进程。选用与原版相同的类型和架构，核对 `SHA256SUMS`。Windows 运行安装程序并沿用原目录，Linux 安装对应的 `.deb`。协议仍为 v2。重启后核对版本、主机和 MCP 路径。
+
+每台机器选一个包，桌面版已含 CLI。`<arch>` 选 `amd64`（x64）或 `arm64`（AArch64）。请核对同版 `SHA256SUMS`。
+
+| Platform / 平台 | Desktop / 桌面版 | CLI / 命令行 |
 | --- | --- | --- |
-| 桌面版 | `Octact-desktop-<tag>-windows-<arch>-Setup.exe` | `Octact-desktop-<tag>-linux-<arch>.deb` |
-| CLI / 无头服务 | `Octact-cli-<tag>-windows-<arch>-Setup.exe` | `Octact-cli-<tag>-linux-<arch>.deb`<br>`Octact-cli-<tag>-linux-<arch>.tar.gz`（静态） |
+| Windows | `Octact-desktop-v0.4.0-windows-<arch>-Setup.exe` | `Octact-cli-v0.4.0-windows-<arch>-Setup.exe` |
+| Debian / Ubuntu | `Octact-desktop-v0.4.0-linux-<arch>.deb` | `Octact-cli-v0.4.0-linux-<arch>.deb` |
+| Linux (static / 静态) | — | `Octact-cli-v0.4.0-linux-<arch>.tar.gz` |
 
-**v0.3.0 发布时尚无静态归档。** 请使用该版[安装包](docs/install.md)，或选择列出对应架构 `.tar.gz` 的后续正式版。运行前请先审阅 [Linux CLI 安装脚本](scripts/install.sh)。脚本默认选择最新正式版，在有 dpkg 的 Debian 及其衍生版上使用 `.deb`，其他环境使用静态归档。
+Linux CLI · 审阅[同版脚本](https://github.com/Rowe1104/Octact/blob/v0.4.0/scripts/install.sh)并保存为 `install.sh`。有 dpkg 的 Debian 系默认选 deb，其他环境选静态归档。
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/Rowe1104/Octact/main/scripts/install.sh | sh
+sh install.sh --version v0.4.0 --dry-run &&
+  sh install.sh --version v0.4.0
 ```
+<!-- octact:download:end -->
+
+路径与卸载方式见[安装指南](docs/install.md)。
 
 ### 1. 在每台机器上启动节点
 
@@ -117,7 +128,7 @@ octact setup --agent codex
 ## MCP 工具
 
 <details>
-<summary>当前主干 · 23 个工具、3 项资源、1 个资源模板、4 个提示词和 5 个可选 Skills</summary>
+<summary>源码快照 · 23 个工具、3 项资源、1 个资源模板、4 个提示词和 5 个可选 Skills</summary>
 
 | 用途 | 工具名 |
 | --- | --- |
@@ -155,12 +166,22 @@ octact setup --agent codex
 
 - **像保护密码一样保护连接码。** 节点使用 TLS 1.3，绑定证书 SHA-256 指纹，并用 256 位随机访问密钥认证。不要把连接码交给 AI 或贴进 Issue。删除主机只清除本机记录。撤销旧码时，在签发端运行 `octact reset-token`，私下重新分发新码。组网密钥若泄露，须在所有成员上同步更换。
 - **谨慎选择节点运行账户。** 命令和文件操作受该账户的系统权限约束。Octact 不提供逐操作审批或目录限制。可读的脱敏审计记录来源、方向、目标、操作、耗时与结果。分享前请再隐藏主机名和路径。
-- **确认节点何时退出。** 当前 `main` 在托盘可用时默认关窗后继续运行。从托盘选择「退出 Octact」可优雅停服。没有可用托盘时关窗即退出。详见[桌面指南](docs/desktop.md)。
+- **确认节点何时退出。** 在托盘可用时默认关窗后继续运行。从托盘选择「退出 Octact」可优雅停服。没有可用托盘时关窗即退出。详见[桌面指南](docs/desktop.md)。
 
 ## 路线图
 
-- **[v0.3.0 已交付](CHANGELOG.md)** · v2 协议、多机 MCP 与 Skills、四目标桌面和 CLI 安装包，以及兼容节点间的增量传输与断点续传。
-- **v0.3.0 之后已合入 `main`** · 扩展 Computer Use、控制端可选 Skills、桌面中英文切换与 Linux 静态 CLI 打包。
+- **[v0.3.0 历史版本](CHANGELOG.md)** · v2 协议、多机 MCP 与 Skills、四目标桌面和 CLI 安装包，以及兼容节点间的增量传输与断点续传。
+
+<!-- octact:highlights:start -->
+### v0.4.0
+
+- 桌面版可切换中英文，新增设置页和入站连接提示，改进在线更新。有托盘时，默认关窗后节点继续运行，请从托盘退出。
+- MCP 无需 Skills 即可引导桌面操作。Windows 支持恢复窗口和 `gui_wait` 只读复核。实测自动获焦后拖拽未落笔，自动绘制未通过，跨屏拖拽未测。
+- Linux 新增静态 CLI 归档和安装脚本。Windows 安装向导支持中英文，可选启动桌面版和创建快捷方式。双语指南已更新，新增问题模板和贡献指南。
+<!-- octact:highlights:end -->
+
+### 后续计划
+
 - **规划中** · 改进跨网诊断，在更多真实环境中验证连通性和客户端配置兼容性。[路线图与验收条件](docs/product/roadmap.md)
 
 ## 参与贡献

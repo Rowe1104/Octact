@@ -28,7 +28,7 @@ func sameCleanPath(a, b string) bool {
 
 func runV2(ctx context.Context, h ports.Host, args []string, in io.ReadCloser, out io.Writer) error {
 	if args[0] == "setup" {
-		return runSetup(args[1:], out)
+		return runSetup(h, args[1:], out)
 	}
 	if args[0] == "mcp" {
 		if len(args) == 3 && args[1] == "--instance-dir" && filepath.IsAbs(args[2]) && filepath.Clean(args[2]) == args[2] {
@@ -77,7 +77,7 @@ func runV2(ctx context.Context, h ports.Host, args []string, in io.ReadCloser, o
 	}
 }
 
-func runSetup(args []string, out io.Writer) error {
+func runSetup(h ports.Host, args []string, out io.Writer) error {
 	mode, value, err := cli.Setup(args)
 	if err != nil {
 		return err
@@ -103,6 +103,7 @@ func runSetup(args []string, out io.Writer) error {
 	case "--list":
 		return enc.Encode(m.List())
 	case "--prompt":
+		m.Locale = ports.SystemLocale(h)
 		_, err = fmt.Fprintln(out, m.Prompt())
 		return err
 	}

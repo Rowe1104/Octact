@@ -3,6 +3,8 @@ import json
 import os
 import re
 import subprocess
+import sys
+import tempfile
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
@@ -77,9 +79,22 @@ def verify(path):
                 raise ValueError(f"missing anchor in {path}: {link}")
 
 
+def check_snapshot(base):
+    # Only trusted base files are imported, even for a synthetic merge checkout.
+    with tempfile.TemporaryDirectory() as folder:
+        for name in ("version", "bundle", "installers", "icons", "sync_docs"):
+            data = git("cat-file", "blob", f"{base}:packaging/release/{name}.py")
+            Path(folder, name + ".py").write_bytes(data)
+        subprocess.run([sys.executable, "-I", "-B", "-c",
+                        "import sys; sys.path.insert(0, sys.argv[1]); import sync_docs; sync_docs.sync()",
+                        folder], check=True)
+
+
 if __name__ == "__main__":
     event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())
     changed = classify(event["pull_request"], os.environ["GITHUB_SHA"])
+    if changed:
+        check_snapshot(event["pull_request"]["base"]["sha"])
     for name in sorted(changed):
         verify(Path(name))
         print("Checked", name)

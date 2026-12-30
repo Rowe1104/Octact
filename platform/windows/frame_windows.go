@@ -90,6 +90,14 @@ func enableCaption(settings *webCOM) bool {
 
 func (s *webSurface) Window(action string) {
 	switch action {
+	case "locale:zh-CN", "locale:en-US":
+		lang := english
+		if action == "locale:zh-CN" {
+			lang = chinese
+		}
+		if s.tray.language.Swap(uint32(lang)) != uint32(lang) && s.hwnd != 0 {
+			win("PostMessageW", s.hwnd, trayUpdate, 0, 0)
+		}
 	case "show":
 		win("PostMessageW", s.hwnd, trayShow, 0, 0)
 	case "light", "dark":

@@ -119,6 +119,9 @@ function App() {
   useEffect(() => {
     document.documentElement.classList.toggle("light", light);
   }, [light]);
+  useEffect(() => {
+    if (native) window.octact!.setLocale(locale);
+  }, [locale]);
   const pageTitle = t(pageKeys[page]);
   useEffect(() => {
     applyDocumentLocale(locale, pageTitle);

@@ -9,6 +9,7 @@ go mod download
 go mod verify
 go vet ./...
 go test -count=1 ./...
+python -B packaging/release/sync_docs.py --check
 python -B packaging/validate.py
 python -B -m unittest discover -s packaging -v
 python -B -m unittest discover -s packaging/release -v
@@ -35,7 +36,7 @@ packaging/desktop.py 对 gui-helper、portal.py、x11.so 分别计算 SHA-256 �
 
 ## 本地安装包构建
 
-在目标系统上使用干净的输出目录，先在隔离 Python 环境安装 `Pillow==11.0.0`。以下示例在 Linux amd64 运行。CLI 的内部中间包使用经过双清单校验的静态文件，必须在 `pnpm native` 重建 dist 之前生成。只分发 dist/installers 内的安装程序，禁止将中间归档上传到 Release。
+在目标系统上使用干净的输出目录，先在隔离 Python 环境安装 `Pillow==11.0.0`。以下示例在 Linux amd64 运行。CLI 的内部中间包使用经过双清单校验的静态文件，必须在 `pnpm native` 重建 dist 之前生成。只分发 dist/installers 内的安装程序和 Linux 静态 CLI 归档。正式流程从两份 CLI deb 的已验证载荷重新生成同格式归档。禁止将中间归档上传到 Release。
 
 ```sh
 sha=$(git rev-parse HEAD)

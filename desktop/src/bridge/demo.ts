@@ -144,15 +144,15 @@ export function createDemo(): Call {
       mcp_http_url: "http://127.0.0.1:17680/v2/mcp",
       ai_install_prompt: (en
         ? [
-            "Connect Octact for the requested client and scope. Standard stdio MCP works standalone; Skills are optional controller guides.",
-            "Using /opt/octact/octact, run setup --list to check clients and config paths.",
-            'For MCP only, merge the JSON or TOML snippet with that binary path and args ["mcp"], preserving existing config.',
-            "Only run setup --agent <ID> when Skills are also requested; one-click install includes both MCP and Skills.",
-            "Reload the client, call hosts_list to verify aliases, and summarize the result.",
+            "Connect Octact for the requested client and scope. Standard stdio MCP works standalone. Skills are optional guides for the controller.",
+            'Using the executable "/opt/octact/octact", run setup --list to check clients and configuration paths.',
+            'For MCP only, merge the JSON or TOML snippet into the existing configuration. Use the path above for command and ["mcp"] for args. Preserve all existing settings.',
+            "Only run setup --agent <ID> when Skills are also requested. One-click installation includes both MCP and Skills.",
+            "Reload the client, call hosts_list to verify aliases, and summarize the result in English.",
           ]
         : [
             "按用户指定的客户端和范围接入 Octact。标准 stdio MCP 可单独使用，Skills 是控制端可选指南。",
-            "使用可执行文件 /opt/octact/octact，运行 setup --list 核对客户端和配置路径。",
+            '使用可执行文件 "/opt/octact/octact"，运行 setup --list 核对客户端和配置路径。',
             '只接入 MCP 时，按客户端格式合入 JSON 或 TOML，command 用上述路径，args 为 ["mcp"]，保留已有配置。',
             "仅在用户要求同时安装 Skills 时运行 setup --agent <ID>，一键安装默认合装 MCP 与 Skills。",
             "重载客户端后调用 hosts_list 核对别名，用中文汇总结果。",
@@ -451,7 +451,13 @@ export function createDemo(): Call {
         generation++;
         return { ok: true };
       case "integration_status":
-        return buildIntegration(getLocale());
+        if (
+          a.locale !== undefined &&
+          a.locale !== "zh-CN" &&
+          a.locale !== "en-US"
+        )
+          throw Error("ERR_INVALID_PARAMS");
+        return buildIntegration(a.locale ?? getLocale());
       case "setup_apply":
       case "setup_remove": {
         const selected = clients.filter(

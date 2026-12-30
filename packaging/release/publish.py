@@ -12,6 +12,7 @@ import time
 import zipfile
 
 import bundle
+import sync_docs
 from bundle import TARGETS, digest, filename, sums, unique
 from version import GENERATED, REPO, STABLE, checked_notes, git, planned_notes, require
 
@@ -112,6 +113,7 @@ def ci(env):
     published, existing = history(tag)
     require(not existing, "tag already has a release")
     planned_notes(tag, sha, published)
+    sync_docs.sync(expected=tag)
     main_ci(sha)
     check_ref(tag, sha)
 
@@ -304,11 +306,7 @@ Desktop includes the CLI. For headless Linux, choose the static CLI.
 
 ### Choose a download / 选包速查
 
-| Platform / 平台 | Desktop / 桌面版 | CLI / 命令行 |
-| --- | --- | --- |
-| Windows | `Octact-desktop-{tag}-windows-<arch>-Setup.exe` | `Octact-cli-{tag}-windows-<arch>-Setup.exe` |
-| Debian / Ubuntu | `Octact-desktop-{tag}-linux-<arch>.deb` | `Octact-cli-{tag}-linux-<arch>.deb` |
-| Linux (static / 静态) | — | `Octact-cli-{tag}-linux-<arch>.tar.gz` |
+{sync_docs.matrix(tag)}
 
 Choose `amd64` (x64) or `arm64` (AArch64). Verify manual downloads against `SHA256SUMS`.
 按架构选包，手动下载后请核对同版 `SHA256SUMS`。
@@ -324,10 +322,7 @@ curl -fsSL https://raw.githubusercontent.com/{REPO}/{sha}/scripts/install.sh -o 
 
 After review / 审阅脚本后执行
 
-```sh
-sh install.sh --version {tag} --dry-run &&
-  sh install.sh --version {tag}
-```"""
+{sync_docs.commands(tag)}"""
     # The updater shows only the first 2048 bytes. Keep migration advice first.
     parts = [reviewed, intro] if reviewed else [intro]
     if marker:

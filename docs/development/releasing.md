@@ -6,8 +6,16 @@
 
 1. 仓库所有者核对默认分支为受保护的 main，正式标签规则禁止更新和删除，Settings 中已开启不可变发布。内置令牌没有[管理读取权限](https://docs.github.com/en/rest/repos/repos#check-if-immutable-releases-are-enabled-for-a-repository)，无法在公开前查询该设置。工作流核验历史正式版不可变，公开后检查新版本的 `immutable`。历史状态不能保证当前开关仍开启。
 2. 从完整远端历史和**已公开的稳定 Release** 推导版本。根目录 CHANGELOG.md 保留历史原文，顶部为 `## vX.Y.Z` 和非空说明。使用 [version.py](../../packaging/release/version.py) 核对生成的提交记录。每段是无前导零的十进制整数，最大 65535。首版为 v0.1.0，后续按非合并提交的最高变更级别递增，破坏性变更升主版本，feat 升次版本，fix、perf、revert 升补丁。单纯流程调整用 `ci(release): ...`，不新增发布项。
-3. 本地离线建议默认考虑全部已合并标签。存在未发布或已撤销的标签时，在独立副本中核实远端 Release 和标签，向 `--published` 列出全部已公开的稳定版本。例如 `python -B packaging/release/version.py --published v0.1.0 v0.2.0`。需要更新说明时加 `--write`，审阅后合入主干。Actions 自动分页读取正式版，排除草稿、预发布和本次标签，检查版本、历史和生成段完全一致。不要复用或移动旧标签。
+3. 本地离线建议默认考虑全部已合并标签。存在未发布或已撤销的标签时，在独立副本中核实远端 Release 和标签，向 `--published` 列出全部已公开的稳定版本。先核对本地标签与远端提交完全相同。按下节准备说明并审阅差异后合入主干。Actions 自动分页读取正式版，排除草稿、预发布和本次标签，检查版本、历史和生成段完全一致。不要复用或移动旧标签。
 4. 等待目标 main 提交的 push CI 成功，须有 `checks` 和四个 [native 任务](../../packaging/release/publish.py)。所有者在该提交上新建并单独推送一个受保护的轻量标签 `vX.Y.Z`。发布期间让 main 保持在该 SHA，避免同时发布多个版本。
+
+## 准备双语快照
+
+在完整历史上运行 `python -B packaging/release/version.py` 查看计划。若指定 `--published`，两次运行都传入同一份完整的稳定版本列表。无可发布提交时不新增版本。
+
+1. 只在 [CHANGELOG](../../CHANGELOG.md) 顶部新增计划版本段。沿用 v0.4.0 格式，`## vX.Y.Z` 下依次写 `### Upgrade from vA.B.C / 从 vA.B.C 升级`（上一正式版）、英文和中文各一段，再写 `### Highlights / 主要变化`。各段间空一行，每条亮点用相邻两行 `- ` 列出英文、中文。先写迁移风险，总计不超过 2048 UTF-8 字节。人工复核译义、实测范围和兼容限制。
+2. `python -B packaging/release/version.py --write` 校验历史，更新提交记录，并同步双语 README、文档索引、安装、桌面、升级和 server.json 版本。仅重刷快照可运行 `python -B packaging/release/sync_docs.py --write`。保留 `<!-- octact:… -->` 边界，标记外内容手工维护。版本入口对应源码快照，标签公开前链接可能尚不可用。线上稳定版以 [Latest](https://github.com/Rowe1104/Octact/releases/latest) 为准。
+3. `python -B packaging/release/sync_docs.py --check` 离线只读显示差异。纯文档 PR 由基线程序检查，其余 PR 和主干运行公共检查，标签计划再核对目标版本。合并前复核两种语言、选择矩阵、同版脚本与摘要。静态包内含英文 README，桌面包内含桌面指南，源码包按标签提交归档。发布后的文档修订只进入主干与后续包。
 
 ## 从标签到候选
 
@@ -41,6 +49,12 @@
 - `publish` 单独获得 `contents: write` 与 `actions: read`，仅脚本步骤显式接收内置令牌。再次验证来源和候选绑定后，在内存中核对 ZIP 和十一项校验和。凭据只交给固定 GitHub API 的 gh 子进程。旧本机入口仍限制为所有者本机身份，禁止在 Actions 使用，不能接管机器人草稿。
 - 每次写入前复查主干、CI、标签、候选和同名发布。由 github-actions[bot] 创建唯一草稿，正文含审核说明、源码 SHA 和候选绑定。逐个核对名称、上传状态、长度、摘要。全部吻合后仅一次切换为正式版和 Latest。随后检查标签、不可变属性、正文、Latest 和匿名可见的资产目录，并从公开链接下载十二个文件逐字节比对。
 
+## 发布后的只读复核
+
+公开下载回验成功后，独立的 [Octact release audit](../../.github/workflows/audit-release.yml) 以 `contents: read` 核对轻量标签、发布来源、正式不可变状态、正文、线上文档、资产目录及公开 SHA256SUMS 与 API 摘要。验证器从受保护主干运行，只读取标签数据。它直接依赖 publish 成功，避免依赖内置令牌产生的 [Release 事件](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow)。
+
+仅此复核失败时，所有者在受保护 main 上手动运行 **Octact release audit**，输入原标签和已审核的完整 SHA。也可在完整、已核准的主干检出中用 `python -B packaging/release/audit_release.py --tag vX.Y.Z --sha <完整提交>` 只读复核。不会重新发布或登记。主干前移后仍按原提交比对，已有更高正式版时只报告历史快照。v0.4.0 的原始提交尚无生成标记，仅核对旧快照。复核不代替发布时十二份文件的逐字节回验。
+
 ## 失败与恢复
 
 | 现象 | 处理 |
@@ -57,7 +71,7 @@
 
 [server.json](../../server.json) 使用 [2025-12-11 正式 schema](https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json)。Octact 随 GitHub Release 二进制分发，按[官方手动安装规则](https://github.com/modelcontextprotocol/registry/blob/v1.8.53/docs/reference/server-json/official-registry-requirements.md#installation-or-connection-information)用 HTTPS `websiteUrl` 指向客户端接入指南。安装后用 `octact setup` 或绝对路径加 `mcp` 参数启动 stdio。没有独立包或公网 MCP 地址，省略 `packages` 和 `remotes`。本机认证接口与令牌不得写入登记信息。
 
-1. 发版前把 `version` 同步到 CHANGELOG 首个稳定版本，去掉 v。运行 `python -B -m unittest discover -s packaging/release -p test_registry.py` 离线核对。手动检查公开指南、仓库所有权和命名空间 `io.github.rowe1104/octact`。
+1. 发版前核对自动同步的 `version` 与 CHANGELOG 首个稳定版本一致（去掉 v）。GitHub 发布不代表 Registry 已登记。运行 `python -B -m unittest discover -s packaging/release -p test_registry.py` 离线核对。手动检查公开指南、仓库所有权和命名空间 `io.github.rowe1104/octact`。
 2. 所有者在受保护的 main 手动运行 [Publish Octact to MCP Registry](../../.github/workflows/publish-mcp.yml)，填入带 v 的标签并保留 `dry_run=true`。先核对版本，按[官方流程](https://modelcontextprotocol.io/registry/github-actions)验证固定版发布器的 Sigstore 签名，再将公开元数据送到 Registry 执行 `validate`。演练不登录、不登记，允许在打标签前运行。
 3. 取得登记授权后，在 main 仍指向标签提交、同版稳定 Release 已公开且不可变时，关闭 dry run 再运行。仅此路径使用 GitHub OIDC 登录并发布。核对 Registry 中名称、版本和安装链接，响应不明时先查询已有记录。
 4. 首次演练与登记通过前保持独立手动触发。日后若获准联动，可将登记步骤封装为可复用工作流，由 publish.yml 在公开下载回验成功后单独调用，传入已验证的标签和提交，保留来源校验及最小权限。直接监听标签推送会早于正式资产可用。

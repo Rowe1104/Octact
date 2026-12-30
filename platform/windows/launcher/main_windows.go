@@ -21,7 +21,12 @@ func main() {
 	}
 	if !start() {
 		title, _ := syscall.UTF16PtrFromString("Octact")
-		text, _ := syscall.UTF16PtrFromString("ERR_UNAVAILABLE · octact-cli.exe 缺失、已更改或无法启动")
+		id, _, _ := syscall.NewLazyDLL("kernel32.dll").NewProc("GetUserDefaultUILanguage").Call()
+		message := "ERR_UNAVAILABLE · octact-cli.exe is missing, has changed, or could not start"
+		if id&0x3ff == 0x04 {
+			message = "ERR_UNAVAILABLE · octact-cli.exe 缺失、已更改或无法启动"
+		}
+		text, _ := syscall.UTF16PtrFromString(message)
 		syscall.NewLazyDLL("user32.dll").NewProc("MessageBoxW").Call(0, uintptr(unsafe.Pointer(text)), uintptr(unsafe.Pointer(title)), 16)
 		os.Exit(50)
 	}
