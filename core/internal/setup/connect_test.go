@@ -93,6 +93,92 @@ func TestDiagnosticLineOnly(t *testing.T) {
 	}
 }
 
+func TestDesktopComputerUseV040(t *testing.T) {
+	const name = "octact-computer-use"
+	// Exact skills/octact-computer-use/SKILL.md from the v0.4.0 tag.
+	original := get(t, filepath.Join("testdata", "computer-use-v0.4.0.txt"))
+	if managedPrevious("octact-setup", []byte(original)) {
+		t.Fatal("accepted the old guide under a different name")
+	}
+	for _, op := range []string{"upgrade", "remove", "retry", "edited", "shared"} {
+		t.Run(op, func(t *testing.T) {
+			m := sandbox(t)
+			m.RequireDetected = true
+			m.Home = filepath.Join(m.Home, "工作区 & β")
+			index := 2 // Codex
+			if op == "shared" {
+				index = 0 // Orca shares its skills with Antigravity.
+			}
+			c := m.List()[index]
+			apply := func(req Request, remove bool, want string) Result {
+				t.Helper()
+				res, err := m.Change(req, remove)
+				if err != nil || len(res.Results) != 1 || res.Results[0].Error != want {
+					t.Fatalf("remove=%v want=%q result=%+v err=%v", remove, want, res, err)
+				}
+				return res.Results[0]
+			}
+			if op == "shared" {
+				put(t, c.ConfigPath, "{}")
+				put(t, m.List()[4].ConfigPath, "{}")
+				apply(Request{Agent: "antigravity", InstallMCP: true}, false, "")
+			} else {
+				put(t, c.ConfigPath, "model='demo'\n")
+			}
+			// A failed uninstall may already have removed MCP and all other guides.
+			if op != "retry" {
+				apply(Request{c.ID, true, true}, false, "")
+			}
+			config := get(t, c.ConfigPath)
+			path := filepath.Join(c.SkillsDir, name, "SKILL.md")
+			notes := filepath.Join(filepath.Dir(path), "个人笔记")
+			put(t, notes, "keep")
+			put(t, path, original)
+			req := Request{Agent: c.ID, InstallSkills: true}
+			switch op {
+			case "upgrade":
+				for _, want := range []int{1, 0} {
+					r := apply(req, false, "")
+					if r.SkillsWritten != want || !m.List()[index].SkillsInstalled || get(t, path+".bak") != original || get(t, c.ConfigPath) != config {
+						t.Fatal(r)
+					}
+				}
+			case "edited":
+				edited := original + "个人修改 & β"
+				put(t, path, edited)
+				apply(req, false, "ERR_SETUP_IO")
+				if get(t, c.ConfigPath) != config || get(t, path) != edited {
+					t.Fatal("overwrote user changes")
+				}
+				apply(req, true, "ERR_SETUP_IO")
+				if after := m.List()[index]; after.MCPInstalled || after.CanRemoveSkills || get(t, path) != edited {
+					t.Fatal(after)
+				}
+			default:
+				if op == "retry" && !m.List()[index].CanRemoveSkills {
+					t.Fatal("no cleanup action for the last managed guide")
+				}
+				if op == "shared" {
+					apply(req, true, "")
+					if get(t, path) != original || m.List()[index].CanRemoveSkills {
+						t.Fatal("shared guide still in use")
+					}
+					index, req.Agent = 4, "antigravity"
+				}
+				for range 2 {
+					apply(req, true, "")
+					if after := m.List()[index]; after.MCPInstalled || after.CanRemoveSkills || exists(path) {
+						t.Fatal(after)
+					}
+				}
+			}
+			if get(t, notes) != "keep" {
+				t.Fatal("lost adjacent file")
+			}
+		})
+	}
+}
+
 func TestDesktopRetryPartialSkillRemoval(t *testing.T) {
 	m := sandbox(t)
 	m.RequireDetected = true
