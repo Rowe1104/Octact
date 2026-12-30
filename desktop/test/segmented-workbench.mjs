@@ -428,21 +428,29 @@ try {
   await page.waitForTimeout(380);
   await thumbMatchesActive(closeGroup, "settings-close-keyboard-end");
 
-  // 4. Disabled option skipping when tray_supported=false (both keyboard and drag).
-  await page.evaluate(() => window.setTraySupport(false));
-  await page
-    .getByText("当前桌面环境未检测到系统托盘，关闭窗口将直接退出")
-    .waitFor();
+  // 4. Exit is forced while the tray is absent. Only restoration exposes the draft.
+  const saveBtn = page.getByRole("button", { name: "保存设置", exact: true });
+  const trayBtn = closeGroup.getByRole("button", {
+    name: "最小化到系统托盘",
+    exact: true,
+  });
   const exitBtn = closeGroup.getByRole("button", {
     name: "直接退出 Octact",
     exact: true,
   });
+  assert.equal(await exitBtn.getAttribute("aria-pressed"), "true");
+  assert.equal(await saveBtn.isDisabled(), true);
+
+  await page.evaluate(() => window.setTraySupport(false));
+  await page
+    .getByText("当前桌面环境未检测到系统托盘，关闭窗口将直接退出")
+    .waitFor();
+  await trayBtn.and(page.locator(":disabled")).waitFor();
   await exitBtn.focus();
   await page.keyboard.press("ArrowLeft");
+  await page.keyboard.press("Home");
   assert.equal(await exitBtn.getAttribute("aria-pressed"), "true");
-  const trayRect = await closeGroup
-    .getByRole("button", { name: "最小化到系统托盘", exact: true })
-    .boundingBox();
+  const trayRect = await trayBtn.boundingBox();
   const exitRect = await exitBtn.boundingBox();
   await page.mouse.move(
     exitRect.x + exitRect.width / 2,
@@ -454,9 +462,23 @@ try {
     trayRect.y + trayRect.height / 2,
     { steps: 8 },
   );
+  assert.equal(await closeGroup.getAttribute("data-dragging"), "true");
   await page.mouse.up();
   assert.equal(await exitBtn.getAttribute("aria-pressed"), "true");
+
   await page.evaluate(() => window.setTraySupport(true));
+  await trayBtn.and(page.locator(":enabled")).waitFor();
+  assert.equal(
+    await exitBtn.getAttribute("aria-pressed"),
+    "true",
+    "Exit must remain selected after tray support returns",
+  );
+  assert.equal(await trayBtn.getAttribute("aria-pressed"), "false");
+  assert.equal(await saveBtn.isDisabled(), true);
+  await thumbMatchesActive(closeGroup, "settings-close-after-tray-restore");
+  console.log(
+    "PASS disabled Tray: Exit selected and Save disabled after restore",
+  );
 
   // 5. Audit time range: mount, rapid reversal, drag commit ONCE, vertical cancel, Escape cancel.
   await page.getByTitle("审计日志", { exact: true }).click();
@@ -650,9 +672,11 @@ try {
   assert.equal(afterRapid.motion, "glide");
 
   // Drag from "24 小时" across "7 天" to "全部": ZERO queries mid-drag, EXACTLY ONE query on release.
-  const queriesBeforeDrag = await page.evaluate(
-    () => window.segCalls.filter(([op]) => op === "audit_query").length,
-  );
+  const queryCount = () =>
+    page.evaluate(
+      () => window.segCalls.filter(([op]) => op === "audit_query").length,
+    );
+  const queriesBeforeDrag = await queryCount();
   const b24 = await periodGroup
     .getByRole("button", { name: "24 小时", exact: true })
     .boundingBox();
@@ -703,7 +727,14 @@ try {
     queriesBeforeDrag + 1,
     "drag release did not commit exactly one audit_query",
   );
-  await thumbMatchesActive(periodGroup, "audit-after-drag-commit");
+  const dragResult = await thumbMatchesActive(
+    periodGroup,
+    "audit-after-drag-commit",
+  );
+  console.log("PASS drag release", {
+    ...dragResult,
+    queries: (await queryCount()) - queriesBeforeDrag,
+  });
 
   // Vertical pull-out cancel: drag from "全部" over "1 小时" then pull down 90px and release -> ZERO queries.
   const queriesBeforeCancel = await page.evaluate(
@@ -828,12 +859,161 @@ try {
     .waitFor();
   await page.waitForTimeout(320);
   await thumbMatchesActive(periodGroup, "audit-normal-click-after-recovery");
-  await periodGroup.getByRole("button", { name: "全部", exact: true }).click();
-  await periodGroup
-    .locator('button[aria-pressed="true"]')
-    .filter({ hasText: "全部" })
-    .waitFor();
+
+  // 5c. Select the off-center preview with the keyboard before releasing.
+  const period = (name) =>
+    periodGroup.getByRole("button", { name, exact: true });
+  const drag = async (from, to, offset = 0) => {
+    await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(to.x + to.width / 2 + offset, to.y + to.height / 2, {
+      steps: 6,
+    });
+    assert.equal(await periodGroup.getAttribute("data-dragging"), "true");
+  };
+  const beforeMixed = await queryCount();
+  await drag(b7d, bAll, -12);
+  assert.equal(await period("全部").getAttribute("data-preview"), "true");
+  assert.equal(await queryCount(), beforeMixed);
+  await page.keyboard.press("ArrowRight");
+  await page.getByText("匹配 17 条").waitFor();
+  assert.equal(await period("全部").getAttribute("aria-pressed"), "true");
+  assert.equal(await queryCount(), beforeMixed + 1);
+  const offset = await periodGroup.evaluate(async (el) => {
+    const thumb = el.querySelector(".segment-thumb");
+    await Promise.all(thumb.getAnimations().map((a) => a.finished));
+    const selected = el.querySelector('button[aria-pressed="true"]');
+    return (
+      thumb.getBoundingClientRect().left - selected.getBoundingClientRect().left
+    );
+  });
+  assert.ok(Math.abs(offset) > 2, "must start visibly off-center");
+  await page.mouse.up();
   await page.waitForTimeout(320);
+  assert.equal(await period("全部").getAttribute("aria-pressed"), "true");
+  assert.equal(await queryCount(), beforeMixed + 1);
+  const alignedMixed = await thumbMatchesActive(
+    periodGroup,
+    "audit-mixed-release",
+    0.5,
+  );
+  console.log("PASS mixed drag", {
+    offset,
+    ...alignedMixed,
+    queries: (await queryCount()) - beforeMixed,
+  });
+
+  // Vertical cancellation also returns to the keyboard selection.
+  await drag(bAll, b1h);
+  await page.keyboard.press("ArrowLeft");
+  await page.waitForFunction(
+    (expected) =>
+      window.segCalls.filter(([op]) => op === "audit_query").length >= expected,
+    beforeMixed + 2,
+  );
+  await page.mouse.move(b1h.x + b1h.width / 2, b1h.y + b1h.height / 2 + 95, {
+    steps: 4,
+  });
+  assert.equal(await periodGroup.getAttribute("data-cancelled"), "true");
+  await page.mouse.up();
+  await page.waitForTimeout(320);
+  assert.equal(await period("7 天").getAttribute("aria-pressed"), "true");
+  assert.equal(await queryCount(), beforeMixed + 2);
+  await thumbMatchesActive(periodGroup, "audit-mixed-vertical-cancel");
+
+  // 5d. Inject only cancellation. No pointerup precedes the first keyboard click.
+  for (const [event, key] of [
+    ["pointercancel", "Enter"],
+    ["lostpointercapture", "Space"],
+  ]) {
+    const before = await queryCount();
+    await drag(b1h, b24);
+    await periodGroup.dispatchEvent(event, {
+      pointerId: 1,
+      pointerType: "mouse",
+    });
+    assert.equal(await periodGroup.getAttribute("data-dragging"), null);
+    assert.equal(await period("7 天").getAttribute("aria-pressed"), "true");
+    assert.equal(await queryCount(), before);
+    assert.ok(
+      await period("1 小时").evaluate((el) => el === document.activeElement),
+    );
+    await page.keyboard.press(key);
+    await page.getByText("匹配 3 条").waitFor();
+    assert.equal(await period("1 小时").getAttribute("aria-pressed"), "true");
+    assert.equal(await queryCount(), before + 1);
+    await page.mouse.up();
+    await page.waitForTimeout(320);
+    assert.equal(await queryCount(), before + 1);
+    await thumbMatchesActive(periodGroup, "audit-" + event + "-" + key);
+    await period("7 天").click();
+    await page.waitForTimeout(320);
+    assert.equal(await period("7 天").getAttribute("aria-pressed"), "true");
+    assert.equal(await queryCount(), before + 2);
+    await thumbMatchesActive(periodGroup, "audit-click-after-" + event);
+    console.log(
+      "PASS",
+      event,
+      "0 queries,",
+      key,
+      "1 query, next click 1 query",
+    );
+  }
+
+  // 5e. Tab back onto the current page from each direction, including the
+  // first sidebar button and the Settings button in the footer.
+  for (const theme of ["dark", "light"]) {
+    await page
+      .locator(theme === "light" ? "html.light" : "html:not(.light)")
+      .waitFor();
+    for (const [key, title, ready] of [
+      ["hosts", "主机", "本机服务运行中"],
+      ["mcp", "连接 AI", "当前版本未提供客户端检测信息"],
+      ["audit", "审计日志", "匹配 10 条"],
+      ["settings", "设置", "关闭窗口行为"],
+    ]) {
+      const btn = page.locator("aside").getByTitle(title, { exact: true });
+      await btn.click();
+      await page.getByText(ready).waitFor();
+      assert.equal(await btn.getAttribute("aria-current"), "page");
+      const outline = () =>
+        btn.evaluate((el) => {
+          const cs = getComputedStyle(el);
+          return {
+            focused: el.matches(":focus-visible"),
+            style: cs.outlineStyle,
+            width: cs.outlineWidth,
+            color: cs.outlineColor,
+            shadow: cs.boxShadow,
+          };
+        });
+      const mouse = await outline();
+      assert.equal(mouse.style, "none");
+      assert.equal(mouse.shadow, "none");
+      for (const direction of ["Tab", "Shift+Tab"]) {
+        await page.keyboard.press(direction === "Tab" ? "Shift+Tab" : "Tab");
+        await page.keyboard.press(direction);
+        const focus = await outline();
+        const label = [theme, key, direction].join("-");
+        assert.equal(focus.focused, true, label);
+        assert.equal(focus.style, "solid", label);
+        assert.equal(focus.width, "2px", label);
+        assert.equal(
+          focus.color,
+          theme === "dark" ? "rgb(152, 160, 173)" : "rgb(90, 99, 114)",
+          label,
+        );
+        if (out)
+          await page.screenshot({
+            path: join(out, "segmented", "nav-focus-" + label + ".png"),
+            animations: "disabled",
+          });
+        console.log("PASS", label, focus.color);
+      }
+    }
+    await page.locator("aside footer button:last-child").click();
+  }
+  await page.locator("html:not(.light)").waitFor();
 
   // 6. Locale switch + theme switch + window resize + compact 720x480 + DPI scaling checks.
   await page.getByTitle("设置", { exact: true }).click();

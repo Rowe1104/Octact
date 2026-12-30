@@ -94,7 +94,8 @@ export function SegmentedControl<T extends string | number>({
   const prevIndexRef = useRef(-1);
   const lastRectRef = useRef<ThumbRect | null>(null);
   const settleFrameRef = useRef<number | undefined>(undefined);
-  const suppressClickRef = useRef(false);
+  // A new press starts a new gesture even when the browser reuses a pointer ID.
+  const suppressedPointerRef = useRef<number | null>(null);
   const dragRef = useRef<DragSession | null>(null);
   const cleanupPointerRef = useRef<(() => void) | null>(null);
 
@@ -291,13 +292,7 @@ export function SegmentedControl<T extends string | number>({
       }
       setDragVisual(null);
       if (session?.dragging) {
-        suppressClickRef.current = true;
-        const clearAfterRelease = () => {
-          window.setTimeout(() => {
-            suppressClickRef.current = false;
-          }, 0);
-        };
-        window.addEventListener("pointerup", clearAfterRelease, { once: true });
+        suppressedPointerRef.current = session.pointerId;
         syncThumb(animateBack, true);
       }
     },
@@ -343,7 +338,7 @@ export function SegmentedControl<T extends string | number>({
     const target = e.target as Element | null;
     if (target?.closest("button:disabled")) return;
     if (dragRef.current) cancelDrag(false);
-    suppressClickRef.current = false;
+    suppressedPointerRef.current = null;
     const pointerId = e.pointerId;
     dragRef.current = {
       pointerId,
@@ -403,10 +398,14 @@ export function SegmentedControl<T extends string | number>({
     const rect = track.getBoundingClientRect();
     const localX = e.clientX - (rect.left + track.clientLeft);
     const slots = measureSlots();
+    const fallbackIndex =
+      activeIndexRef.current >= 0
+        ? activeIndexRef.current
+        : session.originIndex;
     const cancelled = isDragCancelled(e.clientY, rect.top, rect.height);
     const previewIndex = cancelled
-      ? session.originIndex
-      : hitTestEnabledSlot(slots, localX, session.originIndex);
+      ? fallbackIndex
+      : hitTestEnabledSlot(slots, localX, fallbackIndex);
 
     session.cancelled = cancelled;
     session.previewIndex = previewIndex;
@@ -418,7 +417,7 @@ export function SegmentedControl<T extends string | number>({
       previewIndex,
       localX,
       cancelled,
-      session.originIndex,
+      fallbackIndex,
     );
     applyThumb(
       geom.left,
@@ -458,32 +457,16 @@ export function SegmentedControl<T extends string | number>({
       return;
     }
 
-    suppressClickRef.current = true;
-    window.setTimeout(() => {
-      suppressClickRef.current = false;
-    }, 0);
-
-    const { cancelled, previewIndex, originIndex } = session;
+    suppressedPointerRef.current = session.pointerId;
     setDragVisual(null);
+    if (!session.cancelled) commitIndex(session.previewIndex);
 
-    const targetOption = options[previewIndex];
-    if (
-      !cancelled &&
-      previewIndex !== originIndex &&
-      targetOption &&
-      !targetOption.disabled &&
-      !disabled
-    ) {
-      onChange(targetOption.value);
-      settleFrameRef.current = window.requestAnimationFrame(() => {
-        settleFrameRef.current = undefined;
-        if (activeIndexRef.current === originIndex) {
-          syncThumb(true, true);
-        }
-      });
-    } else {
-      syncThumb(true, true);
-    }
+    // Keyboard selection may have changed while layout sync was suspended.
+    // A controlled update can settle in the layout effect and cancel this frame.
+    settleFrameRef.current = window.requestAnimationFrame(() => {
+      settleFrameRef.current = undefined;
+      if (!dragRef.current?.dragging) syncThumb(true, true);
+    });
   }
 
   function handlePointerCancel(e: PointerEvent<HTMLDivElement>) {
@@ -574,9 +557,17 @@ export function SegmentedControl<T extends string | number>({
             data-active={i === visualIndex || undefined}
             data-preview={previewed || undefined}
             onKeyDown={(e) => handleKeyDown(e, i)}
-            onClick={() => {
-              if (suppressClickRef.current) {
-                suppressClickRef.current = false;
+            onClick={(e) => {
+              // Keyboard and assistive clicks have detail 0. Keep the guard for
+              // a late pointer click even if a key was pressed after capture loss.
+              const pointer = suppressedPointerRef.current;
+              if (
+                pointer !== null &&
+                e.detail > 0 &&
+                (!("pointerId" in e.nativeEvent) ||
+                  e.nativeEvent.pointerId === pointer)
+              ) {
+                suppressedPointerRef.current = null;
                 return;
               }
               commitIndex(i, false);
