@@ -59,18 +59,29 @@ Octact tries the LAN first and adapts to measured performance over the available
 
 ### Choose a package
 
-Choose **one** package per machine from [Releases](https://github.com/Rowe1104/Octact/releases/latest). Desktop includes the CLI. Keep the `v` in `<tag>` and use `amd64` (x64) or `arm64` for `<arch>`. Check the file against the same release's `SHA256SUMS`.
+<!-- octact:download:start -->
+Source snapshot **v0.4.0** · [Latest stable](https://github.com/Rowe1104/Octact/releases/latest) · [Matching release when available](https://github.com/Rowe1104/Octact/releases/tag/v0.4.0)
 
-| Edition | Windows | Linux |
+> [!IMPORTANT]
+> **Upgrading from v0.3.0** · **Upgrade manually.** v0.3.0 rejects the expanded asset list (`ERR_UPDATE_INVALID`). Back up instance data and client settings. Stop Octact and MCP processes. Match edition and architecture. Verify `SHA256SUMS`, then run Setup in the current Octact folder on Windows or install the Linux `.deb`. Check version, hosts and MCP paths. Protocol v2 is unchanged.
+
+Choose one package. Desktop includes the CLI. Replace `<arch>` with `amd64` (x64) or `arm64` (AArch64). Check the matching `SHA256SUMS`.
+
+| Platform / 平台 | Desktop / 桌面版 | CLI / 命令行 |
 | --- | --- | --- |
-| Desktop | `Octact-desktop-<tag>-windows-<arch>-Setup.exe` | `Octact-desktop-<tag>-linux-<arch>.deb` |
-| CLI / Server | `Octact-cli-<tag>-windows-<arch>-Setup.exe` | `Octact-cli-<tag>-linux-<arch>.deb`<br>`Octact-cli-<tag>-linux-<arch>.tar.gz` (static) |
+| Windows | `Octact-desktop-v0.4.0-windows-<arch>-Setup.exe` | `Octact-cli-v0.4.0-windows-<arch>-Setup.exe` |
+| Debian / Ubuntu | `Octact-desktop-v0.4.0-linux-<arch>.deb` | `Octact-cli-v0.4.0-linux-<arch>.deb` |
+| Linux (static / 静态) | — | `Octact-cli-v0.4.0-linux-<arch>.tar.gz` |
 
-**v0.3.0 predates the static archive.** Use its [installers](docs/install.md) or choose a later release that lists the `.tar.gz` for your architecture. Review the [Linux CLI script](scripts/install.sh) first. It selects the latest stable release and uses a `.deb` on Debian-based systems with dpkg, or the static archive elsewhere.
+Linux CLI · Review and save [this tag’s script](https://github.com/Rowe1104/Octact/blob/v0.4.0/scripts/install.sh) as `install.sh`. Debian systems with dpkg default to deb. Elsewhere the script installs the static archive.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/Rowe1104/Octact/main/scripts/install.sh | sh
+sh install.sh --version v0.4.0 --dry-run &&
+  sh install.sh --version v0.4.0
 ```
+<!-- octact:download:end -->
+
+See the [installation guide](docs/install.md) for paths and removal.
 
 ### 1. Start a node on each machine
 
@@ -117,7 +128,7 @@ Reload the client and try this read-only request with your own alias.
 ## MCP Tools
 
 <details>
-<summary>Current main branch · 23 tools, 3 resources, 1 resource template, 4 prompts and 5 optional Skills</summary>
+<summary>Source snapshot · 23 tools, 3 resources, 1 resource template, 4 prompts and 5 optional Skills</summary>
 
 | Task | Tool names |
 | --- | --- |
@@ -155,12 +166,22 @@ Reload the client and try this read-only request with your own alias.
 
 - **Treat the connection code like a password.** Peers use TLS 1.3, pin the certificate's SHA-256 fingerprint and authenticate with a random 256-bit access key. Never paste the code into an AI chat or issue. Deleting a host only removes the local record. To revoke a code, run `octact reset-token` on the issuer, redistribute new codes privately and rotate any exposed mesh secret on all members.
 - **Choose the node account carefully.** Its OS permissions apply to commands and files. Octact provides no per-action approval or directory restrictions. Human-readable audit entries record source, direction, target, operation, duration and result. Redact hostnames and paths before sharing.
-- **Know when the node is running.** On current `main`, closing the window normally keeps the node running if a system tray is available. Choose **Exit Octact** to shut down gracefully. Without a tray, closing exits. See the [desktop guide](docs/desktop.md).
+- **Know when the node is running.** Closing the window normally keeps the node running if a system tray is available. Choose **Exit Octact** to shut down gracefully. Without a tray, closing exits. See the [desktop guide](docs/desktop.md).
 
 ## Roadmap
 
-- **Shipped in [v0.3.0](CHANGELOG.md)** · Protocol v2, multi-host MCP and Skills, desktop and CLI installers for all four targets, and resumable incremental transfers between compatible peers.
-- **On `main` since v0.3.0** · Expanded Computer Use, optional controller Skills, English and Simplified Chinese desktop UI, and static Linux CLI packaging.
+- **Earlier release [v0.3.0](CHANGELOG.md)** · Protocol v2, multi-host MCP and Skills, desktop and CLI installers for all four targets, and resumable incremental transfers between compatible peers.
+
+<!-- octact:highlights:start -->
+### v0.4.0
+
+- Desktop adds English and Chinese, a settings page, inbound status and improved updates. With a tray, closing hides the window by default. Quit to stop the node.
+- MCP guides desktop actions without Skills. Windows can restore windows and recheck readiness via `gui_wait`. In tests, a drag after autofocus left no stroke. Automated drawing failed. Cross-display dragging is untested.
+- Linux adds static CLI archives and an installer script. Windows Setup is bilingual. See the bilingual guides, issue forms and contribution guidelines.
+<!-- octact:highlights:end -->
+
+### Next steps
+
 - **Planned** · Improve cross-network diagnostics and test connectivity and client configuration across more real environments. [Roadmap and acceptance criteria](docs/product/roadmap.md)
 
 ## Contributing

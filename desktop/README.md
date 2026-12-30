@@ -1,6 +1,6 @@
 # Octact 桌面工作台
 
-Windows 和 Linux 的 amd64、arm64 桌面一体包与便携包在[同一版本](../docs/development/releasing.md)发布。主机、MCP & Skills、审计日志与设置共用一个工作台。从侧栏底部切换到设置页。浏览器预览使用内存演示数据，刷新后重置。演示中的客户端和主机操作不会修改本机配置。
+Windows 和 Linux 的 amd64、arm64 桌面和 CLI 安装程序以及 Linux 静态 CLI 归档在[同一版本](../docs/development/releasing.md)发布。主机、MCP & Skills、审计日志与设置共用一个工作台。从侧栏底部切换到设置页。浏览器预览使用内存演示数据，刷新后重置。演示中的客户端和主机操作不会修改本机配置。
 
 ## 构建与验证
 
@@ -22,7 +22,7 @@ pnpm test:workbench
 
 ## 原生桥接
 
-Windows 通过 WebView2 显示无边框窗口。Linux 使用 Python、GTK4、WebKitGTK 6，桌面依赖仅由辅助程序加载。主进程启动内嵌引擎，窗口退出后用两秒超时关闭引擎。
+Windows 通过 WebView2 显示无边框窗口。Linux 使用 Python、GTK4、WebKitGTK 6，桌面依赖仅由辅助程序加载。主进程启动内嵌引擎，有托盘时默认关窗隐藏，直接退出模式或无托盘时关窗退出。实际退出时引擎关闭预算为三秒。
 
 [原生客户端](src/bridge/native.ts) 仅接受本次文档的随机 nonce 与运行时回环地址。页面无直接网络权限。宿主验证请求编号、地址、Bearer 和操作名后，通过本地 HTTP 客户端调用 `/v2/*`。窗口控制只处理当前窗口。更新由工作台持有的管理器异步执行，使用带 nonce 的 `window:update` 推送和递增的 revision 同步快照。仅用户主动点击后才启动安装流程，桥不接受页面提供的安装路径或外部链接。
 
