@@ -522,7 +522,9 @@ func (s *webSurface) Run(ctx context.Context, html []byte, receive func(string))
 	s.refreshTray()
 	defer s.removeTray()
 	win("SetWindowPos", s.hwnd, 0, 0, 0, 0, 0, 0x37)
-	if s.frame.Maximized {
+	if s.frame.Background && s.TraySupported() {
+		s.tray.hidden = true
+	} else if s.frame.Maximized {
 		win("ShowWindow", s.hwnd, 3)
 	} else {
 		win("ShowWindow", s.hwnd, 5)

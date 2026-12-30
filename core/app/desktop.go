@@ -58,6 +58,7 @@ type Surface interface {
 const DesktopConcurrency = 16
 
 type document struct {
+	prefs      *desktopPreferences
 	updates    *update.Manager
 	nonce      string
 	last       uint64
@@ -127,7 +128,7 @@ func (d *document) receive(ctx context.Context, s Surface, line string) {
 		s.Window("clipboard:" + string(data))
 		return
 	}
-	if !ok || !(updating && len(argsObj) == 0 || local && op == "mcp" && len(argsObj) == 0 || local && slices.Contains([]string{
+	if !ok || !(preferenceAction(url) || updating && len(argsObj) == 0 || local && op == "mcp" && len(argsObj) == 0 || local && slices.Contains([]string{
 		"hosts_list", "host_status", "hosts_add", "hosts_delete", "connection_code", "reset_token",
 		"hosts_update", "mesh_credentials", "settings", "settings_update", "audit_query", "audit_export", "integration_status", "setup_apply", "setup_remove", "shutdown",
 	}, op)) {
@@ -142,6 +143,20 @@ func (d *document) receive(ctx context.Context, s Surface, line string) {
 	}
 	go func() {
 		defer func() { <-d.busy }()
+		if preferenceAction(url) {
+			if d.prefs == nil {
+				reply(nil, p.ErrUnavailable)
+				return
+			}
+			result, err := d.prefs.action(url, argsObj)
+			if err != nil {
+				reply(nil, err)
+				return
+			}
+			data, err := json.Marshal(result)
+			reply(data, err)
+			return
+		}
 		if updating {
 			// The job belongs to the desktop lifetime. Only the snapshot reply
 			// travels on this request, independent of any network transfer.
@@ -248,6 +263,9 @@ func (d *document) attachUpdates(ctx context.Context, s Surface) {
 		if err == nil {
 			s.Deliver(string(data))
 		}
+		if d.prefs != nil {
+			d.prefs.signal()
+		}
 		if state.InstallerStarted {
 			s.ForceQuit()
 		}
@@ -273,7 +291,14 @@ func saveAudit(dir string, raw json.RawMessage) (json.RawMessage, error) {
 	return json.Marshal(p.Object{"path": f.Name(), "format": report.Format})
 }
 
+func loginLaunch() bool {
+	return len(os.Args) == 2 && os.Args[1] == "--autostart" && os.Getenv("OCTACT_HOME") == ""
+}
+
 func DesktopDir() (string, error) {
+	if loginLaunch() {
+		return config.DefaultHome()
+	}
 	if len(os.Args) == 3 && os.Args[1] == "--instance-dir" && filepath.IsAbs(os.Args[2]) && filepath.Clean(os.Args[2]) == os.Args[2] {
 		return os.Args[2], nil
 	}
@@ -342,7 +367,23 @@ func Desktop(h ports.Host, s Surface, dir, folder string) (err error) {
 	ctx, cancel := signalContext(h)
 	defer cancel()
 
-	if shown, err := wakeDesktop(ctx, h, dir, false); shown || err != nil {
+	login := loginLaunch()
+	if login {
+		startup, ok := h.(ports.LoginStartup)
+		if !ok {
+			return p.ErrUnavailable
+		}
+		enabled, err := startup.LoginEnabled()
+		if err != nil {
+			return p.Code("ERR_AUTOSTART")
+		}
+		if !enabled {
+			return nil
+		}
+		if _, running, err := localapi.Running(ctx, h, dir); running || err != nil {
+			return err
+		}
+	} else if shown, err := wakeDesktop(ctx, h, dir, false); shown || err != nil {
 		return err
 	}
 	engine := node.New(h, dir, Version)
@@ -363,6 +404,9 @@ func Desktop(h ports.Host, s Surface, dir, folder string) (err error) {
 	}, s.TraySupported)
 	if e = engine.Start(ctx); e != nil {
 		if lock, ok := h.(interface{ InstanceBusy(error) bool }); ok && lock.InstanceBusy(e) {
+			if login {
+				return nil
+			}
 			_, err := wakeDesktop(ctx, h, dir, true)
 			return err
 		}
@@ -375,6 +419,11 @@ func Desktop(h ports.Host, s Surface, dir, folder string) (err error) {
 		defer done()
 		if d.updates != nil {
 			err = errors.Join(err, d.updates.Close(deadline))
+		}
+		if d.prefs != nil {
+			d.prefs.mu.Lock()
+			err = errors.Join(err, d.prefs.sync(time.Now()))
+			d.prefs.mu.Unlock()
 		}
 		err = errors.Join(err, engine.Stop(deadline))
 	}()
@@ -393,6 +442,11 @@ func Desktop(h ports.Host, s Surface, dir, folder string) (err error) {
 		dir:    dir,
 	}
 	d.attachUpdates(ctx, s)
+	if d.updates != nil {
+		d.updates.SetInstallGate(engine.ReserveInstall)
+		standard := login || len(os.Args) == 1 && os.Getenv("OCTACT_HOME") == ""
+		d.prefs = newPreferences(h, dir, engine.Fresh(), standard, d.updates, engine.Activity)
+	}
 	html = bytes.ReplaceAll(html, []byte("OCTACT_DOCUMENT_TOKEN"), []byte(d.nonce))
 	if frame, ok := s.(interface{ Configure(*ports.WindowState) }); ok {
 		path := filepath.Join(dir, "window.json")
@@ -407,6 +461,7 @@ func Desktop(h ports.Host, s Surface, dir, folder string) (err error) {
 		if !state.Valid() {
 			state = ports.WindowState{Width: 1200, Height: 820}
 		}
+		state.Background = login && engine.CloseToTray()
 		state.Version, state.CloseToTray = Version, engine.CloseToTray
 		state.Theme, state.Active = engine.Theme(), engine.ActiveSessions
 		frame.Configure(&state)
@@ -432,6 +487,14 @@ func Desktop(h ports.Host, s Surface, dir, folder string) (err error) {
 	// The first bridge call establishes that the native surface is ready.
 	watch := sync.OnceFunc(func() {
 		close(ready)
+		if d.prefs != nil {
+			go d.prefs.run(ctx, func(v preferences) {
+				raw, err := json.Marshal(p.Object{"v": 1, "nonce": d.nonce, "event": "window:preferences", "result": v})
+				if err == nil && ctx.Err() == nil {
+					s.Deliver(string(raw))
+				}
+			})
+		}
 		go engine.WatchInbound(ctx, func(state node.InboundStatus) {
 			s.SetInbound(len(state.Peers), state.ActiveSessions)
 			raw, err := json.Marshal(p.Object{"v": 1, "nonce": d.nonce, "event": "window:inbound", "result": state})

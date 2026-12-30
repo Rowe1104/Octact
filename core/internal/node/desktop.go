@@ -36,6 +36,8 @@ func (e *Engine) desktopAction(source, action string, data json.RawMessage) (any
 	return result{"ok": true}, nil
 }
 
+func (e *Engine) Fresh() bool { return e.store.Fresh() }
+
 func (e *Engine) Theme() string { return e.store.Settings().Theme }
 
 func (e *Engine) ActiveSessions() int {

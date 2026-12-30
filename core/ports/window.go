@@ -1,8 +1,15 @@
 package ports
 
+// LoginStartup manages the current user login entry for the installed desktop.
+type LoginStartup interface {
+	LoginEnabled() (bool, error)
+	SetLoginEnabled(bool) error
+}
+
 // WindowState stores logical dimensions only. Active reads current inbound
 // connection count on close (including OS shortcuts), independent of UI polling.
 type WindowState struct {
+	Background  bool `json:"-"`
 	Width       int
 	Height      int
 	Maximized   bool

@@ -728,6 +728,9 @@ func (e *Engine) handleStreamFS(w http.ResponseWriter, r *http.Request) {
 	code := ""
 	defer func() {
 		e.log.Record(audit.DirectionInbound, source, "local", "fs_transfer", time.Since(start), code)
+		if code == "" {
+			e.incomingSuccess(r, "fs_transfer", nil)
+		}
 	}()
 	p := r.URL.Query().Get("path")
 	if p == "" {

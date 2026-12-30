@@ -63,6 +63,7 @@ type Host struct {
 }
 
 type Store struct {
+	fresh       bool
 	mu          sync.RWMutex
 	dir         string
 	fs          Files
@@ -328,6 +329,7 @@ func Open(fs Files, dir string) (*Store, error) {
 	}()
 	b, e := s.read("config.json")
 	fresh := errors.Is(e, os.ErrNotExist)
+	s.fresh = fresh
 	if !fresh && (e != nil || !utf8.Valid(b) || json.Unmarshal(b, &s.settings) != nil || !s.settings.valid()) {
 		return nil, ErrInvalid
 	}
@@ -376,6 +378,9 @@ func Open(fs Files, dir string) (*Store, error) {
 
 func (s *Store) Close() error                 { return s.lock.Close() }
 func (s *Store) Certificate() tls.Certificate { return s.certificate }
+
+// Fresh reports whether this instance created its configuration under the node lock.
+func (s *Store) Fresh() bool { return s.fresh }
 
 func (s *Store) Settings() Settings {
 	s.mu.RLock()

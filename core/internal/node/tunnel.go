@@ -143,6 +143,11 @@ func (e *Engine) handleTunnelOpen(ctx context.Context, data json.RawMessage) (an
 }
 
 func (e *Engine) serveTunnelConn(ctx context.Context, t *activeTunnel, h config.Host, isLocal bool, localConn net.Conn) {
+	if !e.enter() {
+		_ = localConn.Close()
+		return
+	}
+	defer e.leave()
 	releaseLocal := t.track(localConn)
 	defer releaseLocal()
 
@@ -167,7 +172,9 @@ func (e *Engine) serveTunnelConn(ctx context.Context, t *activeTunnel, h config.
 	releaseRemote := t.track(remoteConn)
 	defer releaseRemote()
 
-	pumpBidirectional(localConn, remoteConn, reader)
+	if pumpBidirectional(localConn, remoteConn, reader) && !isLocal {
+		e.succeeded(h.NodeID, "tunnel_session", nil)
+	}
 }
 
 func (e *Engine) dialRemoteTunnel(ctx context.Context, h config.Host, remoteAddr string) (net.Conn, io.Reader, error) {
@@ -282,15 +289,18 @@ func (e *Engine) handleStreamTunnel(w http.ResponseWriter, r *http.Request) {
 		code = "ERR_IO"
 		return
 	}
-	pumpBidirectional(targetConn, peerConn, rw.Reader)
+	if pumpBidirectional(targetConn, peerConn, rw.Reader) {
+		e.incomingSuccess(r, "tunnel_session", nil)
+	}
 }
 
-func pumpBidirectional(a, b net.Conn, bReader io.Reader) {
+func pumpBidirectional(a, b net.Conn, bReader io.Reader) bool {
+	var sent, received int64
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		_, _ = io.Copy(b, a)
+		sent, _ = io.Copy(b, a)
 		if cw, ok := b.(interface{ CloseWrite() error }); ok {
 			_ = cw.CloseWrite()
 		} else {
@@ -299,7 +309,7 @@ func pumpBidirectional(a, b net.Conn, bReader io.Reader) {
 	}()
 	go func() {
 		defer wg.Done()
-		_, _ = io.Copy(a, bReader)
+		received, _ = io.Copy(a, bReader)
 		if cw, ok := a.(interface{ CloseWrite() error }); ok {
 			_ = cw.CloseWrite()
 		} else {
@@ -307,6 +317,7 @@ func pumpBidirectional(a, b net.Conn, bReader io.Reader) {
 		}
 	}()
 	wg.Wait()
+	return sent+received > 0
 }
 
 func (e *Engine) handleTunnelList() any {

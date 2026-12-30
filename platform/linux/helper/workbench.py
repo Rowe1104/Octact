@@ -491,7 +491,17 @@ def view():
         window.maximize()
     window.set_child(web)
     web.load_bytes(GLib.Bytes.new(html.encode()), "text/html", "UTF-8", URL)
-    window.present()
+    if state.get("Background"):
+        # Registration is asynchronous. Never strand the workbench without
+        # a registered tray host, or hide a window opened by a second launch.
+        def recover():
+            if not tray.enabled and not window.get_visible():
+                window.present()
+            return False
+
+        GLib.timeout_add(3200, recover)
+    else:
+        window.present()
 
     def post(text):
         if web.get_uri() == URL:

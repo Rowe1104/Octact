@@ -123,6 +123,8 @@ zhcn.UninstalledMost=已卸载 %1。部分文件需要手动移除。
 zhcn.UninstalledAndNeedsRestart=需要重启电脑才能完成 %1 卸载。现在重启吗？
 
 [CustomMessages]
+en.RemoveStartupFailed=Could not remove Octact from login startup.
+zhcn.RemoveStartupFailed=无法移除 Octact 登录自启动项。
 en.Launch=Launch Octact
 zhcn.Launch=启动 Octact
 en.Shortcut=Create a desktop shortcut
@@ -155,6 +157,18 @@ Name: "{userprograms}\Octact"; Filename: "{app}\Octact.exe"; WorkingDir: "{app}"
 #if Edition == "desktop"
 var
   OpenOctact, AddShortcut: TNewCheckBox;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  Key, Command: String;
+begin
+  if CurUninstallStep <> usUninstall then exit;
+  Key := 'Software\Microsoft\Windows\CurrentVersion\Run';
+  if RegQueryStringValue(HKCU, Key, 'Octact', Command) and
+     (CompareText(Command, '"' + ExpandConstant('{app}\Octact.exe') + '" --autostart') = 0) then
+    if not RegDeleteValue(HKCU, Key, 'Octact') then
+      RaiseException(CustomMessage('RemoveStartupFailed'));
+end;
 
 function FinishOption(Caption: String): TNewCheckBox;
 begin

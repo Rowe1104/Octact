@@ -57,6 +57,7 @@ type Engine struct {
 	boundConfig   string
 
 	mu        sync.Mutex
+	activity  activity
 	closing   bool
 	transfers sync.WaitGroup
 	sockets   map[net.Conn]struct{}
@@ -553,6 +554,16 @@ func (e *Engine) handlePeer(w http.ResponseWriter, r *http.Request) {
 	e.inbound.record(r, conn)
 	e.inbound.mu.Unlock()
 	t.Mark("authorized")
+	if business(inboundAction(r.URL.Path)) {
+		if !e.enter() {
+			e.log.Record(audit.DirectionInbound, e.peerSource(r), "local", inboundAction(r.URL.Path), 0, protocol.ErrBusy.Error())
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_ = json.NewEncoder(w).Encode(localapi.ErrorResponse(protocol.ErrBusy))
+			return
+		}
+		defer e.leave()
+	}
 	if !quicStream && isControlPath(r.URL.Path) {
 		t.Mark("answer")
 		e.answerLinks(w, r)
@@ -667,7 +678,9 @@ func (e *Engine) handlePeerRPC(w http.ResponseWriter, r *http.Request) {
 	}
 	// Persist inbound audit synchronously before writing response bytes.
 	e.log.Record(audit.DirectionInbound, source, "local", action, time.Since(start), "")
-	_, _ = w.Write(append(raw, '\n'))
+	if _, err := w.Write(append(raw, '\n')); err == nil {
+		e.incomingSuccess(r, action, raw)
+	}
 }
 
 func pinnedTLSConfig(pin string) *tls.Config {
@@ -1074,6 +1087,13 @@ func (e *Engine) dispatch(ctx context.Context, source, action string, data json.
 		}
 		defer trace.Mark("dispatch_return")
 	}
+	if business(action) {
+		if !e.enter() {
+			e.log.Record(audit.DirectionLocal, source, "local", action, time.Since(start), protocol.ErrBusy.Error())
+			return nil, protocol.ErrBusy
+		}
+		defer e.leave()
+	}
 	direction, hostID := audit.DirectionLocal, "local"
 	defer func() {
 		// Successful local UI reads are frequent and carry no state change.
@@ -1131,6 +1151,10 @@ func (e *Engine) dispatch(ctx context.Context, source, action string, data json.
 				return nil, protocol.ErrParams
 			}
 			reply, err := e.callRemoteRPC(ctx, h, action, body)
+			if err == nil && e.showWindow != nil {
+				e.remoteTerminal(h.NodeID, action, body, reply)
+				e.succeeded(h.NodeID, action, reply)
+			}
 			return reply, localapi.InputOutcome(err, action, body)
 		}
 		if action == "gui_snapshot" || action == "gui_act" || action == "gui_wait" {
@@ -1238,6 +1262,13 @@ func (e *Engine) dispatch(ctx context.Context, source, action string, data json.
 			return nil, errors.New("ERR_HOST_DELETE")
 		}
 		e.evictPeer(removed.NodeID)
+		e.mu.Lock()
+		for id := range e.activity.remotePTY {
+			if id[0] == removed.NodeID {
+				delete(e.activity.remotePTY, id)
+			}
+		}
+		e.mu.Unlock()
 		return result{"ok": true, "node_id": removed.NodeID, "alias": removed.Alias}, nil
 
 	case "connection_code":
@@ -1325,6 +1356,9 @@ func (e *Engine) dispatch(ctx context.Context, source, action string, data json.
 		res, destHost, err := e.handleFSTransfer(ctx, data)
 		if destHost != "" {
 			direction, hostID = audit.DirectionOutbound, destHost
+			if err == nil {
+				e.succeeded(destHost, action, nil)
+			}
 		}
 		return res, err
 
