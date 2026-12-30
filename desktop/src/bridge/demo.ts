@@ -8,10 +8,21 @@ import {
   type Call,
   type Host,
   type Op,
+  type Preferences,
   type Settings,
   type UpdateStatus,
 } from "./schema.ts";
 export function createDemo(): Call {
+  const preferences: Preferences = {
+    revision: 0,
+    autostart: false,
+    autostart_access: "ok",
+    auto_check: true,
+    activity: "busy",
+    update_prompt: false,
+    auto_check_prompt: false,
+    star_prompt: false,
+  };
   const idle: UpdateStatus = {
     revision: 0,
     current: "v0.3.0",
@@ -535,6 +546,20 @@ export function createDemo(): Call {
                   .join("\n"),
         };
       }
+      case "preferences_status":
+        return preferences;
+      case "set_autostart":
+      case "set_auto_check":
+        if (typeof a.enabled !== "boolean") throw Error("ERR_INVALID_REQUEST");
+        preferences[op === "set_autostart" ? "autostart" : "auto_check"] =
+          a.enabled;
+        preferences.revision++;
+        return preferences;
+      case "claim_prompt":
+      case "snooze_update":
+        throw Error("ERR_BUSY");
+      case "open_github":
+        throw Error("ERR_UPDATE_OPEN");
       case "update_status":
         return status;
       case "update_check": {

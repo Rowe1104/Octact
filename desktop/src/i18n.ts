@@ -111,6 +111,9 @@ const zhCN = {
   "error.ERR_NODE_UNREACHABLE": "无法连接主机",
   "error.ERR_TIMEOUT": "请求超时，请刷新确认结果",
   "error.ERR_UNAVAILABLE": "服务不可用",
+  "error.ERR_AUTOSTART": "无法更改开机自启动，请检查系统权限",
+  "error.ERR_PREFERENCES": "无法保存桌面偏好设置",
+  "error.ERR_UPDATE_OPEN": "无法打开系统浏览器或文件管理器",
 
   "transport.lan": "LAN",
   "transport.quic": "QUIC 直连",
@@ -369,6 +372,24 @@ const zhCN = {
   "settings.closeLabel": "关闭窗口行为",
   "settings.closeTray": "最小化到系统托盘",
   "settings.closeExit": "直接退出 Octact",
+  "settings.startup": "开机自启动",
+  "settings.startupHint":
+    "当前用户登录后启动 Octact。选择最小化到托盘且托盘可用时，将在后台启动。",
+  "settings.autoCheck": "自动检查更新",
+  "settings.autoCheckHint": "每天检查一次正式版。下载和安装前会征求你的同意。",
+  "settings.readFailed": "无法确认设置，请重新读取。",
+  "settings.saveFailed": "未能确认更改，请核对当前设置。",
+  "settings.unsupported": "当前环境不支持开机自启动。",
+  "settings.denied": "没有更改开机自启动的权限。",
+  "settings.unknown": "无法确认系统自启动状态。",
+  "settings.about": "关于 Octact",
+  "settings.starInvite":
+    "如果 Octact 帮到了你，欢迎在 GitHub 上点亮一颗 Star。",
+  "settings.star": "Star on GitHub",
+  "settings.copyLink": "复制链接",
+  "settings.optIn": "开启自动检查更新？",
+  "settings.enable": "开启",
+  "settings.keepManual": "保持手动检查",
   "settings.noTrayNote": "当前桌面环境未检测到系统托盘，关闭窗口将直接退出",
   "settings.localAlias": "本机别名",
   "settings.listenAddr": "监听地址与端口",
@@ -406,7 +427,17 @@ const zhCN = {
   "validation.relayTooMany": "最多填写 32 个中继地址",
 
   "update.heading": "版本与在线更新",
-  "update.stateIdle": "手动检查正式版",
+  "update.stateIdle": "仅检查正式版",
+  "update.now": "立即更新",
+  "update.later": "稍后再说",
+  "update.snooze": "24 小时后再提醒",
+  "update.summaryFallback": "查看发布说明，了解本次更新的内容。",
+  "update.notes": "发布说明",
+  "update.restartLater": "稍后重启",
+  "update.deferred": "准备好后，可随时在这里安装并重启 Octact。",
+  "update.confirmBody": "安装更新会关闭并重新启动 Octact。现在继续吗？",
+  "update.tasksBusy": "有任务正在进行，请在任务结束后重启。",
+  "update.tasksUnknown": "暂时无法确认任务状态，已暂停安装。",
   "update.stateChecking": "正在检查更新…",
   "update.stateUpToDate": "已是最新版本",
   "update.stateAhead": "当前版本高于最新正式版 {latest}",
@@ -561,6 +592,10 @@ const enUS: Record<MessageKey, string> = {
   "error.ERR_NODE_UNREACHABLE": "Host unreachable",
   "error.ERR_TIMEOUT": "Request timed out; refresh to verify",
   "error.ERR_UNAVAILABLE": "Service unavailable",
+  "error.ERR_AUTOSTART":
+    "Could not change startup settings. Check system permissions",
+  "error.ERR_PREFERENCES": "Could not save desktop preferences",
+  "error.ERR_UPDATE_OPEN": "Could not open the system browser or file manager",
 
   "transport.lan": "LAN",
   "transport.quic": "QUIC Direct",
@@ -823,6 +858,26 @@ const enUS: Record<MessageKey, string> = {
   "settings.closeLabel": "On window close",
   "settings.closeTray": "Minimize to tray",
   "settings.closeExit": "Quit Octact",
+  "settings.startup": "Start at sign-in",
+  "settings.startupHint":
+    "Start Octact when you sign in. It starts in the background if Minimize to tray is selected and the tray is available.",
+  "settings.autoCheck": "Automatically check for updates",
+  "settings.autoCheckHint":
+    "Check for stable releases daily. Octact asks before downloading or installing.",
+  "settings.readFailed": "Could not verify this setting. Read it again.",
+  "settings.saveFailed":
+    "Could not confirm the change. Check the current setting.",
+  "settings.unsupported": "Starting at sign-in is unavailable on this system.",
+  "settings.denied": "You don’t have permission to change startup settings.",
+  "settings.unknown": "Could not determine the startup setting.",
+  "settings.about": "About Octact",
+  "settings.starInvite":
+    "If Octact has helped you, consider giving it a star on GitHub.",
+  "settings.star": "Star on GitHub",
+  "settings.copyLink": "Copy link",
+  "settings.optIn": "Automatically check for updates?",
+  "settings.enable": "Enable",
+  "settings.keepManual": "Keep checking manually",
   "settings.noTrayNote":
     "No system tray detected in this desktop environment. Closing the window will quit Octact.",
   "settings.localAlias": "Local alias",
@@ -861,7 +916,19 @@ const enUS: Record<MessageKey, string> = {
   "validation.relayTooMany": "Up to 32 relay addresses are allowed",
 
   "update.heading": "Version & Updates",
-  "update.stateIdle": "Check for stable releases",
+  "update.stateIdle": "Stable releases only",
+  "update.now": "Update now",
+  "update.later": "Remind me later",
+  "update.snooze": "Remind me in 24 hours",
+  "update.summaryFallback": "See the release notes for what’s new.",
+  "update.notes": "Release notes",
+  "update.restartLater": "Restart later",
+  "update.deferred":
+    "Return here to install and restart Octact when you’re ready.",
+  "update.confirmBody":
+    "Installing the update will close and restart Octact. Continue now?",
+  "update.tasksBusy": "Tasks are in progress. Restart when they finish.",
+  "update.tasksUnknown": "Installation paused until task status is available.",
   "update.stateChecking": "Checking for updates…",
   "update.stateUpToDate": "Up to date",
   "update.stateAhead": "Current version is ahead of latest release {latest}",
@@ -1000,6 +1067,9 @@ const errorKeys: Record<string, MessageKey> = {
   ERR_NODE_UNREACHABLE: "error.ERR_NODE_UNREACHABLE",
   ERR_TIMEOUT: "error.ERR_TIMEOUT",
   ERR_UNAVAILABLE: "error.ERR_UNAVAILABLE",
+  ERR_AUTOSTART: "error.ERR_AUTOSTART",
+  ERR_PREFERENCES: "error.ERR_PREFERENCES",
+  ERR_UPDATE_OPEN: "error.ERR_UPDATE_OPEN",
 };
 
 export function describeError(err: unknown, locale: Locale = getLocale()) {

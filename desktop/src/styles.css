@@ -1866,8 +1866,100 @@ progress {
   border-top: 1px solid var(--edge);
 }
 
-#settings-update {
+#settings-about {
   margin-bottom: 36px;
+}
+
+.desktop-option,
+.about-content {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.desktop-switch {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 16px;
+}
+
+.desktop-switch label {
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--secondary);
+  cursor: pointer;
+}
+
+.desktop-switch small {
+  display: block;
+  margin-top: 3px;
+}
+
+.about-content p,
+.desktop-prompt p {
+  font-size: 13.5px;
+  color: var(--secondary);
+}
+
+.desktop-prompt {
+  position: fixed;
+  z-index: 3;
+  right: 20px;
+  bottom: 20px;
+  width: min(404px, calc(100vw - 40px));
+  max-height: calc(100dvh - 96px);
+  overflow: auto;
+  overflow-wrap: anywhere;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  padding: 16px 18px;
+  background: var(--card);
+  border: 1px solid var(--stroke);
+  border-radius: 12px;
+  box-shadow: 0 6px 28px rgba(0, 0, 0, 0.2);
+}
+
+.prompt-heading {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 9px;
+  margin: -5px -7px -6px 0;
+}
+
+.prompt-heading > svg,
+.prompt-actions .release-notes {
+  color: var(--accent);
+}
+
+.prompt-actions,
+.desktop-prompt .project-links {
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.prompt-actions .release-notes {
+  padding-inline: 4px;
+  margin-right: auto;
+}
+
+.desktop-prompt :focus-visible,
+.desktop-switch :focus-visible,
+.project-links :focus-visible {
+  outline: 2px solid var(--accent);
+}
+
+@media (max-width: 530px) {
+  .desktop-prompt {
+    bottom: 76px;
+    right: 12px;
+    width: calc(100vw - 24px);
+    max-height: calc(100dvh - 148px);
+    padding: 14px;
+  }
 }
 
 .save .save-status {
@@ -2008,6 +2100,7 @@ article code {
 .update-hash code {
   font-size: 12px;
   user-select: all;
+  white-space: normal;
   overflow-wrap: anywhere;
 }
 
@@ -2336,6 +2429,26 @@ article code {
 }
 
 @media (min-width: 621px) and (max-height: 530px) {
+  .prefs .settings-general {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+
+  .settings-general > :not(h2, .desktop-option) {
+    grid-column: 1 / -1;
+  }
+
+  .settings-general .desktop-option {
+    justify-self: end;
+  }
+
+  .settings-general .desktop-switch[title] small {
+    position: absolute;
+    clip-path: inset(50%);
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+  }
+
   .prefs,
   .prefs fieldset {
     gap: 9px;
@@ -2399,7 +2512,7 @@ article code {
     padding-block: 8px;
   }
 
-  #settings-update {
+  #settings-about {
     margin-bottom: 0;
   }
 }

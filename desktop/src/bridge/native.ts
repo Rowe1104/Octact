@@ -4,6 +4,11 @@ import {
   inboundStatus,
   updateStatus,
   updateActions,
+  preferences,
+  preferenceActions,
+  preferenceRoute,
+  type Preferences,
+  type PreferenceAction,
   type UpdateStatus,
   type UpdateAction,
   type InboundStatus,
@@ -45,6 +50,13 @@ export function onUpdate(listener: (status: UpdateStatus) => void) {
 export function publishUpdate(status: UpdateStatus) {
   for (const listener of updates) listener(status);
 }
+const preferenceListeners = new Set<(status: Preferences) => void>();
+export function onPreferences(listener: (status: Preferences) => void) {
+  preferenceListeners.add(listener);
+  return () => {
+    preferenceListeners.delete(listener);
+  };
+}
 type Finish = (err?: string, result?: unknown) => void;
 export function connect(
   win: Window,
@@ -80,6 +92,12 @@ export function connect(
       return;
     }
     if (closed || m?.v !== 1 || m.nonce !== nonce) return;
+    if (m.event === "window:preferences") {
+      const status = safeParse(preferences, m.result);
+      if (status.success)
+        for (const listener of preferenceListeners) listener(status.output);
+      return;
+    }
     if (m.event === "window:update") {
       const status = safeParse(updateStatus, m.result);
       if (status.success) publishUpdate(status.output);
@@ -110,7 +128,9 @@ export function connect(
         ? "window:clipboard"
         : Object.hasOwn(updateActions, op)
           ? updateActions[op as UpdateAction]
-          : "http://" + addr + "/v2/" + op;
+          : Object.hasOwn(preferenceActions, op)
+            ? preferenceRoute(op as PreferenceAction, args)
+            : "http://" + addr + "/v2/" + op;
     const message = JSON.stringify({
       v: 1,
       nonce,

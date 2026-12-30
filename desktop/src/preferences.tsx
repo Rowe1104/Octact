@@ -1,5 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { UpdatePanel, type Updater } from "./update.tsx";
+import {
+  About,
+  OptionSwitch,
+  type DesktopOptions,
+} from "./desktop-options.tsx";
 import { api, Banner, Copy, describe, Icon, useI18n } from "./common.tsx";
 import type { Settings } from "./bridge/schema.ts";
 import {
@@ -48,6 +53,7 @@ export function useSettingsForm() {
 
 export function SettingsPage({
   updater,
+  options,
   cfg,
   version,
   arch,
@@ -61,10 +67,11 @@ export function SettingsPage({
   verify,
 }: {
   updater: Updater;
+  options: DesktopOptions;
   cfg: Settings;
   version?: string;
   arch?: string;
-  section: "general" | "mesh";
+  section: "general" | "mesh" | "update";
   changeTheme: (theme: string) => void;
   changing: boolean;
   changingTheme?: string;
@@ -91,9 +98,13 @@ export function SettingsPage({
     };
   }, []);
   useEffect(() => {
-    if (section !== "mesh") return;
-    target.current?.focus({ preventScroll: true });
-    target.current?.scrollIntoView({
+    if (section === "general") return;
+    const node =
+      section === "mesh"
+        ? target.current
+        : document.getElementById("settings-update");
+    node?.focus({ preventScroll: true });
+    node?.scrollIntoView({
       block: "start",
       behavior: matchMedia("(prefers-reduced-motion: reduce)").matches
         ? "instant"
@@ -247,6 +258,7 @@ export function SettingsPage({
   return (
     <form
       className="prefs"
+      data-editing={dirty || visible || undefined}
       onSubmit={(e) => {
         e.preventDefault();
         if (dirty && !issue && !saving && !verification) {
@@ -267,11 +279,12 @@ export function SettingsPage({
       }}
     >
       <div className="settings-section">
-        <section className="panel">
+        <section className="panel settings-general">
           <h2>
             <Icon name="settings" size={19} />
             {t("settings.generalHeading")}
           </h2>
+          <OptionSwitch field="autostart" options={options} />
           <div className="settings-options">
             <div className="between settings-option-row">
               <b>{t("settings.themeLabel")}</b>
@@ -527,10 +540,12 @@ export function SettingsPage({
       </div>
       <UpdatePanel
         updater={updater}
+        options={options}
         version={version}
         arch={arch}
         peers={cfg.inbound_peers.length}
       />
+      <About options={options} />
       <div className="save">
         {saveError && (
           <Banner alert close={() => form.tasks.clearError("save")}>

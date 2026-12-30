@@ -226,6 +226,43 @@ export const updateActions = {
   open_release: "window:open-release",
 } as const;
 export type UpdateAction = keyof typeof updateActions;
+export const preferences = v.object({
+  revision: count,
+  autostart: bool,
+  autostart_access: v.picklist(["ok", "unsupported", "denied", "unknown"]),
+  auto_check: bool,
+  activity: v.picklist(["idle", "busy", "unknown"]),
+  update_prompt: bool,
+  auto_check_prompt: bool,
+  star_prompt: bool,
+});
+export type Preferences = v.InferOutput<typeof preferences>;
+export const preferenceActions = {
+  preferences_status: "window:preferences-status",
+  set_autostart: "window:set-autostart",
+  set_auto_check: "window:set-auto-check",
+  snooze_update: "window:snooze-update",
+  claim_prompt: "window:claim-prompt",
+  open_github: "window:open-github",
+} as const;
+export type PreferenceAction = keyof typeof preferenceActions;
+const enabled = v.strictObject({ enabled: bool });
+const noArgs = v.strictObject({});
+const preferenceArgs = {
+  preferences_status: noArgs,
+  set_autostart: enabled,
+  set_auto_check: enabled,
+  snooze_update: v.strictObject({
+    version: v.pipe(str, v.regex(/^v\d+\.\d+\.\d+$/)),
+  }),
+  claim_prompt: v.strictObject({ kind: v.picklist(["star", "auto_check"]) }),
+  open_github: noArgs,
+};
+export function preferenceRoute(op: PreferenceAction, args: Args) {
+  if (!v.safeParse(preferenceArgs[op], args).success)
+    throw Error("ERR_INVALID_REQUEST");
+  return preferenceActions[op];
+}
 export const results = {
   mcp: v.object({
     jsonrpc: v.literal("2.0"),
@@ -259,6 +296,12 @@ export const results = {
   update_install: updateStatus,
   update_open_dir: updateStatus,
   open_release: updateStatus,
+  preferences_status: preferences,
+  set_autostart: preferences,
+  set_auto_check: preferences,
+  snooze_update: preferences,
+  claim_prompt: preferences,
+  open_github: preferences,
 };
 export type Op = keyof typeof results;
 export type Result<K extends Op> = v.InferOutput<(typeof results)[K]>;

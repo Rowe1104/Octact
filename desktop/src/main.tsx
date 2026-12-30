@@ -16,6 +16,8 @@ import type { Settings, InboundStatus } from "./bridge/schema.ts";
 import { BusyLabel, Spinner, useDelayedFlag } from "./feedback.tsx";
 import { applyDocumentLocale, type MessageKey } from "./i18n.ts";
 import { useUpdater } from "./update.tsx";
+import { useDesktopOptions } from "./desktop-options.tsx";
+import { DesktopPrompt } from "./prompts.tsx";
 import { SettingsPage, useSettingsForm } from "./preferences.tsx";
 import { Home } from "./home.tsx";
 import {
@@ -60,11 +62,14 @@ function matchesSave(cfg: Settings, patch: Record<string, unknown>) {
 function App() {
   const { locale, t } = useI18n();
   const updater = useUpdater();
+  const options = useDesktopOptions();
   const form = useSettingsForm();
   const setup = useSetup();
   const [page, go] = useState<Page>("hosts"),
     [auditDirection, filterAudit] = useState(""),
-    [section, selectSection] = useState<"general" | "mesh">("general");
+    [section, selectSection] = useState<"general" | "mesh" | "update">(
+      "general",
+    );
   const [cfg, save] = useState<Settings>(),
     [hosts, list] = useState<Host[]>([]),
     [probes, setProbes] = useState<HostProbeMap>({});
@@ -392,7 +397,7 @@ function App() {
       if (!closedRef.current) setBannerRefreshing(false);
     }
   }
-  function settings(section: "general" | "mesh") {
+  function settings(section: "general" | "mesh" | "update") {
     selectSection(section);
     go("settings");
   }
@@ -405,6 +410,9 @@ function App() {
     ? new Date(updatedAt).toLocaleTimeString(locale)
     : "";
   const mode = light ? "dark" : "light";
+  const hasUpdate =
+    !!updater.status?.latest &&
+    (updater.status.state === "available" || updater.status.state === "ready");
   return (
     <>
       <aside>
@@ -454,13 +462,13 @@ function App() {
             icon="settings"
             title={t("page.settings")}
             aria-label={t("page.settings")}
+            aria-description={hasUpdate ? t("nav.updateAvailable") : undefined}
             aria-current={page === "settings" ? "page" : undefined}
             disabled={!cfg}
             onClick={() => settings("general")}
           >
             <span>{t("page.settings")}</span>
-            {(updater.status?.state === "available" ||
-              updater.status?.state === "ready") && (
+            {hasUpdate && (
               <i className="update-dot" title={t("nav.updateAvailable")} />
             )}
           </Btn>
@@ -640,6 +648,7 @@ function App() {
               cfg && (
                 <SettingsPage
                   updater={updater}
+                  options={options}
                   cfg={cfg}
                   section={section}
                   version={local?.status?.version}
@@ -657,6 +666,24 @@ function App() {
           </div>
         </div>
       </main>
+      <DesktopPrompt
+        updater={updater}
+        options={options}
+        blocked={
+          !cfg ||
+          !!error ||
+          !!notice ||
+          probing ||
+          !!themePending ||
+          !!verification ||
+          !!form.write ||
+          !!form.submitted ||
+          form.tasks.anyPending ||
+          setup.action.busy ||
+          Object.values(probes).some((probe) => probe.testing)
+        }
+        showDownload={() => settings("update")}
+      />
       <Toast />
     </>
   );
