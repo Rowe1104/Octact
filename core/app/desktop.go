@@ -128,7 +128,24 @@ func (d *document) receive(ctx context.Context, s Surface, line string) {
 		s.Window("clipboard:" + string(data))
 		return
 	}
-	if !ok || !(updating && len(argsObj) == 0 || local && op == "mcp" && len(argsObj) == 0 || local && slices.Contains([]string{
+	var approved map[string]bool
+	if url == "window:update-install" && len(argsObj) == 1 {
+		values, valid := argsObj["peers"].([]any)
+		if !valid || len(values) > 512 {
+			reply(nil, p.ErrParams)
+			return
+		}
+		approved = map[string]bool{}
+		for _, value := range values {
+			id, valid := value.(string)
+			if !valid || id == "" || len(id) > 256 {
+				reply(nil, p.ErrParams)
+				return
+			}
+			approved[id] = true
+		}
+	}
+	if !ok || !(updating && (len(argsObj) == 0 || approved != nil) || local && op == "mcp" && len(argsObj) == 0 || local && slices.Contains([]string{
 		"hosts_list", "host_status", "hosts_add", "hosts_delete", "connection_code", "reset_token",
 		"hosts_update", "mesh_credentials", "settings", "settings_update", "audit_query", "audit_export", "integration_status", "setup_apply", "setup_remove", "shutdown",
 	}, op)) {
@@ -146,7 +163,7 @@ func (d *document) receive(ctx context.Context, s Surface, line string) {
 		if updating {
 			// The job belongs to the desktop lifetime. Only the snapshot reply
 			// travels on this request, independent of any network transfer.
-			result, err := d.updateAction(ctx, url)
+			result, err := d.updateAction(ctx, url, approved)
 			if err != nil {
 				reply(nil, err)
 				return
@@ -183,7 +200,7 @@ func (d *document) receive(ctx context.Context, s Surface, line string) {
 	}()
 }
 
-func (d *document) updateAction(ctx context.Context, action string) (update.Status, error) {
+func (d *document) updateAction(ctx context.Context, action string, approved map[string]bool) (update.Status, error) {
 	m := d.updates
 	if m == nil {
 		return update.Status{}, p.Code("ERR_UNAVAILABLE")
@@ -206,12 +223,10 @@ func (d *document) updateAction(ctx context.Context, action string) (update.Stat
 			}
 			return status, nil
 		}
-		if d.engine != nil && !d.engine.ReserveUpdate() {
-			return status, p.Code("ERR_UPDATE_ACTIVE")
-		}
-		err = m.Install(ctx)
-		if err != nil && d.engine != nil {
-			d.engine.ResumeAfterUpdateFailure()
+		if d.engine == nil {
+			err = m.Install(ctx)
+		} else {
+			err = m.InstallWhenIdle(ctx, func() (bool, bool) { return d.engine.ReserveUpdate(approved) }, d.engine.ResumeAfterUpdateFailure)
 		}
 	case "window:update-open-dir", "window:open-release":
 		opener, ok := d.host.(ports.UpdateOpener)
@@ -254,9 +269,6 @@ func (d *document) attachUpdates(ctx context.Context, s Surface) {
 		data, err := json.Marshal(p.Object{"v": 1, "nonce": d.nonce, "event": "window:update", "result": state})
 		if err == nil {
 			s.Deliver(string(data))
-		}
-		if state.State == "error" && d.engine != nil {
-			d.engine.ResumeAfterUpdateFailure()
 		}
 		if state.InstallerStarted {
 			s.ForceQuit()

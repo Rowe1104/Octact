@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/hex"
 	"errors"
 	"os"
 	"path/filepath"
@@ -24,10 +25,7 @@ func runMain() int {
 		switch os.Args[1] {
 		case "desktop", "mcp", "serve":
 			if exe, err := os.Executable(); err == nil {
-				dir := filepath.Dir(exe)
-				if filepath.Base(filepath.Dir(dir)) == "versions" && len(filepath.Base(dir)) == 64 {
-					exe = filepath.Join(filepath.Dir(filepath.Dir(filepath.Dir(dir))), "octact-cli.exe")
-				}
+				exe = (platform{}).ClientExecutable(exe)
 				cleanRetiredCLI(exe)
 			}
 		}
@@ -41,3 +39,19 @@ func runMain() int {
 
 func (platform) TerminationSignal() os.Signal { return syscall.SIGTERM }
 func (platform) InstanceBusy(err error) bool  { return errors.Is(err, syscall.Errno(32)) }
+
+// ClientExecutable returns the stable public path only for an installed,
+// hash-addressed core. An old session must never configure a retired path.
+func (platform) ClientExecutable(exe string) string {
+	dir := filepath.Dir(exe)
+	id, err := hex.DecodeString(filepath.Base(dir))
+	versions := filepath.Dir(dir)
+	resources := filepath.Dir(versions)
+	if err != nil || len(id) != 32 || filepath.Base(exe) != "octact-cli.exe" || filepath.Base(versions) != "versions" || filepath.Base(resources) != "resources" {
+		return exe
+	}
+	if _, err := os.Stat(filepath.Join(resources, "current.dat")); err != nil {
+		return exe
+	}
+	return filepath.Join(filepath.Dir(resources), "octact-cli.exe")
+}

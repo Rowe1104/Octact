@@ -7,8 +7,8 @@ import (
 )
 
 // The old, flat layout needs a one-time entry-point exchange. Record the
-// original digests before Inno moves either file. Only a verified rerun of
-// the same Setup may finish or unwind that exchange after a power loss.
+// original and incoming digests before Inno moves either file. Recovery
+// need not assume the next Setup has the same payload as the first.
 func (s store) entries() []string {
 	if s.kind == "desktop" {
 		return []string{"octact-cli.exe", "Octact.exe"}
@@ -29,8 +29,8 @@ func imageHash(path string) (string, error) {
 	}
 	return digest(data), nil
 }
-func (s store) journal(v version) error {
-	a := selection{Current: v, Backup: map[string]string{}}
+func (s store) journal(v version, m manifest) error {
+	a := selection{Current: v, Backup: map[string]string{}, Next: m.Entries}
 	for _, name := range s.entries() {
 		old, e := imageHash(filepath.Join(s.root, name))
 		if e != nil {
@@ -43,11 +43,54 @@ func (s store) journal(v version) error {
 func (s store) recoverEntries(m manifest, v version) error {
 	a, e := s.read("entries.dat")
 	dir := filepath.Join(s.root, ".octact-pending")
-	if e != nil || a.Current != v || !safe(dir, true) {
+	if e != nil || !safe(dir, true) {
+		return invalid
+	}
+	if len(a.Next) > 0 {
+		m.Entries = a.Next
+		v = a.Current
+	} else if a.Current != v {
 		return invalid
 	}
 	current, e := s.read("current.dat")
 	committed := e == nil && current.Current == v
+	// Both fixed launchers may already be mapped when Setup stops between
+	// copying them and publishing the selection. Keep only a matched pair.
+	if !committed && len(a.Next) > 0 {
+		complete := true
+		for i, name := range s.entries() {
+			expected := a.Next["setup-agent.exe"]
+			if i == 1 {
+				expected = a.Next["setup-gui.exe"]
+			}
+			actual, err := imageHash(filepath.Join(s.root, name))
+			if err != nil || !hexID.MatchString(expected) || actual != expected {
+				complete = false
+			}
+		}
+		if complete {
+			if e == nil {
+				held, err := s.verify(current.Current)
+				if err != nil {
+					return err
+				}
+				held.close()
+				committed = true
+			} else if os.IsNotExist(e) {
+				st, err := s.read("staged.dat")
+				if err == nil && st.Current == v && valid(st.Previous) {
+					current = selection{Current: st.Previous, Retired: []version{st.Current}}
+					if err = s.publish(current); err != nil {
+						return err
+					}
+					committed = true
+				}
+			}
+			if committed {
+				s.reconcile(current)
+			}
+		}
+	}
 	for i, name := range s.entries() {
 		old, ok := a.Backup[name]
 		if !ok {

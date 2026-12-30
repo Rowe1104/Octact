@@ -31,18 +31,23 @@ var (
 
 const inventory = "resources/metadata/INSTALL.json"
 
+type memberInfo struct {
+	Path   string
+	Size   int64
+	SHA256 string
+}
 type manifest struct {
+	Legacy          bool `json:",omitempty"`
 	OctactInstaller string
-	Files           []struct {
-		Path   string
-		Size   int64
-		SHA256 string
-	}
-	Entries map[string]string
+	Files           []memberInfo
+	Entries         map[string]string
 }
 type version struct{ ID, Tag string }
 type selection struct {
 	Current, Previous version
+	Trial             string
+	Failed            bool
+	Next              map[string]string
 	Retired           []version
 	Backup            map[string]string
 }
@@ -158,7 +163,7 @@ func (s store) read(name string) (selection, error) {
 	if e != nil {
 		return a, invalid
 	}
-	if json.Unmarshal(data, &a) != nil || !valid(a.Current) || (a.Previous.ID != "" && !valid(a.Previous)) {
+	if json.Unmarshal(data, &a) != nil || a.Trial != "" && !hexID.MatchString(a.Trial) || !valid(a.Current) || (a.Previous.ID != "" && !valid(a.Previous)) {
 		return selection{}, invalid
 	}
 	for _, v := range a.Retired {

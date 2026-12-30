@@ -44,7 +44,7 @@ func TestMain(m *testing.M) {
 }
 
 func fakeSetup(dir string) error {
-	if !slices.Equal(os.Args[1:], []string{"/SILENT", "/SP-", "/SUPPRESSMSGBOXES", "/NORESTART", "/NOCLOSEAPPLICATIONS", "/OCTACT_RELAUNCH=1"}) {
+	if !slices.Equal(os.Args[1:], []string{"/SILENT", "/SP-", "/SUPPRESSMSGBOXES", "/NORESTART", "/NOCLOSEAPPLICATIONS", "/OCTACT_RELAUNCH=1", "/OCTACT_INSTANCE=" + dir, "/OCTACT_PARENT=" + os.Getenv("OCTACT_TEST_OLD_PID")}) {
 		return errors.New("incorrect setup arguments")
 	}
 	pid, err := strconv.Atoi(os.Getenv("OCTACT_TEST_OLD_PID"))

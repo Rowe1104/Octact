@@ -529,7 +529,7 @@ export function SettingsPage({
         updater={updater}
         version={version}
         arch={arch}
-        peers={cfg.inbound_peers.length}
+        peers={cfg.inbound_peers.map((p) => p.peer_id + "@" + p.connected_at)}
       />
       <div className="save">
         {saveError && (

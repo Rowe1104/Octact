@@ -116,3 +116,26 @@ func TestUpdateReadDenied(t *testing.T) {
 		}
 	}
 }
+
+func TestStableClientExecutable(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "中文 [实例]")
+	dir := filepath.Join(root, "resources", "versions", strings.Repeat("a", 64))
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	image := filepath.Join(dir, "octact-cli.exe")
+	h := platform{}
+	if h.ClientExecutable(image) != image {
+		t.Fatal("redirected a portable layout")
+	}
+	if err := os.WriteFile(filepath.Join(root, "resources", "current.dat"), []byte("marker"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.ClientExecutable(image); got != filepath.Join(root, "octact-cli.exe") {
+		t.Fatal(got)
+	}
+	wrong := filepath.Join(root, "resources", "versions", strings.Repeat("g", 64), "octact-cli.exe")
+	if h.ClientExecutable(wrong) != wrong {
+		t.Fatal("invalid version directory")
+	}
+}

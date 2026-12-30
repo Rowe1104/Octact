@@ -414,8 +414,9 @@ const zhCN = {
   "update.stateDownloading": "正在下载 {latest}",
   "update.stateReady": "安装包已就绪并通过 SHA-256 校验",
   "update.stateReadyDeb": ".deb 安装包已就绪并通过 SHA-256 校验",
-  "update.err.ERR_UPDATE_ACTIVE":
-    "仍有任务在执行。请等待任务完成或关闭隧道后重试安装。",
+  "update.stateWaiting": "正在等待任务结束或隧道关闭，空闲后会自动安装。",
+  "update.cancelWait": "取消等待",
+  "update.err.ERR_UPDATE_PEERS": "有新的入站设备，请重新确认后安装。",
   "update.stateInstalling": "正在启动安装程序并重启 Octact…",
   "update.check": "检查更新",
   "update.retry": "重试",
@@ -871,8 +872,11 @@ const enUS: Record<MessageKey, string> = {
   "update.stateDownloading": "Downloading {latest}",
   "update.stateReady": "Installer ready and SHA-256 verified",
   "update.stateReadyDeb": ".deb package ready and SHA-256 verified",
-  "update.err.ERR_UPDATE_ACTIVE":
-    "Wait for active tasks to finish and close tunnels before retrying the update.",
+  "update.stateWaiting":
+    "Waiting for tasks to finish and tunnels to close. Installation will start automatically.",
+  "update.cancelWait": "Cancel wait",
+  "update.err.ERR_UPDATE_PEERS":
+    "A new device connected. Confirm again to install.",
   "update.stateInstalling": "Launching installer and restarting Octact…",
   "update.check": "Check for updates",
   "update.retry": "Retry",
@@ -1013,7 +1017,7 @@ export function describeError(err: unknown, locale: Locale = getLocale()) {
 }
 
 const updateErrorKeys: Record<string, MessageKey> = {
-  ERR_UPDATE_ACTIVE: "update.err.ERR_UPDATE_ACTIVE",
+  ERR_UPDATE_PEERS: "update.err.ERR_UPDATE_PEERS",
   ERR_LIMIT: "update.err.ERR_LIMIT",
   ERR_UPDATE_PROXY: "update.err.ERR_UPDATE_PROXY",
   ERR_UNAVAILABLE: "update.err.ERR_UNAVAILABLE",

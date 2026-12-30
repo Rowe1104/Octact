@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"runtime"
@@ -35,6 +36,9 @@ func main() {
 		} else {
 			e = invalid
 		}
+		if e == errCommitted {
+			os.Exit(11)
+		}
 		if e != nil {
 			os.Exit(50)
 		}
@@ -45,7 +49,10 @@ func main() {
 	}
 	code, e := s.launch()
 	if e != nil {
-		msg := "ERR_UPDATE · Octact could not start. Check the installation and retry Setup. / 无法启动，请检查安装并重试。"
+		msg := "ERR_UPDATE · Check resources/update.log and the selected version before retrying. / 启动失败，请先查看 resources/update.log 和当前版本。"
+		if st, err := s.read("current.dat"); err == nil && st.Failed {
+			msg = "ERR_UPDATE · No confirmed fallback. Retry the verified installer. / 暂无已确认的回退版本，请重试已校验的安装包。"
+		}
 		if gui == "yes" {
 			windows.MessageBox(0, wide(msg), wide("Octact"), windows.MB_ICONERROR)
 		} else {
@@ -62,8 +69,24 @@ func (s store) launch() (int, error) {
 		return 0, e
 	}
 	defer guard.Close()
+	setupMutex := "Octact.Setup." + s.kind + "." + runtime.GOARCH
+	h, mutexErr := windows.OpenMutex(windows.SYNCHRONIZE, false, wide(setupMutex))
+	if mutexErr == nil {
+		windows.CloseHandle(h)
+	}
+	idle := mutexErr == windows.ERROR_FILE_NOT_FOUND
 	if exists(filepath.Join(s.root, ".octact-pending")) {
-		return 0, invalid
+		if !idle {
+			return 0, invalid
+		}
+		journal, err := s.read("entries.dat")
+		if err != nil || len(journal.Next) == 0 {
+			return 0, invalid
+		}
+		// An unfinished exchange must not fall through to unverified entries.
+		if err = s.recoverEntries(manifest{}, journal.Current); err != nil {
+			return 0, err
+		}
 	}
 	a, e := s.load()
 	if e != nil {
@@ -87,25 +110,25 @@ func (s store) launch() (int, error) {
 		}
 	}
 	defer held.close()
-	staging := exists(s.path("staged.dat"))
-	// A crash can leave Setup's uninstall entry ahead of the selection.
-	// Never repair it while another installer is between registration and commit.
-	setupMutex := "Octact.Setup." + s.kind + "." + runtime.GOARCH
-	h, mutexErr := windows.OpenMutex(windows.SYNCHRONIZE, false, wide(setupMutex))
-	if mutexErr == nil {
-		windows.CloseHandle(h)
-	}
-	if mutexErr == windows.ERROR_FILE_NOT_FOUND && (staging || exists(s.path("pending.dat"))) {
-		// After a power loss, the atomic pointer decides which side committed.
-		if s.syncRecord(a.Current) != nil {
-			s.log("registration verification pending")
+	if idle {
+		s.reconcile(a)
+		if !exists(s.path("staged.dat")) && len(a.Retired) > 0 {
+			s.collect(a)
 		}
-	}
-	if !staging && len(a.Retired) > 0 {
-		s.collect(a)
 	}
 	exe := filepath.Join(s.dir(a.Current), "octact-cli.exe")
 	if gui == "yes" {
+		m, err := s.inspect(a.Current)
+		if err != nil {
+			return 0, err
+		}
+		if m.Legacy {
+			// Flat releases predate the readiness event. The entire original
+			// signed-off payload is selected, including the digest-bound GUI.
+			cmd := exec.Command(filepath.Join(s.dir(a.Current), "Octact.exe"), os.Args[1:]...)
+			cmd.Dir = s.dir(a.Current)
+			return 0, cmd.Run()
+		}
 		return s.desktop(exe, a, guard)
 	}
 	interrupt := make(chan os.Signal, 1)
@@ -113,8 +136,8 @@ func (s store) launch() (int, error) {
 	defer signal.Stop(interrupt)
 	child, job, e := launchCLI(exe, os.Args[1:])
 	if e != nil {
-		if exists(s.path("pending.dat")) {
-			_ = s.rollback(a.Current.ID)
+		if a.Trial != "" && s.kind == "cli" {
+			_ = s.failedTrial(a)
 		}
 		return 0, e
 	}
@@ -128,7 +151,7 @@ func (s store) launch() (int, error) {
 	if e = windows.GetExitCodeProcess(child, &code); e != nil {
 		return 0, e
 	}
-	if code == 0 && s.kind == "cli" && exists(s.path("pending.dat")) {
+	if code == 0 && s.kind == "cli" && (a.Trial != "" || a.Failed) {
 		if g, err := s.lock(false); err == nil {
 			s.confirm(a)
 			g.Close()
@@ -214,8 +237,8 @@ func (s store) desktop(exe string, a selection, guard *os.File) (int, error) {
 	env = append(env, "OCTACT_READY_HANDLE="+strconv.FormatUint(uint64(ready), 10))
 	p, e := os.StartProcess(exe, append([]string{exe, "desktop"}, os.Args[1:]...), &os.ProcAttr{Dir: filepath.Dir(exe), Files: []*os.File{null, null, null}, Sys: sys, Env: env})
 	if e != nil {
-		if exists(s.path("pending.dat")) {
-			_ = s.rollback(a.Current.ID)
+		if a.Trial != "" {
+			_ = s.failedTrial(a)
 		}
 		return 0, e
 	}
@@ -226,10 +249,10 @@ func (s store) desktop(exe string, a selection, guard *os.File) (int, error) {
 	}
 	defer windows.CloseHandle(h)
 	guard.Close()
-	which, e := windows.WaitForMultipleObjects([]windows.Handle{ready, h}, false, 30000)
-	if e != nil || which == uint32(windows.WAIT_TIMEOUT) {
-		s.log("desktop readiness unknown")
-		return 0, invalid
+	which, e := windows.WaitForMultipleObjects([]windows.Handle{ready, h}, false, 45000)
+	if e != nil {
+		s.log("desktop wait failed")
+		return 0, e
 	}
 	g, e := s.lock(false)
 	if e != nil {
@@ -237,16 +260,19 @@ func (s store) desktop(exe string, a selection, guard *os.File) (int, error) {
 	}
 	defer g.Close()
 	if which == 0 {
-		s.confirm(a)
-		return 0, nil
+		return 0, s.confirm(a)
+	}
+	if which == uint32(windows.WAIT_TIMEOUT) {
+		s.log("desktop readiness timeout; check running instance before retry")
+		// No kill and no replay. A late child cannot confirm another trial.
+		_ = s.failedTrial(a)
+		return 0, invalid
 	}
 	var code uint32
 	if windows.GetExitCodeProcess(h, &code) == nil && code == 0 {
 		s.log("existing desktop activated")
 		return 0, nil
 	}
-	if exists(s.path("pending.dat")) {
-		_ = s.rollback(a.Current.ID)
-	}
+	_ = s.failedTrial(a)
 	return 0, invalid
 }

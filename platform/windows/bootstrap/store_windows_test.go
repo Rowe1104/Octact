@@ -162,7 +162,7 @@ func TestInterruptedEntryExchange(t *testing.T) {
 	if err := os.WriteFile(exe, []byte("old"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.journal(v); err != nil {
+	if err := s.journal(v, manifest{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Rename(exe, saved); err != nil {
@@ -232,5 +232,98 @@ func TestDiskBudgetAndBadPack(t *testing.T) {
 	a, err := s.load()
 	if err != nil || a.Current != old {
 		t.Fatal("changed selection", err)
+	}
+}
+
+func TestConfirmedSelectionAndTwoIncompleteUpdates(t *testing.T) {
+	s, base := fixture(t)
+	second := fixtureVersion(t, s, "v1.2.4")
+	third := fixtureVersion(t, s, "v1.2.5")
+	publish := func(a selection) {
+		t.Helper()
+		if err := s.publish(a); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first := nextSelection(selection{}, base)
+	publish(first)
+	s.reconcile(first)
+	if exists(s.path("good.dat")) || !exists(s.path("pending.dat")) {
+		t.Fatal("first launch was never confirmed")
+	}
+	if err := s.confirm(first); err != nil {
+		t.Fatal(err)
+	}
+	if s.failedTrial(first) == nil {
+		t.Fatal("late first failure")
+	}
+	a, _ := s.load()
+	if a.Trial != "" || exists(s.path("pending.dat")) {
+		t.Fatal("pending after confirmation")
+	}
+	trial2 := nextSelection(a, second)
+	publish(trial2)
+	// Simulate process death between publication and the derived indexes.
+	recovered, e := s.load()
+	if e != nil {
+		t.Fatal(e)
+	}
+	s.reconcile(recovered)
+	pending, e := s.read("pending.dat")
+	if e != nil || pending.Trial != trial2.Trial {
+		t.Fatal("lost trial")
+	}
+	trial3 := nextSelection(recovered, third)
+	if trial3.Previous != base {
+		t.Fatal("unconfirmed predecessor promoted")
+	}
+	publish(trial3)
+	if s.failedTrial(trial2) == nil || s.confirm(trial2) == nil {
+		t.Fatal("obsolete trial accepted")
+	}
+	if err := s.failedTrial(trial3); err != nil {
+		t.Fatal(err)
+	}
+	a, e = s.load()
+	if e != nil || a.Current != base || a.Trial != "" || exists(s.path("pending.dat")) {
+		t.Fatal("failed rollback", e)
+	}
+	retry := nextSelection(a, third)
+	publish(retry)
+	if retry.Trial == trial3.Trial || s.failedTrial(trial3) == nil {
+		t.Fatal("stale failure consumed retry")
+	}
+	if err := s.confirm(retry); err != nil {
+		t.Fatal(err)
+	}
+	if s.failedTrial(retry) == nil {
+		t.Fatal("late failure reverted confirmed version")
+	}
+	a, _ = s.load()
+	if a.Current != third || a.Trial != "" || exists(s.path("pending.dat")) {
+		t.Fatal("confirmation did not persist")
+	}
+}
+
+func TestNoFallbackNeverMarksFailedFreshInstallGood(t *testing.T) {
+	s, v := fixture(t)
+	trial := nextSelection(selection{}, v)
+	if e := s.publish(trial); e != nil {
+		t.Fatal(e)
+	}
+	s.reconcile(trial)
+	if s.failedTrial(trial) == nil {
+		t.Fatal("no fallback")
+	}
+	failed, e := s.read("current.dat")
+	if e != nil || !failed.Failed || exists(s.path("pending.dat")) || exists(s.path("good.dat")) {
+		t.Fatal("false health")
+	}
+	if s.confirm(trial) == nil {
+		t.Fatal("late confirmation")
+	}
+	retry := nextSelection(failed, v)
+	if retry.Trial == "" || retry.Trial == trial.Trial || retry.Failed || valid(retry.Previous) {
+		t.Fatal("bad retry")
 	}
 }

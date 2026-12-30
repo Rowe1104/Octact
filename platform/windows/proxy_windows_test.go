@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"testing"
 )
 
@@ -40,7 +41,7 @@ func TestWindowsSetupHandoff(t *testing.T) {
 	if !setupName.MatchString(filepath.Base(path)) || setupName.MatchString("Octact.exe") {
 		t.Fatal("setup name")
 	}
-	if !slices.Equal(setupArgs(path), []string{path, "/SILENT", "/SP-", "/SUPPRESSMSGBOXES", "/NORESTART", "/NOCLOSEAPPLICATIONS", "/OCTACT_RELAUNCH=1"}) {
+	if !slices.Equal(setupArgs(path), []string{path, "/SILENT", "/SP-", "/SUPPRESSMSGBOXES", "/NORESTART", "/NOCLOSEAPPLICATIONS", "/OCTACT_RELAUNCH=1", "/OCTACT_INSTANCE=" + filepath.Dir(filepath.Dir(path)), "/OCTACT_PARENT=" + strconv.Itoa(os.Getpid())}) {
 		t.Fatal("wrong launch arguments")
 	}
 	if err := os.WriteFile(path, []byte("tampered"), 0600); err != nil {

@@ -53,20 +53,15 @@ type Response struct {
 var lock sync.Mutex
 var ErrParams = errors.New("ERR_INVALID_PARAMS")
 
-func Current() (Manager, error) {
+// Current uses the running binary unless the host has a stable public entry.
+func Current() (Manager, error) { return CurrentFor(nil) }
+func CurrentFor(host any) (Manager, error) {
 	bin, err := os.Executable()
 	if err != nil {
 		return Manager{}, err
 	}
-	// A versioned Windows core must always configure clients with the
-	// stable installation entry. Never persist the selected version directory.
-	dir := filepath.Dir(bin)
-	versions := filepath.Dir(dir)
-	if filepath.Base(bin) == "octact-cli.exe" && filepath.Base(versions) == "versions" && filepath.Base(filepath.Dir(versions)) == "resources" && len(filepath.Base(dir)) == 64 {
-		root := filepath.Dir(filepath.Dir(versions))
-		if _, err := os.Stat(filepath.Join(root, "resources", "current.dat")); err == nil {
-			bin = filepath.Join(root, "octact-cli.exe")
-		}
+	if platform, ok := host.(interface{ ClientExecutable(string) string }); ok {
+		bin = platform.ClientExecutable(bin)
 	}
 	m := Manager{Home: os.Getenv("OCTACT_SETUP_HOME"), Binary: bin}
 	if m.Home == "" {

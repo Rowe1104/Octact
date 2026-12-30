@@ -3,6 +3,7 @@ package node
 import (
 	"context"
 	"encoding/json"
+	"time"
 
 	"octact/core/internal/config"
 	"octact/core/internal/protocol"
@@ -64,34 +65,43 @@ func (e *Engine) windowShow(ctx context.Context, source string, data json.RawMes
 	return result{"ok": true}, nil
 }
 
-// ReserveUpdate checks and closes admission under the same lock. A busy
-// desktop remains usable and the caller can retry once work has drained.
-func (e *Engine) ReserveUpdate() bool {
+// ReserveUpdate closes admission and checks the confirmed connections
+// atomically against the same request lock used by peer and local handlers.
+func (e *Engine) ReserveUpdate(approved map[string]bool) (idle, consentChanged bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.closing || e.updating || e.requests != 0 || len(e.tunnels) != 0 || len(e.hijacked) != 0 {
-		return false
+		return false, false
 	}
 	if !e.blocks.mu.TryLock() {
-		return false
+		return false, false
 	}
 	active := len(e.blocks.slots) != 0
 	e.blocks.mu.Unlock()
 	if active {
-		return false
+		return false, false
 	}
 	for _, p := range e.procs {
 		if p.running() {
-			return false
+			return false, false
 		}
 	}
 	for _, t := range e.ptys {
 		if t.running() {
-			return false
+			return false, false
+		}
+	}
+	if !e.inbound.mu.TryLock() {
+		return false, false
+	}
+	defer e.inbound.mu.Unlock()
+	for _, peer := range e.inbound.peers {
+		if !peer.expired(time.Now()) && !approved[peer.PeerID+"@"+peer.ConnectedAt.Format(time.RFC3339Nano)] {
+			return false, true
 		}
 	}
 	e.updating = true
-	return true
+	return true, false
 }
 
 func (e *Engine) ResumeAfterUpdateFailure() {

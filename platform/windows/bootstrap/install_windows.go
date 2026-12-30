@@ -3,14 +3,19 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
 	"golang.org/x/sys/windows"
 )
+
+var errCommitted = errors.New("published; registration unavailable")
 
 func checkSpace(available, payload uint64) error {
 	// Allow for the pointer, uninstall data, and directory allocation.
@@ -113,6 +118,8 @@ func put(root, name string, data []byte) error {
 	return closeErr
 }
 
+// current.dat is the only commit point. Other files are recoverable indexes.
+// Never infer health from an installer exit, a stale marker or a version string.
 func (s store) load() (selection, error) {
 	a, e := s.read("current.dat")
 	if e == nil {
@@ -122,23 +129,51 @@ func (s store) load() (selection, error) {
 		return selection{}, e
 	}
 	b, err := s.read("good.dat")
-	if err != nil {
+	if err != nil || b.Trial != "" || b.Failed {
 		return selection{}, e
 	}
-	held, err := s.verify(b.Current)
-	if err != nil {
+	if err = s.publish(b); err != nil {
 		return selection{}, err
 	}
-	held.close()
-	if err = s.write("current.dat", b); err != nil {
-		return selection{}, err
-	}
-	if s.syncRecord(b.Current) != nil {
-		s.log("registration repair pending")
-	}
+	s.reconcile(b)
 	s.log("recovered pointer " + b.Current.Tag)
 	return b, nil
 }
+func (s store) reconcile(a selection) {
+	if a.Trial != "" {
+		if valid(a.Previous) {
+			if old, err := s.read("good.dat"); err != nil || old.Current != a.Previous || old.Trial != "" || !slices.Contains(old.Retired, a.Current) {
+				if held, err := s.verify(a.Previous); err == nil {
+					held.close()
+					if s.write("good.dat", selection{Current: a.Previous, Retired: append(append([]version{}, a.Retired...), a.Current)}) != nil {
+						s.log("backup repair pending")
+					}
+				}
+			}
+		}
+		if st, err := s.read("pending.dat"); err != nil || st.Trial != a.Trial || st.Current != a.Current {
+			if s.write("pending.dat", a) != nil {
+				s.log("trial index repair pending")
+			}
+		}
+	} else {
+		if !a.Failed {
+			if old, err := s.read("good.dat"); err != nil || old.Current != a.Current || old.Trial != "" {
+				if s.write("good.dat", a) != nil {
+					s.log("backup repair pending")
+					return
+				}
+			}
+		}
+		if err := os.Remove(s.path("pending.dat")); err != nil && !os.IsNotExist(err) {
+			s.log("trial cleanup pending")
+		}
+	}
+	if s.syncRecord(a.Current) != nil {
+		s.log("registration repair pending")
+	}
+}
+
 func (s store) publish(a selection) error {
 	held, e := s.verify(a.Current)
 	if e != nil {
@@ -151,6 +186,25 @@ func (s store) publish(a selection) error {
 	s.log("selected " + a.Current.Tag)
 	return nil
 }
+
+// Only the exact trial that started the child may consume a failure.
+func (s store) failedTrial(started selection) error {
+	a, e := s.read("current.dat")
+	if e != nil || started.Trial == "" || a.Trial != started.Trial || a.Current != started.Current {
+		return invalid
+	}
+	if !valid(a.Previous) {
+		a.Trial = ""
+		a.Failed = true
+		if e = s.write("current.dat", a); e != nil {
+			return e
+		}
+		s.reconcile(a)
+		s.log("startup failed; no confirmed fallback")
+		return invalid
+	}
+	return s.rollback(a.Current.ID)
+}
 func (s store) rollback(id string) error {
 	a, e := s.read("current.dat")
 	if e != nil || a.Current.ID != id || !valid(a.Previous) {
@@ -158,17 +212,41 @@ func (s store) rollback(id string) error {
 	}
 	a.Retired = append(a.Retired, a.Current)
 	a.Current, a.Previous = a.Previous, version{}
+	a.Trial = ""
+	a.Failed = false
 	if e = s.publish(a); e != nil {
 		return e
 	}
+	s.reconcile(a)
 	s.log("rolled back " + a.Current.Tag)
-	if e = s.write("good.dat", a); e != nil {
-		return e
-	}
-	if e = s.syncRecord(a.Current); e != nil {
-		s.log("registration repair pending")
-	}
 	return nil
+}
+
+func nextSelection(a selection, v version) selection {
+	if a.Current == v && !a.Failed {
+		return a
+	}
+	if a.Current != v {
+		if valid(a.Current) && a.Trial == "" && !a.Failed {
+			if valid(a.Previous) && a.Previous != v {
+				a.Retired = append(a.Retired, a.Previous)
+			}
+			a.Previous = a.Current
+		} else if valid(a.Current) {
+			a.Retired = append(a.Retired, a.Current)
+		}
+	}
+	if v == a.Previous {
+		a.Previous = version{}
+		a.Trial = ""
+	} else {
+		var token [32]byte
+		rand.Read(token[:])
+		a.Trial = digest(token[:])
+	}
+	a.Current = v
+	a.Failed = false
+	return a
 }
 
 // The installer's private copy supplies the hash from its compiled script.
@@ -192,7 +270,7 @@ func (s store) install(op, path, expected string) error {
 	}
 	defer guard.Close()
 	if op == "journal" {
-		return s.journal(v)
+		return s.journal(v, manifest)
 	}
 	if op == "recover" {
 		return s.recoverEntries(manifest, v)
@@ -230,7 +308,19 @@ func (s store) install(op, path, expected string) error {
 				s.remove(prior.Current)
 			}
 		}
-		if e = s.write("staged.dat", selection{Current: v}); e != nil {
+		staged := selection{Current: v}
+		if !exists(s.path("current.dat")) && exists(filepath.Join(s.root, inventory)) {
+			previous, err := s.importFlat()
+			if err != nil && !errors.Is(err, errUntrusted) {
+				return err
+			}
+			if err == nil {
+				staged.Previous = previous
+			} else {
+				s.log("legacy layout unverified; no fallback")
+			}
+		}
+		if e = s.write("staged.dat", staged); e != nil {
 			return e
 		}
 		// The Inno mutex excludes a second installer. Readers keep launching
@@ -264,43 +354,33 @@ func (s store) install(op, path, expected string) error {
 			}
 		}
 	}
-	if a.Current != v {
-		if valid(a.Previous) && a.Previous != v {
-			a.Retired = append(a.Retired, a.Previous)
+	if !valid(a.Current) && valid(staged.Previous) {
+		held, err := s.verify(staged.Previous)
+		if err != nil {
+			return err
 		}
-		a.Previous, a.Current = a.Current, v
+		held.close()
+		a.Current = staged.Previous
 	}
-	if valid(a.Previous) {
-		// A further update may arrive before the first desktop was confirmed.
-		// Never evict the last confirmed version in favour of an unproven one.
-		if existing, err := s.read("good.dat"); err == nil && exists(s.path("pending.dat")) && existing.Current != v && existing.Current != a.Previous {
-			if held, err := s.verify(existing.Current); err == nil {
-				held.close()
-				a.Retired = append(a.Retired, a.Previous)
-				a.Previous = existing.Current
-			}
-		}
-		if e = s.write("good.dat", selection{Current: a.Previous, Retired: append(append([]version{}, a.Retired...), v)}); e != nil {
-			return e
-		}
-	}
-	if e = s.write("pending.dat", a); e != nil {
-		return e
-	}
-	if e = s.syncRecord(v); e != nil {
-		s.log("registration verification failed")
-		return e
-	}
+	before := a
+	a = nextSelection(a, v)
 	if e = s.publish(a); e != nil {
+		if valid(before.Current) && s.syncRecord(before.Current) != nil {
+			s.log("precommit registration recovery pending")
+		}
 		s.log("switch failed")
 		return e
 	}
-	os.Remove(s.path("staged.dat"))
-	if !valid(a.Previous) {
-		if e = s.write("good.dat", a); e != nil {
-			s.log("backup pending")
-		}
+	// Backups and pending are derived only after publication. If interrupted,
+	// launch reconciles them from the authenticated committed selection.
+	s.reconcile(a)
+	if s.syncRecord(v) != nil {
+		// The atomic switch already took effect. Never tell Setup to restore
+		// the old launchers or label this a successful update.
+		s.log("registry mismatch after commit")
+		return errCommitted
 	}
+	os.Remove(s.path("staged.dat"))
 	s.collect(a)
 	return nil
 }
@@ -397,7 +477,7 @@ func (s store) uninstall() error {
 	}
 	versions := append(a.Retired, a.Current, a.Previous)
 	if st, err := s.read("staged.dat"); err == nil {
-		versions = append(versions, st.Current)
+		versions = append(versions, st.Current, st.Previous)
 	}
 	for _, v := range versions {
 		if valid(v) && exists(s.dir(v)) && !s.removable(v) {
@@ -415,16 +495,23 @@ func (s store) uninstall() error {
 	return nil
 }
 
-func (s store) confirm(a selection) {
-	if !exists(s.path("pending.dat")) {
-		return
+func (s store) confirm(started selection) error {
+	a, e := s.read("current.dat")
+	if e != nil || a.Current != started.Current {
+		return invalid
 	}
-	current, e := s.read("current.dat")
-	if e != nil || current.Current != a.Current {
-		return
+	if a.Trial == "" && !a.Failed {
+		return nil
 	}
-	if s.write("good.dat", current) == nil {
-		os.Remove(s.path("pending.dat"))
-		s.log("confirmed " + a.Current.Tag)
+	if a.Trial != started.Trial {
+		return invalid
 	}
+	a.Trial = ""
+	a.Failed = false
+	if e = s.write("current.dat", a); e != nil {
+		return e
+	}
+	s.reconcile(a)
+	s.log("confirmed " + a.Current.Tag)
+	return nil
 }

@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -325,5 +326,67 @@ func TestShutdownDuringTransfer(t *testing.T) {
 	}
 	if entries, err := os.ReadDir(m.dir); err != nil || len(entries) != 0 {
 		t.Fatal(entries, err)
+	}
+}
+
+func TestWaitForIdleCancelConsentAndSingleHandoff(t *testing.T) {
+	host := &testHost{system: "windows"}
+	events := make(chan Status, 64)
+	dir := t.TempDir()
+	name := desktopName("v1.2.3", "windows", "amd64")
+	path := filepath.Join(dir, name)
+	data := []byte("local test")
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	m := NewManager(host, "v1.2.2", dir, func(s Status) { events <- s })
+	m.status = Status{State: "ready", Current: "v1.2.2", Latest: "v1.2.3", AssetName: name, Path: path, SHA256: digest(data), TotalBytes: int64(len(data))}
+	var idle, changed atomic.Bool
+	var released atomic.Int32
+	start := func() error {
+		return m.InstallWhenIdle(t.Context(), func() (bool, bool) { return idle.Load(), changed.Load() }, func() { released.Add(1) })
+	}
+	if err := start(); err != nil {
+		t.Fatal(err)
+	}
+	await(t, events, "waiting")
+	if err := start(); err != errBusy {
+		t.Fatal("duplicate install", err)
+	}
+	m.Cancel()
+	if s := await(t, events, "ready"); s.ErrorCode != "" || host.launched != 0 {
+		t.Fatal("cancel")
+	}
+	changed.Store(true)
+	if err := start(); err != nil {
+		t.Fatal(err)
+	}
+	if s := await(t, events, "ready"); s.ErrorCode != "ERR_UPDATE_PEERS" || host.launched != 0 {
+		t.Fatal("new peer")
+	}
+	changed.Store(false)
+	if err := start(); err != nil {
+		t.Fatal(err)
+	}
+	await(t, events, "waiting")
+	idle.Store(true)
+	await(t, events, "installing")
+	if host.launched != 1 || released.Load() != 0 {
+		t.Fatal("unexpected handoff count", host.launched)
+	}
+}
+
+func TestWaitFailureRestoresAdmission(t *testing.T) {
+	host := &testHost{system: "windows"}
+	events := make(chan Status, 8)
+	m := NewManager(host, "v1.0.0", t.TempDir(), func(s Status) { events <- s })
+	m.status = Status{State: "ready", Latest: "v1.1.0", Path: "missing"}
+	var released atomic.Int32
+	if e := m.InstallWhenIdle(t.Context(), func() (bool, bool) { return true, false }, func() { released.Add(1) }); e != nil {
+		t.Fatal(e)
+	}
+	await(t, events, "error")
+	if released.Load() != 1 || host.launched != 0 {
+		t.Fatal("failed verification did not reopen admission")
 	}
 }

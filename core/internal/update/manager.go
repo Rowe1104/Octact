@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"octact/core/ports"
 )
@@ -62,10 +63,20 @@ func (m *Manager) Status() Status {
 
 // Each action accepts at most one job. Completion and throttled progress
 // are delivered outside the lock. Use the desktop lifecycle as parent.
-func (m *Manager) Check(ctx context.Context) error    { return m.start(ctx, "checking") }
-func (m *Manager) Download(ctx context.Context) error { return m.start(ctx, "downloading") }
-func (m *Manager) Install(ctx context.Context) error  { return m.start(ctx, "installing") }
+func (m *Manager) Check(ctx context.Context) error    { return m.start(ctx, "checking", nil) }
+func (m *Manager) Download(ctx context.Context) error { return m.start(ctx, "downloading", nil) }
+func (m *Manager) Install(ctx context.Context) error  { return m.start(ctx, "installing", nil) }
 
+type admission struct {
+	reserve func() (idle, consentChanged bool)
+	release func()
+}
+
+// InstallWhenIdle owns one cancelable request until the node atomically
+// closes admission. A changed peer set requires a new user decision.
+func (m *Manager) InstallWhenIdle(ctx context.Context, reserve func() (bool, bool), release func()) error {
+	return m.start(ctx, "waiting", &admission{reserve, release})
+}
 func (m *Manager) Cancel() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -74,7 +85,7 @@ func (m *Manager) Cancel() {
 	}
 }
 
-func (m *Manager) start(ctx context.Context, action string) error {
+func (m *Manager) start(ctx context.Context, action string, gate *admission) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	s := m.status
@@ -88,7 +99,8 @@ func (m *Manager) start(ctx context.Context, action string) error {
 		if s.State != "available" {
 			return errInvalid
 		}
-	case "installing":
+	case "installing", "waiting":
+		s.ErrorCode = ""
 		if s.State != "ready" || m.lookup.system != "windows" || m.launcher == nil {
 			return errInvalid
 		}
@@ -99,7 +111,7 @@ func (m *Manager) start(ctx context.Context, action string) error {
 	s.Revision = m.status.Revision + 1
 	s.State = action
 	m.status = s
-	go m.run(ctx, s, m.done)
+	go m.run(ctx, s, m.done, gate)
 	return nil
 }
 
@@ -109,10 +121,43 @@ func (m *Manager) emit(s Status) {
 	}
 }
 
-func (m *Manager) run(ctx context.Context, s Status, done chan struct{}) {
+func (m *Manager) run(ctx context.Context, s Status, done chan struct{}, gate *admission) {
 	defer close(done)
 	m.emit(s)
 	var err error
+	if gate != nil {
+		for ctx.Err() == nil {
+			idle, changed := gate.reserve()
+			m.mu.Lock()
+			if ctx.Err() != nil || changed {
+				m.mu.Unlock()
+				if idle {
+					gate.release()
+				}
+				s.State = "ready"
+				if changed && ctx.Err() == nil {
+					s.ErrorCode = "ERR_UPDATE_PEERS"
+				}
+				break
+			}
+			if idle {
+				s.State = "installing"
+				s.Revision = m.status.Revision + 1
+				m.status = s
+				m.mu.Unlock()
+				m.emit(s)
+				break
+			}
+			m.mu.Unlock()
+			select {
+			case <-ctx.Done():
+			case <-time.After(250 * time.Millisecond):
+			}
+		}
+		if s.State == "waiting" {
+			s.State = "ready"
+		}
+	}
 	switch s.State {
 	case "checking":
 		s, err = m.lookup.check(ctx, s.Current, false)
@@ -157,6 +202,9 @@ func (m *Manager) run(ctx context.Context, s Status, done chan struct{}) {
 		// is permission for the host to exit.
 		err = m.launch(ctx, s)
 		s.InstallerStarted = err == nil
+		if err != nil && gate != nil {
+			gate.release()
+		}
 	}
 	m.lookup.client.CloseIdleConnections()
 	s.BytesPerSec = 0

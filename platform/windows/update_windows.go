@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strconv"
 	"syscall"
 	"unsafe"
 )
@@ -123,7 +124,7 @@ func removeRetiredImage(path, digest string) {
 }
 
 func setupArgs(path string) []string {
-	return []string{path, "/SILENT", "/SP-", "/SUPPRESSMSGBOXES", "/NORESTART", "/NOCLOSEAPPLICATIONS", "/OCTACT_RELAUNCH=1"}
+	return []string{path, "/SILENT", "/SP-", "/SUPPRESSMSGBOXES", "/NORESTART", "/NOCLOSEAPPLICATIONS", "/OCTACT_RELAUNCH=1", "/OCTACT_INSTANCE=" + filepath.Dir(filepath.Dir(path)), "/OCTACT_PARENT=" + strconv.Itoa(os.Getpid())}
 }
 
 // Deny replacement and writes during the final hash check and process creation.

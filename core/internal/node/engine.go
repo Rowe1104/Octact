@@ -1072,10 +1072,15 @@ func peerArgs(action string, raw json.RawMessage) json.RawMessage {
 }
 
 func (e *Engine) dispatch(ctx context.Context, source, action string, data json.RawMessage) (v any, err error) {
-	if !e.admitRequest() {
-		return nil, protocol.ErrBusy
+	// The desktop's own passive refreshes must not keep its update
+	// waiting forever. User operations and remote calls still count.
+	passive := source == "ui" && (action == "settings" || action == "integration_status" || action == "audit_query")
+	if !passive {
+		if !e.admitRequest() {
+			return nil, protocol.ErrBusy
+		}
+		defer e.finishRequest()
 	}
-	defer e.finishRequest()
 	start := time.Now()
 	var trace *statusdiag.Trace
 	if action == "host_status" && source == "mcp" {
@@ -1399,7 +1404,7 @@ func (e *Engine) dispatch(ctx context.Context, source, action string, data json.
 			}
 			locale = value
 		}
-		m, err := setup.Current()
+		m, err := setup.CurrentFor(e.native)
 		if err != nil {
 			return nil, config.ErrInvalid
 		}
@@ -1419,7 +1424,7 @@ func (e *Engine) dispatch(ctx context.Context, source, action string, data json.
 		} else if err := decodeStrict(data, &req); err != nil {
 			return nil, err
 		}
-		m, err := setup.Current()
+		m, err := setup.CurrentFor(e.native)
 		if err != nil {
 			return nil, config.ErrInvalid
 		}

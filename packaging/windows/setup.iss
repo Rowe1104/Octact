@@ -157,6 +157,7 @@ Source: "{tmp}\setup-agent.exe"; DestDir: "{app}\resources\uninstall"; DestName:
 [Dirs]
 Name: "{app}"; Flags: uninsalwaysuninstall
 Name: "{app}\resources"; Flags: uninsalwaysuninstall
+Name: "{app}\resources\uninstall"; Flags: uninsalwaysuninstall
 
 [UninstallDelete]
 Type: files; Name: "{app}\resources\switch.lock"
@@ -175,7 +176,7 @@ var
   Pending, Retired: String;
   RecoveryRequired, Maintenance, Staged, Managed, ResumeStage, RecoverEntries: Boolean;
   PreviousTag: String;
-  AgentStaged: Boolean;
+  AgentStaged, PublishedWithError: Boolean;
 
 function ReplaceEntries: Boolean;
 begin
@@ -192,6 +193,11 @@ begin
   Result := (GetSHA256OfFile(Agent) = '{#AgentHash}') and
     Exec(Agent, Args, ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0);
   Log('Octact ' + Operation + ' exit ' + IntToStr(Code));
+  if (Operation = 'commit') and (Code = 11) then
+  begin
+    PublishedWithError := True;
+    Result := True;
+  end;
 end;
 
 
@@ -262,9 +268,9 @@ begin
   Guard := Dir + '\.octact-pending';
   // v0.4 and later already reject new CLI and desktop sessions while
   // this guard exists. Never adopt a pre-existing transaction.
+  if not RunAgent('journal') then exit;
   if not CreateDir(Guard) then exit;
   Pending := Guard;
-  if not RunAgent('journal') then exit;
   // Keep the zero-based backup index readable after an external interruption.
   Targets.SaveToFile(Guard + '\targets.txt');
   Retries := 50;
@@ -333,7 +339,11 @@ begin
   if RunAgent('commit') then
   begin
     AgentStaged := False;
-    if not FinishUpgrade(True) then ReportFailure(CustomMessage('Recovery'));
+    if not FinishUpgrade(True) or PublishedWithError then
+    begin
+      RecoveryRequired := True;
+      ReportFailure(CustomMessage('Recovery'));
+    end;
   end
   else
   begin
@@ -404,19 +414,52 @@ function OpenProcessToken(Process, Access: Cardinal; var Token: Cardinal): Boole
 function TokenInfo(Token, InfoClass: Cardinal; var Value: Cardinal;
   Size: Cardinal; var Returned: Cardinal): Boolean;
   external 'GetTokenInformation@advapi32.dll stdcall';
-function LaunchAsUser(Token, Flags: Cardinal; App: String; Cmd, CreationFlags,
+function LaunchAsUser(Token, Flags: Cardinal; App, Cmd: String; CreationFlags,
   Environment: Cardinal; Dir: String; var Startup: TStartup; var Info: TProcessInfo): Boolean;
   external 'CreateProcessWithTokenW@advapi32.dll stdcall';
+function WaitParent(Handle, Milliseconds: Cardinal): Cardinal;
+  external 'WaitForSingleObject@kernel32.dll stdcall';
+
 function StartOctact(App, Dir: String): Boolean;
 var
   Code: Integer;
   PID, ProcessHandle, Token, Elevated, Returned: Cardinal;
   Startup: TStartup;
   Info: TProcessInfo;
+  Params, Instance, Command: String;
 begin
+  Params := '';
+  if WizardSilent then
+  begin
+    PID := StrToIntDef(ExpandConstant('{param:OCTACT_PARENT|0}'), 0);
+    if PID <> 0 then
+    begin
+      ProcessHandle := OpenProcess($100000, False, PID);
+      if ProcessHandle <> 0 then
+      try
+        if WaitParent(ProcessHandle, 15000) <> 0 then
+        begin
+          Result := False;
+          exit;
+        end;
+      finally
+        ReleaseHandle(ProcessHandle);
+      end;
+    end;
+    Instance := ExpandConstant('{param:OCTACT_INSTANCE|}');
+    if Instance <> '' then
+    begin
+      if Pos('"', Instance) > 0 then
+      begin
+        Result := False;
+        exit;
+      end;
+      Params := '--instance-dir "' + Instance + '"';
+    end;
+  end;
   if not IsAdmin then
   begin
-    Result := ExecAsOriginalUser(App, '', Dir, SW_SHOWNORMAL, ewNoWait, Code);
+    Result := ExecAsOriginalUser(App, Params, Dir, SW_SHOWNORMAL, ewNoWait, Code);
     exit;
   end;
   Result := False;
@@ -430,7 +473,8 @@ begin
       if not TokenInfo(Token, 20, Elevated, 4, Returned) then exit;
       if (Returned <> 4) or (Elevated <> 0) then exit;
       Startup.Size := 68; // STARTUPINFOW for the 32-bit Inno 6 setup process
-      Result := LaunchAsUser(Token, 0, App, 0, 0, 0, Dir, Startup, Info);
+      Command := '"' + App + '" ' + Params;
+      Result := LaunchAsUser(Token, 0, App, Command, 0, 0, Dir, Startup, Info);
       if Result then
       begin
         ReleaseHandle(Info.ThreadHandle);
@@ -447,7 +491,8 @@ end;
 procedure FinishError(Message: String);
 begin
   Log(Message);
-  if not WizardSilent then MsgBox(Message, mbError, MB_OK);
+  if WizardSilent then TimedMessage(0, Message, 'Octact', $10, 0, 10000)
+  else MsgBox(Message, mbError, MB_OK);
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
@@ -475,8 +520,12 @@ begin
   if Launch then
   try
     if not StartOctact(App, Dir) then
+    begin
+      RecoveryRequired := True;
       FinishError(CustomMessage('LaunchDenied'));
+    end;
   except
+    RecoveryRequired := True;
     FinishError(CustomMessage('LaunchFailed'));
   end;
 end;
@@ -533,12 +582,17 @@ begin
 #endif
     end
     else if not FileExists(Dir + '\resources\metadata\INSTALL.json') and
-            not FileExists(Dir + '\resources\pending.dat') then exit;
+            not FileExists(Dir + '\resources\pending.dat') then
+    begin
+      // A fresh install may stop after registration and before selection.
+      if not FileExists(Dir + '\resources\staged.dat') then exit;
+      ResumeStage := True;
+    end;
     Result := '';
     exit;
   end;
 #if Edition == "desktop"
-  if FileExists(ExpandConstant('{userprograms}\Octact.lnk')) then
+  if FileExists(ExpandConstant('{userprograms}\Octact.lnk')) and not FileExists(Dir + '\resources\staged.dat') then
   begin
     Result := CustomMessage('ExistingShortcut');
     exit;
