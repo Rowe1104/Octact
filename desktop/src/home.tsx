@@ -15,7 +15,12 @@ import type { MessageKey } from "./i18n.ts";
 import { previewCode } from "./validation.ts";
 import type { Settings, InboundPeer } from "./bridge/schema.ts";
 import { HostCard, HostConnection, HostTestButton } from "./host-card.tsx";
-import type { Host, HostProbeMap, HostProbeState } from "./host-probe.ts";
+import {
+  formatHiddenProbeResult,
+  type Host,
+  type HostProbeMap,
+  type HostProbeState,
+} from "./host-probe.ts";
 
 export { HostConnection as Connection };
 function Network() {
@@ -225,28 +230,41 @@ export function Home({
           h.alias.toLowerCase().includes(query.trim().toLowerCase()),
       );
   const statusFilter = useRef<HTMLSelectElement>(null);
-  const previous = useRef(new Map<string, HostProbeState | undefined>());
-  const [hiddenResults, setHiddenResults] = useState<HostProbeMap>({});
+  const previous = useRef({
+    query,
+    state,
+    os,
+    visible: new Map<string, HostProbeState | undefined>(),
+  });
+  const [hiddenRequests, setHiddenRequests] = useState(
+    new Map<string, number>(),
+  );
   useLayoutEffect(() => {
-    // Announce only results that just removed a visible card, never old
-    // results hidden later by typing a search or changing a filter.
     const visible = new Map(shown.map((h) => [h.node_id, probes[h.node_id]]));
-    const next: HostProbeMap = {};
-    for (const [id, probe] of Object.entries(probes)) {
-      if (!probe.outcome || visible.has(id)) continue;
-      if (
-        hiddenResults[id] === probe ||
-        (previous.current.has(id) && previous.current.get(id) !== probe)
-      )
-        next[id] = probe;
+    const prev = previous.current;
+    previous.current = { query, state, os, visible };
+    const next = new Map<string, number>();
+    // A user filter change ends the old view's notifications. A refresh
+    // can remove a card before the matching single-host request settles.
+    if (prev.query === query && prev.state === state && prev.os === os) {
+      for (const [id, probe] of Object.entries(probes)) {
+        if (visible.has(id) || probe.retired) continue;
+        const prior = prev.visible.get(id);
+        const sameRequest = prior?.seq === probe.seq;
+        const moved =
+          prev.visible.has(id) &&
+          ((probe.refreshed && (!sameRequest || !prior.refreshed)) ||
+            (probe.outcome && (!sameRequest || !prior.outcome)));
+        if (moved || hiddenRequests.get(id) === probe.seq)
+          next.set(id, probe.seq);
+      }
     }
-    previous.current = visible;
     if (
-      Object.keys(next).length !== Object.keys(hiddenResults).length ||
-      Object.keys(next).some((id) => next[id] !== hiddenResults[id])
+      next.size !== hiddenRequests.size ||
+      [...next].some(([id, seq]) => hiddenRequests.get(id) !== seq)
     )
-      setHiddenResults(next);
-  }, [shown, probes, hiddenResults]);
+      setHiddenRequests(next);
+  }, [shown, probes, hiddenRequests, query, state, os]);
   const current = hosts.find((h) => h.node_id === dialog);
   const close = () => show(undefined);
   function done(msg: string, replacement?: { node_id: string; alias: string }) {
@@ -390,20 +408,16 @@ export function Home({
       </div>
       {note && <Banner close={() => notify("")}>{note}</Banner>}
       {hosts.map((h) => {
-        const result = hiddenResults[h.node_id];
-        if (!result || result !== probes[h.node_id]) return null;
+        const result = probes[h.node_id];
+        if (!result?.outcome || hiddenRequests.get(h.node_id) !== result.seq)
+          return null;
         return (
           <Banner
             key={h.node_id}
             alert={result.outcome !== "ok"}
             close={() => clearProbeFeedback(h.node_id)}
           >
-            {h.alias} ·{" "}
-            {result.outcome === "ok"
-              ? result.latencyMs === undefined
-                ? t("hosts.testSuccessNoLatency")
-                : t("hosts.testSuccess", { ms: result.latencyMs })
-              : describe(result.errorRaw, locale)}
+            {h.alias} · {formatHiddenProbeResult(h, result, locale)}
           </Banner>
         );
       })}

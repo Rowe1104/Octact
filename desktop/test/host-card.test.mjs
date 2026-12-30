@@ -7,6 +7,7 @@ import {
   PROBE_WAIT_DELAY_MS,
   applyHostProbeFailure,
   applyHostProbeSuccess,
+  formatHiddenProbeResult,
   formatHostConnectionLabels,
   summarizeHostConnection,
 } from "../src/host-probe.ts";
@@ -619,6 +620,34 @@ test("a rejected local test never outranks the concurrent list observation", () 
       }
     }
   }
+});
+
+test("filtered feedback distinguishes list observations from actual probe results", () => {
+  const host = sampleHost({
+    latency_ms: 0,
+    network_scope: "unknown",
+    transport_protocol: "tcp",
+  });
+  const local = {
+    testing: false,
+    seq: 5,
+    outcome: "local-error",
+    errorRaw: Error("ERR_BUSY"),
+  };
+  const hidden = (probe) => formatHiddenProbeResult(host, probe, "en-US");
+  assert.doesNotMatch(hidden(local), /Showing list|TCP|0 ms/);
+  assert.match(
+    hidden({ ...local, refreshed: true }),
+    /Online.*Unknown TCP 0 ms.*Test incomplete.*Retry.*ERR_BUSY/,
+  );
+  assert.equal(
+    hidden({ ...local, outcome: "ok", latencyMs: 0 }),
+    "Reachable · 0 ms",
+  );
+  assert.equal(
+    hidden({ ...local, outcome: "error", errorRaw: Error("ERR_AUTH") }),
+    "Invalid access key · ERR_AUTH",
+  );
 });
 
 test("local rejection cannot erase the priority of a real probe over an older list", () => {

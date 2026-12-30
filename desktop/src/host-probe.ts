@@ -266,6 +266,45 @@ export function formatHostConnectionLabels(
   };
 }
 
+export function localProbeMessage(
+  probe: HostProbeState,
+  locale: Locale,
+): string {
+  const error = formatMessage(
+    locale,
+    extractErrorCode(probe.errorRaw) === "ERR_BUSY"
+      ? "hosts.localBusy"
+      : "hosts.localFailure",
+  );
+  return probe.refreshed
+    ? formatMessage(locale, "hosts.listObservation") + " · " + error
+    : error;
+}
+
+export function formatHiddenProbeResult(
+  h: Host,
+  probe: HostProbeState,
+  locale: Locale,
+): string {
+  if (probe.outcome === "ok")
+    return probe.latencyMs === undefined
+      ? formatMessage(locale, "hosts.testSuccessNoLatency")
+      : formatMessage(locale, "hosts.testSuccess", { ms: probe.latencyMs });
+  if (probe.outcome !== "local-error")
+    return describeError(probe.errorRaw, locale);
+
+  const message = localProbeMessage(probe, locale);
+  if (!probe.refreshed) return message;
+  const view = formatHostConnectionLabels(h, probe, locale);
+  const observation =
+    view.summary.kind === "remote"
+      ? [view.scopeLabel, view.protocolLabel, view.routeLabel, view.latencyText]
+          .filter(Boolean)
+          .join(" ")
+      : view.offlineText;
+  return [view.statusLabel, observation, message].filter(Boolean).join(" · ");
+}
+
 export function extractErrorCode(err: unknown): string | undefined {
   if (err instanceof Error && /^ERR_[A-Z0-9_]+$/.test(err.message))
     return err.message;

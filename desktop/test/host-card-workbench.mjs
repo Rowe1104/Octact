@@ -1278,6 +1278,126 @@ async function verifyProbeTransitions(page, address, saveShot) {
   await card.waitFor({ state: "detached" });
   assert.ok(await search.evaluate((el) => document.activeElement === el));
 
+  // The list may hide a card while its own request is still pending.
+  const alerts = page.locator('.banner[role="alert"]');
+  const filteredRace = async (offline) => {
+    await reload();
+    await filter.selectOption(offline ? "offline" : "online");
+    const target = (offline ? "7" : "1").repeat(64);
+    const rows = await page.evaluate((target) => {
+      window.holdNextRefresh = true;
+      window.hostStatusBehavior[target] = "hold";
+      const rows = structuredClone(window.cardHosts);
+      const host = rows.find((h) => h.node_id === target);
+      Object.assign(
+        host,
+        host.online
+          ? { online: false, error_code: "ERR_AUTH", latency_ms: 99 }
+          : {
+              online: true,
+              error_code: undefined,
+              connection: "quic",
+              network_scope: "wan",
+              transport_protocol: "quic",
+              latency_ms: 68,
+            },
+      );
+      return rows;
+    }, target);
+    await button("刷新探测").click();
+    const trigger = page.locator(`.host[data-host-id="${target}"] .host-probe`);
+    await trigger.focus();
+    await page.keyboard.press("Enter");
+    await trigger.locator(".probe-spinner").waitFor();
+    return async () => {
+      await settle("hosts_list", { result: rows });
+      await trigger.waitFor({ state: "detached" });
+    };
+  };
+  const busy = { error: { code: "ERR_BUSY" } };
+  for (const offline of [false, true]) {
+    for (const local of ["ERR_BUSY", "ERR_LOCAL_API"]) {
+      const results = [];
+      for (const listFirst of [false, true]) {
+        const receive = await filteredRace(offline);
+        if (listFirst) {
+          await receive();
+          assert.equal(await alerts.count(), 0);
+        }
+        await settle(
+          "host_status",
+          local === "ERR_BUSY" ? busy : { result: { invalid: true } },
+        );
+        if (!listFirst) {
+          await page.locator(".local-probe-error").waitFor();
+          await receive();
+        }
+        await alerts.waitFor();
+        assert.equal(await count(), offline ? "9" : "7");
+        assert.ok(await filter.evaluate((el) => document.activeElement === el));
+        const zh = await alerts.innerText();
+        assert.match(
+          zh,
+          offline
+            ? /Offline-Peer.*在线.*WAN QUIC 68 ms/
+            : /Lan-Tcp-Zero.*离线.*ERR_AUTH/,
+        );
+        assert.match(zh, /列表结果.*本次测速未完成.*重试/);
+        assert.ok(zh.includes(local));
+        await page.evaluate(() => {
+          localStorage.setItem("octact.locale", "en-US");
+          window.dispatchEvent(
+            new StorageEvent("storage", {
+              key: "octact.locale",
+              newValue: "en-US",
+            }),
+          );
+        });
+        await alerts.getByText(/Showing list results/).waitFor();
+        const en = await alerts.innerText();
+        assert.match(
+          en,
+          offline
+            ? /Offline-Peer.*Online.*WAN QUIC 68 ms/
+            : /Lan-Tcp-Zero.*Offline.*ERR_AUTH/,
+        );
+        assert.match(en, /Test incomplete.*Retry/);
+        assert.ok(en.includes(local));
+        results.push([zh, en]);
+        if (listFirst && local === "ERR_BUSY")
+          await saveShot(
+            offline
+              ? "native-17-filtered-online-en"
+              : "native-16-filtered-auth-en",
+          );
+        await alerts.getByRole("button", { name: "Dismiss" }).click();
+        await alerts.waitFor({ state: "detached" });
+        await filter.selectOption("");
+        await filter.selectOption(offline ? "offline" : "online");
+        assert.equal(await alerts.count(), 0);
+      }
+      assert.deepEqual(results[0], results[1]);
+    }
+  }
+  for (const change of ["search", "filter"]) {
+    const receive = await filteredRace(false);
+    await receive();
+    if (change === "search") await search.fill("Mesh");
+    else await filter.selectOption("");
+    await settle("host_status", busy);
+    await filter.selectOption("online");
+    await page.evaluate(
+      () =>
+        new Promise((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(resolve)),
+        ),
+    );
+    assert.equal(await alerts.count(), 0);
+  }
+  console.log(
+    "PASS filtered probe feedback: 4 bilingual arrival pairs, focus, dismissal and active filters",
+  );
+
   const code =
     "octact://connect?v=2&id=" +
     id +

@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, type RefObject } from "react";
 import { Icon, useI18n } from "./common.tsx";
 import {
   formatHostConnectionLabels,
+  localProbeMessage,
   type Host,
   type HostProbeState,
 } from "./host-probe.ts";
@@ -124,11 +125,7 @@ export function HostConnection({
       </span>
       {localError && (
         <small className="bad host-error local-probe-error" role="alert">
-          {probe.refreshed && t("hosts.listObservation") + " · "}
-          {probe.errorRaw instanceof Error &&
-          probe.errorRaw.message === "ERR_BUSY"
-            ? t("hosts.localBusy")
-            : t("hosts.localFailure")}
+          {localProbeMessage(probe, locale)}
         </small>
       )}
     </div>
