@@ -60,24 +60,24 @@ Octact tries the LAN first and adapts to measured performance over the available
 ### Choose a package
 
 <!-- octact:download:start -->
-Source snapshot **v0.4.0** · [Latest stable](https://github.com/Rowe1104/Octact/releases/latest) · [Matching release when available](https://github.com/Rowe1104/Octact/releases/tag/v0.4.0)
+Source snapshot **v0.5.0** · [Latest stable](https://github.com/Rowe1104/Octact/releases/latest) · [Matching release when available](https://github.com/Rowe1104/Octact/releases/tag/v0.5.0)
 
 > [!IMPORTANT]
-> **Upgrading from v0.3.0** · **Upgrade manually.** v0.3.0 rejects the expanded asset list (`ERR_UPDATE_INVALID`). Back up instance data and client settings. Stop Octact and MCP processes. Match edition and architecture. Verify `SHA256SUMS`, then run Setup in the current Octact folder on Windows or install the Linux `.deb`. Check version, hosts and MCP paths. Protocol v2 is unchanged.
+> **Upgrading from v0.4.0** · Back up instance data and client settings. Stop Octact and MCP processes before installing the same edition and architecture. Verify SHA256SUMS. Replace static Linux binaries manually. Update both ends for OCR. Refresh optional Skills in Connect AI. Edited guides are preserved and reported as errors.
 
 Choose one package. Desktop includes the CLI. Replace `<arch>` with `amd64` (x64) or `arm64` (AArch64). Check the matching `SHA256SUMS`.
 
 | Platform / 平台 | Desktop / 桌面版 | CLI / 命令行 |
 | --- | --- | --- |
-| Windows | `Octact-desktop-v0.4.0-windows-<arch>-Setup.exe` | `Octact-cli-v0.4.0-windows-<arch>-Setup.exe` |
-| Debian / Ubuntu | `Octact-desktop-v0.4.0-linux-<arch>.deb` | `Octact-cli-v0.4.0-linux-<arch>.deb` |
-| Linux (static / 静态) | — | `Octact-cli-v0.4.0-linux-<arch>.tar.gz` |
+| Windows | `Octact-desktop-v0.5.0-windows-<arch>-Setup.exe` | `Octact-cli-v0.5.0-windows-<arch>-Setup.exe` |
+| Debian / Ubuntu | `Octact-desktop-v0.5.0-linux-<arch>.deb` | `Octact-cli-v0.5.0-linux-<arch>.deb` |
+| Linux (static / 静态) | — | `Octact-cli-v0.5.0-linux-<arch>.tar.gz` |
 
-Linux CLI · Review and save [this tag’s script](https://github.com/Rowe1104/Octact/blob/v0.4.0/scripts/install.sh) as `install.sh`. Debian systems with dpkg default to deb. Elsewhere the script installs the static archive.
+Linux CLI · Review and save [this tag’s script](https://github.com/Rowe1104/Octact/blob/v0.5.0/scripts/install.sh) as `install.sh`. Debian systems with dpkg default to deb. Elsewhere the script installs the static archive.
 
 ```sh
-sh install.sh --version v0.4.0 --dry-run &&
-  sh install.sh --version v0.4.0
+sh install.sh --version v0.5.0 --dry-run &&
+  sh install.sh --version v0.5.0
 ```
 <!-- octact:download:end -->
 
@@ -185,11 +185,11 @@ On Windows, `type_text` accepts an optional ref. Multiple focus reports without 
 - **Earlier release [v0.3.0](CHANGELOG.md)** · Protocol v2, multi-host MCP and Skills, desktop and CLI installers for all four targets, and resumable incremental transfers between compatible peers.
 
 <!-- octact:highlights:start -->
-### v0.4.0
+### v0.5.0
 
-- Desktop adds English and Chinese, a settings page, inbound status and improved updates. With a tray, closing hides the window by default. Quit to stop the node.
-- MCP guides desktop actions without Skills. Windows can restore windows and recheck readiness via `gui_wait`. In tests, a drag after autofocus left no stroke. Automated drawing failed. Cross-display dragging is untested.
-- Linux adds static CLI archives and an installer script. Windows Setup is bilingual. See the bilingual guides, issue forms and contribution guidelines.
+- Read Chinese and English text in authorized windows with gui_ocr. Choose auto, basic or enhanced per call. Windows and Linux desktop packages for amd64 and arm64 include offline enhanced OCR. Standalone CLI packages omit it.
+- Check network scope and transport on host cards, test one host’s latency and optionally trace cross-network MCP host_status calls.
+- Copy setup instructions or configure clients in Connect AI. Update or remove unedited v0.4.0 Skills. The workbench shows progress per action and localizes tray menus and dialogs.
 <!-- octact:highlights:end -->
 
 ### Next steps

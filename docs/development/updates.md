@@ -2,7 +2,7 @@
 
 <!-- octact:upgrade:start -->
 > [!IMPORTANT]
-> **从 v0.3.0 升级** · **请手动升级。** 新增 Linux 归档会让各平台 v0.3.0 更新器报 `ERR_UPDATE_INVALID`。备份实例数据和客户端配置，退出 Octact 并停止 MCP 进程。选用与原版相同的类型和架构，核对 `SHA256SUMS`。Windows 运行安装程序并沿用原目录，Linux 安装对应的 `.deb`。协议仍为 v2。重启后核对版本、主机和 MCP 路径。
+> **从 v0.4.0 升级** · 备份实例数据和客户端配置，退出 Octact 并停止 MCP 进程。选相同版型和架构，核对 SHA256SUMS 后安装。Linux 静态版需手动替换。使用 OCR 请升级两端。在「连接 AI」补装可选 Skills，修改过的指南会保留并报错。
 <!-- octact:upgrade:end -->
 
 ## 检查正式版

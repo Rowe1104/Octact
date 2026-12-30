@@ -3,7 +3,7 @@
   "name": "io.github.rowe1104/octact",
   "title": "Octact",
   "description": "Run commands, transfer files and control desktop apps across paired Windows and Linux hosts.",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "repository": {
     "url": "https://github.com/Rowe1104/Octact",
     "source": "github"

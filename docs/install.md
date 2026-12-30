@@ -1,18 +1,18 @@
 # 安装与首次连接
 
 <!-- octact:install:start -->
-源码快照 **v0.4.0** · [最新正式版](https://github.com/Rowe1104/Octact/releases/latest) · [同版发布页（发布后可用）](https://github.com/Rowe1104/Octact/releases/tag/v0.4.0)
+源码快照 **v0.5.0** · [最新正式版](https://github.com/Rowe1104/Octact/releases/latest) · [同版发布页（发布后可用）](https://github.com/Rowe1104/Octact/releases/tag/v0.5.0)
 
 > [!IMPORTANT]
-> **从 v0.3.0 升级** · **请手动升级。** 新增 Linux 归档会让各平台 v0.3.0 更新器报 `ERR_UPDATE_INVALID`。备份实例数据和客户端配置，退出 Octact 并停止 MCP 进程。选用与原版相同的类型和架构，核对 `SHA256SUMS`。Windows 运行安装程序并沿用原目录，Linux 安装对应的 `.deb`。协议仍为 v2。重启后核对版本、主机和 MCP 路径。
+> **从 v0.4.0 升级** · 备份实例数据和客户端配置，退出 Octact 并停止 MCP 进程。选相同版型和架构，核对 SHA256SUMS 后安装。Linux 静态版需手动替换。使用 OCR 请升级两端。在「连接 AI」补装可选 Skills，修改过的指南会保留并报错。
 
-Debian / Ubuntu 示例（按架构和版型替换文件名） `sudo apt install ./Octact-desktop-v0.4.0-linux-amd64.deb` 或 `sudo apt install ./Octact-cli-v0.4.0-linux-amd64.deb`。
+Debian / Ubuntu 示例（按架构和版型替换文件名） `sudo apt install ./Octact-desktop-v0.5.0-linux-amd64.deb` 或 `sudo apt install ./Octact-cli-v0.5.0-linux-amd64.deb`。
 
-Linux CLI · 审阅[同版脚本](https://github.com/Rowe1104/Octact/blob/v0.4.0/scripts/install.sh)并保存为 `install.sh`。有 dpkg 的 Debian 系默认选 deb，其他环境选静态归档。
+Linux CLI · 审阅[同版脚本](https://github.com/Rowe1104/Octact/blob/v0.5.0/scripts/install.sh)并保存为 `install.sh`。有 dpkg 的 Debian 系默认选 deb，其他环境选静态归档。
 
 ```sh
-sh install.sh --version v0.4.0 --dry-run &&
-  sh install.sh --version v0.4.0
+sh install.sh --version v0.5.0 --dry-run &&
+  sh install.sh --version v0.5.0
 ```
 <!-- octact:install:end -->
 

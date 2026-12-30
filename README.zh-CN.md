@@ -60,24 +60,24 @@ flowchart LR
 ### 选择下载包
 
 <!-- octact:download:start -->
-源码快照 **v0.4.0** · [最新正式版](https://github.com/Rowe1104/Octact/releases/latest) · [同版发布页（发布后可用）](https://github.com/Rowe1104/Octact/releases/tag/v0.4.0)
+源码快照 **v0.5.0** · [最新正式版](https://github.com/Rowe1104/Octact/releases/latest) · [同版发布页（发布后可用）](https://github.com/Rowe1104/Octact/releases/tag/v0.5.0)
 
 > [!IMPORTANT]
-> **从 v0.3.0 升级** · **请手动升级。** 新增 Linux 归档会让各平台 v0.3.0 更新器报 `ERR_UPDATE_INVALID`。备份实例数据和客户端配置，退出 Octact 并停止 MCP 进程。选用与原版相同的类型和架构，核对 `SHA256SUMS`。Windows 运行安装程序并沿用原目录，Linux 安装对应的 `.deb`。协议仍为 v2。重启后核对版本、主机和 MCP 路径。
+> **从 v0.4.0 升级** · 备份实例数据和客户端配置，退出 Octact 并停止 MCP 进程。选相同版型和架构，核对 SHA256SUMS 后安装。Linux 静态版需手动替换。使用 OCR 请升级两端。在「连接 AI」补装可选 Skills，修改过的指南会保留并报错。
 
 每台机器选一个包，桌面版已含 CLI。`<arch>` 选 `amd64`（x64）或 `arm64`（AArch64）。请核对同版 `SHA256SUMS`。
 
 | Platform / 平台 | Desktop / 桌面版 | CLI / 命令行 |
 | --- | --- | --- |
-| Windows | `Octact-desktop-v0.4.0-windows-<arch>-Setup.exe` | `Octact-cli-v0.4.0-windows-<arch>-Setup.exe` |
-| Debian / Ubuntu | `Octact-desktop-v0.4.0-linux-<arch>.deb` | `Octact-cli-v0.4.0-linux-<arch>.deb` |
-| Linux (static / 静态) | — | `Octact-cli-v0.4.0-linux-<arch>.tar.gz` |
+| Windows | `Octact-desktop-v0.5.0-windows-<arch>-Setup.exe` | `Octact-cli-v0.5.0-windows-<arch>-Setup.exe` |
+| Debian / Ubuntu | `Octact-desktop-v0.5.0-linux-<arch>.deb` | `Octact-cli-v0.5.0-linux-<arch>.deb` |
+| Linux (static / 静态) | — | `Octact-cli-v0.5.0-linux-<arch>.tar.gz` |
 
-Linux CLI · 审阅[同版脚本](https://github.com/Rowe1104/Octact/blob/v0.4.0/scripts/install.sh)并保存为 `install.sh`。有 dpkg 的 Debian 系默认选 deb，其他环境选静态归档。
+Linux CLI · 审阅[同版脚本](https://github.com/Rowe1104/Octact/blob/v0.5.0/scripts/install.sh)并保存为 `install.sh`。有 dpkg 的 Debian 系默认选 deb，其他环境选静态归档。
 
 ```sh
-sh install.sh --version v0.4.0 --dry-run &&
-  sh install.sh --version v0.4.0
+sh install.sh --version v0.5.0 --dry-run &&
+  sh install.sh --version v0.5.0
 ```
 <!-- octact:download:end -->
 
@@ -183,11 +183,11 @@ Windows 的 `type_text` 可省略 ref，多个元素报告聚焦时会拒绝无 
 - **[v0.3.0 历史版本](CHANGELOG.md)** · v2 协议、多机 MCP 与 Skills、四目标桌面和 CLI 安装包，以及兼容节点间的增量传输与断点续传。
 
 <!-- octact:highlights:start -->
-### v0.4.0
+### v0.5.0
 
-- 桌面版可切换中英文，新增设置页和入站连接提示，改进在线更新。有托盘时，默认关窗后节点继续运行，请从托盘退出。
-- MCP 无需 Skills 即可引导桌面操作。Windows 支持恢复窗口和 `gui_wait` 只读复核。实测自动获焦后拖拽未落笔，自动绘制未通过，跨屏拖拽未测。
-- Linux 新增静态 CLI 归档和安装脚本。Windows 安装向导支持中英文，可选启动桌面版和创建快捷方式。双语指南已更新，新增问题模板和贡献指南。
+- gui_ocr 可离线读取授权窗口中的中英文，按次选 auto、basic 或 enhanced。Windows 和 Linux 的 amd64、arm64 桌面包均内置增强识别，独立 CLI 包不含增强引擎。
+- 主机卡片显示网络范围和传输协议，可单机测速查看延迟。可按需开启跨网 MCP 点名查询 host_status 的分段计时。
+- 「连接 AI」可复制提示词或直接配置客户端，支持更新或移除 v0.4.0 原版指南。工作台按操作显示等待状态，托盘和对话框跟随语言切换。
 <!-- octact:highlights:end -->
 
 ### 后续计划
