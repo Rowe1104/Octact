@@ -194,10 +194,29 @@ export async function verifyTransitions(page, locale, shot) {
   assert.equal(await batch.count(), 0);
   await read();
   assert.equal(await batch.count(), 0);
+  await page.evaluate(() => {
+    window.failCleanup = true;
+  });
   await manage();
   await remove.click();
   await confirm.click();
   await wait();
+  await page.getByText(/ERR_SETUP_IO/).waitFor();
+  await read();
+  await shot("cleanup-retry");
+  await manage();
+  await remove.click();
+  await confirm.click();
+  await wait();
+  await row("Orca")
+    .getByRole("button", { name: en ? "Manage" : "管理" })
+    .waitFor({ state: "hidden" });
+  assert.equal(
+    await page.evaluate(
+      () => window.changes.filter((c) => c.agent === "orca").length,
+    ),
+    2,
+  );
   assert.equal(await batch.count(), 0);
   await read();
   assert.equal(await batch.count(), 0);

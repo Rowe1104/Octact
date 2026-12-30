@@ -153,10 +153,15 @@ try {
             window.changes.push(m.args);
             const { agent } = m.args;
             const c = clients.find((c) => c.id === agent);
+            const cleanupFailed =
+              op === "setup_remove" && window.failCleanup === true;
+            if (cleanupFailed) window.failCleanup = false;
             const failed =
-              agent === "codex" &&
-              m.args.install_mcp &&
-              window.rejectCodex !== false;
+              cleanupFailed ||
+              (agent === "codex" &&
+                m.args.install_mcp &&
+                window.rejectCodex !== false);
+            c.can_remove_skills = cleanupFailed;
             c.mcp_installed =
               op === "setup_apply" && !(failed && window.rejectCodex);
             c.skills_installed = c.mcp_installed && !failed;

@@ -137,6 +137,7 @@ const integration = v.object({
         detected: bool,
         mcp_installed: bool,
         skills_installed: bool,
+        can_remove_skills: v.optional(bool),
       }),
     ),
     [],

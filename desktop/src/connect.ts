@@ -19,7 +19,7 @@ export function verify(c: Client, operation: Operation, latest?: Integration) {
     after.config_path === c.config_path &&
     after.skills_dir === c.skills_dir &&
     (operation === "remove"
-      ? !after.mcp_installed
+      ? !after.mcp_installed && !after.can_remove_skills
       : after.mcp_installed && after.skills_installed)
   );
 }

@@ -27,6 +27,7 @@ type Client struct {
 	Detected        bool   `json:"detected"`
 	MCPInstalled    bool   `json:"mcp_installed"`
 	SkillsInstalled bool   `json:"skills_installed"`
+	CanRemoveSkills bool   `json:"can_remove_skills,omitempty"`
 	ConfigPath      string `json:"config_path"`
 	SkillsDir       string `json:"skills_dir"`
 	Error           string `json:"error,omitempty"`
@@ -92,7 +93,9 @@ func (m Manager) clients() []Client {
 	shared := home(".gemini/config/skills")
 	ag := home(".gemini/config/mcp_config.json")
 	legacy := home(".gemini/antigravity/mcp_config.json")
-	if !exists(ag) && (exists(legacy) || exists(filepath.Dir(legacy)) && !exists(filepath.Dir(ag))) {
+	// The shared parent can be created solely by Orca. Only the actual
+	// MCP file or the dedicated legacy directory identifies Antigravity.
+	if !exists(ag) && exists(filepath.Dir(legacy)) {
 		ag = legacy
 	}
 	orca := m.orca
@@ -117,7 +120,7 @@ func (m Manager) clients() []Client {
 		{ID: "claude-code", Name: "Claude Code", ConfigPath: claudeJSON, SkillsDir: filepath.Join(claude, "skills"), Detected: exists(claudeJSON) || exists(claude)},
 		{ID: "codex", Name: "Codex", ConfigPath: filepath.Join(codex, "config.toml"), SkillsDir: filepath.Join(codex, "skills"), Detected: exists(codex)},
 		{ID: "cursor", Name: "Cursor", ConfigPath: home(".cursor/mcp.json"), SkillsDir: home(".cursor/skills"), Detected: exists(home(".cursor"))},
-		{ID: "antigravity", Name: "Antigravity", ConfigPath: ag, SkillsDir: shared, Detected: exists(ag) || exists(filepath.Dir(legacy)) || (exists(filepath.Dir(ag)) && !exists(shared))},
+		{ID: "antigravity", Name: "Antigravity", ConfigPath: ag, SkillsDir: shared, Detected: exists(ag) || exists(filepath.Dir(legacy))},
 	}
 }
 
@@ -136,14 +139,16 @@ func (m Manager) List() []Client {
 		}
 		c.MCPInstalled = installed
 		legacy, legacyErr := read(filepath.Join(c.SkillsDir, legacySkill, "SKILL.md"))
-		c.SkillsInstalled = legacyErr == nil && !managedLegacy(legacy)
+		hasManaged := managedLegacy(legacy)
+		c.SkillsInstalled = legacyErr == nil && !hasManaged
 		for _, s := range skills.All() {
 			data, err := read(filepath.Join(c.SkillsDir, s.Name, "SKILL.md"))
-			if err != nil || string(data) != s.Content {
-				c.SkillsInstalled = false
-				break
-			}
+			current := err == nil && string(data) == s.Content
+			c.SkillsInstalled = c.SkillsInstalled && current
+			hasManaged = hasManaged || current || managedPrevious(s.Name, data)
 		}
+		// Even a partial uninstall can leave managed files to clean up.
+		c.CanRemoveSkills = hasManaged && c.Detected && c.Error == "" && !installed && !m.sharedInUse(*c)
 	}
 	return clients
 }
@@ -228,7 +233,9 @@ func (m Manager) change(c Client, req Request, remove bool, r *Result) error {
 		var err error
 		var installed bool
 		old, next, installed, err = m.config(c, remove)
-		if err == nil && m.RequireDetected && (remove || !req.InstallMCP) && !installed {
+		// A missing MCP entry is valid on a cleanup retry. A conflicting
+		// entry still fails in config before any file is touched.
+		if err == nil && m.RequireDetected && !remove && !req.InstallMCP && !installed {
 			return errConflict
 		}
 		if err != nil {
@@ -250,8 +257,15 @@ func (m Manager) change(c Client, req Request, remove bool, r *Result) error {
 	if !remove {
 		return nil
 	}
-	// Orca and Antigravity may use the same directory. Do not remove
-	// the other client's live installation when disconnecting one.
+	if m.sharedInUse(c) {
+		return nil
+	}
+	return writeSkills(c.SkillsDir, true, r)
+}
+
+// Recheck the other clients before removal, even if the UI already
+// inspected the directory. An unreadable peer configuration protects it.
+func (m Manager) sharedInUse(c Client) bool {
 	for _, other := range m.clients() {
 		if other.ID == c.ID || other.SkillsDir != c.SkillsDir {
 			continue
@@ -259,10 +273,10 @@ func (m Manager) change(c Client, req Request, remove bool, r *Result) error {
 		_, _, installed, err := m.config(other, false)
 		// Leave shared guides alone when ownership cannot be established.
 		if err != nil || installed || other.Detected && other.Error != "" {
-			return nil
+			return true
 		}
 	}
-	return writeSkills(c.SkillsDir, true, r)
+	return false
 }
 
 func Export(dir string) (int, error) {

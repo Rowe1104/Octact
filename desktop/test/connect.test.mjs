@@ -40,23 +40,41 @@ test("setup result requires a matching readback", () => {
     true,
   );
 });
-test("unknown results stop a batch before another write", async () => {
-  for (const apply of [
+test("removal needs a clean readback even after MCP has gone", () => {
+  assert.equal(
+    verify(client, "remove", {
+      clients: [{ ...client, can_remove_skills: true }],
+    }),
+    false,
+  );
+});
+for (const [scenario, respond] of [
+  [
+    "timeout",
     async () => {
       throw Error("ERR_TIMEOUT");
     },
+  ],
+  [
+    "wrong client",
     async () => ({
       results: [{ id: "other", agent: "other", installed: true, error: "" }],
     }),
-  ]) {
-    let calls = 0;
+  ],
+]) {
+  test("no replay or subsequent write after " + scenario, async () => {
+    const calls = [];
     const results = await configure(
       [client, { ...client, id: "codex" }],
       "configure",
-      apply,
-      () => calls++,
+      async (target) => {
+        calls.push(target.id);
+        return respond();
+      },
+      () => {},
     );
-    assert.equal(calls, 1);
+    assert.deepEqual(calls, ["cursor"]);
+    assert.equal(results.length, 1);
     assert.equal(results[0].unknown, true);
-  }
-});
+  });
+}

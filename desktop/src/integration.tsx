@@ -319,7 +319,7 @@ function Settings({
           {t(c.mcp_installed ? "connect.reconfigure" : "connect.apply")}
         </BusyButton>
       </div>
-      {c.mcp_installed && (
+      {(c.mcp_installed || c.can_remove_skills) && (
         <section className="disconnect">
           <button
             ref={removeButton}
@@ -601,6 +601,15 @@ export function IntegrationPage({
           {add && <span> · {t("connect.skillsMissing")}</span>}
         </div>
         <div className="row">
+          {eligible(c) && c.can_remove_skills && (
+            <button
+              className="outline"
+              disabled={busy || stale}
+              onClick={manage}
+            >
+              {t("connect.manage")}
+            </button>
+          )}
           {add && (
             <BusyButton
               pending={current}
