@@ -42,7 +42,7 @@ func TestControllerBackground(t *testing.T) {
 	for _, tc := range []struct {
 		light bool
 		want  uintptr
-	}{{false, 0x1a1410ff}, {true, 0xfdfbfaff}} {
+	}{{false, 0x232120ff}, {true, 0xffffffff}} {
 		s.light = tc.light
 		if !s.setControllerBackground() || color != tc.want {
 			t.Fatalf("light=%v: got %#x, want %#x", tc.light, color, tc.want)

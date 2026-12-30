@@ -121,6 +121,7 @@ const integration = v.object({
         id: str,
         name: str,
         error: v.optional(str),
+        error_line: v.optional(v.pipe(num, v.integer(), v.minValue(1))),
         config_path: str,
         skills_dir: str,
         detected: bool,

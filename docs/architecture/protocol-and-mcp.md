@@ -113,6 +113,12 @@ octact v2 log_tail '{"host":"build-linux","path":"/srv/app/run.log","lines":20}'
 
 用 `prompts/list` 和 `prompts/get` 获取操作提示。`multi_host_health_check` 用于巡检，`remote_debug_service` 需要 `host`、`service_or_log`，`cross_host_deploy` 需要 `from_host`、`to_host`、`artifact_path`、`target_path`。获取提示不会直接执行命令。
 
+## 连接 AI 的本机状态
+
+`integration_status.clients` 中，`detected` 反映本机配置痕迹，`mcp_installed` 反映当前实例命令和参数，`skills_installed` 要求内置内容完整匹配。三者都不表示在线。配置异常可查看 `error` 和可选的 `error_line`（从 1 开始），解析失败不返回文件正文。无效配置、同名条目冲突分别返回 `ERR_INVALID_CONFIG` 和 `ERR_MCP_CONFLICT`。
+
+桌面按客户端 ID 串行提交，写入前再次核对检测状态。补装和更新只请求 `install_skills`，重新配置请求两项。结果按 `results` 逐个判断，再回读状态。传输或响应异常不重放。解析冲突阻止覆盖和误删。客户端安装结果中的失败也记入审计，只记录错误码。
+
 ## 内置 Skills 与安装
 
 | Skill | 使用场景 |

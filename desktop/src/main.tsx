@@ -19,6 +19,7 @@ import { Home } from "./home.tsx";
 import { IntegrationPage } from "./integration.tsx";
 import { AuditPage } from "./audit.tsx";
 import "./styles.css";
+import "./connect.css";
 
 const pageKeys: Record<"hosts" | "mcp" | "audit" | "settings", MessageKey> = {
   hosts: "page.hosts",
@@ -30,6 +31,7 @@ type Page = keyof typeof pageKeys;
 function App() {
   const { locale, t } = useI18n();
   const updater = useUpdater();
+  const [writing, setWriting] = useState(false);
   const [page, go] = useState<Page>("hosts"),
     [auditDirection, filterAudit] = useState(""),
     [section, selectSection] = useState<"general" | "mesh">("general");
@@ -178,6 +180,7 @@ function App() {
             return (
               <Btn
                 icon={p}
+                disabled={writing}
                 key={p}
                 title={label}
                 aria-current={page === p ? "page" : undefined}
@@ -215,7 +218,7 @@ function App() {
             title={t("page.settings")}
             aria-label={t("page.settings")}
             aria-current={page === "settings" ? "page" : undefined}
-            disabled={!cfg}
+            disabled={!cfg || writing}
             onClick={() => settings("general")}
           >
             <span>{t("page.settings")}</span>
@@ -352,7 +355,7 @@ function App() {
                 probing={probing}
               />
             ) : page === "mcp" ? (
-              <IntegrationPage />
+              <IntegrationPage onWriting={setWriting} />
             ) : page === "audit" ? (
               <AuditPage hosts={hosts} initialDirection={auditDirection} />
             ) : (

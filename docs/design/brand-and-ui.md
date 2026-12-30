@@ -45,3 +45,7 @@ Octact 连接 Windows 和 Linux 节点。「破界之环」（Open Horizon O）�
 在独立 Python 环境安装 `resvg-py==0.2.6` 和 `Pillow==11.0.0`，从仓库根目录运行 `python -B packaging/brand/generate_icons.py`。脚本以 4 倍尺寸渲染 SVG，再用 Lanczos 缩小。将 SVG、PNG 和 ICO 一同提交。常规打包只用 Pillow 读取已入库的 PNG，安装程序直接使用 ICO。
 
 Windows 图标组 1 用于应用。托盘文件中的 dark 和 light 指任务栏背景色。组 2、3 依次对应 `octact-tray-dark`、`octact-tray-dark-active`，组 4、5 对应 `octact-tray-light`、`octact-tray-light-active`。Linux 桌面包将同名 PNG 安装到 `/usr/lib/octact-desktop/`，应用图标安装到 `/usr/share/icons/hicolor/`。
+
+## 客户端标识
+
+[五个客户端图标](../../desktop/client-icons.md)仅用于识别兼容对象，归属各自权利人。列表、折叠项与弹层使用相同 PNG 原始字节，深浅主题均保持原色、原边界和比例。禁止重绘、加框、套底或在运行时下载。对外分发前应核实相应授权。

@@ -132,9 +132,9 @@ func (s *webSurface) attribute(id uintptr, value uint32) bool {
 }
 
 func (s *webSurface) frameTheme() {
-	dark, border := uint32(1), uint32(0x0043352c)
+	dark, border := uint32(1), uint32(0x0043403f)
 	if s.light {
-		dark, border = 0, 0x00eee5de
+		dark, border = 0, 0x00e1dedd
 	}
 	s.attribute(20, dark)   // DWMWA_USE_IMMERSIVE_DARK_MODE
 	s.attribute(34, border) // DWMWA_BORDER_COLOR
@@ -266,9 +266,9 @@ func edgeHit(r winRect, x, y, e int32) uintptr {
 
 func (s *webSurface) backgroundColor() uintptr {
 	if s.light {
-		return 0xfdfbfa
+		return 0xffffff
 	}
-	return 0x1a1410
+	return 0x232120
 }
 
 func (s *webSurface) background(dc uintptr) {

@@ -97,9 +97,13 @@ sh install.sh --version v0.4.0 --dry-run &&
 
 ### 3. 接入 AI 客户端
 
-**标准 stdio MCP 可单独使用。** 五个 Skills 是控制端的可选操作指南，目标机无需安装。只接入 MCP 时，在「MCP & Skills → 快速接入」复制适合客户端的 [JSON 或 TOML 片段](docs/cli/SKILL.md)，合入现有配置。
+**标准 stdio MCP 可单独使用。** 五个 Skills 是控制端的可选操作指南，目标机无需安装。只接入 MCP 时，在「连接 AI → 高级配置」复制适合客户端的 [JSON 或 TOML 片段](docs/cli/SKILL.md)，合入现有配置。
 
-**一键安装**默认同时接入 MCP 和 Skills。在「MCP & Skills」选择客户端，或执行 `octact setup --agent <client>`。内置接入支持 Orca（`orca`）、Claude Code（`claude-code`）、Codex（`codex`）、Cursor（`cursor`）和 Antigravity（`antigravity`）。
+**连接 AI** 提供两个独立入口。可预览或复制安装提示词，核对其中的本机路径后交给可信的 AI 客户端。剪贴板不可用时可手动复制。复制不会修改配置。
+
+**在 Octact 中配置**默认同时接入 MCP 和 Skills。在「连接 AI」选择客户端，或执行 `octact setup --agent <client>`。内置接入支持 Orca（`orca`）、Claude Code（`claude-code`）、Codex（`codex`）、Cursor（`cursor`）和 Antigravity（`antigravity`）。
+
+批量配置跳过未检测到、已配置 MCP 及配置异常的客户端。逐项核对结果和备份。结果不明时先刷新。「管理」可查看路径、补装或更新 Skills、重新配置和确认移除。「尝试修复」会重新读取配置并给出诊断，冲突时请先备份再手动处理。已配置只表示本机 MCP 条目匹配，重载客户端后用 `hosts_list` 验证。
 
 ```sh
 octact setup --list

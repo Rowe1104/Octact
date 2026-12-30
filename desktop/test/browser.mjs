@@ -185,15 +185,16 @@ try {
   await page.locator("html.light").waitFor();
   await click("深色");
   await click("保存设置");
-  await click("MCP & Skills");
+  await click("连接 AI");
   await page.getByText("Orca", { exact: false }).first().waitFor();
   await page.setViewportSize({ width: 1280, height: 1120 });
   const verifyClients = async () => {
+    await click("其他客户端 (1)");
     for (const [name, status, action] of [
-      ["Orca", /MCP 已安装.*Skills 已安装/s, "更新"],
-      ["Codex", /MCP 已安装.*Skills 可选/s, "选装 Skills"],
-      ["Antigravity", /MCP 未安装.*Skills 已安装/s, "补全安装"],
-      ["Cursor", /MCP 未安装.*Skills 未安装/s, "一键安装"],
+      ["Orca", /已配置/s, "管理"],
+      ["Codex", /已配置.*Skills 未完整安装/s, "补装 Skills"],
+      ["Antigravity", /未检测到/s, "高级配置"],
+      ["Cursor", /未配置/s, "一键配置"],
     ]) {
       const row = page.locator(".client").filter({ hasText: name });
       assert.match(await row.innerText(), status);
@@ -207,7 +208,8 @@ try {
   await shot("06-mcp");
   await page.locator(".client-name").first().click();
   await shot("17-paths");
-  await page.locator(".client-name").first().click();
+  await page.keyboard.press("Escape");
+  await page.locator(".disclosure").last().click();
   for (const [i, label] of ["MCP JSON", "MCP TOML"].entries()) {
     await click(label);
     if (label === "MCP JSON") {
@@ -225,7 +227,9 @@ try {
     await click("复制 " + label);
     assert.match(await page.evaluate(() => window.copied), /mcp/i);
   }
-  await click("AI 安装提示词");
+  await click("预览");
+  await page.getByRole("dialog").waitFor();
+  await page.keyboard.press("Escape");
   await page.setViewportSize({ width: 1280, height: 900 });
   await click("MCP Tools · 23");
   await click("hosts_list");
@@ -314,32 +318,35 @@ try {
     );
     assert.match(readFileSync(await file.path(), "utf8"), /exec/);
   }
-  await click("MCP & Skills");
+  await click("连接 AI");
   await page.setViewportSize({ width: 1280, height: 1120 });
   await verifyClients();
   await shot("11-mcp-light");
-  await click("复制 AI 安装提示词");
+  await click("复制提示词");
   assert.equal(
     (await page.evaluate(() => window.copied)).split("\n").length,
     5,
   );
   assert.match(await page.evaluate(() => window.copied), /MCP 可单独使用/);
   const codex = page.locator(".client").filter({ hasText: "Codex" });
-  await codex.getByText("选装 Skills").click();
-  await codex.getByText("Skills 已安装").waitFor();
-  await codex.getByText("更新").waitFor();
+  await codex.getByText("补装 Skills").click();
+  await codex.getByText("补装 Skills").waitFor({ state: "hidden" });
+  await codex.getByText("管理").waitFor();
   const cursor = page.locator(".client").filter({ hasText: "Cursor" });
-  await cursor.getByText("一键安装").click();
-  await cursor.getByText("移除").click();
+  await cursor.getByText("一键配置").click();
+  await cursor.getByText("管理").click();
+  await click("移除配置");
   await click("确认移除");
-  await cursor.getByText("一键安装").waitFor();
-  await click("全部一键接入");
+  await cursor.getByText("一键配置").waitFor();
+  await click("批量配置 (1)");
   await page.getByText(/请重载客户端/).waitFor();
   assert.doesNotMatch(await page.locator(".banner").innerText(), /Antigravity/);
   await shot("33-install-result");
-  await page.locator(".client").first().getByText("移除").click();
+  await page.locator(".client").first().getByText("管理").click();
+  await click("移除配置");
   await shot("34-shared-remove");
   await click("取消");
+  await page.keyboard.press("Escape");
   await click("主机");
   await click("复制本机连接码");
   assert.match(await page.evaluate(() => window.copied), /^octact:/);
@@ -355,7 +362,7 @@ try {
   await click("确认删除");
   for (const width of [960, 760, 720, 640, 390]) {
     await page.setViewportSize({ width, height: 640 });
-    for (const title of ["主机", "MCP & Skills", "审计日志", "设置"]) {
+    for (const title of ["主机", "连接 AI", "审计日志", "设置"]) {
       await page.getByTitle(title, { exact: true }).click();
       await shot(width === 760 ? "30-narrow-" + title.replace(" & ", "-") : "");
     }
@@ -389,14 +396,15 @@ try {
     ["en-phone", 390, 640],
   ]) {
     await page.setViewportSize({ width, height });
-    for (const title of ["Hosts", "MCP & Skills", "Audit", "Settings"]) {
+    for (const title of ["Hosts", "Connect AI", "Audit", "Settings"]) {
       await page.getByTitle(title, { exact: true }).click();
-      if (label === "en-100" && title === "MCP & Skills") {
+      if (label === "en-100" && title === "Connect AI") {
+        await click("Advanced configuration");
         await page.getByText("MCP Tools · 23", { exact: true }).waitFor();
         const codexEn = page.locator(".client").filter({ hasText: "Codex" });
         assert.match(
           await codexEn.innerText(),
-          /MCP installed.*Skills optional/s,
+          /Configured.*Skills incomplete/s,
         );
         await codexEn
           .getByRole("button", { name: "Add Skills", exact: true })

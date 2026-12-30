@@ -452,8 +452,8 @@ def view():
     composite = bool(wayland or (display.is_composited() and display.is_rgba()))
     provider = Gtk.CssProvider()
     provider.load_from_data(b"""
-        window.octact { background: #10141a; border: 1px solid #2c3543; border-radius: 0; }
-        window.octact.light { background: #fafbfd; border-color: #dee5ee; }
+        window.octact { background: #202123; border: 1px solid #3f4043; border-radius: 0; }
+        window.octact.light { background: #ffffff; border-color: #dddee1; }
         window.octact-rounded { border-radius: 12px; }
         window.octact.octact-rounded { background: transparent; }
         window.octact.expanded { border-width: 0; }
@@ -467,7 +467,7 @@ def view():
         else:
             window.remove_css_class("light")
         color = Gdk.RGBA()
-        color.parse("transparent" if composite else ("#fafbfd" if light else "#10141a"))
+        color.parse("transparent" if composite else ("#ffffff" if light else "#202123"))
         web.set_background_color(color)
 
     def shape():

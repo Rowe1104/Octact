@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useEffect, useState, useRef } from "react";
 import {
   api,
   Banner,
@@ -7,52 +7,428 @@ import {
   describe,
   Icon,
   Modal,
-  Toolbar,
   useAction,
   useI18n,
 } from "./common.tsx";
 import type { Locale } from "./i18n.ts";
-import { Connection, Capacity } from "./home.tsx";
+import type { Integration } from "./bridge/schema.ts";
+import { Catalog } from "./catalog.tsx";
 import {
-  checkSetup,
-  parse,
-  toolGroups,
-  type Integration,
-  type Host,
-} from "./bridge/schema.ts";
+  configure,
+  eligible,
+  verify,
+  type Outcome,
+  type Client,
+  type Operation,
+} from "./connect.ts";
+import orca from "./clients/orca.png?inline";
+import claude from "./clients/claude-code.png?inline";
+import codex from "./clients/codex.png?inline";
+import antigravity from "./clients/antigravity.png?inline";
+import cursor from "./clients/cursor.png?inline";
 
-type Client = Integration["clients"][number];
-function Installed({ label, value }: { label: string; value: boolean }) {
-  const { t } = useI18n();
+const icons = new Map(
+  Object.entries({ orca, "claude-code": claude, codex, antigravity, cursor }),
+);
+function Logo({ id }: { id: string }) {
+  const src = icons.get(id);
+  return src ? (
+    <img
+      className="client-logo"
+      data-product={id}
+      src={src}
+      alt=""
+      width="32"
+      height="32"
+    />
+  ) : null;
+}
+function Disclosure({
+  label,
+  open,
+  toggle,
+}: {
+  label: string;
+  open: boolean;
+  toggle: () => void;
+}) {
   return (
-    <span className={value ? "yes" : "muted"}>
-      {t(value ? "integration.installed" : "integration.notInstalled", {
-        label,
-      })}
-    </span>
+    <Btn
+      icon="down"
+      className="disclosure"
+      aria-expanded={open}
+      onClick={toggle}
+    >
+      {label}
+    </Btn>
   );
 }
-type FeedbackItem =
-  | {
-      kind: "installed";
-      name: string;
-      skillsWritten: number;
-      backupPath: string;
-    }
-  | { kind: "removed"; name: string; backupPath: string }
-  | { kind: "failed"; name: string; error: unknown };
 
-export function IntegrationPage() {
-  const { locale, t } = useI18n();
+function Advanced({
+  info,
+  context,
+  clear,
+}: {
+  info: Integration;
+  context?: Client;
+  clear: () => void;
+}) {
+  const { t } = useI18n();
+  const [toml, select] = useState(context?.id === "codex");
+  const snippet = toml ? info.mcp_toml_snippet : info.mcp_json_snippet;
+  const label = t(toml ? "integration.tabToml" : "integration.tabJson");
+  return (
+    <section className="quick stack" tabIndex={-1}>
+      {context && (
+        <div className="between">
+          <small>
+            {t("connect.merge", { name: context.name })} ·{" "}
+            <code>{context.config_path}</code>
+          </small>
+          <Btn title={t("common.dismiss")} icon="close" onClick={clear} />
+        </div>
+      )}
+      <div className="between">
+        <div className="row">
+          <div className="segment">
+            <button aria-pressed={!toml} onClick={() => select(false)}>
+              {t("integration.tabJson")}
+            </button>
+            <button aria-pressed={toml} onClick={() => select(true)}>
+              {t("integration.tabToml")}
+            </button>
+          </div>
+          <small>{t("integration.quickStdio")}</small>
+        </div>
+        <Copy
+          key={label}
+          label={t("integration.copySnippet", { label })}
+          value={snippet}
+        />
+      </div>
+      <pre>{snippet || t("integration.snippetUnavailable")}</pre>
+      <small>
+        {t("connect.advancedHint")} {t("integration.mcpOptionalNote")}
+      </small>
+      <Catalog data={info} />
+    </section>
+  );
+}
+
+function Diagnostics({
+  client,
+  advanced,
+  preview,
+  recheck,
+  disabled,
+}: {
+  client: Client;
+  advanced: () => void;
+  preview: () => void;
+  recheck: () => void;
+  disabled: boolean;
+}) {
+  const { t } = useI18n();
+  const code =
+    client.error?.match(/^ERR_[A-Z_]+$/)?.[0] ??
+    (client.id === "orca" && client.error?.includes("OCTACT_ORCA_MCP_CONFIG")
+      ? "ERR_CONFIG_PATH"
+      : "ERR_INVALID_CONFIG");
+  const explanation =
+    code === "ERR_CONFIG_PATH"
+      ? client.error
+      : code === "ERR_MCP_CONFLICT"
+        ? t("connect.conflict")
+        : code === "ERR_INVALID_CONFIG"
+          ? t("connect.badConfig")
+          : t("connect.unreadable");
+  return (
+    <>
+      <div className="issue">
+        <Icon name="warning" size={19} />
+        <div>
+          <strong>{t("connect.safe")}</strong>
+          <p>{explanation}</p>
+        </div>
+      </div>
+      <details className="technical">
+        <summary>{t("connect.details")}</summary>
+        <dl className="kv">
+          <div>
+            <dt>{t("integration.configPath")}</dt>
+            <dd>{client.config_path}</dd>
+          </div>
+          <div>
+            <dt>{t("connect.code")}</dt>
+            <dd>{code}</dd>
+          </div>
+          {!!client.error_line && (
+            <div>
+              <dt>{t("connect.line")}</dt>
+              <dd>{t("connect.atLine", { line: client.error_line })}</dd>
+            </div>
+          )}
+          <div>
+            <dt>{t("connect.diagnosis")}</dt>
+            <dd>
+              {client.error === code || code === "ERR_CONFIG_PATH"
+                ? t("connect.source")
+                : client.error}
+            </dd>
+          </div>
+        </dl>
+      </details>
+      <div className="row">
+        <button className="outline" onClick={advanced}>
+          {t("connect.advanced")}
+        </button>
+        <button className="outline" onClick={preview}>
+          {t("connect.previewLink")}
+        </button>
+        <Btn disabled={disabled} icon="refresh" onClick={recheck}>
+          {t("connect.recheck")}
+        </Btn>
+      </div>
+    </>
+  );
+}
+function Settings({
+  client: c,
+  info,
+  disabled,
+  change,
+}: {
+  client: Client;
+  info: Integration;
+  disabled: boolean;
+  change: (op: Operation) => void;
+}) {
+  const { t } = useI18n();
+  const [confirm, ask] = useState(false);
+  const shared = info.clients.some(
+    (other) => other.id !== c.id && other.skills_dir === c.skills_dir,
+  );
+  return (
+    <>
+      <small>{t("connect.localOnly")}</small>
+      <div>
+        <div className="config-row">
+          <div>
+            <strong>{t("connect.service")}</strong>
+            <code>{c.config_path}</code>
+          </div>
+          <span>
+            {t(c.mcp_installed ? "connect.configured" : "connect.missing")}
+          </span>
+        </div>
+        <div className="config-row">
+          <div>
+            <strong>{t("integration.tabSkills")}</strong>{" "}
+            {shared && <small>{t("integration.sharedSkillsDir")}</small>}
+            <code>{c.skills_dir}</code>
+          </div>
+          <span>
+            {c.skills_installed
+              ? info.skills.length
+                ? t("connect.installed", { count: info.skills.length })
+                : t("connect.configured")
+              : t("connect.notComplete")}
+          </span>
+        </div>
+      </div>
+      {c.detected ? (
+        <div className="row">
+          {c.mcp_installed && (
+            <button
+              disabled={disabled || confirm}
+              className="outline"
+              onClick={() => change("skills")}
+            >
+              {t(c.skills_installed ? "connect.update" : "connect.add")}
+            </button>
+          )}
+          <button
+            disabled={disabled || confirm}
+            className="outline"
+            onClick={() => change("configure")}
+          >
+            {t(c.mcp_installed ? "connect.reconfigure" : "connect.apply")}
+          </button>
+        </div>
+      ) : (
+        <small>{t("integration.notDetectedHint")}</small>
+      )}
+      {c.mcp_installed && (
+        <section className="disconnect">
+          {confirm ? (
+            <div
+              className="stack"
+              role="group"
+              aria-label={t("integration.removeModalTitle")}
+            >
+              <strong>
+                {t("integration.removeModalBody", { name: c.name })}
+              </strong>
+              <p>{t("connect.removeHint")}</p>
+              {shared && (
+                <p>
+                  {t("integration.removeModalShared")}{" "}
+                  <code>{c.skills_dir}</code>
+                </p>
+              )}
+              <div className="actions">
+                <button
+                  className="outline"
+                  autoFocus
+                  disabled={disabled}
+                  onClick={() => ask(false)}
+                >
+                  {t("common.cancel")}
+                </button>
+                <button
+                  className="danger"
+                  disabled={disabled}
+                  onClick={() => change("remove")}
+                >
+                  {t("integration.confirmRemove")}
+                </button>
+              </div>
+            </div>
+          ) : (
+            <button
+              className="outline bad"
+              disabled={disabled}
+              onClick={() => ask(true)}
+            >
+              {t("connect.remove")}
+            </button>
+          )}
+        </section>
+      )}
+      <details className="technical">
+        <summary>{t("integration.showPaths")}</summary>
+        <div className="row">
+          <Copy label={t("integration.copyConfigPath")} value={c.config_path} />
+          <Copy label={t("integration.copySkillsDir")} value={c.skills_dir} />
+        </div>
+      </details>
+    </>
+  );
+}
+
+type Feedback = {
+  items: Outcome[];
+  op: Operation;
+  current?: string;
+  count: number;
+};
+function Report({
+  feedback,
+  latest,
+  close,
+}: {
+  feedback: Feedback;
+  latest?: Integration;
+  close: () => void;
+}) {
+  const { t, locale } = useI18n();
+  const { items, current, count, op } = feedback;
+  const uncertain = items.some((item) => item.unknown);
+  const failed = items.some(
+    (item) => item.error || (!current && !verify(item.client, op, latest)),
+  );
+  return (
+    <>
+      {current && (
+        <div className="row spin" role="status">
+          <Icon name="refresh" />
+          {t("connect.working", {
+            name: current,
+            index: items.length + 1,
+            count,
+          })}
+        </div>
+      )}
+      {items.length > 0 && (
+        <Banner alert={failed} close={close}>
+          {items.map(({ client, error, backup }) => {
+            const name = client.name;
+            const reason = error ? describe(error, locale) : "";
+            return (
+              <div
+                key={client.id}
+                className={
+                  error || (!current && !verify(client, op, latest))
+                    ? "bad"
+                    : "report-item"
+                }
+              >
+                {error
+                  ? t("integration.failed", { name, error: reason }) +
+                    (reason === "ERR_SETUP_IO"
+                      ? " · " + t("connect.failedWrite")
+                      : "")
+                  : current
+                    ? name + " · " + t("connect.checking")
+                    : !verify(client, op, latest)
+                      ? name + " · " + t("connect.uncertain")
+                      : t(
+                          op === "remove"
+                            ? "integration.removed"
+                            : "connect.done",
+                          { name },
+                        )}
+                {backup && t("integration.backup", { path: backup })}
+              </div>
+            );
+          })}
+          {uncertain
+            ? t("connect.stopped")
+            : !current &&
+              items.some(
+                (item) => !item.error && verify(item.client, op, latest),
+              ) && (
+                <span className="report-item">
+                  {t("integration.reloadHint")}
+                </span>
+              )}
+        </Banner>
+      )}
+    </>
+  );
+}
+
+export function IntegrationPage({
+  onWriting,
+}: {
+  onWriting: (busy: boolean) => void;
+}) {
+  const { t, locale } = useI18n();
   const [snapshot, set] = useState<{ locale: Locale; info: Integration }>(),
-    [revision, refresh] = useState(0),
     [loading, pending] = useState(true),
-    [readError, fail] = useState<{ raw: unknown; dismissed?: boolean }>(),
-    [remove, ask] = useState<Client>(),
-    [feedback, notify] = useState<FeedbackItem[]>();
-  const { busy: changing, run, error } = useAction();
-  const busy = changing || loading;
+    [readError, fail] = useState<{ raw: unknown }>(),
+    [revision, refresh] = useState(0),
+    [feedback, notify] = useState<Feedback>(),
+    [selected, select] = useState<{ id: string; repair: boolean }>(),
+    [preview, show] = useState(false),
+    [others, expand] = useState(false),
+    [advanced, open] = useState(false),
+    [target, point] = useState<string>();
+  const { busy: writing, run, error } = useAction();
+  const listRef = useRef<HTMLElement>(null);
   const info = snapshot?.info;
+  const busy = loading || writing;
+  const stale = !!readError || snapshot?.locale !== locale;
+  const prompt = !stale ? info?.ai_install_prompt : undefined;
+  const order = [...icons.keys()];
+  const clients = [...(info?.clients ?? [])].sort(
+    (a, b) => order.indexOf(a.id) - order.indexOf(b.id),
+  );
+  const active = clients.find((c) => c.id === selected?.id);
+  const found = clients.filter((c) => c.detected);
+  const other = clients.filter((c) => !c.detected);
+  const batch = found.filter(eligible);
+
   useEffect(() => {
     let ignore = false;
     pending(true);
@@ -70,580 +446,295 @@ export function IntegrationPage() {
     return () => {
       ignore = true;
     };
-  }, [locale, revision]);
+  }, [revision, locale]);
 
-  const eligible = info?.clients.filter((c) => c.detected && !c.error) ?? [];
-  const [expanded, expand] = useState("");
-  function change(clients: Client[], install: boolean) {
-    notify(undefined);
+  function read() {
+    pending(true);
+    refresh((v) => v + 1);
+  }
+  function change(list: Client[], op: Operation) {
+    if (busy || stale || !list.length) return;
     void run(async () => {
-      const items: FeedbackItem[] = [];
+      onWriting(true);
       try {
-        for (const client of clients) {
-          const agent = client.id;
-          try {
-            const response = install
-              ? await api("setup_apply", {
+        const count = list.length;
+        const items = await configure(
+          list,
+          op,
+          ({ id: agent }) =>
+            op === "remove"
+              ? api("setup_remove", { agent })
+              : api("setup_apply", {
                   agent,
-                  install_mcp: true,
+                  install_mcp: op === "configure",
                   install_skills: true,
-                })
-              : await api("setup_remove", { agent });
-            checkSetup(response, agent, install);
-            const r = response.results[0];
-            items.push(
-              install
-                ? {
-                    kind: "installed",
-                    name: client.name,
-                    skillsWritten: r.skills_written,
-                    backupPath: r.backup_path,
-                  }
-                : {
-                    kind: "removed",
-                    name: client.name,
-                    backupPath: r.backup_path,
-                  },
-            );
-          } catch (e) {
-            items.push({ kind: "failed", name: client.name, error: e });
-          }
-        }
-        notify(items);
-        refresh((n) => n + 1);
+                }),
+          (c, _, items) => notify({ op, current: c.name, count, items }),
+        );
+        notify({ op, count, items });
+        select(undefined);
+        listRef.current?.scrollIntoView({ block: "nearest" });
+        read();
       } finally {
-        ask(undefined);
+        onWriting(false);
       }
     });
   }
-  const message = feedback && {
-    alert: feedback.some((item) => item.kind === "failed"),
-    text:
-      feedback
-        .map((item) =>
-          item.kind === "failed"
-            ? t("integration.failed", {
-                name: item.name,
-                error: describe(item.error, locale),
-              })
-            : (item.kind === "installed"
-                ? t(
-                    item.skillsWritten === 1
-                      ? "integration.skillsWrittenOne"
-                      : "integration.skillsWrittenMany",
-                    { name: item.name, count: item.skillsWritten },
-                  )
-                : t("integration.removed", { name: item.name })) +
-              (item.backupPath
-                ? t("integration.backup", { path: item.backupPath })
-                : ""),
-        )
-        .join("\n") +
-      "\n" +
-      t("integration.reloadHint"),
-  };
-  return (
-    <>
-      <Toolbar>
-        <Btn
-          title={t("integration.redetect")}
-          icon="refresh"
-          disabled={busy}
-          onClick={() => refresh((n) => n + 1)}
-        />
-        <Btn
-          className="primary"
-          icon="plus"
-          disabled={busy || !eligible.length}
-          onClick={() => change(eligible, true)}
-        >
-          {t("integration.installAll")}
-        </Btn>
-      </Toolbar>
-      <div className="between">
-        <h2>{t("integration.clientsHeading")}</h2>
-        <small>{t("integration.clientsHint")}</small>
-      </div>
-      <small>{t("integration.mcpOptionalNote")}</small>
-      {error}
-      {readError && !readError.dismissed && (
-        <Banner alert close={() => fail({ ...readError, dismissed: true })}>
-          {describe(readError.raw, locale)}
-        </Banner>
-      )}
-      {message && (
-        <Banner alert={message.alert} close={() => notify(undefined)}>
-          {message.text}
-        </Banner>
-      )}
-      {info && (
-        <>
-          <div className="panel clients">
-            {!info.clients.length && (
-              <div className="empty">{t("integration.noClients")}</div>
-            )}
-            {info.clients.map((c) => {
-              const active = c.mcp_installed || c.skills_installed,
-                full = c.mcp_installed && c.skills_installed,
-                mcpOnly = c.mcp_installed && !c.skills_installed,
-                shared = info.clients.some(
-                  (o) => o.id !== c.id && o.skills_dir === c.skills_dir,
-                );
-              return (
-                <div className="client" key={c.id}>
-                  <button
-                    className="client-name"
-                    aria-expanded={expanded === c.id}
-                    title={t("integration.showPaths")}
-                    onClick={() => expand(expanded === c.id ? "" : c.id)}
-                  >
-                    <span aria-hidden className={"mark " + c.id}>
-                      <Icon
-                        name={
-                          c.id === "orca"
-                            ? "mesh"
-                            : c.id === "claude-code"
-                              ? "sun"
-                              : c.id === "codex"
-                                ? "code"
-                                : c.id === "cursor"
-                                  ? "linux"
-                                  : "spark"
-                        }
-                      />
-                    </span>
-                    {c.name}
-                    <Icon name="arrow" size={12} />
-                  </button>
-                  <small className="row">
-                    <i className={c.detected ? "online" : ""} />
-                    {c.detected
-                      ? t("integration.detected")
-                      : t("integration.notDetected")}
-                  </small>
-                  <Installed label="MCP" value={c.mcp_installed} />
-                  <span>
-                    {mcpOnly ? (
-                      <span className="muted">
-                        {t("integration.skillsOptional")}
-                      </span>
-                    ) : (
-                      <Installed label="Skills" value={c.skills_installed} />
-                    )}
-                    {shared && (
-                      <small className="shared">
-                        {t("integration.sharedSkillsDir")}
-                      </small>
-                    )}
-                  </span>
-                  <div className="row">
-                    <button
-                      className={c.mcp_installed ? "outline" : "primary"}
-                      disabled={busy || !c.detected || !!c.error}
-                      onClick={() => change([c], true)}
-                    >
-                      {full
-                        ? t("integration.actionUpdate")
-                        : mcpOnly
-                          ? t("integration.actionAddSkills")
-                          : active
-                            ? t("integration.actionComplete")
-                            : t("integration.actionInstall")}
-                    </button>
-                    {active && (
-                      <button
-                        className="delete"
-                        disabled={busy}
-                        onClick={() => ask(c)}
-                      >
-                        {t("integration.actionRemove")}
-                      </button>
-                    )}
-                  </div>
-                  {(c.error || !c.detected) && (
-                    <div className="paths">
-                      <small className={c.error ? "bad" : ""}>
-                        {c.error || t("integration.notDetectedHint")}
-                      </small>
-                      <button
-                        onClick={() =>
-                          document.getElementById("quick")?.focus()
-                        }
-                      >
-                        {t("integration.gotoQuick")}
-                      </button>
-                    </div>
-                  )}
-                  {expanded === c.id && (
-                    <div className="paths">
-                      {[
-                        [
-                          t("integration.configPath"),
-                          t("integration.copyConfigPath"),
-                          c.config_path,
-                        ],
-                        [
-                          t("integration.skillsDir"),
-                          t("integration.copySkillsDir"),
-                          c.skills_dir,
-                        ],
-                      ].map(([k, copyLabel, v]) => (
-                        <div key={k} className="between">
-                          <code>{v}</code>
-                          <Copy label={copyLabel} value={v} />
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-          {remove && (
-            <Modal
-              title={t("integration.removeModalTitle")}
-              busy={busy}
-              close={() => ask(undefined)}
-            >
-              <p>{t("integration.removeModalBody", { name: remove.name })}</p>
-              {info.clients.some(
-                (c) => c.id !== remove.id && c.skills_dir === remove.skills_dir,
-              ) && <p>{t("integration.removeModalShared")}</p>}
-              <div className="actions">
-                <button
-                  disabled={busy}
-                  className="outline"
-                  onClick={() => ask(undefined)}
-                >
-                  {t("common.cancel")}
-                </button>
-                <button
-                  disabled={busy}
-                  className="danger"
-                  onClick={() => change([remove], false)}
-                >
-                  {t("integration.confirmRemove")}
-                </button>
-              </div>
-            </Modal>
-          )}
-          <Quick
-            data={info}
-            prompt={
-              snapshot.locale === locale ? info.ai_install_prompt : undefined
-            }
-            translating={snapshot.locale !== locale && !readError}
-          />
-          <Catalog data={info} />
-        </>
-      )}
-    </>
-  );
-}
-function Quick({
-  data,
-  prompt,
-  translating,
-}: {
-  data: Integration;
-  prompt?: string;
-  translating: boolean;
-}) {
-  const { locale, t } = useI18n();
-  const [tab, select] = useState(0);
-  const labels = [
-    t("integration.tabPrompt"),
-    t("integration.tabJson"),
-    t("integration.tabToml"),
-  ];
-  const text = [prompt, data.mcp_json_snippet, data.mcp_toml_snippet][tab];
-  return (
-    <section className="panel quick" id="quick" tabIndex={-1}>
-      <div className="between">
-        <h2>{t("integration.quickHeading")}</h2>
-        <small>
-          {t("integration.quickStdio")} · <code>octact mcp</code>
-        </small>
-      </div>
-      <div className="between">
-        <div className="segment">
-          {labels.map((l, i) => (
-            <button key={i} aria-pressed={tab === i} onClick={() => select(i)}>
-              {l}
-            </button>
-          ))}
-        </div>
-        <Copy
-          key={tab === 0 ? locale : tab}
-          primary
-          label={t("integration.copySnippet", { label: labels[tab] })}
-          value={text}
-        />
-      </div>
-      <pre>
-        {text ||
-          t(
-            tab === 0 && translating
-              ? "integration.loadingPrompt"
-              : "integration.snippetUnavailable",
-          )}
-      </pre>
-    </section>
-  );
-}
-function Markdown({ text, summary }: { text: string; summary?: string }) {
-  const lines = text
-    .replace(/\r/g, "")
-    .replace(/^---\n[\s\S]*?\n---\n/, "")
-    .split("\n");
-  const title = lines
-    .find((line) => line.trim())
-    ?.match(/^#\s+(.+)$/)?.[1]
-    .trim();
-  const blocks = [];
-  const inline = (line: string) =>
-    line
-      .split(/(\x60[^\x60]+\x60)/)
-      .map((s, i) => (i % 2 ? <code key={i}>{s.slice(1, -1)}</code> : s));
-  for (let i = 0; i < lines.length;) {
-    const line = lines[i++];
-    if (!line.trim()) continue;
-    if (/^\x60{3}/.test(line)) {
-      const code = [];
-      while (i < lines.length && !/^\x60{3}/.test(lines[i]))
-        code.push(lines[i++]);
-      blocks.push(<pre key={i++}>{code.join("\n")}</pre>);
-    } else if (/^#{1,6}\s/.test(line)) {
-      blocks.push(<h3 key={i}>{inline(line.replace(/^#+\s+/, ""))}</h3>);
-    } else if (/^(\d+\.|[-*+])\s/.test(line)) {
-      const ordered = /^\d/.test(line),
-        List = ordered ? "ol" : "ul",
-        pattern = ordered ? /^\d+\.\s+/ : /^[-*+]\s+/;
-      const items = [line];
-      while (i < lines.length && pattern.test(lines[i])) items.push(lines[i++]);
-      blocks.push(
-        <List key={i}>
-          {items.map((t, j) => (
-            <li key={j}>{inline(t.replace(pattern, ""))}</li>
-          ))}
-        </List>,
-      );
-    } else blocks.push(<p key={i}>{inline(line)}</p>);
+  function goAdvanced(c: Client) {
+    select(undefined);
+    point(c.id);
+    open(true);
+    requestAnimationFrame(() => {
+      const el = document.querySelector<HTMLElement>(".quick");
+      el?.focus();
+      el?.scrollIntoView({ block: "start" });
+    });
   }
-  return (
-    <>
-      {summary && summary.trim() !== title && (
-        <p className="muted">{summary}</p>
-      )}
-      <article>{blocks}</article>
-    </>
-  );
-}
-function Catalog({ data }: { data: Integration }) {
-  const { locale, t } = useI18n();
-  const [tab, select] = useState(0),
-    [preview, open] = useState<{
-      title: string;
-      text: string;
-      hosts?: Host[];
-      summary?: string;
-    }>(),
-    [raw, toggle] = useState(false),
-    [tool, inspect] = useState("");
-  const { run, busy, error } = useAction();
-  const groups = toolGroups(data, locale);
-  const selected = data.tools.find(
-    (item) => typeof item !== "string" && item.name === tool,
-  );
-  return (
-    <>
-      <div className="between browser">
-        <div className="tabs">
-          {[
-            t("integration.tabTools", {
-              count: groups.flatMap((g) => g.tools).length,
-            }),
-            t("integration.tabResourcesPrompts"),
-            t("integration.tabSkills"),
-          ].map((name, i) => (
-            <button key={i} aria-pressed={tab === i} onClick={() => select(i)}>
-              {name}
-            </button>
-          ))}
+  function row(c: Client) {
+    const issue = c.detected && !!c.error;
+    const add = c.detected && c.mcp_installed && !c.skills_installed && !issue;
+    const label = !c.detected
+      ? "connect.shortAdvanced"
+      : issue
+        ? "connect.repair"
+        : c.mcp_installed
+          ? "connect.manage"
+          : "connect.apply";
+    const manage = () => {
+      select({ id: c.id, repair: issue });
+      if (issue) read();
+    };
+    return (
+      <div key={c.id} className="client">
+        <button
+          className="client-name"
+          disabled={busy}
+          onClick={c.detected ? manage : () => goAdvanced(c)}
+        >
+          <Logo id={c.id} />
+          {c.name}
+        </button>
+        <div
+          className={
+            "client-status" +
+            (issue ? " medium" : c.mcp_installed ? " configured" : "")
+          }
+        >
+          <span>
+            {t(
+              !c.detected
+                ? "connect.absent"
+                : issue
+                  ? "connect.issue"
+                  : c.mcp_installed
+                    ? "connect.configured"
+                    : "connect.missing",
+            )}
+          </span>
+          {add && <span> · {t("connect.skillsMissing")}</span>}
         </div>
-        {tab === 0 && (
-          <Btn
-            icon="play"
+        <div className="row">
+          {add && (
+            <button
+              className="outline"
+              disabled={busy || stale}
+              onClick={() => change([c], "skills")}
+            >
+              {t("connect.add")}
+            </button>
+          )}
+          <button
             className="outline"
-            disabled={busy}
-            onClick={() =>
-              run(async () => {
-                const { result } = await api("mcp");
-                const text = result.content[0].text;
-                if (result.isError) throw Error(text);
-                const json = JSON.parse(text);
-                const hosts = parse("hosts_list", json);
-                toggle(false);
-                open({
-                  hosts,
-                  title: "hosts_list",
-                  text: JSON.stringify(json, null, 2),
-                });
-              })
+            disabled={busy || (stale && eligible(c))}
+            onClick={
+              !c.detected
+                ? () => goAdvanced(c)
+                : eligible(c)
+                  ? () => change([c], "configure")
+                  : manage
             }
           >
-            {t("integration.probeHosts")}
-          </Btn>
-        )}
+            {t(label)}
+          </button>
+        </div>
       </div>
-      {error}
-      {tab === 0 ? (
-        <div className="tools">
-          {groups.map((g) => (
-            <div key={g.label}>
-              <b>{g.label}</b>
-              {g.tools.map((name) => (
-                <button
-                  key={name}
-                  aria-pressed={tool === name}
-                  onClick={() => inspect(tool === name ? "" : name)}
-                >
-                  <code>{name}</code>
-                </button>
-              ))}
-              {g.tools.includes(tool) && (
-                <section className="between paths">
-                  <span>
-                    {(typeof selected === "object" && selected.description) ||
-                      t("integration.noDescription")}
-                  </span>
-                  <Copy label={t("integration.copyToolName")} value={tool} />
-                </section>
-              )}
-            </div>
-          ))}
+    );
+  }
+
+  const report = feedback && (feedback.current || !loading) && (
+    <Report
+      feedback={feedback}
+      latest={readError ? undefined : info}
+      close={() => notify(undefined)}
+    />
+  );
+  return (
+    <>
+      <section className="setup-heading" id="quick">
+        <div>
+          <h2>{t("connect.assist")}</h2>
+          <small>{t("connect.assistHint")}</small>
         </div>
-      ) : tab === 1 ? (
-        <div className="catalog">
-          {[data.resources, data.prompts].map((items, i) => (
-            <section key={i}>
-              <h3>{i ? "Prompts" : "Resources"}</h3>
-              {items.map((item) =>
-                typeof item === "string" ? (
-                  <p key={item}>{item}</p>
-                ) : (
-                  <div className="panel result" key={item.name}>
-                    <div className="between">
-                      <code>{item.uri || item.name}</code>
-                      {item.uri && (
-                        <Copy
-                          label={t("integration.copyUri")}
-                          value={item.uri}
-                        />
-                      )}
-                    </div>
-                    <p>{item.description}</p>
-                    <div className="row">
-                      {item.arguments?.map((a) => (
-                        <span className="tag" key={a.name}>
-                          {a.name}
-                          {a.required ? " *" : ""}
-                        </span>
-                      ))}
-                    </div>
-                  </div>
-                ),
-              )}
-            </section>
-          ))}
+        <div className="row">
+          <button disabled={!prompt} onClick={() => show(true)}>
+            {t("connect.preview")}
+          </button>
+          <Copy key={locale} primary value={prompt} label={t("connect.copy")} />
         </div>
-      ) : (
-        <div className="skills">
-          {data.skills.map((item) => {
-            const entry = typeof item === "string" ? { name: item } : item;
-            return (
+      </section>
+      <section ref={listRef} aria-busy={busy}>
+        <div className="setup-heading">
+          <div>
+            <h2>{t("connect.manual")}</h2>
+            <small>{t("connect.manualHint")}</small>
+          </div>
+          <div className="row">
+            <Btn
+              icon="refresh"
+              title={t("integration.redetect")}
+              className={loading ? "spin" : ""}
+              disabled={busy}
+              onClick={() => {
+                notify(undefined);
+                read();
+              }}
+            >
+              {t("common.refresh")}
+            </Btn>
+            {!!batch.length && (
               <button
-                key={entry.name}
-                disabled={!entry.content}
-                onClick={() =>
-                  open({
-                    title: entry.name,
-                    text: entry.content!,
-                    summary: entry.description,
-                  })
-                }
+                className="outline"
+                disabled={busy || stale}
+                onClick={() => change(batch, "configure")}
               >
-                <Icon name="book" />
-                <div>
-                  <b>{entry.name}</b>
-                  <small>{entry.description}</small>
-                </div>
-                <Icon name="arrow" />
+                {t("connect.batch", { count: batch.length })}
               </button>
-            );
-          })}
+            )}
+          </div>
         </div>
-      )}
-      {tab === 2 && !data.skills.length && (
-        <div className="empty">{t("integration.noSkills")}</div>
-      )}
-      {tab === 1 && !data.resources.length && !data.prompts.length && (
-        <div className="empty">{t("integration.noResources")}</div>
+        {error}
+        {readError && (
+          <div role="alert">
+            {describe(readError.raw, locale)} {info && t("connect.old")}
+          </div>
+        )}
+        {loading && <div role="status">{t("connect.refreshing")}</div>}
+        {!active && report}
+        {info && !clients.length && (
+          <div className="empty">{t("integration.noClients")}</div>
+        )}
+        {!!found.length && <div className="clients">{found.map(row)}</div>}
+        {!!other.length && (
+          <div className="fold">
+            <Disclosure
+              label={t("connect.others", { count: other.length })}
+              open={others}
+              toggle={() => expand(!others)}
+            />
+            {others && <div>{other.map(row)}</div>}
+          </div>
+        )}
+        {info && (
+          <div className="fold">
+            <Disclosure
+              label={t("connect.advanced")}
+              open={advanced}
+              toggle={() => {
+                open(!advanced);
+                point(undefined);
+              }}
+            />
+            {advanced && (
+              <Advanced
+                key={target}
+                info={info}
+                context={clients.find((c) => c.id === target)}
+                clear={() => point(undefined)}
+              />
+            )}
+          </div>
+        )}
+      </section>
+      {active && info && (
+        <Modal
+          drawer
+          title={
+            selected?.repair
+              ? t("connect.check", { name: active.name })
+              : active.name
+          }
+          leading={<Logo id={active.id} />}
+          busy={busy}
+          close={() => select(undefined)}
+        >
+          <div className="stack manage">
+            {loading ? (
+              <div role="status">{t("connect.refreshing")}</div>
+            ) : readError ? (
+              <div role="alert">
+                {describe(readError.raw, locale)}
+                <Btn icon="refresh" onClick={read}>
+                  {t("connect.recheck")}
+                </Btn>
+              </div>
+            ) : active.error && active.detected ? (
+              <Diagnostics
+                client={active}
+                advanced={() => goAdvanced(active)}
+                preview={() => show(true)}
+                recheck={read}
+                disabled={busy}
+              />
+            ) : (
+              <>
+                {selected?.repair && <small>{t("connect.verified")}</small>}
+                <Settings
+                  client={active}
+                  info={info}
+                  disabled={busy || stale}
+                  change={(op) => change([active], op)}
+                />
+              </>
+            )}
+            {writing && report}
+          </div>
+          <div className="actions">
+            <button
+              className="outline"
+              disabled={busy}
+              onClick={() => select(undefined)}
+            >
+              {t("common.close")}
+            </button>
+          </div>
+        </Modal>
       )}
       {preview && (
-        <Modal wide drawer title={preview.title} close={() => open(undefined)}>
-          {preview.hosts ? (
-            <>
-              <div className="between">
-                <div className="segment">
-                  {[
-                    t("integration.previewOverview"),
-                    t("integration.previewRawJson"),
-                  ].map((l, i) => (
-                    <button
-                      key={i}
-                      aria-pressed={!!i === raw}
-                      onClick={() => toggle(!!i)}
-                    >
-                      {l}
-                    </button>
+        <Modal title={t("connect.previewTitle")} close={() => show(false)}>
+          <div className="stack prompt-preview">
+            <small>{t("connect.copyHint")}</small>
+            <pre>
+              {readError
+                ? describe(readError.raw, locale)
+                : (prompt ??
+                  t(
+                    loading || snapshot?.locale !== locale
+                      ? "integration.loadingPrompt"
+                      : "integration.snippetUnavailable",
                   ))}
-                </div>
-                <Copy label={t("integration.copyJson")} value={preview.text} />
-              </div>
-              {raw || !preview.hosts.length ? (
-                <pre>{preview.text}</pre>
-              ) : (
-                preview.hosts.map((h) => (
-                  <section key={h.node_id} className="panel result">
-                    <b>{h.alias}</b>
-                    <Connection h={h} />
-                    <Capacity
-                      name={t("hosts.memory")}
-                      total={h.status?.memory_bytes}
-                      free={h.status?.available_memory_bytes}
-                    />
-                    <Capacity
-                      name={t("hosts.disk")}
-                      total={h.status?.disk_bytes}
-                      free={h.status?.disk_free_bytes}
-                    />
-                  </section>
-                ))
-              )}
-            </>
-          ) : (
-            <>
-              <div className="between">
-                <small>SKILL.md</small>
-                <Copy
-                  label={t("integration.copyMarkdown")}
-                  value={preview.text}
-                />
-              </div>
-              <Markdown text={preview.text} summary={preview.summary} />
-            </>
-          )}
+            </pre>
+          </div>
+          <div className="actions">
+            <button className="outline" onClick={() => show(false)}>
+              {t("common.close")}
+            </button>
+            <Copy
+              key={locale}
+              primary
+              label={t("connect.copy")}
+              value={prompt}
+            />
+          </div>
         </Modal>
       )}
     </>
