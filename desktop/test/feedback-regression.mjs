@@ -27,6 +27,8 @@ const browser = await chromium.launch({
   args: [
     "--disable-background-networking",
     "--disable-component-update",
+    // Use software compositing for reproducible RAF sampling on headless hosts.
+    "--disable-gpu",
     "--disable-sync",
     "--no-first-run",
     "--disable-crash-reporter",
@@ -100,6 +102,7 @@ async function capture(page, name) {
 
 try {
   const page = await browser.newPage({
+    reducedMotion: "no-preference",
     viewport: { width: 1280, height: 860 },
   });
   const failures = [];
@@ -121,17 +124,29 @@ try {
 
   await page.addInitScript(() => {
     localStorage.setItem("octact.locale", "zh-CN");
+    window.clipboardValue = "octact://connect?invalid";
+    window.clipboardFailOnce = false;
     Object.defineProperty(navigator, "clipboard", {
       value: {
         writeText: async (text) => {
           window.copiedText = text;
         },
-        readText: async () => "octact://connect?invalid",
+        readText: async () => {
+          const fail = !!window.clipboardFailOnce;
+          const val = String(window.clipboardValue ?? "");
+          window.clipboardFailOnce = false;
+          await new Promise((resolve) => {
+            window.held.paste = resolve;
+          });
+          if (fail) throw new Error("clipboard denied");
+          return val;
+        },
       },
     });
     const events = (window.events = []);
-    const delays = (window.delays = {});
+    window.held = {};
     const failOnce = (window.failOnce = {});
+    const nextResponses = (window.nextResponses = {});
     let receive;
     const settings = {
       name: "Workstation-A",
@@ -241,6 +256,18 @@ try {
         location.origin,
       );
     };
+    window.pushRawUpdate = (raw) => {
+      window.postMessage(
+        JSON.stringify({
+          v: 1,
+          nonce: "n".repeat(43),
+          event: "window:update",
+          result: { ...update, ...raw },
+        }),
+        location.origin,
+      );
+    };
+    window.getUpdateRevision = () => update.revision;
     let auditCounter = 0;
     const runtime = {
       addEventListener(_, listener) {
@@ -251,7 +278,14 @@ try {
         if (raw[0] === "W") return;
         const op = m.url.startsWith("window:") ? m.url : m.url.split("/").pop();
         events.push({ op, args: m.args, at: performance.now() });
-        const delay = Number(delays[op] ?? 0);
+        const queued =
+          Array.isArray(nextResponses[op]) && nextResponses[op].length
+            ? nextResponses[op].shift()
+            : undefined;
+        const startHostsSnapshot =
+          op === "hosts_list" && queued?.snapshotAtStart
+            ? structuredClone(hosts)
+            : undefined;
         const send = (payload) => {
           const data = JSON.stringify({
             v: 1,
@@ -261,7 +295,11 @@ try {
           });
           receive({ data });
         };
-        setTimeout(() => {
+        const respond = () => {
+          if (queued?.fail) {
+            send({ error: { code: queued.fail } });
+            return;
+          }
           if (failOnce[op]) {
             const code = failOnce[op];
             delete failOnce[op];
@@ -292,13 +330,13 @@ try {
             // Mirror real Go manager: reply returns still-downloading immediately,
             // then cancellation completes asynchronously later.
             send({ result: update });
-            setTimeout(() => {
+            window.held.cancelDone = () => {
               window.pushUpdate({
                 state: "error",
                 error_code: "ERR_CANCELLED",
                 bytes_per_sec: 0,
               });
-            }, 500);
+            };
             return;
           }
           if (op === "window:update-open-dir" || op === "window:open-release") {
@@ -309,12 +347,16 @@ try {
             case "settings":
               send({ result: { ...settings } });
               return;
-            case "settings_update":
+            case "settings_update": {
+              const staleResult = queued?.staleName
+                ? { ...settings, ...m.args, name: queued.staleName }
+                : undefined;
               Object.assign(settings, m.args);
               if (m.args.listen_addr)
                 settings.configured_listen = m.args.listen_addr;
-              send({ result: { ...settings } });
+              send({ result: staleResult ?? { ...settings } });
               return;
+            }
             case "mesh_credentials":
               send({
                 result: {
@@ -329,7 +371,7 @@ try {
               });
               return;
             case "hosts_list":
-              send({ result: structuredClone(hosts) });
+              send({ result: startHostsSnapshot ?? structuredClone(hosts) });
               return;
             case "hosts_add": {
               const alias = m.args.alias || "Node-Beta";
@@ -454,7 +496,9 @@ try {
             default:
               send({ error: { code: "ERR_UNKNOWN" } });
           }
-        }, delay);
+        };
+        if (queued?.hold) window.held[queued.hold] = respond;
+        else setTimeout(respond, 0);
       },
     };
     window.chrome = { webview: runtime };
@@ -464,10 +508,33 @@ try {
   await page.getByText("本机服务运行中").waitFor();
   await page.getByText("Node-Alpha").waitFor();
 
+  // Keep the bridge pending until screenshots and real RAF samples finish.
+  // Screenshot time varies under CI load and must not race the simulated reply.
+  async function hold(op, ...keys) {
+    await page.evaluate(
+      ({ op, keys }) => {
+        window.nextResponses[op] = keys.map((key) => ({ hold: key }));
+      },
+      { op, keys: keys.length ? keys : [op] },
+    );
+  }
+  async function release(key) {
+    await page.waitForFunction((k) => !!window.held[k], key);
+    await page.evaluate((k) => {
+      window.held[k]();
+      delete window.held[k];
+    }, key);
+    // Let the channel's window.postMessage and React commit before asserting.
+    await page.evaluate(
+      () =>
+        new Promise((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+        ),
+    );
+  }
+
   // 1. Copy button zero-jitter + slow spinner + rapid double-click dedup
-  await page.evaluate(() => {
-    window.delays.connection_code = 1100;
-  });
+  await hold("connection_code");
   const copyBtn = page.locator(".hero button.primary");
   const resetBtn = page.getByRole("button", {
     name: "重置连接密钥",
@@ -496,6 +563,7 @@ try {
     `copy button width shifted: ${beforeCopyW} -> ${duringCopyW}`,
   );
   await measureAnimation(page, ".hero .oct-spinner", "hosts-copy-code");
+  await release("connection_code");
   await page.getByText("已复制").waitFor();
   const copiedResetX = (await resetBtn.boundingBox()).x;
   assert.ok(
@@ -509,9 +577,6 @@ try {
     1,
     "double-click sent duplicate connection_code",
   );
-  await page.evaluate(() => {
-    window.delays.connection_code = 0;
-  });
   summary.passed.push("hosts-copy-zero-jitter-and-dedup");
 
   // 2. Keyboard modal open + Escape focus restoration
@@ -539,8 +604,9 @@ try {
   await page.locator('input[name="token"]').fill("MockTokenValueForTest0000");
   await page.locator('input[name="alias"]').fill("Node-Beta");
   await page.evaluate(() => {
-    window.delays.hosts_add = 1200;
-    window.failOnce.hosts_add = "ERR_TIMEOUT";
+    window.nextResponses.hosts_add = [
+      { hold: "hosts_add", fail: "ERR_TIMEOUT" },
+    ];
   });
   await page.evaluate(() => {
     const submit = document.querySelector("dialog[open] button.primary");
@@ -555,6 +621,7 @@ try {
     "hosts-add-manual",
   );
   await capture(page, "ts-03-hosts-zh-dark-waiting-t2");
+  await release("hosts_add");
   await page.getByText("请求超时，请刷新确认结果 · ERR_TIMEOUT").waitFor();
   await capture(page, "ts-04-hosts-zh-dark-error");
   assert.equal(
@@ -578,16 +645,19 @@ try {
     "reopened add dialog kept stale error",
   );
   await page.keyboard.press("Escape");
-  await page.evaluate(() => {
-    window.delays.hosts_add = 0;
-  });
   summary.passed.push("hosts-add-slow-timeout-dedup-reopen");
 
-  // 4. Hosts refresh slow spin + concurrency isolation (Add Host remains clickable)
+  // 4. Hosts refresh slow spin, manual click dedup, post-delete forced refresh
+  // (never suppressed by manual click deduplication), and stale snapshot anti-resurrection
+  await hold("hosts_list");
+  const beforeManualRefresh = await page.evaluate(
+    () => window.events.filter((e) => e.op === "hosts_list").length,
+  );
   await page.evaluate(() => {
-    window.delays.hosts_list = 1100;
+    const btn = document.querySelector('header button[title="刷新探测"]');
+    btn.click();
+    btn.click();
   });
-  await page.getByTitle("刷新探测").click();
   await page
     .locator('header button[title="刷新探测"][aria-busy="true"]')
     .waitFor();
@@ -601,15 +671,127 @@ try {
     true,
     "hosts refresh locked Add Host button",
   );
+  await release("hosts_list");
   await page
     .locator('header button[title="刷新探测"]:not([aria-busy="true"])')
     .waitFor();
-  await page.evaluate(() => {
-    window.delays.hosts_list = 0;
-  });
+  assert.equal(
+    (await page.evaluate(
+      () => window.events.filter((e) => e.op === "hosts_list").length,
+    )) - beforeManualRefresh,
+    1,
+    "rapid toolbar refresh clicks sent duplicate hosts_list",
+  );
   summary.passed.push("hosts-refresh-spin-and-isolation");
 
+  // Hold old snapshots until each mutation and its required refresh settle.
+  async function holdProbe() {
+    await page.evaluate(() => {
+      window.nextResponses.hosts_list = [
+        { hold: "old", snapshotAtStart: true },
+      ];
+    });
+    await page.getByTitle("刷新探测").click();
+    await page.waitForFunction(() => !!window.held.old);
+  }
+  await holdProbe();
+  await addTrigger.click();
+  await page.getByRole("button", { name: "手动地址", exact: true }).click();
+  await page.locator('input[name="addr"]').fill("192.0.2.55:7680");
+  await page.locator('input[name="token"]').fill("MockTokenValueForTest0000");
+  await page.locator('input[name="alias"]').fill("Node-Ephemeral");
+  await page.getByRole("button", { name: "添加", exact: true }).click();
+  await page.getByRole("button", { name: "主机详情 Node-Ephemeral" }).waitFor();
+
+  await release("old");
+  await page.getByRole("button", { name: "主机详情 Node-Ephemeral" }).waitFor();
+  const beforeDeleteCycle = await page.evaluate(
+    () => window.events.filter((e) => e.op === "hosts_list").length,
+  );
+  await holdProbe();
+  await page.getByRole("button", { name: "主机详情 Node-Ephemeral" }).click();
+  await page.getByRole("button", { name: "移除主机", exact: true }).click();
+  await page.getByRole("button", { name: "确认删除", exact: true }).click();
+  await page.getByText("已删除 Node-Ephemeral").waitFor();
+  await page
+    .getByRole("button", { name: "主机详情 Node-Ephemeral" })
+    .waitFor({ state: "detached" });
+  const duringDeleteCycle = await page.evaluate(
+    () => window.events.filter((e) => e.op === "hosts_list").length,
+  );
+  assert.equal(
+    duringDeleteCycle - beforeDeleteCycle,
+    2,
+    "post-delete refresh was suppressed by an older probe",
+  );
+  await release("old");
+  assert.equal(
+    await page.getByRole("button", { name: "主机详情 Node-Ephemeral" }).count(),
+    0,
+    "stale pre-delete hosts_list snapshot resurrected deleted host",
+  );
+  summary.passed.push("hosts-post-delete-force-refresh-no-resurrection");
+
+  // 4c. CodeField.paste slow clipboard read must NOT overwrite newer user typing,
+  // show stale error after typing, or overwrite a submitted draft.
+  await addTrigger.click();
+  await page.evaluate(() => {
+    window.clipboardValue = "octact://connect?stale-clipboard-value";
+  });
+  await page.getByRole("button", { name: "从剪贴板粘贴", exact: true }).click();
+  await page.locator("#code").fill("octact://connect?user-fresh-typing");
+  await release("paste");
+  assert.equal(
+    await page.locator("#code").inputValue(),
+    "octact://connect?user-fresh-typing",
+    "slow CodeField.paste overwrote newer user typing",
+  );
+  // Also verify slow failing clipboard read after user types does not display stale hint.
+  await page.evaluate(() => {
+    window.clipboardFailOnce = true;
+  });
+  await page.getByRole("button", { name: "从剪贴板粘贴", exact: true }).click();
+  await page.locator("#code").fill("octact://connect?user-typed-2");
+  await release("paste");
+  assert.equal(
+    await page
+      .locator("dialog[open]")
+      .getByText("无法读取剪贴板，请手动粘贴")
+      .count(),
+    0,
+    "stale clipboard read failure rendered hint after user typed",
+  );
+  await page.keyboard.press("Escape");
+  await page.locator("dialog[open]").waitFor({ state: "detached" });
+
+  // Verify slow paste started right before submitting a valid code does NOT overwrite submitted draft.
+  const validAlphaCode =
+    "octact://connect?v=2&id=" +
+    "a".repeat(64) +
+    "&name=Node-Alpha&lan=192.0.2.20:7680&tok=" +
+    "A".repeat(43);
+  await page.getByRole("button", { name: "主机详情 Node-Alpha" }).click();
+  await page.getByRole("button", { name: "更新连接码", exact: true }).click();
+  await page.locator("#code").fill(validAlphaCode);
+  await page.evaluate(() => {
+    window.clipboardValue = "octact://connect?late-overwrite";
+    window.failOnce.hosts_update = "ERR_UNAVAILABLE";
+  });
+  await page.getByRole("button", { name: "从剪贴板粘贴", exact: true }).click();
+  await page.getByRole("button", { name: "保存更改", exact: true }).click();
+  await page.locator("dialog[open] [role='alert']").waitFor();
+  await release("paste");
+  assert.equal(
+    await page.locator("#code").inputValue(),
+    validAlphaCode,
+    "slow CodeField.paste overwrote already-submitted draft",
+  );
+  await page.keyboard.press("Escape");
+  await page.locator("dialog[open]").waitFor({ state: "detached" });
+  summary.passed.push("codefield-slow-paste-preserves-typing-and-submitted");
+
   // 5. HostDetails Rename slow wait + draft reset on cancel/reopen
+  await holdProbe();
   await page.getByRole("button", { name: "主机详情 Node-Alpha" }).click();
   await page.getByRole("button", { name: "修改别名", exact: true }).click();
   await page.locator("dialog[open] input").fill("Abandoned-Draft");
@@ -621,32 +803,27 @@ try {
     "rename input did not reset abandoned draft on reopen",
   );
   await page.locator("dialog[open] input").fill("Node-Alpha-2");
-  await page.evaluate(() => {
-    window.delays.hosts_update = 1000;
-  });
+  await hold("hosts_update");
   await page.getByRole("button", { name: "保存更改", exact: true }).click();
   await page.locator("dialog[open] .oct-spinner").waitFor();
   await measureAnimation(page, "dialog[open] .oct-spinner", "host-rename");
+  await release("hosts_update");
   await page.locator("dialog[open]").waitFor({ state: "detached" });
   await page.getByText("已更新别名").waitFor();
-  await page.evaluate(() => {
-    window.delays.hosts_update = 0;
-  });
+  await page.getByRole("button", { name: "主机详情 Node-Alpha-2" }).waitFor();
+  await release("old");
+  await page.getByRole("button", { name: "主机详情 Node-Alpha-2" }).waitFor();
   summary.passed.push("host-rename-wait-and-draft-reset");
 
   // 6. MCP & Skills: initial loading panel, batch step progress, concurrency isolation,
   // and stale probe modal suppression on tab switch
-  await page.evaluate(() => {
-    window.delays.integration_status = 1000;
-  });
+  await hold("integration_status");
   await page.getByTitle("MCP & Skills", { exact: true }).click();
   await page.getByText("正在检测客户端与接入状态…").waitFor();
   await measureAnimation(page, ".oct-panel-loading .oct-spinner", "mcp-init");
+  await release("integration_status");
   await page.getByText("Orca").waitFor();
-  await page.evaluate(() => {
-    window.delays.integration_status = 0;
-    window.delays.setup_apply = 650;
-  });
+  await hold("setup_apply", "firstClient", "secondClient");
   await page.getByRole("button", { name: "全部一键接入", exact: true }).click();
   await page.getByText("安装中 1/2 · Orca").waitFor();
   await capture(page, "ts-05-mcp-zh-dark-batch-1of2");
@@ -658,13 +835,12 @@ try {
       .getAttribute("aria-pressed"),
     "true",
   );
+  await release("firstClient");
   await page.getByText("安装中 2/2 · Codex").waitFor();
   await capture(page, "ts-06-mcp-zh-dark-batch-2of2");
+  await release("secondClient");
   await page.getByText(/请重载客户端/).waitFor();
-  await page.evaluate(() => {
-    window.delays.setup_apply = 0;
-    window.delays.mcp = 700;
-  });
+  await hold("mcp");
   // Stale probe guard: start probe then switch to Resources & Prompts tab
   await page
     .getByRole("button", { name: "试调 hosts_list", exact: true })
@@ -673,7 +849,7 @@ try {
   await page
     .getByRole("button", { name: "Resources & Prompts", exact: true })
     .click();
-  await page.waitForTimeout(850);
+  await release("mcp");
   assert.equal(
     await page.locator("dialog[open]").count(),
     0,
@@ -683,14 +859,11 @@ try {
 
   // 7. Audit page: slow refresh dedup, top progress hairline, error retry,
   // independent per-format export while rows stay expandable, stale query guard
-  await page.evaluate(() => {
-    window.delays.audit_query = 0;
-  });
   await page.getByTitle("审计日志", { exact: true }).click();
   await page.getByText("Run command #1").waitFor();
   await page.evaluate(() => {
-    window.delays.audit_query = 1000;
-    window.delays.audit_export = 900;
+    window.nextResponses.audit_query = [{ hold: "audit_query" }];
+    window.nextResponses.audit_export = [{ hold: "audit_export" }];
   });
   // Export JSONL while keeping rows clickable & CSV button independent
   await page.getByRole("button", { name: "导出 JSONL", exact: true }).click();
@@ -700,6 +873,7 @@ try {
   await page.getByText("Run command #1").click();
   await page.getByText("查看原始 JSON").waitFor();
   await capture(page, "ts-08-audit-zh-dark-loading-export");
+  await release("audit_export");
   await page.getByText("已保存至 /mock/audit.jsonl").waitFor();
   // Slow refresh + rapid double-click dedup + progress hairline
   const beforeAuditCalls = await page.evaluate(
@@ -716,6 +890,7 @@ try {
     'header button[title="刷新日志"] svg',
     "audit-toolbar-refresh",
   );
+  await release("audit_query");
   await page.locator(".oct-progress-line").waitFor({ state: "detached" });
   const afterAuditCalls = await page.evaluate(
     () => window.events.filter((e) => e.op === "audit_query").length,
@@ -727,32 +902,26 @@ try {
   );
   // Error retry button on audit_query failure
   await page.evaluate(() => {
-    window.delays.audit_query = 0;
     window.failOnce.audit_query = "ERR_TIMEOUT";
   });
   await page.getByTitle("刷新日志").click();
   await page.getByText("请求超时，请刷新确认结果 · ERR_TIMEOUT").waitFor();
   await page.getByRole("button", { name: "重试", exact: true }).click();
   await page.locator("tbody tr").first().waitFor();
-  await page.evaluate(() => {
-    window.delays.audit_export = 0;
-  });
   summary.passed.push("audit-refresh-dedup-export-isolation-and-retry");
 
   // 8. Settings page: slow mesh save keeps Language & UpdatePanel unlocked,
   // secret reveal stale-response protection, update cancelling wait state
   await page.getByTitle("设置", { exact: true }).click();
   await page.getByLabel("本机别名").waitFor();
-  // Stale secret reveal: click Show Secret (slow 600ms), then immediately click Generate Key
-  await page.evaluate(() => {
-    window.delays.mesh_credentials = 600;
-  });
+  // Stale secret reveal: click Show Secret, then immediately click Generate Key
+  await hold("mesh_credentials");
   await page.getByRole("button", { name: "显示同网密钥", exact: true }).click();
   await page.getByText("读取中…").waitFor();
   await page
     .getByRole("button", { name: "生成新随机密钥", exact: true })
     .click();
-  await page.waitForTimeout(750);
+  await release("mesh_credentials");
   assert.equal(
     await page
       .locator('.mesh input[autocomplete="new-password"]')
@@ -760,15 +929,10 @@ try {
     "password",
     "late mesh_credentials response re-revealed generated secret",
   );
-  await page.evaluate(() => {
-    window.delays.mesh_credentials = 0;
-  });
 
-  // Slow mesh save (1200ms): verifies saving status, live spinner, unlocked Language & UpdatePanel
+  // Slow mesh save: verifies saving status, live spinner, unlocked Language & UpdatePanel
   await page.getByLabel("本机别名").fill("Workstation-B");
-  await page.evaluate(() => {
-    window.delays.settings_update = 1200;
-  });
+  await hold("settings_update");
   await page.evaluate(() => {
     const save = document.querySelector(".save button.primary");
     save.click();
@@ -793,6 +957,7 @@ try {
     true,
     "UpdatePanel locked during settings save",
   );
+  await release("settings_update");
   await page.getByText("设置已同步").waitFor();
   assert.equal(
     await page.evaluate(
@@ -801,11 +966,105 @@ try {
     1,
     "double-click sent duplicate settings_update",
   );
-  await page.evaluate(() => {
-    window.delays.settings_update = 0;
-  });
 
-  // UpdatePanel: checking spinner + download cancel stays in "取消中…" until async cancel finishes
+  // 8b. Settings save + theme toggle overlap: earlier save succeeds, later theme fails ->
+  // must resync via pollSettings and converge to saved alias while preserving theme error.
+  const settingsPollsBeforeOverlap = await page.evaluate(
+    () => window.events.filter((e) => e.op === "settings").length,
+  );
+  await page.getByLabel("本机别名").fill("Workstation-Overlap");
+  await page.evaluate(() => {
+    window.nextResponses.settings_update = [
+      { hold: "save" },
+      { hold: "theme", fail: "ERR_UNAVAILABLE" },
+    ];
+  });
+  await page.getByRole("button", { name: "保存设置", exact: true }).click();
+  await page.getByRole("button", { name: "浅色", exact: true }).click();
+  await release("save");
+  await release("theme");
+  // Wait for both writes + convergence resync poll.
+  await page.locator('.content > .banner[role="alert"]').waitFor();
+  await page.waitForFunction(
+    () => {
+      const label = Array.from(document.querySelectorAll("label")).find((el) =>
+        el.textContent?.includes("本机别名"),
+      );
+      const input = label?.querySelector("input");
+      return input && !input.disabled && input.value === "Workstation-Overlap";
+    },
+    null,
+    { timeout: 3000 },
+  );
+  assert.equal(
+    await page.locator("html").evaluate((el) => el.classList.contains("light")),
+    false,
+    "failed theme write unexpectedly flipped theme to light",
+  );
+  assert.ok(
+    (await page.evaluate(
+      () => window.events.filter((e) => e.op === "settings").length,
+    )) > settingsPollsBeforeOverlap,
+    "overlapping earlier-success / later-fail did not trigger pollSettings resync",
+  );
+  await page
+    .locator('.content > .banner[role="alert"]')
+    .getByTitle("关闭提示", { exact: true })
+    .click();
+
+  // Also verify earlier-success + later-success returning stale alias converges to both.
+  await page.getByLabel("本机别名").fill("Workstation-Both");
+  await page.evaluate(() => {
+    window.nextResponses.settings_update = [
+      { hold: "save" },
+      { hold: "theme", staleName: "Workstation-Overlap" },
+    ];
+  });
+  await page.getByRole("button", { name: "保存设置", exact: true }).click();
+  await page.getByRole("button", { name: "浅色", exact: true }).click();
+  await release("save");
+  await release("theme");
+  await page.locator("html.light").waitFor();
+  await page.waitForFunction(
+    () => {
+      const label = Array.from(document.querySelectorAll("label")).find((el) =>
+        el.textContent?.includes("本机别名"),
+      );
+      const input = label?.querySelector("input");
+      return input && !input.disabled && input.value === "Workstation-Both";
+    },
+    null,
+    { timeout: 3000 },
+  );
+  await page.getByRole("button", { name: "深色", exact: true }).click();
+  await page.locator("html:not(.light)").waitFor();
+
+  // 8c. Late pollSettings() failure must NOT overwrite newer successful save or show stale banner.
+  await page.evaluate(() => {
+    window.nextResponses.settings = [
+      { hold: "stalePoll", fail: "ERR_UNAVAILABLE" },
+    ];
+    window.postMessage("window:tray:on", location.origin);
+  });
+  await page.waitForFunction(() => !!window.held.stalePoll);
+  await page.getByLabel("本机别名").fill("Workstation-Fresh");
+  await page.getByRole("button", { name: "保存设置", exact: true }).click();
+  await page.getByText("设置已同步").waitFor();
+  await release("stalePoll");
+  assert.equal(
+    await page.locator('.content > .banner[role="alert"]').count(),
+    0,
+    "late pollSettings failure overwrote newer save with error banner",
+  );
+  assert.equal(
+    await page.getByLabel("本机别名").inputValue(),
+    "Workstation-Fresh",
+    "late pollSettings failure corrupted saved alias",
+  );
+  summary.passed.push("settings-overlap-convergence-and-late-poll-guard");
+
+  // UpdatePanel: checking spinner, cancel failure release, stale lower-revision event ignored
+  // during cancelling, and async cancel completion.
   const panel = page.locator("#settings-update");
   await panel.getByRole("button", { name: "检查更新", exact: true }).click();
   await panel.getByText("正在检查更新…").waitFor();
@@ -825,16 +1084,54 @@ try {
   });
   await panel.getByRole("button", { name: "下载更新", exact: true }).click();
   await panel.getByText("正在下载 v0.5.0").waitFor();
+
+  // First: cancel RPC fails with ERR_TIMEOUT -> must release cancelling and allow retry.
+  await page.evaluate(() => {
+    window.failOnce["window:update-cancel"] = "ERR_TIMEOUT";
+  });
+  await panel.getByRole("button", { name: "取消下载", exact: true }).click();
+  await panel.getByText("请求超时，请刷新确认结果 · ERR_TIMEOUT").waitFor();
+  assert.equal(
+    await panel
+      .getByRole("button", { name: "取消下载", exact: true })
+      .isEnabled(),
+    true,
+    "cancel button remained stuck after update_cancel failure",
+  );
+
+  // Second: cancel RPC succeeds, inject stale lower-revision event -> cancelling MUST stay active!
   await panel.getByRole("button", { name: "取消下载", exact: true }).click();
   await panel.getByText("取消中…").waitFor();
+  await page.evaluate(() => {
+    const rev = window.getUpdateRevision();
+    window.pushRawUpdate({
+      revision: Math.max(0, rev - 2),
+      state: "available",
+      latest: "v0.5.0",
+    });
+  });
+  await page.waitForTimeout(100);
+  assert.equal(
+    await panel.getByText("取消中…").count(),
+    1,
+    "stale lower-revision update event prematurely cleared cancelling state",
+  );
+  assert.equal(
+    await panel
+      .locator('button[aria-busy="true"][data-loading="true"]')
+      .isDisabled(),
+    true,
+    "cancel button became re-enabled after stale lower-revision event",
+  );
   await capture(page, "ts-12-update-zh-dark-cancelling");
+  await release("cancelDone");
   await panel.getByText("已取消下载。").waitFor();
   assert.equal(
     await page.evaluate(
       () => window.events.filter((e) => e.op === "window:update-cancel").length,
     ),
-    1,
-    "update_cancel sent more than once",
+    2,
+    "expected exactly 2 update_cancel attempts (1 failed + 1 retry)",
   );
   summary.passed.push("settings-save-isolation-stale-secret-and-update-cancel");
 
@@ -845,49 +1142,37 @@ try {
   await page.locator("html.light").waitFor();
 
   await page.getByLabel("Local alias").fill("Workstation-EN");
-  await page.evaluate(() => {
-    window.delays.settings_update = 900;
-  });
+  await hold("settings_update");
   await page
     .getByRole("button", { name: "Save settings", exact: true })
     .click();
   await page.getByText("Saving and applying mesh settings…").waitFor();
   await capture(page, "ts-11-settings-en-light-saving-mesh");
+  await release("settings_update");
   await page.getByText("All changes saved").waitFor();
-  await page.evaluate(() => {
-    window.delays.settings_update = 0;
-  });
 
   // Light + English MCP probe waiting shot
   await page.getByTitle("MCP & Skills", { exact: true }).click();
   await page.getByText("MCP Tools · 1").waitFor();
-  await page.evaluate(() => {
-    window.delays.mcp = 900;
-  });
+  await hold("mcp");
   await page
     .getByRole("button", { name: "Test hosts_list", exact: true })
     .click();
   await page.getByText("Testing…").waitFor();
   await capture(page, "ts-07-mcp-en-light-probing");
+  await release("mcp");
   await page.locator("dialog[open]").waitFor();
   await page.keyboard.press("Escape");
-  await page.evaluate(() => {
-    window.delays.mcp = 0;
-  });
 
   // Light + English Audit loading/export shot
   await page.getByTitle("Audit", { exact: true }).click();
   await page.locator("tbody tr").first().waitFor();
-  await page.evaluate(() => {
-    window.delays.audit_export = 900;
-  });
+  await hold("audit_export");
   await page.getByRole("button", { name: "Export CSV", exact: true }).click();
   await page.getByText("Exporting…").waitFor();
   await capture(page, "ts-09-audit-en-light-loading-export");
+  await release("audit_export");
   await page.getByText("Saved to /mock/audit.csv").waitFor();
-  await page.evaluate(() => {
-    window.delays.audit_export = 0;
-  });
   summary.passed.push("bilingual-en-us-and-light-theme-waiting-states");
 
   // 10. prefers-reduced-motion: reduce disables spinning while keeping clear busy UI
@@ -901,9 +1186,7 @@ try {
     .click();
   await page.locator('input[name="addr"]').fill("192.0.2.99:7680");
   await page.locator('input[name="token"]').fill("MockTokenValueForTest0000");
-  await page.evaluate(() => {
-    window.delays.hosts_add = 900;
-  });
+  await hold("hosts_add");
   await page.getByRole("button", { name: "Add", exact: true }).click();
   await page.getByText("Connecting and verifying host…").waitFor();
   const reduced = await page.evaluate(() => {
@@ -919,8 +1202,193 @@ try {
   assert.equal(reduced.ariaBusy, "true");
   assert.equal(reduced.dataLoading, "true");
   await capture(page, "ts-13-reduced-motion-en-dark");
+  await release("hosts_add");
   await page.locator("dialog[open]").waitFor({ state: "detached" });
   summary.passed.push("prefers-reduced-motion-static-feedback");
+
+  // 11. Isolated clock check: stalled async cancel never stays stuck forever;
+  // reconciliation timer queries read-only update_status and releases cancelling with ERR_TIMEOUT.
+  const cancelPage = await browser.newPage({
+    viewport: { width: 1280, height: 860 },
+  });
+  cancelPage.setDefaultTimeout(8000);
+  cancelPage.on("pageerror", (e) => failures.push("cancelPage: " + e.message));
+  await cancelPage.route("**/*", (route) => {
+    if (route.request().url() !== address) return route.abort();
+    return route.fulfill({
+      contentType: "text/html; charset=utf-8",
+      body: html,
+    });
+  });
+  await cancelPage.addInitScript(() => {
+    localStorage.setItem("octact.locale", "zh-CN");
+    const calls = (window.cancelCalls = []);
+    let receive;
+    const settings = {
+      name: "Workstation-C",
+      listen_addr: "192.168.10.5:7680",
+      configured_listen: "0.0.0.0:7680",
+      easytier_enabled: false,
+      easytier_connected: false,
+      mesh_ip: "",
+      mesh_name: "",
+      mesh_secret_set: false,
+      relay_peers: [],
+      default_relays: [],
+      theme: "dark",
+      close_behavior: "tray",
+      tray_supported: true,
+      inbound_peers: [],
+      active_sessions: 0,
+    };
+    const status = {
+      revision: 4,
+      current: "v0.4.0",
+      latest: "v0.5.0",
+      state: "downloading",
+      asset_name: "Octact-desktop-v0.5.0-windows-amd64-Setup.exe",
+      downloaded_bytes: 4 * 1048576,
+      total_bytes: 40 * 1048576,
+      percent: 10,
+      bytes_per_sec: 1048576,
+      immutable_unverified: false,
+      installer_started: false,
+    };
+    window.finishDownload = () => {
+      status.revision++;
+      status.state = "error";
+      status.error_code = "ERR_CANCELLED";
+      receive({
+        data: JSON.stringify({
+          v: 1,
+          nonce: "n".repeat(43),
+          event: "window:update",
+          result: status,
+        }),
+      });
+    };
+    window.chrome = {
+      webview: {
+        addEventListener(_, listener) {
+          receive = listener;
+        },
+        postMessage(raw) {
+          if (raw[0] === "W") return;
+          const m = JSON.parse(raw.slice(1));
+          const op = m.url.startsWith("window:")
+            ? m.url
+            : m.url.split("/").pop();
+          calls.push(op);
+          const reply = (result) =>
+            queueMicrotask(() =>
+              receive({
+                data: JSON.stringify({
+                  v: 1,
+                  id: m.id,
+                  nonce: m.nonce,
+                  result,
+                }),
+              }),
+            );
+          if (op === "settings") reply(settings);
+          else if (op === "hosts_list") reply([]);
+          else if (op === "window:update-status") {
+            if (window.stallStatus) return;
+            reply(
+              window.staleStatus
+                ? { ...status, revision: 1, state: "available" }
+                : status,
+            );
+          } else if (op === "window:update-cancel") {
+            if (window.holdCancel) {
+              window.rejectCancel = () =>
+                receive({
+                  data: JSON.stringify({
+                    v: 1,
+                    id: m.id,
+                    nonce: m.nonce,
+                    error: { code: "ERR_UNAVAILABLE" },
+                  }),
+                });
+              return;
+            }
+            // The RPC succeeds, but the backend sends no terminal event.
+            reply(status);
+          }
+        },
+      },
+    };
+  });
+  await cancelPage.clock.install();
+  await cancelPage.goto(address, { timeout: 30000 });
+  await cancelPage.getByTitle("设置", { exact: true }).click();
+  const cPanel = cancelPage.locator("#settings-update");
+  await cPanel.getByText("正在下载 v0.5.0").waitFor();
+  await cPanel.getByRole("button", { name: "取消下载", exact: true }).click();
+  await cPanel.getByText("取消中…").waitFor();
+  await cancelPage.clock.runFor(10500);
+  await cPanel.getByText("请求超时，请刷新确认结果 · ERR_TIMEOUT").waitFor();
+  assert.equal(
+    await cPanel
+      .getByRole("button", { name: "取消下载", exact: true })
+      .isEnabled(),
+    true,
+    "stalled cancel did not release cancelling button after reconciliation timeout",
+  );
+  const cancelOps = await cancelPage.evaluate(() => window.cancelCalls);
+  assert.equal(
+    cancelOps.filter((x) => x === "window:update-cancel").length,
+    1,
+    "stalled cancel timeout must not blindly replay update-cancel",
+  );
+  assert.ok(
+    cancelOps.filter((x) => x === "window:update-status").length >= 2,
+    "stalled cancel timeout did not reconcile via read-only update-status",
+  );
+  const cancelButton = cPanel.getByRole("button", {
+    name: "取消下载",
+    exact: true,
+  });
+  const timeout = cPanel.getByText("请求超时，请刷新确认结果 · ERR_TIMEOUT");
+  for (const scenario of ["staleStatus", "stallStatus", "holdCancel"]) {
+    await cancelPage.evaluate((flag) => {
+      window.staleStatus = window.stallStatus = window.holdCancel = false;
+      window[flag] = true;
+    }, scenario);
+    await cancelButton.click();
+    await cPanel.getByText("取消中…").waitFor();
+    await cancelPage.clock.runFor(10500);
+    await timeout.waitFor();
+    assert.ok(
+      await cancelButton.isEnabled(),
+      scenario + " left cancellation locked",
+    );
+    await cPanel.getByText("正在下载 v0.5.0").waitFor();
+  }
+  // A previous request fails after an explicit retry. The accepted terminal
+  // event then wins over the retry's own delayed failure.
+  await cancelPage.evaluate(() => {
+    window.rejectOld = window.rejectCancel;
+  });
+  await cancelButton.click();
+  await cPanel.getByText("取消中…").waitFor();
+  await cancelPage.evaluate(() => window.rejectOld());
+  await cancelPage.clock.runFor(100);
+  assert.equal(await cPanel.getByText("取消中…").count(), 1);
+  await cancelPage.evaluate(() => window.finishDownload());
+  await cPanel.getByText("已取消下载。").waitFor();
+  await cancelPage.evaluate(() => window.rejectCancel());
+  await cancelPage.clock.runFor(11000);
+  assert.equal(await cPanel.locator('[role="alert"]').count(), 0);
+  assert.equal(await cPanel.getByText("取消中…").count(), 0);
+  assert.ok(
+    await cPanel.getByRole("button", { name: "重试", exact: true }).isEnabled(),
+  );
+  const allCalls = await cancelPage.evaluate(() => window.cancelCalls);
+  assert.equal(allCalls.filter((x) => x === "window:update-cancel").length, 5);
+  assert.equal(allCalls.filter((x) => x === "window:update-status").length, 5);
+  await cancelPage.close();
+  summary.passed.push("updater-stalled-cancel-reconciles-without-blind-replay");
 
   assert.deepEqual(failures, [], "unexpected console/page/network errors");
   console.log(JSON.stringify(summary, null, 2));

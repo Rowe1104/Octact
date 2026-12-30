@@ -19,64 +19,94 @@ function size(bytes: number) {
 
 // Keep one subscription across page changes. An action reply can arrive
 // after a newer progress event from the worker.
+const CANCEL_TIMEOUT_MS = 10_000;
+
 export function useUpdater() {
   const [status, set] = useState<UpdateStatus>();
-  const [pendingAction, setPendingAction] = useState<UpdateAction | null>(null),
-    [cancelling, setCancelling] = useState(false),
-    [failure, fail] = useState<{ raw: unknown }>();
-  const pendingRef = useRef<UpdateAction | null>(null);
+  type Request = { action: UpdateAction };
+  const [pending, setPending] = useState<Request | null>(null),
+    [failure, fail] = useState<{ raw: unknown; cancel?: boolean }>();
+  const pendingRef = useRef<Request | null>(null);
+  const revisionRef = useRef(-1);
   const mountedRef = useRef(true);
-  const pendingLoading = useDelayedFlag(!!pendingAction);
+  const pendingAction = pending?.action ?? null;
+  const pendingLoading = useDelayedFlag(!!pending);
+  function finish() {
+    pendingRef.current = null;
+    setPending(null);
+  }
   function accept(next: UpdateStatus) {
-    set((old) => (old && old.revision > next.revision ? old : next));
+    if (!mountedRef.current || next.revision <= revisionRef.current) return;
+    revisionRef.current = next.revision;
+    set(next);
     if (next.state !== "downloading") {
-      setCancelling(false);
+      if (pendingRef.current?.action === "update_cancel") finish();
+      fail((old) => (old?.cancel ? undefined : old));
     }
   }
   useEffect(() => {
     mountedRef.current = true;
     const off = onUpdate(accept);
     void api("update_status")
-      .then((next) => {
-        if (!mountedRef.current) return;
-        fail(undefined);
-        accept(next);
-      })
+      .then(accept)
       .catch((e) => {
-        if (mountedRef.current) fail({ raw: e });
+        if (
+          mountedRef.current &&
+          revisionRef.current < 0 &&
+          !pendingRef.current
+        )
+          fail({ raw: e });
       });
     return () => {
       mountedRef.current = false;
+      pendingRef.current = null;
       off();
     };
   }, []);
+  useEffect(() => {
+    if (pending?.action !== "update_cancel") return;
+    // Bound both the RPC and the wait for its terminal event. Release before
+    // reading status so a stalled or stale read cannot trap the cancel button.
+    const timer = setTimeout(() => {
+      if (pendingRef.current !== pending) return;
+      finish();
+      fail({ raw: new Error("ERR_TIMEOUT"), cancel: true });
+      void api("update_status")
+        .then(accept)
+        .catch(() => {
+          // Keep the timeout visible. Never replay the cancellation.
+        });
+    }, CANCEL_TIMEOUT_MS);
+    return () => clearTimeout(timer);
+  }, [pending]);
   async function act(action: UpdateAction): Promise<boolean> {
     if (pendingRef.current) return false;
-    pendingRef.current = action;
-    setPendingAction(action);
-    if (action === "update_cancel") setCancelling(true);
+    const request = { action };
+    pendingRef.current = request;
+    setPending(request);
     fail(undefined);
     try {
       const next = await api(action);
-      if (mountedRef.current) accept(next);
+      // A newer terminal snapshot can arrive after our timeout. Only this
+      // request's own completion may release a pending non-cancel action.
+      accept(next);
+      if (pendingRef.current === request && action !== "update_cancel")
+        finish();
       return true;
     } catch (e) {
-      if (mountedRef.current) {
-        if (action === "update_cancel") setCancelling(false);
-        fail({ raw: e });
+      if (mountedRef.current && pendingRef.current === request) {
+        finish();
+        fail({ raw: e, cancel: action === "update_cancel" });
       }
       return false;
-    } finally {
-      pendingRef.current = null;
-      if (mountedRef.current) setPendingAction(null);
     }
   }
   return {
     status,
-    pending: !!pendingAction,
+    pending: !!pending,
     pendingAction,
     pendingLoading,
-    cancelling,
+    cancelling: pendingAction === "update_cancel",
     failure,
     act,
   };
@@ -321,7 +351,7 @@ export function UpdatePanel({
               <button
                 type="button"
                 className="outline"
-                disabled={pending || cancelling}
+                disabled={pending}
                 aria-busy={cancelling || undefined}
                 data-pending={cancelling || undefined}
                 data-loading={cancelling || undefined}

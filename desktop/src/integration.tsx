@@ -245,11 +245,7 @@ export function IntegrationPage() {
         <Banner alert close={dismissError}>
           {describe(activeError.raw, locale)}{" "}
           {!setupBusy && (
-            <Btn
-              icon="refresh"
-              disabled={loadPending}
-              onClick={load}
-            >
+            <Btn icon="refresh" disabled={loadPending} onClick={load}>
               {t("common.retry")}
             </Btn>
           )}

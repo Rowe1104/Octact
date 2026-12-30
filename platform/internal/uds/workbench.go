@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"os"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -25,7 +24,6 @@ type Surface struct {
 	revealCancel atomic.Pointer[context.CancelFunc]
 	Exe, Dir     string
 	Args         []string
-	writeMu      sync.Mutex
 	stdin        *os.File
 	lifetime     context.Context
 }
@@ -75,15 +73,8 @@ func (s *Surface) Run(ctx context.Context, html []byte, receive func(string)) er
 		return e
 	}
 	defer r.Close()
-	defer func() {
-		s.writeMu.Lock()
-		s.stdin = nil
-		s.writeMu.Unlock()
-		_ = w.Close()
-	}()
-	s.writeMu.Lock()
+	defer w.Close()
 	s.stdin = w
-	s.writeMu.Unlock()
 	s.lifetime = ctx
 	if s.frame == nil {
 		s.frame = &ports.WindowState{Width: 1200, Height: 820}
@@ -94,8 +85,8 @@ func (s *Surface) Run(ctx context.Context, html []byte, receive func(string)) er
 		*ports.WindowState
 		Version string `json:"Version,omitempty"`
 	}{s.frame, s.frame.Version})
-	if e = s.write(frame); e == nil {
-		e = s.write(html)
+	if e = send(w, frame); e == nil {
+		e = send(w, html)
 	}
 	if e != nil {
 		_ = p.Kill()
@@ -163,16 +154,8 @@ func (s *Surface) TraySupported() bool { return s.tray.Load() }
 func (s *Surface) SetInbound(peers, sessions int) {
 	s.Window(fmt.Sprintf("inbound:%d:%d", peers, sessions))
 }
-func (s *Surface) write(b []byte) error {
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
-	if s.stdin == nil {
-		return os.ErrClosed
-	}
-	return send(s.stdin, b)
-}
-func (s *Surface) Window(action string) { _ = s.write([]byte("window:" + action)) }
-func (s *Surface) Deliver(value string) { _ = s.write([]byte(value)) }
+func (s *Surface) Window(action string) { _ = send(s.stdin, []byte("window:"+action)) }
+func (s *Surface) Deliver(value string) { _ = send(s.stdin, []byte(value)) }
 
 func (s *Surface) Prompt(ctx context.Context, kind, label string) (string, bool) {
 	if kind == "dismiss" || kind == "reveal" {

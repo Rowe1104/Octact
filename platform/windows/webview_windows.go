@@ -66,6 +66,14 @@ var webCallbacks = [4]uintptr{
 
 func (s *webSurface) StartupStage(value string) { s.stage.Store(value) }
 
+const (
+	deliverBatchLimit = 16
+	deliverQueueCap   = 256
+	deliverMessage    = 0x8051
+	deliverWatchdog   = 0x8053
+	deliverContinue   = 0x8054
+)
+
 type webSurface struct {
 	tray                  notificationArea
 	frame                 *ports.WindowState
@@ -79,6 +87,10 @@ type webSurface struct {
 	deliverMu             sync.Mutex
 	deliverQueue          []string
 	deliverPosted         bool
+	deliverClosed         bool
+	deliverDraining       bool
+	deliverErr            error
+	postWake              func() bool
 	failure               error
 	received              bool
 	light                 bool
@@ -97,47 +109,120 @@ func (s *webSurface) on(p *webCOM, index int, f func(*webCOM)) bool {
 	return p.call(index, s.callback(func(_ uintptr, args *webCOM) { f(args) }), uintptr(unsafe.Pointer(&token))) == 0
 }
 
-// Deliver queues replies without blocking the caller, including when
-// invoked synchronously from the Windows STA UI thread (e.g. captionState).
-func (s *webSurface) Deliver(message string) {
-	if s.ctx != nil && s.ctx.Err() != nil {
+func (s *webSurface) closeDeliveriesLocked() {
+	s.deliverClosed = true
+	s.deliverQueue = nil
+	s.deliverPosted = false
+}
+
+func (s *webSurface) closeDeliveries() {
+	s.deliverMu.Lock()
+	s.closeDeliveriesLocked()
+	s.deliverMu.Unlock()
+}
+
+func (s *webSurface) deliveryStoppedLocked() bool {
+	if s.tray.force.Load() || s.ctx != nil && s.ctx.Err() != nil {
+		s.closeDeliveriesLocked()
+	}
+	return s.deliverClosed
+}
+
+// PostMessageW is asynchronous. A failed post leaves the queue eligible for
+// the STA's independent WM_TIMER wake, even if no other reply ever arrives.
+func (s *webSurface) scheduleDeliveryLocked() {
+	if s.deliverPosted || s.deliverDraining || len(s.deliverQueue) == 0 {
 		return
 	}
-	s.deliverMu.Lock()
-	s.deliverQueue = append(s.deliverQueue, message)
-	post := !s.deliverPosted && s.hwnd != 0
-	if post {
-		s.deliverPosted = true
-	}
-	s.deliverMu.Unlock()
-	if post && win("PostMessageW", s.hwnd, 0x8051, 0, 0) == 0 {
-		s.deliverMu.Lock()
-		s.deliverPosted = false
-		s.deliverMu.Unlock()
+	if s.postWake != nil {
+		s.deliverPosted = s.postWake()
+	} else if s.hwnd != 0 {
+		s.deliverPosted = win("PostMessageW", s.hwnd, deliverMessage, 0, 0) != 0
 	}
 }
 
-func (s *webSurface) drainDeliveries() {
-	for {
-		s.deliverMu.Lock()
-		if len(s.deliverQueue) == 0 {
-			s.deliverPosted = false
-			s.deliverMu.Unlock()
-			return
-		}
-		batch := s.deliverQueue
-		s.deliverQueue = nil
+// Deliver can run on the STA itself. Never wait for queue space or call
+// WebView2 under the lock. Overflow terminates the bridge with an explicit
+// Run error instead of discarding an arbitrary request's reply.
+func (s *webSurface) Deliver(message string) {
+	s.deliverMu.Lock()
+	if s.deliveryStoppedLocked() {
 		s.deliverMu.Unlock()
-		for _, reply := range batch {
-			if s.view == nil {
-				continue
-			}
-			if s.view.call(33, uintptr(unsafe.Pointer(wideText(reply)))) != 0 {
-				s.fail()
-				return
-			}
-		}
+		return
 	}
+	if len(s.deliverQueue) >= deliverQueueCap {
+		s.deliverErr = errors.New("ERR_UNAVAILABLE · WebView2 queue overflow")
+		s.closeDeliveriesLocked()
+		s.deliverMu.Unlock()
+		s.ForceQuit()
+		return
+	}
+	s.deliverQueue = append(s.deliverQueue, message)
+	if len(s.deliverQueue) == 1 {
+		s.scheduleDeliveryLocked()
+	}
+	s.deliverMu.Unlock()
+}
+
+// WM_TIMER is lower priority than input and painting. Yield to it between
+// batches instead of continuously reposting a higher priority window message.
+// The independent watchdog also covers a failed continuation or quit post.
+func (s *webSurface) deliveryMessage(m nativeMessage) bool {
+	switch {
+	case m.kind == deliverMessage:
+	case m.kind == 0x113 && m.wp == deliverContinue:
+		win("KillTimer", s.hwnd, deliverContinue)
+	case m.kind == 0x113 && m.wp == deliverWatchdog:
+		if s.tray.force.Load() {
+			s.closeDeliveries()
+			return s.trayEvent(nativeMessage{kind: trayQuit})
+		}
+		s.deliverMu.Lock()
+		needed := !s.deliverPosted && len(s.deliverQueue) > 0
+		s.deliverMu.Unlock()
+		if !needed {
+			return true
+		}
+	default:
+		return false
+	}
+	s.drainDeliveries()
+	return true
+}
+
+// The window thread alone owns the COM interface and the draining flag.
+// A nested message loop during a COM call must not overtake this batch.
+func (s *webSurface) drainDeliveries() {
+	s.deliverMu.Lock()
+	if s.deliverDraining {
+		s.deliverMu.Unlock()
+		return
+	}
+	s.deliverPosted = false
+	if s.deliveryStoppedLocked() || !s.received || s.view == nil || len(s.deliverQueue) == 0 {
+		s.deliverMu.Unlock()
+		return
+	}
+	s.deliverDraining = true
+	n := min(len(s.deliverQueue), deliverBatchLimit)
+	for range n {
+		if s.deliveryStoppedLocked() {
+			break
+		}
+		reply := s.deliverQueue[0]
+		s.deliverQueue[0] = ""
+		s.deliverQueue = s.deliverQueue[1:]
+		s.deliverMu.Unlock()
+		if s.view.call(33, uintptr(unsafe.Pointer(wideText(reply)))) != 0 {
+			s.fail()
+		}
+		s.deliverMu.Lock()
+	}
+	s.deliverDraining = false
+	if !s.deliveryStoppedLocked() && len(s.deliverQueue) > 0 && s.hwnd != 0 {
+		s.deliverPosted = win("SetTimer", s.hwnd, deliverContinue, 10, 0) != 0
+	}
+	s.deliverMu.Unlock()
 }
 
 func (s *webSurface) resize() {
@@ -160,6 +245,7 @@ func (s *webSurface) resize() {
 const documentURL = "https://octact.invalid/index.html"
 
 func (s *webSurface) fail() {
+	s.closeDeliveries()
 	s.failure = errors.New("ERR_UNAVAILABLE · WebView2")
 	win("PostQuitMessage", 1)
 }
@@ -254,6 +340,9 @@ func (s *webSurface) configure(html []byte, receive func(string)) bool {
 					s.StartupStage("webview-bridge")
 					s.received = true
 					s.captionState()
+					s.deliverMu.Lock()
+					s.scheduleDeliveryLocked()
+					s.deliverMu.Unlock()
 				}
 				receive(a.text(5))
 			}
@@ -305,9 +394,18 @@ func (s *webSurface) Run(ctx context.Context, html []byte, receive func(string))
 		return os.ErrPermission
 	}
 	defer win("DestroyWindow", s.hwnd)
+	defer s.closeDeliveries()
 	defer context.AfterFunc(ctx, s.ForceQuit)()
 	s.StartupStage("window-frame")
+	if win("SetTimer", s.hwnd, deliverWatchdog, 500, 0) == 0 {
+		return errors.New("ERR_UNAVAILABLE · WebView2 delivery timer")
+	}
+	defer win("KillTimer", s.hwnd, deliverWatchdog)
+	defer win("KillTimer", s.hwnd, deliverContinue)
 	restore := s.installFrame(func(m nativeMessage) bool {
+		if s.deliveryMessage(m) {
+			return true
+		}
 		switch m.kind {
 		case 5:
 			if m.wp != 1 { // Ignore SIZE_MINIMIZED's zero bounds.
@@ -318,9 +416,8 @@ func (s *webSurface) Run(ctx context.Context, html []byte, receive func(string))
 			if s.controller != nil {
 				s.controller.call(12, 0)
 			}
-		case 0x8051:
-			s.drainDeliveries()
-			return true
+		case trayQuit:
+			s.closeDeliveries()
 		}
 		return s.trayEvent(m)
 	})
@@ -388,6 +485,7 @@ func (s *webSurface) Run(ctx context.Context, html []byte, receive func(string))
 		win("TranslateMessage", uintptr(unsafe.Pointer(&msg)))
 		win("DispatchMessageW", uintptr(unsafe.Pointer(&msg)))
 	}
+	s.closeDeliveries()
 	if s.controller != nil {
 		s.controller.call(24)
 		s.controller.call(2)
@@ -399,6 +497,11 @@ func (s *webSurface) Run(ctx context.Context, html []byte, receive func(string))
 		s.env.call(2)
 	}
 	runtime.KeepAlive(s.callbacks)
+	if s.failure == nil {
+		s.deliverMu.Lock()
+		s.failure = s.deliverErr
+		s.deliverMu.Unlock()
+	}
 	return s.failure
 }
 

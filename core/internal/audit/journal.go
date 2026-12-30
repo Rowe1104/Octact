@@ -59,7 +59,7 @@ type Filter struct {
 }
 
 type Journal struct {
-	mu     sync.RWMutex
+	mu     sync.Mutex
 	dir    string
 	now    func() time.Time
 	rotate int64
@@ -219,8 +219,8 @@ func (j *Journal) append(event Event) error {
 }
 
 func (j *Journal) Query(q Filter) ([]Event, error) {
-	j.mu.RLock()
-	defer j.mu.RUnlock()
+	j.mu.Lock()
+	defer j.mu.Unlock()
 	if q.Limit == 0 {
 		q.Limit = 100
 	}

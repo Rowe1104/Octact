@@ -22,6 +22,7 @@ import { IntegrationPage } from "./integration.tsx";
 import { AuditPage } from "./audit.tsx";
 import "./styles.css";
 
+type RefreshMode = "manual" | "quiet" | "force";
 const pageKeys: Record<"hosts" | "mcp" | "audit" | "settings", MessageKey> = {
   hosts: "page.hosts",
   mcp: "page.mcp",
@@ -39,7 +40,7 @@ function App() {
     [hosts, list] = useState<Host[]>([]);
   const [error, fail] = useState<{ raw: unknown }>(),
     [probing, busy] = useState(false),
-    [notice, notify] = useState<{ raw: unknown }>();
+    [notice, notify] = useState<{ raw: unknown; source: "hosts" | "theme" }>();
   const [updatedAt, stamp] = useState<number>(),
     [systemLight, match] = useState(
       () => matchMedia("(prefers-color-scheme: light)").matches,
@@ -52,7 +53,7 @@ function App() {
   const pushed = useRef<InboundStatus | undefined>(undefined);
   const closedRef = useRef(false);
   const hasHostsRef = useRef(false);
-  const manualProbingRef = useRef(false);
+  const probe = useRef<RefreshMode | null>(null);
   const bannerBusyRef = useRef(false);
   const themeBusyRef = useRef(false);
   function acceptSettings(data: Settings, previous: InboundStatus | undefined) {
@@ -60,57 +61,55 @@ function App() {
     save(previous === pushed.current ? data : { ...data, ...pushed.current });
   }
   const epoch = useRef(0),
-    manualEpoch = useRef(0),
-    revision = useRef(0),
-    writeSeq = useRef(0),
-    inFlightWrites = useRef(0);
-  async function refresh(quiet = false) {
-    if (manualProbingRef.current) return;
+    settingsEpoch = useRef(0),
+    inFlightWrites = useRef(0),
+    needsResyncRef = useRef(false);
+  async function refresh(mode: RefreshMode = "manual", removedId?: string) {
+    // Mutations always supersede probes based on the old host set. A confirmed
+    // deletion stays visible as such even if the new probe fails.
+    if (closedRef.current) return;
+    if (mode === "quiet" && probe.current) return;
+    if (mode === "manual" && probe.current && probe.current !== "quiet") return;
     const id = ++epoch.current;
-    if (!quiet) {
-      manualProbingRef.current = true;
-      manualEpoch.current = id;
-      busy(true);
-    }
+    probe.current = mode;
+    if (removedId) list((old) => old.filter((h) => h.node_id !== removedId));
+    if (mode !== "quiet") busy(true);
     try {
       const data = await api("hosts_list", { ping: true });
       if (!closedRef.current && id === epoch.current) {
         list(data);
         hasHostsRef.current = true;
         stamp(Date.now());
-        notify(undefined);
+        notify((cur) => (cur?.source === "hosts" ? undefined : cur));
       }
     } catch (e) {
       // Silent background probes must not pop error banners over existing data.
       if (
         !closedRef.current &&
         id === epoch.current &&
-        (!quiet || !hasHostsRef.current)
+        (mode !== "quiet" || !hasHostsRef.current)
       )
-        notify({ raw: e });
+        notify({ raw: e, source: "hosts" });
     } finally {
-      if (!quiet && id === manualEpoch.current) {
-        manualProbingRef.current = false;
-        if (!closedRef.current) busy(false);
+      if (id === epoch.current) {
+        probe.current = null;
+        if (!closedRef.current && mode !== "quiet") busy(false);
       }
     }
   }
   async function pollSettings() {
     if (inFlightWrites.current > 0) return;
-    const id = revision.current,
+    const id = ++settingsEpoch.current,
       previous = pushed.current;
     try {
       const data = await api("settings");
-      if (
-        !closedRef.current &&
-        id === revision.current &&
-        inFlightWrites.current === 0
-      ) {
+      if (!closedRef.current && id === settingsEpoch.current) {
+        needsResyncRef.current = false;
         acceptSettings(data, previous);
         fail(undefined);
       }
     } catch (e) {
-      if (!closedRef.current) fail({ raw: e });
+      if (!closedRef.current && id === settingsEpoch.current) fail({ raw: e });
     }
   }
   useEffect(() => {
@@ -131,7 +130,7 @@ function App() {
     }
     window.addEventListener("message", trayChanged);
     void pollSettings();
-    void refresh();
+    void refresh("manual");
     const timer = setInterval(() => {
       if (!document.hidden) void pollSettings();
     }, 15000);
@@ -163,32 +162,34 @@ function App() {
     if (page !== "hosts" || probing) return;
     const timer = setInterval(() => {
       if (!document.hidden && !document.querySelector("dialog[open]"))
-        void refresh(true);
+        void refresh("quiet");
     }, 30000);
     return () => clearInterval(timer);
   }, [page, probing]);
   const local = hosts.find((h) => h.connection === "local");
   async function update(patch: Record<string, unknown>) {
-    const seq = ++writeSeq.current;
+    // Invalidate older reads (including their failures) on write start.
+    // An overlap belongs to the whole group, even if its last write fails.
+    settingsEpoch.current++;
+    if (inFlightWrites.current > 0) needsResyncRef.current = true;
     inFlightWrites.current++;
-    revision.current++;
     const previous = pushed.current;
-    let staleOverlap = false;
     try {
       const next = await api("settings_update", patch);
-      if (!closedRef.current) {
-        if (seq === writeSeq.current) {
-          acceptSettings(next, previous);
-          fail(undefined);
-        } else {
-          staleOverlap = true;
-        }
+      if (!closedRef.current && !needsResyncRef.current) {
+        acceptSettings(next, previous);
+        fail(undefined);
       }
-      if (!patch.theme) void refresh(true);
+      if (!patch.theme) void refresh("force");
     } finally {
-      inFlightWrites.current = Math.max(0, inFlightWrites.current - 1);
-      revision.current++;
-      if (staleOverlap && inFlightWrites.current === 0 && !closedRef.current) {
+      inFlightWrites.current--;
+      if (
+        inFlightWrites.current === 0 &&
+        needsResyncRef.current &&
+        !closedRef.current
+      ) {
+        // Clear the flag only after a current snapshot is accepted. Another
+        // write may start while this read is in flight.
         void pollSettings();
       }
     }
@@ -198,8 +199,12 @@ function App() {
     themeBusyRef.current = true;
     setThemePending(nextTheme);
     void update({ theme: nextTheme })
+      .then(() => {
+        if (!closedRef.current)
+          notify((cur) => (cur?.source === "theme" ? undefined : cur));
+      })
       .catch((e) => {
-        if (!closedRef.current) notify({ raw: e });
+        if (!closedRef.current) notify({ raw: e, source: "theme" });
       })
       .finally(() => {
         themeBusyRef.current = false;
@@ -211,7 +216,7 @@ function App() {
     bannerBusyRef.current = true;
     setBannerRefreshing(true);
     try {
-      const tasks: Promise<unknown>[] = [refresh()];
+      const tasks: Promise<unknown>[] = [refresh("manual")];
       if (error) tasks.push(pollSettings());
       await Promise.all(tasks);
     } finally {

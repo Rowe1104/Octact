@@ -5,8 +5,11 @@ import (
 	"fmt"
 	"runtime"
 	"slices"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
+	"time"
 	"unsafe"
 )
 
@@ -129,12 +132,7 @@ func TestCompatibilityRegion(t *testing.T) {
 	}
 }
 
-func TestWebSurfaceDeliverNonBlockingAndFIFO(t *testing.T) {
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	var got []string
-	var s webSurface
-	s.ctx = ctx
+func mockWebView(onMessage func(string)) *webCOM {
 	view := &webCOM{table: new([80]uintptr)}
 	view.table[33] = syscall.NewCallback(func(_ *webCOM, ptr *uint16) uintptr {
 		var n int
@@ -143,29 +141,180 @@ func TestWebSurfaceDeliverNonBlockingAndFIFO(t *testing.T) {
 				break
 			}
 		}
-		text := syscall.UTF16ToString(unsafe.Slice(ptr, n))
-		got = append(got, text)
-		if text == "msg-0" {
-			// Verify re-entrant Deliver on the UI thread never deadlocks.
-			s.Deliver("reentrant")
-		}
+		onMessage(syscall.UTF16ToString(unsafe.Slice(ptr, n)))
 		return 0
 	})
-	s.view = view
+	return view
+}
 
-	const count = 64
-	for i := range count {
-		s.Deliver(fmt.Sprintf("msg-%d", i))
+func TestWebSurfaceDeliverFairnessAndReentrant(t *testing.T) {
+	var got []string
+	wakes := 0
+	s := webSurface{ctx: t.Context(), received: true, postWake: func() bool { wakes++; return true }}
+	s.view = mockWebView(func(text string) {
+		got = append(got, text)
+		// Keep replenishing the queue, including a nested pump during COM.
+		if len(got) <= deliverBatchLimit*3 {
+			s.Deliver(fmt.Sprint(len(got) + deliverBatchLimit))
+			s.drainDeliveries()
+		}
+	})
+	for i := range deliverBatchLimit + 1 {
+		s.Deliver(fmt.Sprint(i))
 	}
-	s.drainDeliveries()
-	if len(got) != count+1 || got[0] != "msg-0" || got[count-1] != fmt.Sprintf("msg-%d", count-1) || got[count] != "reentrant" {
-		t.Fatalf("unexpected delivery order: len=%d first=%q last=%q", len(got), got[0], got[len(got)-1])
+	if wakes != 1 {
+		t.Fatalf("expected one coalesced wake, got %d", wakes)
 	}
+	for round := range 5 {
+		s.drainDeliveries()
+		if want := min((round+1)*deliverBatchLimit, 4*deliverBatchLimit+1); len(got) != want {
+			t.Fatalf("turn %d delivered total=%d want=%d", round, len(got), want)
+		}
+	}
+	for i, text := range got {
+		if text != fmt.Sprint(i) {
+			t.Fatalf("FIFO at %d: got %q", i, text)
+		}
+	}
+}
 
-	cancel()
-	s.Deliver("after-cancel")
+func TestWebSurfaceDeliverFailedPostAndContinuation(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	// A private message-only window exercises real Win32 timers without a
+	// visible desktop, a tray icon, or WebView2.
+	hwnd := win("CreateWindowExW", 0, uintptr(unsafe.Pointer(wideText("STATIC"))), 0, 0, 0, 0, 0, 0, ^uintptr(2), 0, 0, 0)
+	if hwnd == 0 {
+		t.Fatal("CreateWindowExW(HWND_MESSAGE)")
+	}
+	defer win("DestroyWindow", hwnd)
+	if win("SetTimer", hwnd, deliverWatchdog, 20, 0) == 0 {
+		t.Fatal("SetTimer")
+	}
+	defer win("KillTimer", hwnd, deliverWatchdog)
+	defer win("KillTimer", hwnd, deliverContinue)
+	var attempts int
+	s := webSurface{ctx: t.Context(), hwnd: hwnd, received: true, postWake: func() bool { attempts++; return false }}
+	var got []string
+	s.view = mockWebView(func(text string) { got = append(got, text) })
+	await := func(n int) {
+		t.Helper()
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) && len(got) < n {
+			var m nativeMessage
+			if win("PeekMessageW", uintptr(unsafe.Pointer(&m)), hwnd, 0x113, 0x113, 1) == 0 {
+				time.Sleep(time.Millisecond)
+				continue
+			}
+			s.deliveryMessage(m)
+		}
+		if len(got) != n {
+			t.Fatalf("got %d, want %d after failed post", len(got), n)
+		}
+	}
+	s.Deliver("only-one")
+	await(1)
+	if got[0] != "only-one" || attempts != 1 {
+		t.Fatalf("failed post did not recover independently: got=%v attempts=%d", got, attempts)
+	}
+	for i := range deliverBatchLimit + 2 {
+		s.Deliver(fmt.Sprint(i))
+	}
+	await(1 + deliverBatchLimit)
+	if !s.deliverPosted {
+		t.Fatal("missing lower priority continuation")
+	}
+	await(1 + deliverBatchLimit + 2)
+	if attempts != 2 || len(s.deliverQueue) != 0 || s.deliverPosted {
+		t.Fatalf("attempts=%d queue=%d posted=%v", attempts, len(s.deliverQueue), s.deliverPosted)
+	}
+}
+
+func TestWebSurfaceDeliverConcurrentAndEarlyMessages(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var got []string
+	var wakes atomic.Int32
+	s := webSurface{ctx: ctx, postWake: func() bool { wakes.Add(1); return true }}
+	s.Deliver("early")
 	s.drainDeliveries()
-	if len(got) != count+1 {
-		t.Fatalf("delivered after cancel: %d", len(got))
+	s.view = mockWebView(func(text string) { got = append(got, text) })
+	s.drainDeliveries()
+	if len(s.deliverQueue) != 1 || len(got) != 0 {
+		t.Fatal("lost early message or delivered before bridge ready")
+	}
+	s.received = true
+	s.deliverMu.Lock()
+	s.scheduleDeliveryLocked()
+	s.deliverMu.Unlock()
+
+	const producers, perProducer = 4, 32
+	var wg sync.WaitGroup
+	for p := range producers {
+		wg.Go(func() {
+			for i := range perProducer {
+				s.Deliver(fmt.Sprintf("p%d-%d", p, i))
+			}
+		})
+	}
+	for range producers {
+		s.drainDeliveries()
+	}
+	wg.Wait()
+	for range 1 + producers*perProducer/deliverBatchLimit {
+		s.drainDeliveries()
+	}
+	if len(got) != 1+producers*perProducer || got[0] != "early" || wakes.Load() < 2 {
+		t.Fatalf("got %d messages, wakes=%d", len(got), wakes.Load())
+	}
+	seen := [producers]int{}
+	for _, msg := range got[1:] {
+		var p, i int
+		if _, err := fmt.Sscanf(msg, "p%d-%d", &p, &i); err != nil || p < 0 || p >= producers || i != seen[p] {
+			t.Fatalf("out of order or duplicated: %q counts=%v", msg, seen)
+		}
+		seen[p]++
+	}
+	for _, n := range seen {
+		if n != perProducer {
+			t.Fatalf("missing messages: %v", seen)
+		}
+	}
+}
+
+func TestWebSurfaceDeliverStopAndOverflow(t *testing.T) {
+	for _, reason := range []string{"cancel", "quit", "close", "overflow"} {
+		t.Run(reason, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			s := webSurface{ctx: ctx, received: true, postWake: func() bool { return false }}
+			var got []string
+			s.view = mockWebView(func(text string) {
+				got = append(got, text)
+				switch reason {
+				case "cancel":
+					cancel()
+				case "quit":
+					s.ForceQuit()
+				case "close":
+					s.closeDeliveries()
+				case "overflow":
+					for range deliverQueueCap + 1 {
+						s.Deliver("overflow")
+					}
+				}
+			})
+			s.Deliver("first")
+			s.Deliver("second")
+			s.deliveryMessage(nativeMessage{kind: 0x113, wp: deliverWatchdog})
+			s.Deliver("after stop")
+			s.drainDeliveries()
+			if !slices.Equal(got, []string{"first"}) || !s.deliverClosed || s.deliverQueue != nil || s.deliverPosted || s.deliverDraining {
+				t.Fatalf("residue or post-stop delivery: got=%v pending=%d", got, len(s.deliverQueue))
+			}
+			if (s.deliverErr != nil) != (reason == "overflow") || reason == "overflow" && !s.tray.force.Load() {
+				t.Fatalf("unexpected delivery failure: %v force=%v", s.deliverErr, s.tray.force.Load())
+			}
+		})
 	}
 }

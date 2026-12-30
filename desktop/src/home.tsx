@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   api,
   Banner,
@@ -10,7 +10,13 @@ import {
   useAction,
   useI18n,
 } from "./common.tsx";
-import { BusyLabel, BusyStatus, Spinner, useDelayedFlag } from "./feedback.tsx";
+import {
+  BusyLabel,
+  BusyStatus,
+  createRequestGate,
+  Spinner,
+  useDelayedFlag,
+} from "./feedback.tsx";
 import type { MessageKey } from "./i18n.ts";
 import { previewCode } from "./validation.ts";
 import type { Host, Settings, InboundPeer } from "./bridge/schema.ts";
@@ -172,7 +178,7 @@ type Props = {
   hosts: Host[];
   online: boolean;
   probing: boolean;
-  refresh: () => Promise<void>;
+  refresh: (mode?: "manual" | "force", removedId?: string) => Promise<void>;
   updated: string;
   openMesh: () => void;
 };
@@ -212,10 +218,10 @@ export function Home({
       );
   const current = hosts.find((h) => h.node_id === dialog);
   const close = () => show(undefined);
-  function done(msg: string) {
+  function done(msg: string, removedId?: string) {
     notify(msg);
     close();
-    void refresh();
+    void refresh("force", removedId);
   }
   const peers = cfg?.inbound_peers ?? [];
   return (
@@ -229,7 +235,7 @@ export function Home({
           data-pending={probing || undefined}
           data-loading={probing || undefined}
           disabled={probing}
-          onClick={() => refresh()}
+          onClick={() => void refresh("manual")}
         />
         <Btn icon="plus" className="primary" onClick={() => show("add")}>
           {t("hosts.addHost")}
@@ -524,7 +530,7 @@ function HostDetails({
   h: Host;
   version?: string;
   close: () => void;
-  done: (msg: string) => void;
+  done: (msg: string, removedId?: string) => void;
   refresh: () => Promise<void>;
 }) {
   const { t } = useI18n();
@@ -743,25 +749,35 @@ function CodeField({
   const [hint, warn] = useState("");
   const [pasting, setPasting] = useState(false);
   const pastingRef = useRef(false);
+  const pasteGate = useRef(createRequestGate());
   const mountedRef = useRef(true);
   const pasteLoading = useDelayedFlag(pasting);
   useEffect(() => {
     mountedRef.current = true;
+    const gate = pasteGate.current;
     return () => {
       mountedRef.current = false;
+      gate.invalidate();
     };
   }, []);
+  // Submitting a draft invalidates a pending read even if the save later
+  // fails and the field is re-enabled with exactly the same value.
+  useLayoutEffect(() => {
+    pasteGate.current.invalidate();
+  }, [disabled, value]);
   async function paste() {
     if (disabled || pastingRef.current) return;
     pastingRef.current = true;
     setPasting(true);
+    const ticket = pasteGate.current.next();
     try {
       const text = await navigator.clipboard.readText();
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || !ticket.isCurrent()) return;
       set(text);
       warn("");
     } catch {
-      if (mountedRef.current) warn(t("hosts.codeClipboardError"));
+      if (mountedRef.current && ticket.isCurrent())
+        warn(t("hosts.codeClipboardError"));
     } finally {
       pastingRef.current = false;
       if (mountedRef.current) setPasting(false);
@@ -805,6 +821,7 @@ function CodeField({
           el?.setCustomValidity(issue);
         }}
         onChange={(e) => {
+          pasteGate.current.invalidate();
           set(e.target.value);
           warn("");
         }}
@@ -831,7 +848,7 @@ function HostDialog({
 }: {
   dialog: Dialog;
   close: () => void;
-  done: (msg: string) => void;
+  done: (msg: string, removedId?: string) => void;
 }) {
   const { t } = useI18n();
   const [manual, switchTo] = useState(false);
@@ -872,7 +889,10 @@ function HostDialog({
               done(t("hosts.keyResetDone"));
             } else {
               await api("hosts_delete", { node_id: dialog.node_id });
-              done(t("hosts.hostDeleted", { alias: dialog.alias }));
+              done(
+                t("hosts.hostDeleted", { alias: dialog.alias }),
+                dialog.node_id,
+              );
             }
           });
         }}

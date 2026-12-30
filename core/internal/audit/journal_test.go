@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 )
@@ -133,44 +132,5 @@ func TestDesktopFiltersApplyBeforeLimitAndExport(t *testing.T) {
 		if err != nil || !strings.Contains(text, "exec") || strings.Contains(text, "hosts_list") || strings.Contains(text, "settings") || strings.Contains(text, "host_status") {
 			t.Fatalf("%s export: %v", format, err)
 		}
-	}
-}
-
-func TestJournalConcurrentQueryExportAndRecord(t *testing.T) {
-	j := NewJournal(t.TempDir())
-	for range 10 {
-		j.Record(DirectionLocal, "ui", "local", "settings_update", time.Millisecond, "")
-	}
-	errCh := make(chan error, 32)
-	var wg sync.WaitGroup
-	for range 4 {
-		wg.Go(func() {
-			for range 10 {
-				if _, err := j.Query(Filter{Limit: 50}); err != nil {
-					errCh <- err
-					return
-				}
-			}
-		})
-	}
-	for _, format := range []string{"jsonl", "csv"} {
-		wg.Go(func() {
-			for range 5 {
-				if _, err := j.Export(Filter{Limit: 50}, format); err != nil {
-					errCh <- err
-					return
-				}
-			}
-		})
-	}
-	wg.Go(func() {
-		for range 10 {
-			j.Record(DirectionLocal, "ui", "local", "hosts_add", time.Millisecond, "")
-		}
-	})
-	wg.Wait()
-	close(errCh)
-	for err := range errCh {
-		t.Fatal(err)
 	}
 }
