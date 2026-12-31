@@ -84,8 +84,9 @@ const (
 	cornersDelivery
 	inboundDelivery
 	updateDelivery
+	preferencesDelivery
 	// One pending message per non-reply kind.
-	snapshotKinds = int(updateDelivery)
+	snapshotKinds = int(preferencesDelivery)
 )
 
 type delivery struct {
@@ -117,6 +118,8 @@ func classifyDelivery(message string) delivery {
 			switch event.Event {
 			case "window:inbound":
 				item.kind = inboundDelivery
+			case "window:preferences":
+				item.kind, item.revision = preferencesDelivery, event.Result.Revision
 			case "window:update":
 				item.kind, item.revision = updateDelivery, event.Result.Revision
 			}
@@ -137,6 +140,7 @@ type webSurface struct {
 	callbacks             []*webHandler
 	deliverMu             sync.Mutex
 	deliverQueue          []delivery
+	preferencesRevision   uint64
 	deliverPosted         bool
 	deliverClosed         bool
 	deliverDraining       bool
@@ -241,6 +245,12 @@ func (s *webSurface) Deliver(message string) {
 	defer s.deliverMu.Unlock()
 	if s.deliveryStoppedLocked() {
 		return
+	}
+	if item.kind == preferencesDelivery {
+		if item.revision <= s.preferencesRevision {
+			return
+		}
+		s.preferencesRevision = item.revision
 	}
 	if item.kind != replyDelivery {
 		for i, queued := range s.deliverQueue {

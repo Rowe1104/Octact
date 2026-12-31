@@ -172,7 +172,7 @@ func (e *Engine) serveTunnelConn(ctx context.Context, t *activeTunnel, h config.
 	releaseRemote := t.track(remoteConn)
 	defer releaseRemote()
 
-	if pumpBidirectional(localConn, remoteConn, reader) && !isLocal {
+	if transferred, err := pumpBidirectional(localConn, remoteConn, reader); err == nil && transferred && !isLocal {
 		e.succeeded(h.NodeID, "tunnel_session", nil)
 	}
 }
@@ -289,35 +289,54 @@ func (e *Engine) handleStreamTunnel(w http.ResponseWriter, r *http.Request) {
 		code = "ERR_IO"
 		return
 	}
-	if pumpBidirectional(targetConn, peerConn, rw.Reader) {
+	if transferred, err := pumpBidirectional(targetConn, peerConn, rw.Reader); err != nil {
+		code = "ERR_IO"
+	} else if transferred {
 		e.incomingSuccess(r, "tunnel_session", nil)
 	}
 }
 
-func pumpBidirectional(a, b net.Conn, bReader io.Reader) bool {
-	var sent, received int64
-	var wg sync.WaitGroup
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
-		sent, _ = io.Copy(b, a)
-		if cw, ok := b.(interface{ CloseWrite() error }); ok {
-			_ = cw.CloseWrite()
-		} else {
-			_ = b.SetReadDeadline(time.Now())
+func pumpBidirectional(a, b net.Conn, bReader io.Reader) (bool, error) {
+	type result struct {
+		n   int64
+		err error
+	}
+	finished := make(chan result, 2)
+	pump := func(dst net.Conn, src io.Reader) {
+		n, err := io.Copy(dst, src)
+		if err == nil {
+			if cw, ok := dst.(interface{ CloseWrite() error }); ok {
+				err = cw.CloseWrite()
+			} else {
+				err = dst.SetReadDeadline(time.Now())
+			}
 		}
-	}()
-	go func() {
-		defer wg.Done()
-		received, _ = io.Copy(a, bReader)
-		if cw, ok := a.(interface{ CloseWrite() error }); ok {
-			_ = cw.CloseWrite()
-		} else {
-			_ = a.SetReadDeadline(time.Now())
+		finished <- result{n, err}
+	}
+	go pump(b, a)
+	go pump(a, bReader)
+	first := <-finished
+	if first.err != nil {
+		// A clean TLS close would convert an interrupted transfer into EOF
+		// at the other node. Abort both directions and unblock the second copy.
+		for _, c := range []net.Conn{a, b} {
+			if wrapped, ok := c.(interface{ NetConn() net.Conn }); ok {
+				c = wrapped.NetConn()
+			}
+			if tcp, ok := c.(*net.TCPConn); ok {
+				_ = tcp.SetLinger(0)
+			}
+			_ = c.Close()
 		}
-	}()
-	wg.Wait()
-	return sent+received > 0
+	}
+	last := <-finished
+	if first.err != nil {
+		return false, first.err
+	}
+	if last.err != nil {
+		return false, last.err
+	}
+	return first.n+last.n > 0, nil
 }
 
 func (e *Engine) handleTunnelList() any {

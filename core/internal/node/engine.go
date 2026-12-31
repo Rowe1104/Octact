@@ -1159,10 +1159,7 @@ func (e *Engine) dispatch(ctx context.Context, source, action string, data json.
 				return nil, protocol.ErrParams
 			}
 			reply, err := e.callRemoteRPC(ctx, h, action, body)
-			if e.showWindow != nil {
-				e.remoteTerminal(h.NodeID, action, body, reply, err)
-			}
-			if err == nil {
+			if e.showWindow != nil && e.remoteTerminal(h, action, body, reply, err) && err == nil {
 				e.succeeded(h.NodeID, action, reply)
 			}
 			return reply, localapi.InputOutcome(err, action, body)
@@ -1274,7 +1271,7 @@ func (e *Engine) dispatch(ctx context.Context, source, action string, data json.
 		e.evictPeer(removed.NodeID)
 		e.mu.Lock()
 		for id := range e.activity.remotePTY {
-			if id[0] == removed.NodeID {
+			if id[0] == removed.NodeID && e.activity.remotePTY[id].registration == removed.Registration {
 				delete(e.activity.remotePTY, id)
 			}
 		}
@@ -1300,6 +1297,9 @@ func (e *Engine) dispatch(ctx context.Context, source, action string, data json.
 	case "settings":
 		if err := decodeStrict(data, &struct{}{}); err != nil {
 			return nil, err
+		}
+		if source == "ui" && e.showWindow != nil {
+			e.refreshTerminals(time.Now())
 		}
 		return e.settingsPayload(), nil
 

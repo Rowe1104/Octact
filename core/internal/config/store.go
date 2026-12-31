@@ -52,25 +52,28 @@ type Settings struct {
 }
 
 type Host struct {
-	Alias      string    `json:"alias"`
-	NodeID     string    `json:"node_id"`
-	LANAddr    string    `json:"lan_addr"`
-	MeshName   string    `json:"mesh_name,omitempty"`
-	MeshSecret string    `json:"mesh_secret,omitempty"`
-	MeshIP     string    `json:"mesh_ip,omitempty"`
-	Token      string    `json:"token"`
-	AddedAt    time.Time `json:"added_at"`
+	// Registration is unique within this open store, including remove/re-add.
+	Registration uint64    `json:"-"`
+	Alias        string    `json:"alias"`
+	NodeID       string    `json:"node_id"`
+	LANAddr      string    `json:"lan_addr"`
+	MeshName     string    `json:"mesh_name,omitempty"`
+	MeshSecret   string    `json:"mesh_secret,omitempty"`
+	MeshIP       string    `json:"mesh_ip,omitempty"`
+	Token        string    `json:"token"`
+	AddedAt      time.Time `json:"added_at"`
 }
 
 type Store struct {
-	fresh       bool
-	mu          sync.RWMutex
-	dir         string
-	fs          Files
-	lock        io.Closer
-	settings    Settings
-	hosts       []Host
-	certificate tls.Certificate
+	registrations uint64
+	fresh         bool
+	mu            sync.RWMutex
+	dir           string
+	fs            Files
+	lock          io.Closer
+	settings      Settings
+	hosts         []Host
+	certificate   tls.Certificate
 }
 
 var ErrInvalid = errors.New("ERR_INVALID_CONFIG")
@@ -525,9 +528,12 @@ func (s *Store) put(h Host) error {
 	next := slices.Clone(s.hosts)
 	idx := slices.IndexFunc(next, func(old Host) bool { return old.NodeID == h.NodeID })
 	if idx == -1 {
+		s.registrations++
+		h.Registration = s.registrations
 		h.AddedAt = time.Now().UTC()
 		next = append(next, h)
 	} else {
+		h.Registration = next[idx].Registration
 		h.AddedAt = next[idx].AddedAt
 		next[idx] = h
 	}

@@ -162,6 +162,7 @@ export function UpdatePanel({
   useEffect(() => {
     if (!confirm) ask(undefined);
   }, [confirm]);
+  const canAdopt = state === "checking" && s?.auto_checking === true;
   const check = () => void act("update_check");
   async function install() {
     if (!confirm) return;
@@ -220,7 +221,7 @@ export function UpdatePanel({
             {busy && <Spinner size={14} />}
             <span>{statusText}</span>
           </span>
-          {!busy && !ready && (
+          {((!busy && !ready) || canAdopt) && (
             <button
               type="button"
               className="outline"
@@ -241,7 +242,7 @@ export function UpdatePanel({
               >
                 <Icon name="refresh" />
                 <span>
-                  {state === "idle"
+                  {state === "idle" || canAdopt
                     ? t("update.check")
                     : state === "error"
                       ? t("update.retry")

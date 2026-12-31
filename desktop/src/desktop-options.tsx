@@ -141,7 +141,8 @@ export function OptionSwitch({
   const startup = field === "autostart";
   const title = t(startup ? "settings.startup" : "settings.autoCheck");
   const access = startup && status?.autostart_access;
-  const blocked = !!access && access !== "ok";
+  const storageError = !startup && status?.storage_error;
+  const blocked = !!storageError || (!!access && access !== "ok");
   const pending = tasks.pending(field);
   const reading = !status && !readError;
   const showReading = useDelayedFlag(reading);
@@ -155,15 +156,19 @@ export function OptionSwitch({
         <div>
           <label htmlFor={field}>{title}</label>
           <small id={field + "-hint"}>
-            {blocked
-              ? t(
-                  access === "unknown"
-                    ? "settings.unknown"
-                    : access === "denied"
-                      ? "settings.denied"
-                      : "settings.unsupported",
-                )
-              : t(startup ? "settings.startupHint" : "settings.autoCheckHint")}
+            {storageError
+              ? t("settings.preferencesDamaged")
+              : blocked
+                ? t(
+                    access === "unknown"
+                      ? "settings.unknown"
+                      : access === "denied"
+                        ? "settings.denied"
+                        : "settings.unsupported",
+                  )
+                : t(
+                    startup ? "settings.startupHint" : "settings.autoCheckHint",
+                  )}
           </small>
         </div>
         <div className="row">
@@ -192,8 +197,9 @@ export function OptionSwitch({
           {t("settings.saveFailed")} {describe(error.raw, locale)}
         </Banner>
       )}
-      {((startup && access === "unknown") || readError) && (
+      {((startup && access === "unknown") || readError || storageError) && (
         <div className="row">
+          {storageError && <small role="alert">{storageError}</small>}
           {readError && (
             <small role="alert">
               {t("settings.readFailed")} {describe(readError.raw, locale)}

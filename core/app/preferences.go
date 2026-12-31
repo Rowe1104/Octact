@@ -19,6 +19,7 @@ const githubPage = "https://github.com/Rowe1104/Octact"
 const errPreferences = p.Code("ERR_PREFERENCES")
 
 type preferences struct {
+	StorageError string `json:"storage_error,omitempty"`
 	Revision     uint64 `json:"revision"`
 	Autostart    bool   `json:"autostart"`
 	Access       string `json:"autostart_access"`
@@ -56,6 +57,7 @@ type desktopPreferences struct {
 	start             time.Time
 	claimed           bool
 	invalid           bool
+	starOpened        bool
 	changed           chan struct{}
 }
 
@@ -66,20 +68,31 @@ func newPreferences(h ports.Host, dir string, fresh, standard bool, m *update.Ma
 	if standard {
 		d.login, _ = h.(ports.LoginStartup)
 	}
-	info, err := os.Lstat(d.path)
-	if errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Lstat(d.path); errors.Is(err, os.ErrNotExist) {
 		d.invalid = d.save(savedPreferences{First: now.Unix(), Auto: fresh, Offer: !fresh}) != nil
-	} else if err != nil || !info.Mode().IsRegular() || info.Size() > 4096 || h.CheckFile(d.path) != nil {
-		d.invalid = true
 	} else {
-		b, err := os.ReadFile(d.path)
-		_, parseErr := p.ParseStrictJSON(b, 4096)
-		d.invalid = err != nil || parseErr != nil || json.Unmarshal(b, &d.saved) != nil || d.saved.First <= 0 || d.saved.Failures < 0 || d.saved.Failures > 7 || d.saved.Successes > 5 || d.saved.Auto && d.saved.Offer
-	}
-	if d.invalid {
-		d.saved = savedPreferences{}
+		d.reload()
 	}
 	return d
+}
+
+// Only explicit reads retry a damaged file. Never replace it with defaults.
+func (d *desktopPreferences) reload() {
+	d.invalid = true
+	info, err := os.Lstat(d.path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > 4096 || d.host.CheckFile(d.path) != nil {
+		return
+	}
+	b, err := os.ReadFile(d.path)
+	if err != nil {
+		return
+	}
+	var s savedPreferences
+	if _, err := p.ParseStrictJSON(b, 4096); err != nil || json.Unmarshal(b, &s) != nil || s.First <= 0 || s.Failures < 0 || s.Failures > 7 || s.Successes > 5 || s.Auto && s.Offer {
+		return
+	}
+	d.saved = s
+	d.invalid = false
 }
 
 func (d *desktopPreferences) save(next savedPreferences) error {
@@ -115,9 +128,14 @@ func (s savedPreferences) due(now time.Time) bool {
 // Only the manager's completed checks advance the schedule. A desktop can
 // exit between ticks, so the shutdown path also flushes the counters.
 func (d *desktopPreferences) sync(now time.Time) error {
+	// The status already reports this read failure. There is nothing safe to flush.
+	if d.invalid {
+		return nil
+	}
 	_, success := d.activity()
 	last := d.updates.LastCheck()
 	next := d.saved
+	next.StarDone = next.StarDone || d.starOpened
 	if !next.StarDone && success > d.counted {
 		next.Successes = min(5, next.Successes+(success-d.counted))
 	}
@@ -151,7 +169,12 @@ func (d *desktopPreferences) snapshot(now time.Time, refreshLogin bool) preferen
 		}
 	}
 	v.Activity, _ = d.activity()
-	d.prompts(&v, d.updates.Status(), now)
+	if d.invalid {
+		v.Auto = false
+		v.StorageError = errPreferences.Error()
+	} else {
+		d.prompts(&v, d.updates.Status(), now)
+	}
 	if v != d.last {
 		v.Revision++
 		d.last = v
@@ -185,8 +208,14 @@ func (d *desktopPreferences) action(url string, args p.Object) (preferences, err
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	now := time.Now()
+	if d.invalid && url == "window:preferences-status" && len(args) == 0 {
+		d.reload()
+	}
 	if err := d.sync(now); err != nil {
 		return preferences{}, err
+	}
+	if d.invalid && url != "window:preferences-status" && url != "window:open-github" && url != "window:set-autostart" {
+		return preferences{}, errPreferences
 	}
 	next := d.saved
 	enabled, flag := args["enabled"].(bool)
@@ -244,8 +273,10 @@ func (d *desktopPreferences) action(url string, args p.Object) (preferences, err
 	default:
 		return preferences{}, p.ErrParams
 	}
-	if err := d.save(next); err != nil {
-		return preferences{}, err
+	if !d.invalid {
+		if err := d.save(next); err != nil {
+			return preferences{}, err
+		}
 	}
 	if url == "window:claim-prompt" {
 		d.claimed = true
@@ -255,6 +286,7 @@ func (d *desktopPreferences) action(url string, args p.Object) (preferences, err
 	}
 	d.signal()
 	if url == "window:open-github" {
+		d.starOpened = true
 		opener, ok := d.host.(ports.UpdateOpener)
 		d.mu.Unlock()
 		failed := !ok || opener.OpenUpdateTarget(githubPage) != nil
@@ -283,7 +315,7 @@ func (d *desktopPreferences) run(ctx context.Context, notify func(preferences)) 
 			d.mu.Unlock()
 			continue
 		}
-		if !now.Before(d.start) && d.saved.due(now) {
+		if !d.invalid && !now.Before(d.start) && d.saved.due(now) {
 			_ = d.updates.Automatic(ctx, d.recorded)
 		}
 		v := d.snapshot(now, false)

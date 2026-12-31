@@ -212,7 +212,7 @@ async function load({
               case "window:open-release":
                 return send(update);
               case "window:update-check":
-                window.update({ state: "checking" });
+                window.update({ state: "checking", auto_checking: false });
                 return send(update);
               case "window:update-download":
                 window.update({ state: "downloading" });
@@ -338,6 +338,37 @@ async function available(page, latest = "v0.6.0") {
   }, latest);
 }
 try {
+  const adopt = await load({ locale: "en-US" });
+  await settings(adopt);
+  await adopt.evaluate(() =>
+    window.update({ state: "checking", auto_checking: true }),
+  );
+  await button(panel(adopt), "Check for updates").click();
+  await adopt.locator("#auto_check").click();
+  await adopt.locator("#auto_check:enabled:not(:checked)").waitFor();
+  assert.equal((await calls(adopt, "window:update-check")).length, 1);
+  assert.equal(await button(panel(adopt), "Check for updates").count(), 0);
+  await available(adopt);
+  await button(panel(adopt), "Download update").waitFor();
+  await adopt.close();
+  console.log(
+    "PASS manual adoption during automatic checking, then disable automatic",
+  );
+  const damaged = await load({
+    locale: "en-US",
+    prefs: { storage_error: "ERR_PREFERENCES", auto_check: false },
+  });
+  await settings(damaged);
+  await damaged.locator("#auto_check:disabled").waitFor();
+  await damaged.locator("#autostart:enabled").click();
+  await damaged.locator("#autostart:checked").waitFor();
+  await button(damaged, "Star on GitHub").click();
+  assert.equal((await calls(damaged, "window:open-github")).length, 1);
+  await damaged.evaluate(() => {
+    window.push({ storage_error: undefined });
+  });
+  await damaged.locator("#auto_check:enabled").waitFor();
+  await damaged.close();
   const page = await load();
   await settings(page);
   const startup = page.getByRole("switch", { name: "开机自启动" });

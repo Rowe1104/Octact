@@ -1,7 +1,6 @@
 package app
 
 import (
-	"errors"
 	p "octact/core/internal/protocol"
 	"octact/core/internal/update"
 	"os"
@@ -179,8 +178,46 @@ func TestPreferencesFixedGitHub(t *testing.T) {
 		t.Fatal(err)
 	}
 	bad := newPreferences(h, filepath.Dir(d.path), true, true, d.updates, d.activity)
-	if _, err := bad.action("window:preferences-status", nil); !errors.Is(err, errPreferences) || bad.saved.Auto {
+	if v, err := bad.action("window:preferences-status", nil); err != nil || v.StorageError != "ERR_PREFERENCES" || bad.saved.Auto {
 		t.Fatal("corrupt state", err)
+	}
+}
+
+func TestCorruptPreferencesIsolateActions(t *testing.T) {
+	d, h := preferenceFixture(t, true)
+	original, err := os.ReadFile(d.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(d.path, []byte("{broken"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	d = newPreferences(h, filepath.Dir(d.path), false, true, d.updates, d.activity)
+	status, err := d.action("window:preferences-status", nil)
+	if err != nil || status.Activity != "idle" || status.Auto || status.AutoPrompt || status.StarPrompt {
+		t.Fatalf("activity unavailable: %+v %v", status, err)
+	}
+	if err := d.sync(time.Now()); err != nil {
+		t.Fatal("shutdown flush", err)
+	}
+	if _, err = d.action("window:set-auto-check", p.Object{"enabled": true}); err != errPreferences {
+		t.Fatal(err)
+	}
+	if _, err = d.action("window:set-autostart", p.Object{"enabled": true}); err != nil || !h.enabled {
+		t.Fatal(err)
+	}
+	if _, err = d.action("window:open-github", nil); err != nil || h.openedURL != githubPage {
+		t.Fatal(err)
+	}
+	if raw, err := os.ReadFile(d.path); err != nil || string(raw) != "{broken" {
+		t.Fatal("corrupt file overwritten")
+	}
+	if err = os.WriteFile(d.path, original, 0600); err != nil {
+		t.Fatal(err)
+	}
+	status, err = d.action("window:preferences-status", nil)
+	if err != nil || !status.Auto || !status.Autostart || !d.saved.StarDone {
+		t.Fatal("repair not reloaded", status, err)
 	}
 }
 

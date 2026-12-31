@@ -31,7 +31,7 @@ octact v2 log_tail '{"host":"build-linux","path":"/srv/app/run.log","lines":20}'
 | 文件 | `fs_list`、`fs_read`、`fs_write`、`fs_transfer` | — | `path`、行区间或字节范围、`content`。传输使用 `from_host/from_path` 和 `to_host/to_path`，成功结果的 `from_connection` 和 `to_connection` 表示各端路径（local、lan、quic 或 easytier） |
 | 日志 | `log_tail` | — | `path`、`lines`、`pattern`、`regex` |
 | 进程 | `process_list`、`process_start`、`process_kill` | — | 查询 `filter`、`include_system`，启动用命令或参数数组，结束前核对 `pid_or_id` |
-| 交互终端 | `pty_open`、`pty_io`、`pty_close` | — | 记录 `pty_id`，用 `input`、行列尺寸、`wait_ms` 交互并显式关闭。已有认证状态探测可在 `X-Octact-PTY-Status` 中附带至多 64 个由逗号分隔的 `pty_数字` 标识。响应按顺序返回存活位串，1 表示运行，0 表示已退出或不存在。只复核已打开的远端终端，不消费输出。断连、旧端不支持或响应不完整时状态未知，禁止自动交接，待下次成功探测、明确关闭或移除主机后重新判断 |
+| 交互终端 | `pty_open`、`pty_io`、`pty_close` | — | 记录 `pty_id`，用 `input`、行列尺寸、`wait_ms` 交互并显式关闭。已有认证状态探测可在 `X-Octact-PTY-Status` 中附带至多 64 个由逗号分隔的 `pty_数字` 标识。响应按顺序返回存活位串，1 表示运行，0 表示已退出或不存在。只复核已打开的远端终端，不消费输出。输出流关闭不等于进程退出。可见工作台刷新设置时，仅在有待复核终端且缺少近期探测时补查，每 10 秒至多启动一个主机探测，不并发补查。断连、旧端不支持或响应不完整时状态未知，禁止自动交接，待下次成功探测、明确关闭或移除主机后重新判断 |
 | TCP 转发 | `tunnel_open`、`tunnel_list`、`tunnel_close` | — | 目标 `remote_addr`，本机回环 `local_port`，结束传 `tunnel_id` |
 | 图形会话 | `gui_windows`、`gui_snapshot`、`gui_capture`、`gui_ocr`、`gui_act`、`gui_wait` | — | 先枚举 `window`，读取控件或图像，再按 `action` 操作并复查 |
 | 审计 | `audit_query` | `audit_export` | 按主机、方向、动作和时间过滤，导出 `format` 取 `jsonl` 或 `csv` |

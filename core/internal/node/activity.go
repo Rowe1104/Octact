@@ -5,6 +5,9 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
+
+	"octact/core/internal/config"
 	"sync/atomic"
 )
 
@@ -13,6 +16,8 @@ import (
 // status probes and host discovery alone are not business activity.
 type activity struct {
 	requests   int
+	probing    bool
+	nextProbe  time.Time
 	installing bool
 	remotePTY  map[[2]string]*terminalState
 	blocks     atomic.Int32
@@ -95,47 +100,90 @@ func (e *Engine) ReserveInstall() (func(), bool) {
 	return func() { e.mu.Lock(); e.activity.installing = false; e.mu.Unlock() }, true
 }
 
-type terminalState struct{ known bool }
+type terminalState struct {
+	known        bool
+	registration uint64
+	probed       time.Time
+}
 
-func (e *Engine) remoteTerminal(host, action string, args, reply json.RawMessage, err error) {
+// Responses belong to the registration that initiated the RPC, not to a
+// replacement host using the same identity. Return false for stale replies.
+func (e *Engine) remoteTerminal(h config.Host, action string, args, reply json.RawMessage, err error) bool {
 	if action != "pty_open" && action != "pty_close" && action != "pty_io" {
-		return
+		return true
 	}
 	var v struct {
 		ID      string `json:"pty_id"`
-		Closed  bool
 		Running *bool
 	}
 	if err != nil || action == "pty_close" {
 		reply = args
 	}
 	if json.Unmarshal(reply, &v) != nil || v.ID == "" {
-		return
+		return false
 	}
-	key := [2]string{host, v.ID}
+	key := [2]string{h.NodeID, v.ID}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if err != nil && err.Error() != "ERR_NOT_FOUND" {
-		if e.activity.remotePTY[key] != nil {
-			e.activity.remotePTY[key] = &terminalState{}
+	current, ok := e.store.Find(h.NodeID)
+	if !ok || current.NodeID != h.NodeID || current.Registration != h.Registration {
+		return false
+	}
+	sessions := e.activity.remotePTY
+	if err != nil {
+		if err.Error() == "ERR_NOT_FOUND" {
+			delete(sessions, key)
+		} else if sessions[key] != nil {
+			sessions[key] = &terminalState{registration: h.Registration}
 		}
-		return
+		return false
 	}
-	if err != nil || action == "pty_close" || v.Closed || v.Running != nil && !*v.Running {
-		delete(e.activity.remotePTY, key)
-		return
+	// Read EOF closes the output stream only. A command may still be running.
+	if action == "pty_close" || v.Running != nil && !*v.Running {
+		delete(sessions, key)
+		return true
 	}
-	if action == "pty_io" && e.activity.remotePTY[key] == nil {
-		return
+	if action == "pty_io" && (sessions[key] == nil || sessions[key].registration != h.Registration) {
+		return true
 	}
-	if e.activity.remotePTY == nil {
+	if sessions == nil {
 		e.activity.remotePTY = make(map[[2]string]*terminalState)
 	}
-	e.activity.remotePTY[key] = &terminalState{known: true}
+	e.activity.remotePTY[key] = &terminalState{known: action == "pty_open" || v.Running != nil, registration: h.Registration}
+	return true
+}
+
+// Reuse the visible desktop settings refresh. Probe at most one pending
+// peer per interval, never read PTY output, never overlap background probes.
+func (e *Engine) refreshTerminals(now time.Time) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	a := &e.activity
+	if a.probing || e.closing || a.installing || e.ctx == nil || e.ctx.Err() != nil || now.Before(a.nextProbe) {
+		return
+	}
+	var host string
+	var oldest time.Time
+	for id, s := range a.remotePTY {
+		if now.Sub(s.probed) >= 10*time.Second && (host == "" || s.probed.Before(oldest)) {
+			host, oldest = id[0], s.probed
+		}
+	}
+	if host == "" {
+		return
+	}
+	a.probing = true
+	a.nextProbe = now.Add(10 * time.Second)
+	go func() {
+		defer func() { e.mu.Lock(); a.probing = false; e.mu.Unlock() }()
+		if h, ok := e.store.Find(host); ok && h.NodeID == host {
+			_, _, _ = e.remoteStatus(e.ctx, h)
+		}
+	}()
 }
 
 // Piggyback a bounded liveness query on existing authenticated status probes.
-// PTY I/O would drain buffered output. No extra network or polling loop.
+// PTY I/O would drain buffered output. No dedicated polling loop.
 const terminalHeader = "X-Octact-PTY-Status"
 
 func validTerminalID(id string) bool {
@@ -180,6 +228,7 @@ func (e *Engine) terminalProbe(host string, header http.Header) func(string) {
 	var states []*terminalState
 	for key, state := range e.activity.remotePTY {
 		if key[0] == host && validTerminalID(key[1]) {
+			state.probed = time.Now()
 			ids = append(ids, key[1])
 			states = append(states, state)
 			if len(ids) == 64 {
@@ -204,7 +253,7 @@ func (e *Engine) terminalProbe(host string, header http.Header) func(string) {
 			if known && bits[i] == '0' {
 				delete(e.activity.remotePTY, key)
 			} else {
-				e.activity.remotePTY[key] = &terminalState{known: known}
+				e.activity.remotePTY[key] = &terminalState{known: known, registration: states[i].registration, probed: states[i].probed}
 			}
 		}
 	}

@@ -377,6 +377,8 @@ const zhCN = {
   "settings.autoCheck": "自动检查更新",
   "settings.autoCheckHint": "每天检查一次正式版。下载和安装前会征求你的同意。",
   "settings.readFailed": "无法确认设置，请重新读取。",
+  "settings.preferencesDamaged":
+    "无法读取桌面偏好，已暂停自动检查和提示。修复文件后请重新读取。",
   "settings.saveFailed": "未能确认更改，请核对当前设置。",
   "settings.unsupported": "当前环境不支持开机自启动。",
   "settings.denied": "没有更改开机自启动的权限。",
@@ -866,6 +868,8 @@ const enUS: Record<MessageKey, string> = {
   "settings.autoCheckHint":
     "Check for stable releases daily. Octact asks before downloading or installing.",
   "settings.readFailed": "Could not verify this setting. Read it again.",
+  "settings.preferencesDamaged":
+    "Desktop preferences could not be read. Automatic checks and prompts are paused. Repair the file and reload settings.",
   "settings.saveFailed":
     "Could not confirm the change. Check the current setting.",
   "settings.unsupported": "Starting at sign-in is unavailable on this system.",

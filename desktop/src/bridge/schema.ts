@@ -204,6 +204,7 @@ export const updateStatus = v.object({
   sha256: v.optional(v.pipe(str, v.regex(/^[a-f0-9]{64}$/))),
   immutable_unverified: bool,
   installer_started: bool,
+  auto_checking: v.optional(bool),
   rate_limit_reset: v.optional(count),
   downloaded_bytes: count,
   total_bytes: count,
@@ -234,6 +235,7 @@ export const preferences = v.object({
   activity: v.picklist(["idle", "busy", "unknown"]),
   update_prompt: bool,
   auto_check_prompt: bool,
+  storage_error: v.optional(v.literal("ERR_PREFERENCES")),
   star_prompt: bool,
 });
 export type Preferences = v.InferOutput<typeof preferences>;

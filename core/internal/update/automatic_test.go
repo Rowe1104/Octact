@@ -11,7 +11,8 @@ import (
 
 func TestAutomaticCheckOwnership(t *testing.T) {
 	for _, adopt := range []bool{false, true} {
-		m := NewManager(&testHost{system: "windows"}, "v1.0.0", t.TempDir(), nil)
+		events := make(chan Status, 6)
+		m := NewManager(&testHost{system: "windows"}, "v1.0.0", t.TempDir(), func(s Status) { events <- s })
 		entered := make(chan context.Context, 1)
 		finish := make(chan struct{})
 		m.lookup.client.Transport = transport(func(r *http.Request) (*http.Response, error) {
@@ -23,12 +24,20 @@ func TestAutomaticCheckOwnership(t *testing.T) {
 			t.Fatal(err)
 		}
 		ctx := <-entered
+		before := <-events
+		if !before.AutoChecking || before.State != "checking" {
+			t.Fatal(before)
+		}
 		if m.Automatic(t.Context(), 0) != errBusy {
 			t.Fatal("duplicate automatic")
 		}
 		if adopt {
 			if err := m.Check(t.Context()); err != nil {
 				t.Fatal(err)
+			}
+			next := <-events
+			if next.AutoChecking || next.State != "checking" || next.Revision <= before.Revision || next != m.Status() {
+				t.Fatal(next)
 			}
 		}
 		m.DisableAutomatic()
@@ -40,6 +49,9 @@ func TestAutomaticCheckOwnership(t *testing.T) {
 		case <-m.done:
 		case <-time.After(5 * time.Second):
 			t.Fatal("stalled")
+		}
+		if len(entered) != 0 {
+			t.Fatal("duplicate network request")
 		}
 		if adopt {
 			if m.Status().State != "up_to_date" || m.LastCheck().Revision == 0 || m.Automatic(t.Context(), 0) != errBusy {

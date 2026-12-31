@@ -14,6 +14,7 @@ import (
 // Status is a value snapshot. Installer paths are local-only and never
 // accepted back as inputs from the renderer.
 type Status struct {
+	AutoChecking        bool   `json:"auto_checking,omitempty"`
 	Revision            uint64 `json:"revision"`
 	InstallerStarted    bool   `json:"installer_started"`
 	State               string `json:"state"`
@@ -112,30 +113,35 @@ func (m *Manager) Cancel() {
 
 func (m *Manager) start(ctx context.Context, action string) error {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	if action == "checking" && m.discarding {
 		done := m.done
 		m.mu.Unlock()
 		select {
 		case <-ctx.Done():
+			return errCancel
 		case <-done:
 		}
-		m.mu.Lock()
 		if ctx.Err() != nil {
 			return errCancel
 		}
+		m.mu.Lock()
 	}
+	if action == "checking" && !m.closed && m.automatic && m.cancel != nil {
+		// Transfer ownership before notifying the UI. No second network job.
+		m.automatic = false
+		m.status.AutoChecking = false
+		m.status.Revision++
+		s := m.status
+		m.mu.Unlock()
+		m.emit(s)
+		return nil
+	}
+	defer m.mu.Unlock()
 	return m.startLocked(ctx, action)
 }
 
 func (m *Manager) startLocked(ctx context.Context, action string) error {
 	s := m.status
-	if action == "checking" && !m.closed && m.automatic && m.cancel != nil {
-		// A manual request adopts a live check. Disabling automatic checks must
-		// no longer cancel it.
-		m.automatic = false
-		return nil
-	}
 	if m.closed || m.cancel != nil || s.State == "installing" {
 		return errBusy
 	}
@@ -150,7 +156,7 @@ func (m *Manager) startLocked(ctx context.Context, action string) error {
 	}
 	switch action {
 	case "checking":
-		s = Status{Current: s.Current}
+		s = Status{Current: s.Current, AutoChecking: m.automatic}
 	case "downloading":
 		if s.State != "available" {
 			return errInvalid
