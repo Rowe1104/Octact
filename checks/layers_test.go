@@ -87,11 +87,15 @@ func forbidden(p pkg) error {
 	unix := p.ImportPath == "octact/platform/linux"
 	native := unix || p.ImportPath == "octact/platform/windows" || p.ImportPath == "octact/platform/internal/uds"
 
+	loginRegistry := p.ImportPath == "octact/platform/windows" && slices.Contains(p.Imports, "golang.org/x/sys/windows/registry") && fileImport(p, "golang.org/x/sys/windows/registry", "login_windows.go")
 	for _, dep := range p.Imports {
 		if isRetired(dep) {
 			return fmt.Errorf("retired import %s -> %s", p.ImportPath, dep)
 		}
 		if native && dep == "syscall" || native && dep == "net" && fileImport(p, dep, "network_windows.go", "network_linux.go") || p.ImportPath == "octact/platform/windows" && dep == "golang.org/x/sys/windows" && fileImport(p, dep, "network_windows.go", "proxy_windows.go") || p.ImportPath == "octact/platform/windows" && dep == "unsafe" {
+			continue
+		}
+		if dep == "golang.org/x/sys/windows/registry" && loginRegistry {
 			continue
 		}
 		if strings.HasPrefix(dep, "golang.org/x/sys/") && (!unix || dep != "golang.org/x/sys/unix") {
@@ -166,6 +170,9 @@ func forbidden(p pkg) error {
 		if isRetired(dep) {
 			return fmt.Errorf("%s depends on retired %s", p.ImportPath, dep)
 		}
+		if dep == "golang.org/x/sys/windows/registry" && loginRegistry {
+			continue
+		}
 		if slices.Contains(p.Deps, easyTier) && (dep == "golang.org/x/sys/cpu" || dep == "golang.org/x/sys/windows" || dep == "golang.org/x/sys/unix") {
 			continue
 		}
@@ -200,6 +207,9 @@ func TestForbiddenImports(t *testing.T) {
 		{ImportPath: "octact/core/internal/transport", Deps: []string{"net/http"}},
 		{ImportPath: "octact/core/ports", Imports: []string{"syscall"}},
 		{ImportPath: "octact/platform/windows", Imports: []string{"octact/platform/linux"}},
+		{ImportPath: "octact/core/app", Imports: []string{"golang.org/x/sys/windows/registry"}},
+		{ImportPath: "octact/platform/windows", Imports: []string{"golang.org/x/sys/windows/registry"}},
+		{ImportPath: "octact/platform/windows", Deps: []string{"golang.org/x/sys/windows/registry"}},
 		{ImportPath: "octact/platform/windows", Imports: []string{"octact/platform/internal/uds"}},
 		{ImportPath: "octact/platform/linux", Imports: []string{"unsafe"}},
 		{ImportPath: "bridge", CgoFiles: []string{"gui.go"}},

@@ -83,7 +83,17 @@ try {
     });
   });
 
-  await page.addInitScript(() => {
+  const preferences = {
+    revision: 1,
+    autostart: false,
+    autostart_access: "ok",
+    auto_check: true,
+    activity: "idle",
+    update_prompt: false,
+    auto_check_prompt: false,
+    star_prompt: false,
+  };
+  await page.addInitScript((preferences) => {
     localStorage.setItem("octact.locale", "zh-CN");
     const calls = (window.segCalls = []);
     const settings = {
@@ -196,6 +206,7 @@ try {
                 result,
               }),
             });
+          if (op === "window:preferences-status") return send(preferences);
           if (op === "window:update-status") {
             return send({
               revision: 1,
@@ -256,7 +267,7 @@ try {
         },
       },
     };
-  });
+  }, preferences);
 
   await page.goto(address, { timeout: 30000 });
   await page.getByText("本机服务运行中").waitFor();
@@ -380,7 +391,16 @@ try {
     "mouse click active option has no focus shadow",
   );
 
-  // Keyboard Tab into closeGroup: lands on active option and shows clear neutral focus distinction.
+  // Startup is the next keyboard target between Language and On window close.
+  await page.keyboard.press("Tab");
+  assert.ok(
+    await page
+      .getByRole("switch", { name: "开机自启动" })
+      .evaluate(
+        (el) => document.activeElement === el && el.matches(":focus-visible"),
+      ),
+    "Tab must land focus-visible on the startup switch",
+  );
   await page.keyboard.press("Tab");
   assert.equal(
     await activeCloseBtn.evaluate(
@@ -1142,7 +1162,7 @@ try {
         ? route.fulfill({ contentType: "text/html; charset=utf-8", body: html })
         : route.abort(),
     );
-    await dpiPage.addInitScript(() => {
+    await dpiPage.addInitScript((preferences) => {
       localStorage.setItem("octact.locale", "zh-CN");
       let receive;
       window.chrome = {
@@ -1165,6 +1185,7 @@ try {
                   result,
                 }),
               });
+            if (op === "window:preferences-status") return send(preferences);
             if (op === "window:update-status")
               return send({
                 revision: 0,
@@ -1196,7 +1217,7 @@ try {
           },
         },
       };
-    });
+    }, preferences);
     await dpiPage.goto(address, { timeout: 30000 });
     await dpiPage.getByTitle("设置", { exact: true }).click();
     await thumbMatchesActive(

@@ -197,6 +197,56 @@ func (s *upgradeSurface) Run(ctx context.Context, html []byte, receive func(stri
 	case <-time.After(5 * time.Second):
 		return errors.New("missing release page")
 	}
+	// Exercise the same authenticated bridge and isolated instance as the
+	// installer. No real browser, login entry or installation is used.
+	preference := func(op string, args map[string]any, auto, prompt bool) error {
+		id++
+		msg, _ := json.Marshal(map[string]any{"v": 1, "id": strconv.Itoa(id), "nonce": runtimeConfig.Nonce, "authorization": "Bearer " + runtimeConfig.Config.Token, "url": "window:" + op, "args": args})
+		receive("A" + string(msg))
+		deadline := time.After(5 * time.Second)
+		for {
+			select {
+			case <-deadline:
+				return errors.New("preferences timeout")
+			case data := <-s.messages:
+				var reply struct {
+					ID     string
+					Error  *struct{ Code string }
+					Result struct {
+						Revision uint64
+						Auto     bool `json:"auto_check"`
+						Prompt   bool `json:"update_prompt"`
+						Activity string
+					}
+				}
+				if err := json.Unmarshal([]byte(data), &reply); err != nil {
+					return err
+				}
+				if reply.ID != strconv.Itoa(id) {
+					continue
+				}
+				if reply.Error != nil {
+					return errors.New(reply.Error.Code)
+				}
+				if reply.Result.Revision == 0 || reply.Result.Activity != "idle" || reply.Result.Auto != auto || reply.Result.Prompt != prompt {
+					return fmt.Errorf("unexpected preferences for %s", op)
+				}
+				return nil
+			}
+		}
+	}
+	if err := preference("preferences-status", map[string]any{}, false, false); err != nil {
+		return err
+	}
+	if err := preference("set-auto-check", map[string]any{"enabled": true}, true, true); err != nil {
+		return err
+	}
+	if err := preference("snooze-update", map[string]any{"version": "v9.8.7"}, true, false); err != nil {
+		return err
+	}
+	if err := preference("set-auto-check", map[string]any{"enabled": false}, false, false); err != nil {
+		return err
+	}
 	send("update-download")
 	if err := wait("downloading", true); err != nil {
 		return err

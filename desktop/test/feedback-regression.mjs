@@ -325,6 +325,21 @@ try {
             send({ error: { code } });
             return;
           }
+          if (op === "window:preferences-status") {
+            send({
+              result: {
+                revision: 0,
+                autostart: false,
+                autostart_access: "ok",
+                auto_check: true,
+                activity: "idle",
+                update_prompt: false,
+                auto_check_prompt: false,
+                star_prompt: false,
+              },
+            });
+            return;
+          }
           if (op === "window:update-status") {
             send({ result: update });
             return;

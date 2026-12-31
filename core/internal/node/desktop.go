@@ -37,6 +37,8 @@ func (e *Engine) desktopAction(source, action string, data json.RawMessage) (any
 	return result{"ok": true}, nil
 }
 
+func (e *Engine) Fresh() bool { return e.store.Fresh() }
+
 func (e *Engine) Theme() string { return e.store.Settings().Theme }
 
 func (e *Engine) ActiveSessions() int {
@@ -70,7 +72,7 @@ func (e *Engine) windowShow(ctx context.Context, source string, data json.RawMes
 func (e *Engine) ReserveUpdate(approved map[string]bool) (idle, consentChanged bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.closing || e.updating || e.requests != 0 || len(e.tunnels) != 0 || len(e.hijacked) != 0 {
+	if e.requests != 0 || e.activityLocked() != "idle" {
 		return false, false
 	}
 	if !e.blocks.mu.TryLock() {
@@ -81,16 +83,6 @@ func (e *Engine) ReserveUpdate(approved map[string]bool) (idle, consentChanged b
 	if active {
 		return false, false
 	}
-	for _, p := range e.procs {
-		if p.running() {
-			return false, false
-		}
-	}
-	for _, t := range e.ptys {
-		if t.running() {
-			return false, false
-		}
-	}
 	if !e.inbound.mu.TryLock() {
 		return false, false
 	}
@@ -100,19 +92,19 @@ func (e *Engine) ReserveUpdate(approved map[string]bool) (idle, consentChanged b
 			return false, true
 		}
 	}
-	e.updating = true
+	e.activity.installing = true
 	return true, false
 }
 
 func (e *Engine) ResumeAfterUpdateFailure() {
 	e.mu.Lock()
-	e.updating = false
+	e.activity.installing = false
 	e.mu.Unlock()
 }
 func (e *Engine) admitRequest() bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.updating {
+	if e.activity.installing {
 		return false
 	}
 	e.requests++

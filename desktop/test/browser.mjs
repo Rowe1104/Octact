@@ -121,7 +121,7 @@ try {
   await page.getByTitle("刷新探测").click();
   assert.ok(await original.evaluate((el) => el.isConnected));
   await click("EasyTier 在线");
-  await page.getByRole("switch").waitFor();
+  await page.locator("#settings-mesh").getByRole("switch").waitFor();
   await page.locator("#settings-mesh:focus").waitFor();
   await click("主机");
   await click("切换浅色");

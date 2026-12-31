@@ -106,6 +106,32 @@ try {
             events.push(m.action);
             return;
           }
+          if (m.url === "window:preferences-status") {
+            if (
+              raw[0] !== "A" ||
+              m.authorization !== "Bearer " + "t".repeat(43) ||
+              Object.keys(m.args).length
+            )
+              throw Error("preferences auth");
+            const data = JSON.stringify({
+              v: 1,
+              id: m.id,
+              nonce: m.nonce,
+              result: {
+                revision: 0,
+                autostart: false,
+                autostart_access: "ok",
+                auto_check: true,
+                activity: "idle",
+                update_prompt: false,
+                auto_check_prompt: false,
+                star_prompt: false,
+              },
+            });
+            if (shell === "windows") receive({ data });
+            else window.postMessage(data, location.origin);
+            return;
+          }
           if (shell === "linux" && m.url === "window:clipboard") {
             if (
               raw[0] !== "A" ||
@@ -531,7 +557,8 @@ try {
     await page.locator('footer [aria-current="page"][title="设置"]').waitFor();
     await page.getByTitle("主机", { exact: true }).click();
     await page.getByTitle("设置").click();
-    assert.equal(await page.locator("main .prefs section.panel").count(), 3);
+    assert.equal(await page.locator("main .prefs section.panel").count(), 4);
+    await page.locator("#settings-about").getByText("关于 Octact").waitFor();
     const save = page.getByText("保存设置");
     assert.ok(await save.isDisabled());
     await page.getByRole("button", { name: "English", exact: true }).click();
@@ -773,7 +800,7 @@ try {
     await page.evaluate(() =>
       window.sendUpdate({ state: "ready" }, "x".repeat(43)),
     );
-    await panel.getByText("检查更新").click();
+    await panel.getByRole("button", { name: "检查更新", exact: true }).click();
     await panel.getByText("正在检查更新…").waitFor();
     await send({ state: "up_to_date" });
     await panel.getByText("已是最新版本", { exact: true }).waitFor();
@@ -1113,6 +1140,10 @@ try {
           };
           if (m.url === "window:update-status") {
             send({ error: { code: "ERR_TIMEOUT" } });
+            return;
+          }
+          if (m.url === "window:preferences-status") {
+            send({ error: { code: "ERR_PREFERENCES" } });
             return;
           }
           if (m.url.endsWith("/v2/hosts_list")) {

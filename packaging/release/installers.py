@@ -187,7 +187,36 @@ def linux_files(payload, kind):
     return files
 
 
+def control_files(kind, tag, arch):
+    files = {"control": control(kind, tag, arch)}
+    if kind == "desktop":
+        # No user home traversal from a root package script. XDG TryExec is
+        # unique to this installation, retained across in-place upgrades.
+        files["postinst"] = b"""#!/bin/sh
+set -eu
+[ "$1" = configure ] || exit 0
+cd /usr/lib/octact-desktop
+if [ ! -L login ]; then
+    name="login-$(cat /proc/sys/kernel/random/uuid)"
+    ln -s octact "$name"
+    ln -s "$name" login
+fi
+"""
+        files["postrm"] = b"""#!/bin/sh
+set -eu
+case "$1" in remove|purge) ;; *) exit 0 ;; esac
+dir=/usr/lib/octact-desktop
+[ -L "$dir/login" ] || exit 0
+cd "$dir"
+name=$(readlink login)
+case "$name" in *[!a-z0-9-]*|'') exit 1 ;; login-*) rm -f -- "$name" login ;; esac
+"""
+    return files
+
+
 def file_mode(path):
+    if path in ("postinst", "postrm"):
+        return 0o755
     return 0o755 if path.endswith(("/octact", "/Octact.desktop", "/ocr/octact-ocr-helper")) or path == GUI_PREFIX + "gui-helper" else 0o644
 
 
@@ -210,7 +239,7 @@ def deb(payload, kind, tag, arch):
     # Debian binary package format 2.0, ordinary ar with two gzip tar members.
     buf = BytesIO()
     buf.write(b"!<arch>\n")
-    for member, data in (("debian-binary", b"2.0\n"), ("control.tar.gz", tar({"control": control(kind, tag, arch)})),
+    for member, data in (("debian-binary", b"2.0\n"), ("control.tar.gz", tar(control_files(kind, tag, arch))),
                          ("data.tar.gz", tar(linux_files(payload, kind)))):
         buf.write(f"{member:<16}{0:<12}{0:<6}{0:<6}{'100644':<8}{len(data):<10}\x60\n".encode())
         buf.write(data)
@@ -256,7 +285,7 @@ def read_deb(data, kind, tag, arch):
         return result
 
     require(member(b"debian-binary") == b"2.0\n" and untar(b"control.tar.gz") ==
-            {"control": control(kind, tag, arch)}, "incorrect deb control")
+            control_files(kind, tag, arch), "incorrect deb control")
     files = untar(b"data.tar.gz")
     require(not raw.read(1), "trailing deb member")
     if kind == "desktop":

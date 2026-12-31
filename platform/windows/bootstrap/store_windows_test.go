@@ -537,3 +537,15 @@ func TestCleanupJournalBoundToVersion(t *testing.T) {
 	}
 	held.close()
 }
+
+func TestDesktopLoginArgs(t *testing.T) {
+	t.Setenv("OCTACT_HOME", "")
+	dir := t.TempDir()
+	if !desktopArgs([]string{"--autostart"}) || !desktopArgs([]string{"--instance-dir", dir}) || desktopArgs([]string{"--autostart", "--instance-dir", dir}) || desktopArgs([]string{"--instance-dir", "relative"}) {
+		t.Fatal("launcher argument boundary")
+	}
+	t.Setenv("OCTACT_HOME", dir)
+	if desktopArgs([]string{"--autostart"}) {
+		t.Fatal("login cannot target a custom instance")
+	}
+}

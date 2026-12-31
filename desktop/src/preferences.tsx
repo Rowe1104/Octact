@@ -1,5 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { UpdatePanel, type Updater } from "./update.tsx";
+import {
+  About,
+  OptionSwitch,
+  type DesktopOptions,
+} from "./desktop-options.tsx";
 import { api, Banner, Copy, describe, Icon, useI18n } from "./common.tsx";
 import type { Settings } from "./bridge/schema.ts";
 import {
@@ -48,10 +53,12 @@ export function useSettingsForm() {
 
 export function SettingsPage({
   updater,
+  options,
   cfg,
   version,
   arch,
   section,
+  sectionRequest,
   changeTheme,
   changing,
   changingTheme = "",
@@ -61,10 +68,12 @@ export function SettingsPage({
   verify,
 }: {
   updater: Updater;
+  options: DesktopOptions;
   cfg: Settings;
   version?: string;
   arch?: string;
-  section: "general" | "mesh";
+  section: "general" | "mesh" | "update";
+  sectionRequest: number;
   changeTheme: (theme: string) => void;
   changing: boolean;
   changingTheme?: string;
@@ -91,15 +100,19 @@ export function SettingsPage({
     };
   }, []);
   useEffect(() => {
-    if (section !== "mesh") return;
-    target.current?.focus({ preventScroll: true });
-    target.current?.scrollIntoView({
+    if (section === "general") return;
+    const node =
+      section === "mesh"
+        ? target.current
+        : document.getElementById("settings-update");
+    node?.focus({ preventScroll: true });
+    node?.scrollIntoView({
       block: "start",
       behavior: matchMedia("(prefers-reduced-motion: reduce)").matches
         ? "instant"
         : "smooth",
     });
-  }, [section]);
+  }, [section, sectionRequest]);
 
   const saved = {
     close: cfg.close_behavior,
@@ -247,6 +260,7 @@ export function SettingsPage({
   return (
     <form
       className="prefs"
+      data-editing={dirty || visible || undefined}
       onSubmit={(e) => {
         e.preventDefault();
         if (dirty && !issue && !saving && !verification) {
@@ -267,7 +281,7 @@ export function SettingsPage({
       }}
     >
       <div className="settings-section">
-        <section className="panel">
+        <section className="panel settings-general">
           <h2>
             <Icon name="settings" size={19} />
             {t("settings.generalHeading")}
@@ -309,6 +323,7 @@ export function SettingsPage({
                 }}
               />
             </div>
+            <OptionSwitch field="autostart" options={options} />
             <div className="between settings-option-row">
               <b>{t("settings.closeLabel")}</b>
               <SegmentedControl
@@ -527,10 +542,12 @@ export function SettingsPage({
       </div>
       <UpdatePanel
         updater={updater}
+        options={options}
         version={version}
         arch={arch}
         peers={cfg.inbound_peers.map((p) => p.peer_id + "@" + p.connected_at)}
       />
+      <About options={options} />
       <div className="save">
         {saveError && (
           <Banner alert close={() => form.tasks.clearError("save")}>
@@ -562,7 +579,13 @@ export function SettingsPage({
               role="status"
               className={dirty ? "save-status dirty" : "save-status"}
             >
-              {dirty ? t("settings.dirty") : t("settings.synced")}
+              {dirty
+                ? t("settings.dirty")
+                : options.snapshot?.storage_error === "ERR_PREFERENCES_WRITE"
+                  ? t("settings.preferencesUnsaved")
+                  : options.snapshot?.storage_error
+                    ? t("settings.readFailed")
+                    : t("settings.synced")}
             </small>
           )}
           <div className="row">

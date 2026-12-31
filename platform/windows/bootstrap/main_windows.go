@@ -20,6 +20,10 @@ var edition, gui string
 func hidden() *syscall.SysProcAttr {
 	return &syscall.SysProcAttr{CreationFlags: windows.CREATE_NO_WINDOW}
 }
+func desktopArgs(args []string) bool {
+	return len(args) == 0 || len(args) == 1 && args[0] == "--autostart" && os.Getenv("OCTACT_HOME") == "" ||
+		len(args) == 2 && args[0] == "--instance-dir" && filepath.IsAbs(args[1]) && filepath.Clean(args[1]) == args[1]
+}
 func main() {
 	exe, e := os.Executable()
 	if e != nil {
@@ -44,7 +48,7 @@ func main() {
 		}
 		return
 	}
-	if gui == "yes" && len(os.Args) != 1 && (len(os.Args) != 3 || os.Args[1] != "--instance-dir" || !filepath.IsAbs(os.Args[2])) {
+	if gui == "yes" && !desktopArgs(os.Args[1:]) {
 		os.Exit(2)
 	}
 	code, e := s.launch()

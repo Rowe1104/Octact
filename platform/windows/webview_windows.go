@@ -84,8 +84,9 @@ const (
 	cornersDelivery
 	inboundDelivery
 	updateDelivery
+	preferencesDelivery
 	// One pending message per non-reply kind.
-	snapshotKinds = int(updateDelivery)
+	snapshotKinds = int(preferencesDelivery)
 )
 
 type delivery struct {
@@ -117,6 +118,8 @@ func classifyDelivery(message string) delivery {
 			switch event.Event {
 			case "window:inbound":
 				item.kind = inboundDelivery
+			case "window:preferences":
+				item.kind, item.revision = preferencesDelivery, event.Result.Revision
 			case "window:update":
 				item.kind, item.revision = updateDelivery, event.Result.Revision
 			}
@@ -138,6 +141,7 @@ type webSurface struct {
 	callbacks             []*webHandler
 	deliverMu             sync.Mutex
 	deliverQueue          []delivery
+	preferencesRevision   uint64
 	deliverPosted         bool
 	deliverClosed         bool
 	deliverDraining       bool
@@ -242,6 +246,12 @@ func (s *webSurface) Deliver(message string) {
 	defer s.deliverMu.Unlock()
 	if s.deliveryStoppedLocked() {
 		return
+	}
+	if item.kind == preferencesDelivery {
+		if item.revision <= s.preferencesRevision {
+			return
+		}
+		s.preferencesRevision = item.revision
 	}
 	if item.kind != replyDelivery {
 		for i, queued := range s.deliverQueue {
@@ -526,7 +536,9 @@ func (s *webSurface) Run(ctx context.Context, html []byte, receive func(string))
 	s.refreshTray()
 	defer s.removeTray()
 	win("SetWindowPos", s.hwnd, 0, 0, 0, 0, 0, 0x37)
-	if s.frame.Maximized {
+	if s.frame.Background && s.TraySupported() {
+		s.tray.hidden = true
+	} else if s.frame.Maximized {
 		win("ShowWindow", s.hwnd, 3)
 	} else {
 		win("ShowWindow", s.hwnd, 5)

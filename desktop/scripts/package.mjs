@@ -65,8 +65,9 @@ for (const path of readdirSync("dist", {
       content,
       /\b(?:eval|fetch|WebSocket|XMLHttpRequest|EventSource|sendBeacon|Function)\s*\(/,
     );
-    // Only React literals, the native origin the loopback URL prefix and the demo endpoint.
+    // React literals, native origin, loopback, demo endpoint and copy-only project URL.
     for (const [url] of content.matchAll(/https?:\/\/[^"'\x60\s]*/g)) {
+      if (url === "https://github.com/Rowe1104/Octact") continue;
       assert.match(
         url,
         /^(?:http:\/\/www\.w3\.org\/(?:1999\/xlink|1999\/xhtml|2000\/svg|1998\/Math\/MathML|XML\/1998\/namespace)|https:\/\/react\.dev\/errors\/|https:\/\/octact\.invalid|http:\/\/(?:127\.0\.0\.1:17680\/v2\/mcp)?)$/,

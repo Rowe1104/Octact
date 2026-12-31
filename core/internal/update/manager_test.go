@@ -341,6 +341,11 @@ func TestWaitForIdleCancelConsentAndSingleHandoff(t *testing.T) {
 	}
 	m := NewManager(host, "v1.2.2", dir, func(s Status) { events <- s })
 	m.status = Status{State: "ready", Current: "v1.2.2", Latest: "v1.2.3", AssetName: name, Path: path, SHA256: digest(data), TotalBytes: int64(len(data))}
+	// The desktop waiting path must not reserve the immediate gate too.
+	m.SetInstallGate(func() (func(), bool) {
+		t.Fatal("double install reservation")
+		return nil, false
+	})
 	var idle, changed atomic.Bool
 	var released atomic.Int32
 	start := func() error {
@@ -350,6 +355,9 @@ func TestWaitForIdleCancelConsentAndSingleHandoff(t *testing.T) {
 		t.Fatal(err)
 	}
 	await(t, events, "waiting")
+	if err := m.Automatic(t.Context(), m.LastCheck().Revision); err != errBusy {
+		t.Fatal("automatic check displaced installation", err)
+	}
 	if err := start(); err != errBusy {
 		t.Fatal("duplicate install", err)
 	}

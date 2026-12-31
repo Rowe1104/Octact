@@ -15,6 +15,7 @@ import (
 // Status is a value snapshot. Installer paths are local-only and never
 // accepted back as inputs from the renderer.
 type Status struct {
+	AutoChecking        bool   `json:"auto_checking,omitempty"`
 	Revision            uint64 `json:"revision"`
 	InstallerStarted    bool   `json:"installer_started"`
 	State               string `json:"state"`
@@ -37,15 +38,20 @@ type Status struct {
 }
 
 type Manager struct {
-	mu       sync.Mutex
-	status   Status
-	cancel   context.CancelFunc
-	done     chan struct{}
-	closed   bool
-	notify   func(Status)
-	dir      string
-	lookup   lookup
-	launcher ports.WindowsInstaller
+	mu         sync.Mutex
+	status     Status
+	cancel     context.CancelFunc
+	done       chan struct{}
+	closed     bool
+	automatic  bool
+	discarding bool
+	previous   Status
+	checked    Status
+	reserve    func() (func(), bool)
+	notify     func(Status)
+	dir        string
+	lookup     lookup
+	launcher   ports.WindowsInstaller
 }
 
 func NewManager(host Host, current, updatesDir string, notify func(Status)) *Manager {
@@ -59,6 +65,35 @@ func (m *Manager) Status() Status {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.status
+}
+
+// SetInstallGate guards immediate installs. InstallWhenIdle supplies its own
+// atomic reservation and must not reserve twice.
+func (m *Manager) SetInstallGate(reserve func() (func(), bool)) { m.reserve = reserve }
+
+// LastCheck excludes cancelled automatic requests and all download events.
+func (m *Manager) LastCheck() Status {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.checked
+}
+
+func (m *Manager) Automatic(ctx context.Context, observed uint64) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if observed != m.checked.Revision {
+		return errBusy
+	}
+	return m.startLocked(ctx, "automatic", nil)
+}
+
+func (m *Manager) DisableAutomatic() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.automatic && m.cancel != nil {
+		m.discarding = true
+		m.cancel()
+	}
 }
 
 // Each action accepts at most one job. Completion and throttled progress
@@ -81,20 +116,61 @@ func (m *Manager) Cancel() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.cancel != nil && m.status.State != "installing" {
+		if m.automatic {
+			m.discarding = true
+		}
 		m.cancel()
 	}
 }
 
 func (m *Manager) start(ctx context.Context, action string, gate *admission) error {
 	m.mu.Lock()
+	// An earlier job can still be notifying while another begins cancellation.
+	// Re-read both the owner and its done channel after reacquiring the lock.
+	for action == "checking" && m.discarding && !m.closed {
+		done := m.done
+		m.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return errCancel
+		case <-done:
+		}
+		m.mu.Lock()
+	}
+	if ctx.Err() != nil {
+		m.mu.Unlock()
+		return errCancel
+	}
+	if action == "checking" && !m.closed && m.automatic && m.cancel != nil {
+		// Transfer ownership before notifying the UI. No second network job.
+		m.automatic = false
+		m.status.AutoChecking = false
+		m.status.Revision++
+		s := m.status
+		m.mu.Unlock()
+		m.emit(s)
+		return nil
+	}
 	defer m.mu.Unlock()
+	return m.startLocked(ctx, action, gate)
+}
+
+func (m *Manager) startLocked(ctx context.Context, action string, gate *admission) error {
 	s := m.status
 	if m.closed || m.cancel != nil || s.State == "installing" {
 		return errBusy
 	}
+	if action == "automatic" {
+		if s.State == "ready" {
+			return errBusy
+		}
+		m.automatic = true
+		m.previous = s
+		action = "checking"
+	}
 	switch action {
 	case "checking":
-		s = Status{Current: s.Current}
+		s = Status{Current: s.Current, AutoChecking: m.automatic}
 	case "downloading":
 		if s.State != "available" {
 			return errInvalid
@@ -103,6 +179,13 @@ func (m *Manager) start(ctx context.Context, action string, gate *admission) err
 		s.ErrorCode = ""
 		if s.State != "ready" || m.lookup.system != "windows" || m.launcher == nil {
 			return errInvalid
+		}
+		if gate == nil && m.reserve != nil {
+			release, ok := m.reserve()
+			if !ok {
+				return errBusy
+			}
+			gate = &admission{release: release}
 		}
 	}
 	ctx, cancel := context.WithCancel(ctx)
@@ -122,10 +205,12 @@ func (m *Manager) emit(s Status) {
 }
 
 func (m *Manager) run(ctx context.Context, s Status, done chan struct{}, gate *admission) {
+	checking := s.State == "checking"
+	query := m.lookup
 	defer close(done)
 	m.emit(s)
 	var err error
-	if gate != nil {
+	if s.State == "waiting" {
 		for ctx.Err() == nil {
 			idle, changed := gate.reserve()
 			m.mu.Lock()
@@ -160,7 +245,7 @@ func (m *Manager) run(ctx context.Context, s Status, done chan struct{}, gate *a
 	}
 	switch s.State {
 	case "checking":
-		s, err = m.lookup.check(ctx, s.Current, false)
+		s, err = query.check(ctx, s.Current, false)
 	case "downloading":
 		progress := func(n, total, speed int64) {
 			s.DownloadedBytes = n
@@ -218,9 +303,19 @@ func (m *Manager) run(ctx context.Context, s Status, done chan struct{}, gate *a
 		s.ErrorCode, s.Message, _ = strings.Cut(err.Error(), " · ")
 	}
 	m.mu.Lock()
+	discarded := m.automatic && ctx.Err() != nil
+	if discarded {
+		s = m.previous
+	}
+	m.automatic = false
+	m.discarding = false
 	m.cancel()
 	m.cancel = nil
 	s.Revision = m.status.Revision + 1
+	if checking && !discarded {
+		m.lookup = query
+		m.checked = s
+	}
 	m.status = s
 	m.mu.Unlock()
 	m.emit(s)

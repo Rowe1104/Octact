@@ -6,7 +6,7 @@ import (
 )
 
 func TestUpdateAdmission(t *testing.T) {
-	e := new(Engine)
+	e := &Engine{ctx: t.Context()}
 	reserve := func() bool { idle, _ := e.ReserveUpdate(nil); return idle }
 	if !e.admitRequest() || reserve() {
 		t.Fatal("interrupting active request")
@@ -29,7 +29,7 @@ func TestUpdateAdmission(t *testing.T) {
 }
 
 func TestUpdateConsentIsBoundToPeerGeneration(t *testing.T) {
-	e := new(Engine)
+	e := &Engine{ctx: t.Context()}
 	now := time.Now().UTC()
 	peer := &InboundPeer{PeerID: "test", ConnectedAt: now, ActiveConns: 1}
 	e.inbound.peers = map[string]*InboundPeer{"test": peer}
@@ -45,4 +45,28 @@ func TestUpdateConsentIsBoundToPeerGeneration(t *testing.T) {
 	if ok, changed := e.ReserveUpdate(approved); ok || !changed {
 		t.Fatal("silently accepted new session")
 	}
+}
+
+func TestUpdateUsesBusinessAdmission(t *testing.T) {
+	e := &Engine{ctx: t.Context()}
+	if !e.enter() {
+		t.Fatal("business rejected early")
+	}
+	if ok, _ := e.ReserveUpdate(nil); ok {
+		t.Fatal("active request")
+	}
+	e.leave()
+	e.activity.remotePTY = map[[2]string]*terminalState{{"node", "pty"}: {}}
+	if ok, _ := e.ReserveUpdate(nil); ok {
+		t.Fatal("unverified remote terminal")
+	}
+	e.activity.remotePTY = nil
+	if ok, _ := e.ReserveUpdate(nil); !ok || e.enter() {
+		t.Fatal("handoff did not exclude business")
+	}
+	e.ResumeAfterUpdateFailure()
+	if !e.enter() {
+		t.Fatal("failed handoff did not release business")
+	}
+	e.leave()
 }
