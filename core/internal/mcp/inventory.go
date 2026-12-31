@@ -263,7 +263,16 @@ func normalize(t *toolSpec, a object) bool {
 }
 
 func Serve(ctx context.Context, in io.ReadCloser, out io.Writer, version string, call CallFunc) error {
-	return serve(ctx, in, out, version, call)
+	return serve(ctx, in, out, version, call, false)
+}
+
+// ServeStatus exposes only the read-only host catalog over stdio.
+func ServeStatus(ctx context.Context, in io.ReadCloser, out io.Writer, version string, call CallFunc) error {
+	return serve(ctx, in, out, version, call, true)
+}
+
+func StatusAllowed(name string) bool {
+	return name == "hosts_list" || name == "host_status"
 }
 
 func (s *server) callTool(ctx context.Context, name string, args object) object {

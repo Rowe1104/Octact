@@ -167,6 +167,9 @@ func Start(ctx context.Context, fs config.Files, dir, version string, call Dispa
 		}
 		if r.Host != rt.Addr || len(r.Header.Values("Authorization")) != 1 || subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+rt.Token)) != 1 {
 			w.WriteHeader(http.StatusUnauthorized)
+			if ports.StatusOnly(fs) {
+				_ = json.NewEncoder(w).Encode(ErrorResponse(errors.New("ERR_AUTH")))
+			}
 			return
 		}
 		if r.Method != "POST" {
@@ -229,8 +232,11 @@ func Start(ctx context.Context, fs config.Files, dir, version string, call Dispa
 		if source != "mcp" && source != "cli" {
 			source = "ui"
 		}
-		if source == "mcp" && !mcp.Allowed(action) {
+		if source == "mcp" && (!mcp.Allowed(action) || ports.StatusOnly(fs) && !mcp.StatusAllowed(action)) {
 			w.WriteHeader(http.StatusForbidden)
+			if ports.StatusOnly(fs) {
+				_ = json.NewEncoder(w).Encode(ErrorResponse(errors.New("ERR_UNAVAILABLE")))
+			}
 			return
 		}
 		ctx := context.WithValue(r.Context(), urlKey{}, "http://"+rt.Addr+"/v2/mcp")

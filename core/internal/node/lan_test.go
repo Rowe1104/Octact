@@ -24,17 +24,26 @@ import (
 // Even when the adapter also implements Network, LANOnly must win.
 type statusHost struct {
 	fixture
-	public atomic.Int32
+	public           atomic.Int32
+	dials, listeners atomic.Int32
 }
 
 func (*statusHost) StatusOnly() bool { return true }
-func (*statusHost) ListenLAN(ctx context.Context, addr string) (net.Listener, error) {
+func (*statusHost) LANSource(addr string) (string, error) {
+	if addr != "127.0.0.1:0" {
+		return "", config.ErrInvalid
+	}
+	return addr, nil
+}
+func (h *statusHost) ListenLAN(ctx context.Context, addr string) (net.Listener, error) {
+	h.listeners.Add(1)
 	if addr != "127.0.0.1:0" {
 		return nil, net.ErrClosed
 	}
 	return (&net.ListenConfig{}).Listen(ctx, "tcp4", addr)
 }
-func (*statusHost) DialLAN(ctx context.Context, local, remote string) (net.Conn, error) {
+func (h *statusHost) DialLAN(ctx context.Context, local, remote string) (net.Conn, error) {
+	h.dials.Add(1)
 	ap, err := netip.ParseAddrPort(remote)
 	if err != nil || !ap.Addr().IsLoopback() || !strings.HasPrefix(local, "127.0.0.1:") {
 		return nil, net.ErrClosed
@@ -89,12 +98,25 @@ func TestLANOnlyLegacySettings(t *testing.T) {
 	if e.mesh != nil || e.direct != nil || e.dialer.MeshDial != nil || e.dialer.PrepareMesh != nil || e.networkPort() != nil {
 		t.Fatal("unexpected network capabilities")
 	}
-	if err := New(h, dir, "test").ServeMCP(t.Context(), io.NopCloser(strings.NewReader("")), io.Discard); err != protocol.ErrUnavailable {
-		t.Fatal("standalone session enabled", err)
+	if err := New(h, dir, "test").ServeMCP(t.Context(), io.NopCloser(strings.NewReader("")), io.Discard); err != nil {
+		t.Fatal("running stdio", err)
 	}
 	rt, err := localapi.Client(h, dir)
 	if err != nil {
 		t.Fatal(err)
+	}
+	badRuntime := rt
+	badRuntime.Token = config.Secret()
+	if _, err := badRuntime.Call(t.Context(), "mcp", "hosts_list", nil); err == nil || err.Error() != protocol.ErrAuth.Error() {
+		t.Fatal("wrong local auth error", err)
+	}
+	for _, action := range []string{"audit_query", "hosts_delete", "connection_code", "reset_token", "shutdown"} {
+		if _, err := rt.Call(t.Context(), "mcp", action, nil); err == nil || err.Error() != protocol.ErrUnavailable.Error() {
+			t.Errorf("local API accepted %s from MCP", action)
+		}
+		if _, err := e.dispatch(t.Context(), "mcp", action, []byte("{}")); err != protocol.ErrUnavailable {
+			t.Errorf("dispatch accepted %s from MCP", action)
+		}
 	}
 	for _, action := range []string{"settings_update", "hosts_update", "mesh_credentials", "exec", "pty_open", "fs_read", "tunnel_open", "setup_apply", "mcp"} {
 		if _, err := rt.Call(t.Context(), "ui", action, []byte(`{"easytier_enabled":true}`)); err == nil || err.Error() != protocol.ErrUnavailable.Error() {
@@ -177,7 +199,7 @@ func TestLANOnlyInboundBoundary(t *testing.T) {
 	tr := &http.Transport{TLSClientConfig: pinnedTLSConfig(cfg.NodeID)}
 	defer tr.CloseIdleConnections()
 	client := http.Client{Transport: tr, Timeout: 3 * time.Second}
-	for _, path := range []string{"/v2/status", "/v2/rpc/host_status", "/v2/rpc/exec", "/v2/rpc/connection_code", "/v2/rpc/shutdown", "/v2/direct", "/v2/stream/tunnel", "/v2/stream/fs", blockPath + "part"} {
+	for _, path := range []string{"/v2/status", "/v2/rpc/host_status", "/v2/rpc/exec", "/v2/mcp", "/v2/rpc/hosts_list", "/v2/rpc/setup_apply", "/v2/rpc/connection_code", "/v2/rpc/shutdown", "/v2/direct", "/v2/stream/tunnel", "/v2/stream/fs", blockPath + "part"} {
 		method := "POST"
 		if path == "/v2/status" || path == "/v2/stream/fs" {
 			method = "GET"

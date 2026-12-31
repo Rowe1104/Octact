@@ -49,7 +49,7 @@ func TestCommands(t *testing.T) {
 func TestStatusCommandBoundary(t *testing.T) {
 	for _, args := range [][]string{
 		{"hosts", "add", "-", "--alias", "同事"}, {"v2", "hosts_add", "-"}, {"v2", "shutdown"},
-		{"serve"}, {"status", "同事"}, {"audit"}, {"reset-token"},
+		{"setup"}, {"setup", "--agent", "orca"}, {"mcp"}, {"serve"}, {"status", "同事"}, {"audit"}, {"reset-token"},
 	} {
 		if err := CheckStatusCommand(args); err != nil {
 			t.Errorf("%v: %v", args, err)
@@ -57,7 +57,7 @@ func TestStatusCommandBoundary(t *testing.T) {
 	}
 	for _, args := range [][]string{
 		{"hosts", "add", "inline"}, {"v2", "hosts_add", "{}"}, {"hosts_add", "{}"},
-		{"v2", "host_status?x"}, {"v2", "settings_update"}, {"setup"}, {"mcp"}, {"exec"},
+		{"v2", "host_status?x"}, {"v2", "settings_update"}, {"v2", "mcp"}, {"setup", "--agent", "all"}, {"setup", "--remove", "codex"}, {"exec"},
 	} {
 		if CheckStatusCommand(args) == nil {
 			t.Errorf("unexpected command %v", args)
