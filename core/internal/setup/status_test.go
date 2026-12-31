@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -35,7 +36,8 @@ func TestStatusSetupExplicitOrca(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m.InstanceDir = filepath.Join(home, "节点 α")
+	// Exercise JSON escaping even when the native path separator is '/'.
+	m.InstanceDir = filepath.Join(home, `节点 α\实验 & QA`)
 	status := m.Status("unused")
 	if status["mcp_http_url"] != "" || status["mcp_toml_snippet"] != "" || len(status["tools"].([]map[string]any)) != 2 || len(status["resources"].([]map[string]any)) != 2 || len(status["prompts"].([]map[string]any)) != 1 {
 		t.Fatal("wrong status inventory")
@@ -62,8 +64,25 @@ func TestStatusSetupExplicitOrca(t *testing.T) {
 		t.Fatal(r)
 	}
 	after := get(t, file)
-	if !strings.Contains(after, "--instance-dir") || !strings.Contains(after, m.InstanceDir) || !strings.Contains(after, "9007199254740993") || get(t, guide) != statusGuide {
-		t.Fatal("installer mismatch")
+	var installed struct {
+		Servers map[string]struct {
+			Command string   `json:"command"`
+			Args    []string `json:"args"`
+		} `json:"mcpServers"`
+		Other int64 `json:"other"`
+	}
+	if err := json.Unmarshal([]byte(after), &installed); err != nil {
+		t.Fatal(err)
+	}
+	entry := installed.Servers["octact"]
+	if entry.Command != m.Binary || !slices.Equal(entry.Args, []string{"mcp", "--instance-dir", m.InstanceDir}) {
+		t.Fatal("wrong installed command or arguments")
+	}
+	if installed.Other != 9007199254740993 || !slices.Equal(installed.Servers["keep"].Args, []string{"中文"}) {
+		t.Fatal("unrelated settings changed")
+	}
+	if get(t, guide) != statusGuide {
+		t.Fatal("wrong installed skill")
 	}
 	if c := m.List()[0]; !c.MCPInstalled || !c.SkillsInstalled || c.Error != "" || c.SkillsDir != dir {
 		t.Fatal(c)
