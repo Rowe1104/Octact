@@ -1,6 +1,6 @@
 # Octact CLI 操作参考
 
-这里是命令示例。客户端可安装的五份标准 Skill 随程序内置。示例假设 `octact` 在 PATH 中，Windows 请改用 `.\octact-cli.exe`。
+Apple Silicon 实验版请直接查看 [Darwin arm64 实验接入](#darwin-arm64-实验接入)。以下完整命令示例适用于 Windows 和 Linux。客户端可安装的五份标准 Skill 随程序内置。示例假设 `octact` 在 PATH 中，Windows 请改用 `.\octact-cli.exe`。
 
 ## 连接和验证
 
@@ -51,6 +51,30 @@ Windows 示例使用 CLI 的绝对路径。已有旧版接入时，先备份客�
 ```
 
 更多示例见[本机 API 和 MCP](../architecture/protocol-and-mcp.md)。
+
+## Darwin arm64 实验接入
+
+先按[构建指南](../development/build.md#darwin-arm64-实验-cli)启动和配对。[只读 stdio](../architecture/protocol-and-mcp.md#darwin-arm64-只读-stdio) 仅提供 `hosts_list` 和 `host_status`。在客户端核对可执行文件绝对路径与 `setup --prompt` 给出的参数。不要把运行令牌或连接码写入客户端配置。
+
+本机 Orca 的 `orca skills install --help` 说明共享目录为 `~/.agents/skills`。`orca mcp list --help` 说明如何列出服务器，未给出用户可写的配置文件路径。下例仅演示在隔离目录中合并兼容 `mcpServers` 的 JSON 与安装一份 [octact-lan-status](../../skills/experimental/octact-lan-status/SKILL.md)。实际客户端是否读取配置与指南须单独验证。
+
+```sh
+(
+  set -eu
+  lab=$(mktemp -d)
+  lab=$(cd "$lab" && pwd -P)
+  export HOME="$lab" OCTACT_SETUP_HOME="$lab" OCTACT_HOME="$lab/instance"
+  export OCTACT_ORCA_MCP_CONFIG="$lab/orca-test.json"
+  printf '%s\n' '{"mcpServers":{}}' > "$OCTACT_ORCA_MCP_CONFIG"
+  octact setup --list
+  octact setup --agent orca
+  octact setup --list
+  octact setup --remove orca
+  octact setup --list
+)
+```
+
+仅支持 `orca`。安装和撤回须显式指定规范绝对路径。使用 `OCTACT_SETUP_HOME` 时，配置路径须在该目录下，Skills 也以该目录为根。单独导出用 `octact setup --skills-dir <目录>`。配置备份应按敏感文件保护。修改过的同名条目会阻止覆盖与撤回。自改指南保留并报告错误，MCP 条目可能已经移除，须回读确认。检查后清理示例临时目录。
 
 ## 跨进程浏览器示例
 

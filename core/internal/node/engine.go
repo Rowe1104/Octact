@@ -28,6 +28,7 @@ import (
 	"octact/core/internal/audit"
 	"octact/core/internal/config"
 	"octact/core/internal/localapi"
+	"octact/core/internal/mcp"
 	"octact/core/internal/protocol"
 	"octact/core/internal/setup"
 	"octact/core/internal/statusdiag"
@@ -277,9 +278,7 @@ func (e *Engine) Start(parent context.Context) error {
 	}
 	// Publish the dialer before the local API can accept its first request.
 	if e.lan != nil {
-		e.dialer = &transport.PeerDialer{LANDial: func(ctx context.Context, addr string) (net.Conn, error) {
-			return e.lan.DialLAN(ctx, e.addr, addr)
-		}}
+		e.dialer = e.lanDialer()
 	} else {
 		e.direct = newChanListener(ln.Addr())
 		e.directSlots = make(chan struct{}, 16)
@@ -469,6 +468,15 @@ type Status struct {
 
 type peerStatus = protocol.PeerStatus
 
+func validStatusText(fields ...string) bool {
+	for _, field := range fields {
+		if !utf8.ValidString(field) || strings.ContainsRune(field, utf8.RuneError) {
+			return false
+		}
+	}
+	return true
+}
+
 func (e *Engine) localStatus() (Status, error) {
 	c := e.store.Settings()
 	active := e.ActiveSessions()
@@ -486,6 +494,9 @@ func (e *Engine) localStatus() (Status, error) {
 	}
 	if runtime.GOOS == "windows" {
 		shell = "cmd.exe"
+	}
+	if e.lan != nil && !validStatusText(shell, hostname, e.version) {
+		return Status{}, protocol.ErrEncoding
 	}
 	etConn := e.mesh != nil && e.mesh.Connected()
 	meshIP := ""
@@ -889,6 +900,10 @@ func (pc *peerClient) probeStatus(parent context.Context, deadline time.Time, na
 					statusdiag.Body(end.Sub(bodyStart), valid, trial.Err() != nil)
 				}
 			}
+			if valid && e.lan != nil && !validStatusText(status.Name, status.Hostname, status.OS, status.Arch, status.Shell, status.Version, status.MeshIP) {
+				stop()
+				return Status{}, "", protocol.ErrEncoding
+			}
 			if valid && status.NodeID != h.NodeID {
 				t.Mark("mismatch")
 				stop()
@@ -988,6 +1003,9 @@ type Entry struct {
 
 func (e *Engine) listHosts(ctx context.Context, source string, ping bool) ([]Entry, error) {
 	local, err := e.localStatus()
+	if err == protocol.ErrEncoding {
+		return nil, err
+	}
 	if err != nil {
 		return nil, errors.New("ERR_STATUS")
 	}
@@ -1177,7 +1195,7 @@ func (e *Engine) dispatch(ctx context.Context, source, action string, data json.
 		e.log.RecordTimed(trace, direction, source, hostID, action, time.Since(start), code)
 	}()
 
-	if ports.StatusOnly(e.native) && !slices.Contains(protocol.StatusMethods(), action) {
+	if ports.StatusOnly(e.native) && (!slices.Contains(protocol.StatusMethods(), action) || source == "mcp" && !mcp.StatusAllowed(action)) {
 		return nil, protocol.ErrUnavailable
 	}
 
@@ -1534,6 +1552,9 @@ func (e *Engine) executeLocal(ctx context.Context, action string, data json.RawM
 	switch action {
 	case "host_status":
 		v, err := e.localStatus()
+		if err == protocol.ErrEncoding {
+			return nil, err
+		}
 		if err != nil {
 			return nil, errors.New("ERR_STATUS")
 		}

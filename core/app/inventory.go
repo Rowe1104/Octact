@@ -88,14 +88,24 @@ func runSetup(h ports.Host, args []string, out io.Writer) error {
 		return err
 	}
 	enc := json.NewEncoder(out)
+	limited := ports.StatusOnly(h)
 	if mode == "--skills-dir" {
-		n, err := setup.Export(value)
+		export := setup.Export
+		if limited {
+			export = setup.ExportStatus
+		}
+		n, err := export(value)
 		if err != nil {
 			return err
 		}
 		return enc.Encode(map[string]any{"skills_dir": value, "skills_written": n})
 	}
-	m, err := setup.CurrentFor(h)
+	var m setup.Manager
+	if limited {
+		m, err = setup.CurrentStatus()
+	} else {
+		m, err = setup.CurrentFor(h)
+	}
 	if err != nil {
 		return err
 	}
@@ -103,6 +113,8 @@ func runSetup(h ports.Host, args []string, out io.Writer) error {
 		if def, err := config.DefaultHome(); err != nil || !sameCleanPath(dir, def) {
 			m.InstanceDir = dir
 		}
+	} else if limited {
+		return err
 	}
 	switch mode {
 	case "--list":

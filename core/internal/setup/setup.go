@@ -11,7 +11,6 @@ import (
 	"sync"
 
 	"octact/core/internal/mcp"
-	"octact/skills"
 )
 
 type Manager struct {
@@ -19,6 +18,7 @@ type Manager struct {
 	Locale                    string
 	RequireDetected           bool // Desktop writes recheck detection under the setup lock.
 	codex, claude, orca       string
+	statusOnly                bool
 }
 
 type Client struct {
@@ -54,8 +54,14 @@ var lock sync.Mutex
 var ErrParams = errors.New("ERR_INVALID_PARAMS")
 
 // Current uses the running binary unless the host has a stable public entry.
-func Current() (Manager, error) { return CurrentFor(nil) }
-func CurrentFor(host any) (Manager, error) {
+func Current() (Manager, error)            { return CurrentFor(nil) }
+func CurrentFor(host any) (Manager, error) { return currentFor(host, false) }
+
+// CurrentStatus targets an explicit JSON file and a single read-only guide.
+// The Orca CLI documents a shared skills directory, but no writable MCP path.
+func CurrentStatus() (Manager, error) { return currentFor(nil, true) }
+
+func currentFor(host any, statusOnly bool) (Manager, error) {
 	bin, err := os.Executable()
 	if err != nil {
 		return Manager{}, err
@@ -63,12 +69,26 @@ func CurrentFor(host any) (Manager, error) {
 	if platform, ok := host.(interface{ ClientExecutable(string) string }); ok {
 		bin = platform.ClientExecutable(bin)
 	}
-	m := Manager{Home: os.Getenv("OCTACT_SETUP_HOME"), Binary: bin}
-	if m.Home == "" {
+	m := Manager{Home: os.Getenv("OCTACT_SETUP_HOME"), Binary: bin, statusOnly: statusOnly}
+	sandboxed := m.Home != ""
+	if !sandboxed {
 		m.Home, err = os.UserHomeDir()
 		if err != nil {
 			return Manager{}, err
 		}
+	}
+	if statusOnly {
+		m.orca = os.Getenv("OCTACT_ORCA_MCP_CONFIG")
+		if m.orca != "" && filepath.Clean(m.orca) != m.orca {
+			return Manager{}, ErrParams
+		}
+		if m.orca != "" && sandboxed {
+			rel, err := filepath.Rel(m.Home, m.orca)
+			if err != nil || !filepath.IsLocal(rel) {
+				return Manager{}, ErrParams
+			}
+		}
+	} else if !sandboxed {
 		m.codex = os.Getenv("CODEX_HOME")
 		m.claude = os.Getenv("CLAUDE_CONFIG_DIR")
 		m.orca = os.Getenv("OCTACT_ORCA_MCP_CONFIG")
@@ -85,6 +105,13 @@ func exists(path string) bool { _, err := os.Lstat(path); return err == nil }
 
 func (m Manager) clients() []Client {
 	home := func(s string) string { return filepath.Join(m.Home, filepath.FromSlash(s)) }
+	if m.statusOnly {
+		c := Client{ID: "orca", Name: "Orca", ConfigPath: m.orca, SkillsDir: home(".agents/skills"), Detected: m.orca != "" && exists(m.orca)}
+		if m.orca == "" {
+			c.Error = "Set OCTACT_ORCA_MCP_CONFIG to an absolute JSON path."
+		}
+		return []Client{c}
+	}
 	codex := m.codex
 	if codex == "" {
 		codex = home(".codex")
@@ -135,25 +162,31 @@ func (m Manager) List() []Client {
 	clients := m.clients()
 	for i := range clients {
 		c := &clients[i]
-		raw, _, installed, err := m.config(*c, false)
-		if err != nil {
-			c.Error = diagnostic(err)
-			if errors.Is(err, errConfig) {
-				c.ErrorLine = syntaxLine(c.ID, raw)
+		if c.ConfigPath != "" {
+			raw, _, installed, err := m.config(*c, false)
+			if err != nil {
+				c.Error = diagnostic(err)
+				if errors.Is(err, errConfig) {
+					c.ErrorLine = syntaxLine(c.ID, raw)
+				}
 			}
+			c.MCPInstalled = installed
 		}
-		c.MCPInstalled = installed
-		legacy, legacyErr := read(filepath.Join(c.SkillsDir, legacySkill, "SKILL.md"))
+		var legacy []byte
+		var legacyErr error
+		if !m.statusOnly {
+			legacy, legacyErr = read(filepath.Join(c.SkillsDir, legacySkill, "SKILL.md"))
+		}
 		hasManaged := managedLegacy(legacy)
 		c.SkillsInstalled = legacyErr == nil && !hasManaged
-		for _, s := range skills.All() {
+		for _, s := range m.guides() {
 			data, err := read(filepath.Join(c.SkillsDir, s.Name, "SKILL.md"))
 			current := err == nil && string(data) == s.Content
 			c.SkillsInstalled = c.SkillsInstalled && current
 			hasManaged = hasManaged || current || managedPrevious(s.Name, data)
 		}
 		// Even a partial uninstall can leave managed files to clean up.
-		c.CanRemoveSkills = hasManaged && c.Detected && c.Error == "" && !installed && !m.sharedInUse(*c)
+		c.CanRemoveSkills = hasManaged && c.Detected && c.Error == "" && !c.MCPInstalled && !m.sharedInUse(*c)
 	}
 	return clients
 }
@@ -170,6 +203,10 @@ func diagnostic(err error) string {
 
 func (m Manager) Prompt() string {
 	args, _ := json.Marshal(m.args())
+	if m.statusOnly {
+		bin, _ := json.Marshal(m.Binary)
+		return fmt.Sprintf("实验版只读 stdio，command 为 %s，args 为 %s。用 setup --list 核对 OCTACT_ORCA_MCP_CONFIG 显式指定的 JSON 路径与共享 Skills 目录。仅经授权执行 setup --agent orca。回读配置后，在客户端用 hosts_list 核验接入，勿输出凭据。", bin, args)
+	}
 	var env string
 	if m.InstanceDir != "" {
 		env = " OCTACT_HOME=" + m.InstanceDir
@@ -187,18 +224,25 @@ func (m Manager) Prompt() string {
 }
 
 func (m Manager) Status(url string) map[string]any {
-	tools, res, prompts := mcp.Catalog()
+	tools, res, prompts := mcp.Catalog(m.statusOnly)
+	toml := m.toml()
+	if m.statusOnly {
+		url, toml = "", ""
+	}
 	snippet, _ := json.MarshalIndent(map[string]any{"mcpServers": map[string]any{"octact": m.entry()}}, "", "  ")
 	cmd := append([]string{m.Binary}, m.args()...)
 	return map[string]any{"binary_path": m.Binary, "mcp_command": cmd, "mcp_http_url": url,
-		"ai_install_prompt": m.Prompt(), "mcp_json_snippet": string(snippet), "mcp_toml_snippet": m.toml(),
-		"tools": tools, "resources": res, "prompts": prompts, "skills": skills.All(), "clients": m.List()}
+		"ai_install_prompt": m.Prompt(), "mcp_json_snippet": string(snippet), "mcp_toml_snippet": toml,
+		"tools": tools, "resources": res, "prompts": prompts, "skills": m.guides(), "clients": m.List()}
 }
 
 func (m Manager) Change(req Request, remove bool) (Response, error) {
 	lock.Lock()
 	defer lock.Unlock()
 	if !filepath.IsAbs(m.Home) || !filepath.IsAbs(m.Binary) || m.InstanceDir != "" && (!filepath.IsAbs(m.InstanceDir) || filepath.Clean(m.InstanceDir) != m.InstanceDir) || !remove && !req.InstallMCP && !req.InstallSkills {
+		return Response{}, ErrParams
+	}
+	if m.statusOnly && (req.Agent != "orca" || m.orca == "") {
 		return Response{}, ErrParams
 	}
 	var response Response
@@ -248,7 +292,7 @@ func (m Manager) change(c Client, req Request, remove bool, r *Result) error {
 		}
 	}
 	if !remove && req.InstallSkills {
-		if err := writeSkills(c.SkillsDir, false, r); err != nil {
+		if err := m.writeSkills(c.SkillsDir, false, r); err != nil {
 			return err
 		}
 	}
@@ -265,7 +309,7 @@ func (m Manager) change(c Client, req Request, remove bool, r *Result) error {
 	if m.sharedInUse(c) {
 		return nil
 	}
-	return writeSkills(c.SkillsDir, true, r)
+	return m.writeSkills(c.SkillsDir, true, r)
 }
 
 // Recheck the other clients before removal, even if the UI already
@@ -284,7 +328,10 @@ func (m Manager) sharedInUse(c Client) bool {
 	return false
 }
 
-func Export(dir string) (int, error) {
+func Export(dir string) (int, error)       { return Manager{}.export(dir) }
+func ExportStatus(dir string) (int, error) { return Manager{statusOnly: true}.export(dir) }
+
+func (m Manager) export(dir string) (int, error) {
 	lock.Lock()
 	defer lock.Unlock()
 	if strings.TrimSpace(dir) == "" {
@@ -295,6 +342,6 @@ func Export(dir string) (int, error) {
 		return 0, err
 	}
 	var r Result
-	err = writeSkills(dir, false, &r)
+	err = m.writeSkills(dir, false, &r)
 	return r.SkillsWritten, err
 }

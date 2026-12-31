@@ -138,7 +138,7 @@ func (m Manager) patchJSON(data []byte, remove bool) ([]byte, bool, error) {
 	// remove a different instance, a disabled entry or an ambiguous object.
 	if found {
 		fields, err := rawObject(prev)
-		if err != nil || json.Unmarshal(prev, &cfg) != nil || cfg.Command != m.Binary ||
+		if err != nil || m.statusOnly && len(fields) != 2 || json.Unmarshal(prev, &cfg) != nil || cfg.Command != m.Binary ||
 			!reflect.DeepEqual(cfg.Args, m.args()) || cfg.Disabled || fields["command"] == nil ||
 			fields["args"] == nil || fields["url"] != nil || fields["serverUrl"] != nil ||
 			fields["disabled"] != nil && string(fields["disabled"]) != "false" {

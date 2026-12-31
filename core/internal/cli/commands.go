@@ -15,6 +15,8 @@ import (
 func StatusUsage() string {
 	return `Octact experimental LAN status CLI
   serve [--listen <local IPv4:port>]  Start in the foreground
+  mcp [--instance-dir <absolute path>]  Serve read-only status over stdio
+  setup [--list | --agent orca | --remove orca | --skills-dir <dir> | --prompt]
   hosts [list | add - [--alias <name>] | rm <host> | code]
   status [host]
   audit [--host <alias>] [--action <act>] [--limit <1..2000>] [--export jsonl|csv]
@@ -32,7 +34,16 @@ func CheckStatusCommand(args []string) error {
 		return protocol.ErrParams
 	}
 	switch args[0] {
-	case "serve", "status", "audit", "reset-token":
+	case "setup":
+		mode, value, err := Setup(args[1:])
+		if err != nil {
+			return err
+		}
+		if (mode == "--agent" || mode == "--remove") && value != "orca" {
+			return protocol.ErrUnavailable
+		}
+		return nil
+	case "serve", "status", "audit", "reset-token", "mcp":
 		return nil
 	case "hosts":
 		if len(args) > 2 && args[1] == "add" && args[2] != "-" {

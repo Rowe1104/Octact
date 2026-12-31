@@ -165,9 +165,16 @@ func removeSkill(path string, expected []byte) error {
 	return nil
 }
 
-func writeSkills(dir string, remove bool, r *Result) error {
+func (m Manager) guides() []skills.Skill {
+	if m.statusOnly {
+		return skills.StatusOnly()
+	}
+	return skills.All()
+}
+
+func (m Manager) writeSkills(dir string, remove bool, r *Result) error {
 	var preserved error
-	for _, s := range skills.All() {
+	for _, s := range m.guides() {
 		path := filepath.Join(dir, s.Name, "SKILL.md")
 		old, err := read(path)
 		if err != nil {
@@ -189,7 +196,7 @@ func writeSkills(dir string, remove bool, r *Result) error {
 		}
 	}
 	// A conflicting destination must never cost the user their old copy.
-	if preserved != nil && !remove {
+	if m.statusOnly || preserved != nil && !remove {
 		return preserved
 	}
 	path := filepath.Join(dir, legacySkill, "SKILL.md")

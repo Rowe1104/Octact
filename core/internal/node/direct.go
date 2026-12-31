@@ -16,8 +16,15 @@ import (
 // ServeMCP selects one backend for the lifetime of a stdio session. Direct
 // sessions never start LAN, an API listener, or an inbound mesh instance.
 func (e *Engine) ServeMCP(ctx context.Context, in io.ReadCloser, out io.Writer) error {
-	if ports.StatusOnly(e.native) || e.lan != nil {
+	limited := ports.StatusOnly(e.native)
+	// Neither restriction may be used without the other. In particular, a
+	// missing LAN adapter must not select the unrestricted dialer.
+	if limited != (e.lan != nil) {
 		return protocol.ErrUnavailable
+	}
+	serve := mcp.Serve
+	if limited {
+		serve = mcp.ServeStatus
 	}
 	_, running, err := localapi.Running(ctx, e.native, e.dir)
 	if err != nil {
@@ -26,7 +33,7 @@ func (e *Engine) ServeMCP(ctx context.Context, in io.ReadCloser, out io.Writer) 
 	if running {
 		// A desktop restart rotates the endpoint and token. Resolve before each
 		// request, never retry a possibly completed operation.
-		return mcp.Serve(ctx, in, out, e.version, func(ctx context.Context, source, name string, args json.RawMessage) (json.RawMessage, error) {
+		return serve(ctx, in, out, e.version, func(ctx context.Context, source, name string, args json.RawMessage) (json.RawMessage, error) {
 			rt, err := localapi.Client(e.native, e.dir)
 			if err != nil {
 				return nil, protocol.Code("ERR_NODE_UNREACHABLE")
@@ -45,15 +52,24 @@ func (e *Engine) ServeMCP(ctx context.Context, in io.ReadCloser, out io.Writer) 
 	}
 	e.store = store
 	session, cancel := context.WithCancel(ctx)
+	defer cancel()
 	e.ctx = session
 	cfg := store.Settings()
-	e.mesh = transport.NewMeshSupervisor(session, cfg.NodeID, nil, e.networkPort())
-	if cfg.EasyTierEnabled {
-		e.mesh.StartClient(transport.MeshConfig{Hostname: cfg.Name, RelayPeers: cfg.RelayPeers})
+	if limited {
+		e.addr, err = e.lan.LANSource(cfg.ListenAddr)
+		if err != nil || e.addr == "" {
+			return config.ErrInvalid
+		}
+		e.dialer = e.lanDialer()
+	} else {
+		e.mesh = transport.NewMeshSupervisor(session, cfg.NodeID, nil, e.networkPort())
+		if cfg.EasyTierEnabled {
+			e.mesh.StartClient(transport.MeshConfig{Hostname: cfg.Name, RelayPeers: cfg.RelayPeers})
+		}
+		e.dialer = transport.DefaultPeerDialer(e.mesh)
+		e.watchNetwork(session)
 	}
-	e.dialer = transport.DefaultPeerDialer(e.mesh)
-	e.watchNetwork(session)
-	err = mcp.Serve(session, in, out, e.version, func(ctx context.Context, source, name string, args json.RawMessage) (json.RawMessage, error) {
+	err = serve(session, in, out, e.version, func(ctx context.Context, source, name string, args json.RawMessage) (json.RawMessage, error) {
 		v, err := e.dispatch(ctx, source, name, args)
 		if err != nil {
 			return nil, err
@@ -63,6 +79,8 @@ func (e *Engine) ServeMCP(ctx context.Context, in io.ReadCloser, out io.Writer) 
 	cancel()
 	e.closeAllResources()
 	e.clearPeerPools()
-	e.mesh.Close()
+	if e.mesh != nil {
+		e.mesh.Close()
+	}
 	return err
 }
