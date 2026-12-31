@@ -44,6 +44,7 @@ type blockSession struct {
 	writer           *blockFile
 	done, committed  bool
 	endTransfer      func()
+	verifiedPeer     string
 }
 
 type blockTable struct {
@@ -57,6 +58,7 @@ func (e *Engine) finishBlocks(s *blockSession, err error) error {
 		return err
 	}
 	s.done = true
+	defer e.activity.blocks.Add(-1)
 	if s.endTransfer != nil {
 		s.endTransfer()
 		s.endTransfer = nil
@@ -88,6 +90,9 @@ func (e *Engine) finishBlocks(s *blockSession, err error) error {
 	code := ""
 	if err != nil {
 		code = err.Error()
+	}
+	if err == nil {
+		e.succeeded(s.verifiedPeer, "fs_transfer", nil)
 	}
 	e.log.Record(audit.DirectionInbound, s.source, "local", "fs_transfer", time.Since(s.started), code)
 	return err
@@ -154,6 +159,9 @@ func (e *Engine) startBlocks(w http.ResponseWriter, r *http.Request) {
 	}
 	defer s.mu.Unlock()
 	s.endTransfer = e.inbound.startTransfer(r)
+	if e.showWindow != nil && verifiedCaller(r) {
+		s.verifiedPeer = r.Header.Get("X-Octact-Peer")
+	}
 	if q.Download {
 		s.reader, s.plan, err = planSource(r.Context(), q.Path)
 		if q.Plan.Chunk == 64<<10 {

@@ -83,8 +83,9 @@ func (s *Surface) Run(ctx context.Context, html []byte, receive func(string)) er
 	stopStartup := context.AfterFunc(ctx, end)
 	frame, _ := json.Marshal(struct {
 		*ports.WindowState
-		Version string `json:"Version,omitempty"`
-	}{s.frame, s.frame.Version})
+		Version    string `json:"Version,omitempty"`
+		Background bool   `json:"Background,omitempty"`
+	}{s.frame, s.frame.Version, s.frame.Background})
 	if e = send(w, frame); e == nil {
 		e = send(w, html)
 	}

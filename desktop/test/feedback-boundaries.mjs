@@ -435,7 +435,7 @@ export async function verifyFeedbackBoundaries({
     async () => {
       await fresh("设置");
       await secret.fill("draft-fixture");
-      await page.getByRole("switch").click();
+      await page.locator("#settings-mesh").getByRole("switch").click();
       await queue("settings_update", {
         hold: "toggle",
         fail: "ERR_INVALID_CONFIG",
@@ -443,7 +443,7 @@ export async function verifyFeedbackBoundaries({
       await save.click();
       await reenter();
       await release("toggle");
-      await page.getByRole("switch").click();
+      await page.locator("#settings-mesh").getByRole("switch").click();
       assert.ok(await secret.evaluate((el) => !el.value));
       assert.deepEqual(await writes(), [["easytier_enabled"]]);
     },
@@ -654,7 +654,7 @@ export async function verifyFeedbackBoundaries({
     "H. restored mesh switch remains restored across navigation",
     async () => {
       await fresh("设置");
-      const toggle = page.getByRole("switch");
+      const toggle = page.locator("#settings-mesh").getByRole("switch");
       await toggle.click();
       await queue("settings_update", { fail: "ERR_BUSY" });
       await save.click();
@@ -795,7 +795,7 @@ export async function verifyFeedbackBoundaries({
         if (edit === "generate") await button("生成新随机密钥").click();
         if (edit === "type") await secret.fill("new-fixture");
         if (edit === "toggle") {
-          const toggle = page.getByRole("switch");
+          const toggle = page.locator("#settings-mesh").getByRole("switch");
           await toggle.click();
           await toggle.click();
         }

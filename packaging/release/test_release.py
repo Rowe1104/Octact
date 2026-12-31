@@ -281,6 +281,24 @@ class WindowsFinish(unittest.TestCase):
         self.assertIn("CloseApplications=no", cli)
         self.assertIn("RestartApplications=no", desktop)
 
+    def test_login_entry_ownership(self):
+        text = Path("packaging/windows/setup.iss").read_text(encoding="utf-8")
+        desktop = text.split('[Code]\n#if Edition == "desktop"')[1].split("#endif")[0]
+        self.assertIn("CurUninstallStep <> usUninstall", desktop)
+        self.assertIn("CompareText(Command,", desktop)
+        self.assertIn("""Octact.exe') + '" --autostart""", desktop)
+        self.assertIn("RegDeleteValue(HKCU, Key, 'Octact')", desktop)
+        self.assertNotIn("RegWrite", text)
+        for arch in ("amd64", "arm64"):
+            self.assertEqual(set(installers.control_files("cli", "dev", arch)), {"control"})
+            scripts = installers.control_files("desktop", "dev", arch)
+            for name in ("postinst", "postrm"):
+                self.assertEqual(installers.file_mode(name), 0o755)
+                self.assertTrue(scripts[name].startswith(b"#!/bin/sh\nset -eu\n"))
+                self.assertNotIn(b"/home/", scripts[name])
+            self.assertIn(b"if [ ! -L login ]", scripts["postinst"])
+            self.assertIn(b"remove|purge", scripts["postrm"])
+
     def test_setup_readback(self):
         info = installers.binding("desktop", "dev", "a"*40, "amd64")
         header = b"MZ" + bytes(58) + (64).to_bytes(4, "little") + b"PE\0\0"

@@ -15,7 +15,7 @@ var digest string
 
 func main() {
 	// A stale CLI or MCP command must not open a modal dialog or start a node.
-	if len(os.Args) != 1 && (len(os.Args) != 3 || os.Args[1] != "--instance-dir" || !filepath.IsAbs(os.Args[2])) {
+	if len(os.Args) != 1 && !(len(os.Args) == 2 && os.Args[1] == "--autostart") && (len(os.Args) != 3 || os.Args[1] != "--instance-dir" || !filepath.IsAbs(os.Args[2])) {
 		fmt.Fprintln(os.Stderr, "Use octact-cli.exe for command-line arguments.")
 		os.Exit(2)
 	}

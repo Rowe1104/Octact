@@ -84,6 +84,7 @@ func (e *Engine) startSync(w http.ResponseWriter, r *http.Request) {
 	}
 	defer s.mu.Unlock()
 	s.endTransfer = e.inbound.startTransfer(r)
+	s.verifiedPeer = r.Header.Get("X-Octact-Peer")
 	z := syncReply{ID: s.id}
 	link := s.link
 	if q.Download {
@@ -133,6 +134,7 @@ func (e *Engine) reserveBlock(s *blockSession) bool {
 		return false
 	}
 	s.mu.Lock()
+	e.activity.blocks.Add(1)
 	e.blocks.slots <- struct{}{}
 	e.blocks.items[s.id] = s
 	return true

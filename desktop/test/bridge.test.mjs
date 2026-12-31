@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { connect, onUpdate } from "../src/bridge/native.ts";
+import { connect, onUpdate, onPreferences } from "../src/bridge/native.ts";
 import { checkSetup, toolGroups, parse } from "../src/bridge/schema.ts";
 import { demo, createDemo } from "../src/bridge/demo.ts";
 import { getLocalePreference, setLocalePreference } from "../src/i18n.ts";
@@ -220,6 +220,61 @@ test("new tools remain visible, unknown categories are grouped", () => {
     tools: [{ name: "new_tool", category: "new" }],
   });
   assert.deepEqual(toolGroups(data), [{ label: "其他", tools: ["new_tool"] }]);
+});
+
+test("desktop preferences are typed, window-only and cannot supply a URL", async () => {
+  const { win, runtime, sent, reply } = fixture();
+  const call = connect(win, runtime);
+  const result = await createDemo()("preferences_status");
+  const seen = [];
+  const off = onPreferences((status) => seen.push(status));
+  const event = "window:preferences";
+  reply({ event, result, nonce: "wrong" });
+  reply({ event, result }, {});
+  for (const patch of [
+    { revision: -1 },
+    { autostart_access: "ok?" },
+    { activity: "paused" },
+    { star_prompt: undefined },
+    { auto_check: 1 },
+  ]) {
+    reply({ event, result: { ...result, ...patch } });
+    assert.throws(
+      () => parse("preferences_status", { ...result, ...patch }),
+      /ERR_LOCAL_API/,
+    );
+  }
+  reply({ event, result });
+  off();
+  reply({ event, result });
+  assert.deepEqual(seen, [result]);
+  for (const [op, args] of [
+    ["preferences_status", {}],
+    ["set_autostart", { enabled: true }],
+    ["set_auto_check", { enabled: false }],
+    ["snooze_update", { version: "v0.6.0" }],
+    ["claim_prompt", { kind: "star" }],
+    ["claim_prompt", { kind: "auto_check" }],
+    ["open_github", {}],
+  ]) {
+    const pending = call(op, args);
+    const sentMessage = sent.at(-1);
+    assert.equal(sentMessage.url, "window:" + op.replaceAll("_", "-"));
+    assert.deepEqual(sentMessage.args, args);
+    assert.equal(sentMessage.authorization, "Bearer " + runtime.token);
+    reply({ id: sentMessage.id, result });
+    assert.deepEqual(await pending, result);
+  }
+  const before = sent.length;
+  for (const [op, args] of [
+    ["set_autostart", { enabled: "false" }],
+    ["set_auto_check", { enabled: true, mesh_name: "draft" }],
+    ["claim_prompt", { kind: "update" }],
+    ["open_github", { url: "untrusted" }],
+    ["snooze_update", { version: "v0.6.0-rc.1" }],
+  ])
+    await assert.rejects(call(op, args), /ERR_INVALID_REQUEST/);
+  assert.equal(sent.length, before);
 });
 
 test("authenticated update events reject wrong origin, nonce and invalid progress", async () => {

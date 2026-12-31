@@ -47,6 +47,9 @@ const paths = {
   book: "M12 6Q8 3 2 4v15q6-1 10 2 4-3 10-2V4q-6-1-10 2v15",
   bolt: "M13 2 4 14h7l-1 8 9-12h-7l1-8z",
   spinner: "M12 3a9 9 0 1 0 9 9",
+  star: "m12 2 3 6.5 7 .9-5.2 5 1.3 7-6.1-3.5-6.1 3.5 1.3-7-5.2-5 7-.9z",
+  external:
+    "M14 4h6v6m0-6L10 14m0-9H5a1 1 0 0 0-1 1v13a1 1 0 0 0 1 1h13a1 1 0 0 0 1-1v-5",
 };
 export type IconName = keyof typeof paths;
 export function Icon({ name, size = 16 }: { name: IconName; size?: number }) {

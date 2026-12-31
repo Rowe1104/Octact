@@ -337,10 +337,14 @@ func TestWebSurfaceDeliverPressureAndQuit(t *testing.T) {
 	update := func(i int) string {
 		return fmt.Sprintf(`{"event":"window:update","nonce":"test","result":{"revision":%d,"state":"downloading","current":"v0.4.0","downloaded_bytes":%d,"total_bytes":1024,"percent":50,"bytes_per_sec":1,"immutable_unverified":false,"installer_started":false},"v":1}`, i, i)
 	}
+	prefs := func(i int) string {
+		return fmt.Sprintf(`{"event":"window:preferences","nonce":"test","result":{"revision":%d,"activity":"idle"},"v":1}`, i)
+	}
 	const burst = 1024
 	for i := 1; i <= burst; i++ {
 		s.Deliver(inbound(i))
 		s.Deliver(update(i))
+		s.Deliver(prefs(i))
 		s.Deliver("window:rounded:css")
 		s.Deliver([]string{"window:normal", "window:maximized"}[i%2])
 		if i%8 == 1 {
@@ -352,7 +356,8 @@ func TestWebSurfaceDeliverPressureAndQuit(t *testing.T) {
 		}
 	}
 	s.Deliver(update(1)) // late old revision
-	want = append(want, inbound(burst), update(burst), "window:rounded:css", "window:normal")
+	s.Deliver(prefs(1))
+	want = append(want, inbound(burst), update(burst), prefs(burst), "window:rounded:css", "window:normal")
 	if len(got) != 0 || len(s.deliverQueue) != len(want) || s.tray.force.Load() {
 		t.Fatalf("stopped pump got=%d queue=%d want=%d force=%v", len(got), len(s.deliverQueue), len(want), s.tray.force.Load())
 	}
@@ -376,9 +381,13 @@ func TestWebSurfaceDeliverPressureAndQuit(t *testing.T) {
 		}
 	}
 	pump()
-	t.Logf("paused burst: %d state notifications, %d FIFO replies, %d final snapshots", burst*4+1, len(want)-snapshotKinds, snapshotKinds)
+	s.Deliver(prefs(1))
+	if len(s.deliverQueue) != 0 {
+		t.Fatal("late preference event after draining")
+	}
+	t.Logf("paused burst: %d state notifications, %d FIFO replies, %d final snapshots", burst*5+2, len(want)-snapshotKinds, snapshotKinds)
 
-	// Model the worst admission race: all workers complete, four independent
+	// Model the worst admission race: all workers complete, five independent
 	// snapshots arrive, then the STA has one synchronous validation reply.
 	id := burst
 	for range deliverQueueCap - app.DesktopConcurrency - snapshotKinds {
@@ -394,7 +403,7 @@ func TestWebSurfaceDeliverPressureAndQuit(t *testing.T) {
 		s.Deliver(reply(id))
 		want = append(want, reply(id))
 	}
-	for _, msg := range []string{inbound(1), update(burst + 1), "window:maximized", "window:rounded:css"} {
+	for _, msg := range []string{inbound(1), update(burst + 1), prefs(burst + 1), "window:maximized", "window:rounded:css"} {
 		s.Deliver(msg)
 		want = append(want, msg)
 	}

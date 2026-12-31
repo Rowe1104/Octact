@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import { api, Copy, Icon, Modal, describe, useI18n } from "./common.tsx";
 import { onUpdate } from "./bridge/native.ts";
+import { OptionSwitch, type DesktopOptions } from "./desktop-options.tsx";
 import type { UpdateAction, UpdateStatus } from "./bridge/schema.ts";
 import { BusyLabel, Spinner, useDelayedFlag } from "./feedback.tsx";
 import { describeUpdateError, type Locale } from "./i18n.ts";
 
-function formatUpdateFailure(err: unknown, locale: Locale) {
+export function formatUpdateFailure(err: unknown, locale: Locale) {
   return err instanceof Error && err.message.startsWith("ERR_UPDATE_")
     ? describeUpdateError(err.message, locale)
     : describe(err, locale);
@@ -23,6 +24,7 @@ const CANCEL_TIMEOUT_MS = 10_000;
 
 export function useUpdater() {
   const [status, set] = useState<UpdateStatus>();
+  const [deferred, defer] = useState<number>();
   type Request = { action: UpdateAction };
   const [pending, setPending] = useState<Request | null>(null),
     [failure, fail] = useState<{ raw: unknown; cancel?: boolean }>();
@@ -103,6 +105,8 @@ export function useUpdater() {
   }
   return {
     status,
+    deferred: status?.revision === deferred,
+    postpone: () => defer(status?.revision),
     pending: !!pending,
     pendingAction,
     pendingLoading,
@@ -115,11 +119,13 @@ export type Updater = ReturnType<typeof useUpdater>;
 
 export function UpdatePanel({
   updater,
+  options,
   version,
   arch,
   peers,
 }: {
   updater: Updater;
+  options: DesktopOptions;
   version?: string;
   arch?: string;
   peers: number;
@@ -134,7 +140,7 @@ export function UpdatePanel({
     failure,
     act,
   } = updater;
-  const [confirm, ask] = useState(false);
+  const [confirmedRevision, ask] = useState<number>();
   const state = s?.state ?? "idle",
     available = state === "available",
     ready = state === "ready",
@@ -149,10 +155,19 @@ export function UpdatePanel({
   const openReleasePending = pendingAction === "open_release";
   const openDirPending = pendingAction === "update_open_dir";
   const installPending = pendingAction === "update_install";
+  const activity = options.status?.activity;
+  const canInstall = activity === "idle";
+  const confirm =
+    ready && canInstall && confirmedRevision === s?.revision && !!s;
+  useEffect(() => {
+    if (!confirm) ask(undefined);
+  }, [confirm]);
+  const canAdopt = state === "checking" && s?.auto_checking === true;
   const check = () => void act("update_check");
   async function install() {
-    const ok = await act("update_install");
-    if (!ok) ask(false);
+    if (!confirm) return;
+    if (!(await act("update_install"))) options.retry();
+    ask(undefined);
   }
   const statusText =
     state === "idle"
@@ -173,9 +188,14 @@ export function UpdatePanel({
                     ? t("update.stateInstalling")
                     : describeUpdateError(s?.error_code, locale);
   return (
-    <section className="panel" id="settings-update">
+    <section
+      className="panel"
+      id="settings-update"
+      tabIndex={-1}
+      aria-labelledby="update-heading"
+    >
       <div className="between">
-        <h2>
+        <h2 id="update-heading">
           <Icon name="download" size={19} />
           {t("update.heading")}
         </h2>
@@ -184,6 +204,7 @@ export function UpdatePanel({
           / {arch || "—"}
         </small>
       </div>
+      <OptionSwitch field="auto_check" options={options} />
       <div className="update-body">
         <div className="between">
           <span
@@ -200,7 +221,7 @@ export function UpdatePanel({
             {busy && <Spinner size={14} />}
             <span>{statusText}</span>
           </span>
-          {!busy && !available && !ready && (
+          {((!busy && !ready) || canAdopt) && (
             <button
               type="button"
               className="outline"
@@ -221,7 +242,7 @@ export function UpdatePanel({
               >
                 <Icon name="refresh" />
                 <span>
-                  {state === "idle"
+                  {state === "idle" || canAdopt
                     ? t("update.check")
                     : state === "error"
                       ? t("update.retry")
@@ -294,6 +315,17 @@ export function UpdatePanel({
         )}
         {state === "error" && s?.error_code === "ERR_LIMIT" && reset && (
           <small>{t("update.resetTime", { time: reset })}</small>
+        )}
+        {ready && !linux && (!canInstall || updater.deferred) && (
+          <small role="status">
+            {t(
+              canInstall
+                ? "update.deferred"
+                : activity === "busy"
+                  ? "update.tasksBusy"
+                  : "update.tasksUnknown",
+            )}
+          </small>
         )}
         {(available || ready || downloading || state === "error") && (
           <div className="row update-actions">
@@ -376,30 +408,41 @@ export function UpdatePanel({
                 {linux ? (
                   <Copy label={t("update.copyCommand")} value={s?.command} />
                 ) : (
-                  <button
-                    type="button"
-                    className="primary"
-                    disabled={pending}
-                    aria-busy={installPending || undefined}
-                    data-pending={installPending || undefined}
-                    data-loading={
-                      (installPending && pendingLoading) || undefined
-                    }
-                    onClick={() => (peers ? ask(true) : void install())}
-                  >
-                    <BusyLabel
-                      active={installPending && pendingLoading}
-                      busy={
-                        <>
-                          <Spinner size={16} />
-                          <span>{t("update.starting")}</span>
-                        </>
+                  <>
+                    {!updater.deferred && (
+                      <button
+                        type="button"
+                        disabled={pending}
+                        onClick={updater.postpone}
+                      >
+                        {t("update.restartLater")}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="primary"
+                      disabled={pending || !canInstall}
+                      aria-busy={installPending || undefined}
+                      data-pending={installPending || undefined}
+                      data-loading={
+                        (installPending && pendingLoading) || undefined
                       }
+                      onClick={() => ask(s?.revision)}
                     >
-                      <Icon name="refresh" />
-                      <span>{t("update.installRestart")}</span>
-                    </BusyLabel>
-                  </button>
+                      <BusyLabel
+                        active={installPending && pendingLoading}
+                        busy={
+                          <>
+                            <Spinner size={16} />
+                            <span>{t("update.starting")}</span>
+                          </>
+                        }
+                      >
+                        <Icon name="refresh" />
+                        <span>{t("update.installRestart")}</span>
+                      </BusyLabel>
+                    </button>
+                  </>
                 )}
                 <button
                   type="button"
@@ -453,15 +496,19 @@ export function UpdatePanel({
           <p role="alert">{formatUpdateFailure(failure.raw, locale)}</p>
         )}
       </div>
-      {confirm && ready && (
+      {confirm && (
         <Modal
           title={t("update.confirmTitle")}
           busy={installPending}
-          close={() => ask(false)}
+          close={() => ask(undefined)}
         >
           <p>
             {t(
-              peers === 1 ? "update.confirmBodyOne" : "update.confirmBodyMany",
+              !peers
+                ? "update.confirmBody"
+                : peers === 1
+                  ? "update.confirmBodyOne"
+                  : "update.confirmBodyMany",
               {
                 count: peers,
               },
@@ -471,7 +518,7 @@ export function UpdatePanel({
             <button
               type="button"
               disabled={installPending}
-              onClick={() => ask(false)}
+              onClick={() => ask(undefined)}
             >
               {t("common.cancel")}
             </button>

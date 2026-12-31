@@ -5,7 +5,18 @@
 > **从 v0.4.0 升级** · 备份实例数据和客户端配置，退出 Octact 并停止 MCP 进程。选相同版型和架构，核对 SHA256SUMS 后安装。Linux 静态版需手动替换。使用 OCR 请升级两端。在「连接 AI」补装可选 Skills，修改过的指南会保留并报错。
 <!-- octact:upgrade:end -->
 
+## 登录启动和桌面偏好
+
+仅支持默认实例的正式桌面安装。登录启动默认关闭，`--instance-dir` 和 `OCTACT_HOME` 实例不注册。开关直接读写当前用户的系统登记，写完再读，不提交尚未保存的网络选项。登录启动只在“关闭到托盘”且托盘可用时隐藏。找不到托盘时显示工作台，运行中丢失托盘也会恢复窗口。普通二次启动仍唤醒工作台，登录启动遇到已运行的实例则退出。
+
+- Windows 读取 HKCU 中本架构桌面安装路径，登记 `Run\Octact`，只运行带双引号的安装根目录 `Octact.exe` 加 `--autostart`。尊重任务管理器的禁用状态，不覆盖同名外部命令。原位升级保留登记，桌面卸载程序只删除本安装匹配的值。
+- Linux 正式 deb 在首次配置时创建随机命名的符号链接，原位升级保留。当前用户的 `$XDG_CONFIG_HOME/autostart/Octact.desktop`（默认在 `~/.config` 下）通过 `TryExec` 和 `Exec` 使用该链接。关闭开关移除自有条目。卸载时包脚本只删除系统安装目录中的链接，用户文件可能保留，旧入口失效，重装不会复活。非正式包不提供该开关。
+
+节点在持有实例锁时判断是否新建配置。新实例首次由桌面创建时默认自动检查，已存在配置但没有桌面偏好时沿用手动模式，提供一次开启提示。显式选择后不再询问。偏好保存在实例目录的 `desktop-preferences.json`，采用私有文件原子替换。读取失败或格式异常时保留原文件并暂停自动检查和提示，仍可读取活动状态、管理系统登录启动和打开固定仓库。修复文件后点击“重新读取”即可恢复。写入失败时显示 ERR_PREFERENCES_WRITE，自动检查和主动提示暂停。活动状态、系统登录项和固定仓库入口继续可用。待保存的计数、检查结果和已点击邀请在本次会话中保留，后台每 30 秒至多重试一次，也可手动重新读取。恢复写入不会重放失败的设置操作或再次打开浏览器。自启动状态不在该文件中缓存。
+
 ## 检查正式版
+
+仅桌面调度自动检查。启动延迟随机 60 至 120 秒，距离上次成功检查（含手动）满 24 小时才检查。失败从 15 分钟起指数退避，最长 16 小时，并尊重更晚的限流恢复时间。自动检查不下载安装包，不覆盖已就绪的包。自动检查期间仍显示“检查更新”，点击即可接管原请求，不会重复发起检查。关闭开关会取消尚未被接管的自动请求并丢弃迟到结果。关闭提示卡与“稍后再说”均按正式版标签延后 24 小时，跨重启生效，新版本重新判断，手动入口不受影响。
 
 桌面版在「设置 → 版本与在线更新」手动检查，命令行使用 `octact update check`。检查和下载仅在本机发起，远端和 MCP 不能触发安装。桌面通过原生桥接收更新事件，切换页面或隐藏到托盘后任务继续。发现可下载或已就绪的版本时，设置入口显示提示点。
 
@@ -18,9 +29,25 @@
 
 点击「下载更新」后界面按进度显示已下载字节、总量、百分比和平均速率。安装包进入当前实例目录下的 `updates`，下载过程中独占创建同名 `.part` 文件，边写边计算 SHA-256。取消或失败会尝试删除临时文件。核对大小及摘要、同步并关闭文件后原子改名。已存在的同名文件必须重新通过校验才可复用。校验失败时不要打开该文件，请先排查本地文件和官方发布信息。
 
-- Windows 桌面版点击「立即安装并重启」。有入站设备时先确认断开。启动前重新校验安装包并在启动期间禁止替换和写入。启动参数为 `/SILENT /SP- /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /OCTACT_RELAUNCH=1`。仅在进程启动成功后，工作台才绕过关窗隐藏和退出确认，移除托盘图标并正常关闭节点、WebView 和安装锁。安装成功后安装程序尝试以普通用户身份重启桌面。启动安装程序不代表安装已完成，请核对重启后的版本。若未自动打开，请从开始菜单启动。
+- Windows 桌面版在下载校验后保留就绪包，只有确认立即重启才启动安装。若当前节点业务忙碌或状态未知，返回 `ERR_BUSY`，不排队、不自动重启；空闲后需重新确认。启动前重新校验安装包并在启动期间禁止替换和写入。启动参数为 `/SILENT /SP- /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /OCTACT_RELAUNCH=1`。仅在进程启动成功后，工作台才绕过关窗隐藏和退出确认，移除托盘图标并正常关闭节点、WebView 和安装锁。安装成功后安装程序尝试以普通用户身份重启桌面。启动安装程序不代表安装已完成，请核对重启后的版本。若未自动打开，请从开始菜单启动。
 - Linux 桌面版打开安装包目录，复制界面给出的 `sudo apt install ./文件名.deb` 命令。先退出运行中的 Octact，再在该目录的终端中执行命令，安装后手动启动。工作台不代为提权。
 - 「打开所在目录」只打开已就绪安装包所在的实例更新目录。「查看发布页」只打开官方发布列表或正式标签页。更新日志以纯文本显示。
+
+## 本地提示与安装互斥
+
+原生桥只允许认证的顶层工作台调用 `window:preferences-status`、`window:set-autostart`、`window:set-auto-check`、`window:snooze-update`、`window:claim-prompt` 和 `window:open-github`，不增加 MCP、CLI 或远端方法。变更事件为 `window:preferences`，与动作响应共享递增的 `revision`。前端忽略旧快照，只有本次领取成功的调用方可展示一次性提示。读取或持久化失败返回 `ERR_PREFERENCES`，系统登记失败返回 `ERR_AUTOSTART`，打开外部目标失败返回 `ERR_UPDATE_OPEN`，失效或重复领取返回 `ERR_BUSY`。
+
+工作台负责判断前台、编辑、操作和弹窗状态。节点跟踪双向业务请求、分块传输、托管进程、PTY 和隧道，忽略空闲连接和状态探测。安装确认时在同一把锁下复查并暂停接收新业务，校验或启动失败后释放，成功后保持到节点退出。范围限于当前运行节点。后续接入多版本启动器及等待任务结束的更新流程时，复用稳定入口解析和 `ReserveInstall`，由唯一安装流程在实际交接时调用，并联合验证取消等待、回退与重启。
+
+新版优先，其次是老用户开启自动检查的邀请，再次是 Star。每次桌面会话至多领取一项一次性邀请。以首次记录桌面使用为起点，超过 72 小时且完成至少 5 次成功的跨节点业务后才有资格领取 Star 提示。只持久化截止到 5 的计数，不追溯旧日志，不记录业务内容，不上传使用统计。领取或点击常驻入口会永久停止主动邀请，外部打开失败仍可手动重试。固定目标为 [Octact 仓库](https://github.com/Rowe1104/Octact)，不发起 OAuth，也不检查标星状态。
+
+### Desktop preferences and update handoff
+
+Login startup is opt-in for the default installed desktop. A tray icon must be available before the workbench can stay hidden. A manual second launch restores it. On Linux, removing the package invalidates the per-installation XDG target without touching home directories.
+
+Fresh desktop instances check stable releases automatically after a 60–120 second delay, then once per day. Existing instances keep manual checks until explicitly enabled. Automatic checks never download or install packages. A reminder can be deferred for 24 hours per version. Windows requires explicit confirmation and an idle node before handing off the verified installer. Linux installation remains manual.
+
+The optional Star invitation uses only local usage counters. It appears at most once after more than three days and five successful cross-node operations. Opening the repository uses the system browser. Octact never checks whether you starred it.
 
 ## 从 v0.2.0 迁移
 

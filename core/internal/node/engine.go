@@ -57,6 +57,7 @@ type Engine struct {
 	boundConfig   string
 
 	mu        sync.Mutex
+	activity  activity
 	closing   bool
 	transfers sync.WaitGroup
 	sockets   map[net.Conn]struct{}
@@ -553,6 +554,16 @@ func (e *Engine) handlePeer(w http.ResponseWriter, r *http.Request) {
 	e.inbound.record(r, conn)
 	e.inbound.mu.Unlock()
 	t.Mark("authorized")
+	if business(inboundAction(r.URL.Path)) {
+		if !e.enter() {
+			e.log.Record(audit.DirectionInbound, e.peerSource(r), "local", inboundAction(r.URL.Path), 0, protocol.ErrBusy.Error())
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_ = json.NewEncoder(w).Encode(localapi.ErrorResponse(protocol.ErrBusy))
+			return
+		}
+		defer e.leave()
+	}
 	if !quicStream && isControlPath(r.URL.Path) {
 		t.Mark("answer")
 		e.answerLinks(w, r)
@@ -602,6 +613,9 @@ func (e *Engine) handlePeerStatus(w http.ResponseWriter, r *http.Request) {
 	e.log.RecordTimed(t, audit.DirectionInbound, source, "local", "host_status", time.Since(start), "")
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
+	if bits := e.terminalStatus(r.Header.Get(terminalHeader)); bits != "" {
+		w.Header().Set(terminalHeader, bits)
+	}
 	t.Mark("write")
 	_, err = w.Write(append(raw, '\n'))
 	t.Result("wrote", err)
@@ -667,7 +681,9 @@ func (e *Engine) handlePeerRPC(w http.ResponseWriter, r *http.Request) {
 	}
 	// Persist inbound audit synchronously before writing response bytes.
 	e.log.Record(audit.DirectionInbound, source, "local", action, time.Since(start), "")
-	_, _ = w.Write(append(raw, '\n'))
+	if _, err := w.Write(append(raw, '\n')); err == nil {
+		e.incomingSuccess(r, action, raw)
+	}
 }
 
 func pinnedTLSConfig(pin string) *tls.Config {
@@ -755,6 +771,10 @@ func (e *Engine) probeStatus(parent context.Context, h config.Host, namedMCP boo
 	}
 	req.Header.Set("Authorization", "Bearer "+h.Token)
 	setPeerHeaders(req, e.store.Settings())
+	var bits string
+	if apply := e.terminalProbe(h.NodeID, req.Header); apply != nil {
+		defer func() { apply(bits) }()
+	}
 	paths := pc.order(statusProbe, time.Now())
 	for i, p := range paths {
 		if parent.Err() != nil || !time.Now().Before(deadline) {
@@ -850,6 +870,7 @@ func (e *Engine) probeStatus(parent context.Context, h config.Host, namedMCP boo
 			}
 			if valid && trial.Err() == nil {
 				t.Mark("verified")
+				bits = res.Header.Get(terminalHeader)
 				stop()
 				pc.success(p, statusProbe, time.Since(start), 0)
 				// Never trust a peer's claims about the caller's connection.
@@ -1074,6 +1095,13 @@ func (e *Engine) dispatch(ctx context.Context, source, action string, data json.
 		}
 		defer trace.Mark("dispatch_return")
 	}
+	if business(action) {
+		if !e.enter() {
+			e.log.Record(audit.DirectionLocal, source, "local", action, time.Since(start), protocol.ErrBusy.Error())
+			return nil, protocol.ErrBusy
+		}
+		defer e.leave()
+	}
 	direction, hostID := audit.DirectionLocal, "local"
 	defer func() {
 		// Successful local UI reads are frequent and carry no state change.
@@ -1131,6 +1159,9 @@ func (e *Engine) dispatch(ctx context.Context, source, action string, data json.
 				return nil, protocol.ErrParams
 			}
 			reply, err := e.callRemoteRPC(ctx, h, action, body)
+			if e.showWindow != nil && e.remoteTerminal(h, action, body, reply, err) && err == nil {
+				e.succeeded(h.NodeID, action, reply)
+			}
 			return reply, localapi.InputOutcome(err, action, body)
 		}
 		if action == "gui_snapshot" || action == "gui_act" || action == "gui_wait" {
@@ -1238,6 +1269,13 @@ func (e *Engine) dispatch(ctx context.Context, source, action string, data json.
 			return nil, errors.New("ERR_HOST_DELETE")
 		}
 		e.evictPeer(removed.NodeID)
+		e.mu.Lock()
+		for id := range e.activity.remotePTY {
+			if id[0] == removed.NodeID && e.activity.remotePTY[id].registration == removed.Registration {
+				delete(e.activity.remotePTY, id)
+			}
+		}
+		e.mu.Unlock()
 		return result{"ok": true, "node_id": removed.NodeID, "alias": removed.Alias}, nil
 
 	case "connection_code":
@@ -1259,6 +1297,9 @@ func (e *Engine) dispatch(ctx context.Context, source, action string, data json.
 	case "settings":
 		if err := decodeStrict(data, &struct{}{}); err != nil {
 			return nil, err
+		}
+		if source == "ui" && e.showWindow != nil {
+			e.refreshTerminals(time.Now())
 		}
 		return e.settingsPayload(), nil
 
@@ -1325,6 +1366,9 @@ func (e *Engine) dispatch(ctx context.Context, source, action string, data json.
 		res, destHost, err := e.handleFSTransfer(ctx, data)
 		if destHost != "" {
 			direction, hostID = audit.DirectionOutbound, destHost
+			if err == nil {
+				e.succeeded(destHost, action, nil)
+			}
 		}
 		return res, err
 
