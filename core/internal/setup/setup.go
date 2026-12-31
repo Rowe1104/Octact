@@ -53,10 +53,15 @@ type Response struct {
 var lock sync.Mutex
 var ErrParams = errors.New("ERR_INVALID_PARAMS")
 
-func Current() (Manager, error) {
+// Current uses the running binary unless the host has a stable public entry.
+func Current() (Manager, error) { return CurrentFor(nil) }
+func CurrentFor(host any) (Manager, error) {
 	bin, err := os.Executable()
 	if err != nil {
 		return Manager{}, err
+	}
+	if platform, ok := host.(interface{ ClientExecutable(string) string }); ok {
+		bin = platform.ClientExecutable(bin)
 	}
 	m := Manager{Home: os.Getenv("OCTACT_SETUP_HOME"), Binary: bin}
 	if m.Home == "" {

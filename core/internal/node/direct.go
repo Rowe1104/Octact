@@ -8,18 +8,27 @@ import (
 	"octact/core/internal/config"
 	"octact/core/internal/localapi"
 	"octact/core/internal/mcp"
+	"octact/core/internal/protocol"
 	"octact/core/internal/transport"
 )
 
 // ServeMCP selects one backend for the lifetime of a stdio session. Direct
 // sessions never start LAN, an API listener, or an inbound mesh instance.
 func (e *Engine) ServeMCP(ctx context.Context, in io.ReadCloser, out io.Writer) error {
-	rt, running, err := localapi.Running(ctx, e.native, e.dir)
+	_, running, err := localapi.Running(ctx, e.native, e.dir)
 	if err != nil {
 		return err
 	}
 	if running {
-		return mcp.Serve(ctx, in, out, e.version, rt.Call)
+		// A desktop restart rotates the endpoint and token. Resolve before each
+		// request, never retry a possibly completed operation.
+		return mcp.Serve(ctx, in, out, e.version, func(ctx context.Context, source, name string, args json.RawMessage) (json.RawMessage, error) {
+			rt, err := localapi.Client(e.native, e.dir)
+			if err != nil {
+				return nil, protocol.Code("ERR_NODE_UNREACHABLE")
+			}
+			return rt.Call(ctx, source, name, args)
+		})
 	}
 	store, err := config.Open(e.native, e.dir)
 	if err != nil {

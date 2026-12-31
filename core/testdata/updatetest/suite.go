@@ -100,6 +100,16 @@ func interruptedStartup(t *testing.T, n update.Native, image string) {
 	if e = os.Remove(marker); e != nil {
 		t.Fatal(e)
 	}
+	if e = os.Mkdir(marker, 0700); e != nil {
+		t.Fatal(e)
+	}
+	if f, e := update.GuardImage(n, image); f != nil || e == nil ||
+		!strings.Contains(e.Error(), "安装完成") || !strings.Contains(update.DialogError(e, "en-US").Error(), "Setup") {
+		t.Fatal("missing Setup guard", f, e)
+	}
+	if e = os.Remove(marker); e != nil {
+		t.Fatal(e)
+	}
 }
 
 func FileOperations(t *testing.T, n update.Native) {

@@ -156,7 +156,9 @@ class Routing(unittest.TestCase):
         self.assertNotIn("contents: write", release)
         self.assertIn("github.run_attempt", release)
         native = Path(".github/actions/native/action.yml").read_text()
-        self.assertIn("build_installers.py", native)
+        installer = native.split("- name: Build and read back installer payloads", 1)[1]
+        self.assertIn('py="$RUNNER_TEMP/venv/Scripts/python.exe"', installer.split("build_installers.py", 1)[0])
+        self.assertIn('"$py" -B packaging/release/build_installers.py', installer)
         upload = native.split("uses: actions/upload-artifact@", 1)[1]
         self.assertIn("dist/installers/*-Setup.exe", upload)
         self.assertIn("dist/installers/*.deb", upload)

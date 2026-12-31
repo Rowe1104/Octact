@@ -545,7 +545,7 @@ export function SettingsPage({
         options={options}
         version={version}
         arch={arch}
-        peers={cfg.inbound_peers.length}
+        peers={cfg.inbound_peers.map((p) => p.peer_id + "@" + p.connected_at)}
       />
       <About options={options} />
       <div className="save">

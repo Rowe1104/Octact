@@ -15,7 +15,9 @@ export function nextPrompt(
       ? "update"
       : undefined;
   if (
-    ["checking", "downloading", "ready", "installing"].includes(update.state) ||
+    ["checking", "downloading", "ready", "waiting", "installing"].includes(
+      update.state,
+    ) ||
     prefs.update_prompt
   )
     return;

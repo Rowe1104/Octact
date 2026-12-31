@@ -66,3 +66,5 @@ python3 -B packaging/release/build_installers.py dist dist/installers dev "$sha"
 Windows 使用 Inno Setup 6.7.1 的 ISCC.exe（可设置 ISCC 绝对路径）。目标替换为 `windows amd64` 或 `windows arm64`，桌面命令再加 `--sdk <nupkg路径>`。使用 [Microsoft.Web.WebView2 1.0.3537.50 SDK](https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/1.0.3537.50/microsoft.web.webview2.1.0.3537.50.nupkg)，脚本在提取 Loader 前检查固定摘要。ARM64 原生构建必须使用对应架构的 Go 工具链。
 
 CI 对四种原生平台运行 vet、测试、前端检查和两类安装包构建与回读，另有 Linux 与 Windows x64 race 检查。脚本核对版本、WASM、锁文件、许可证、SBOM 和归档内容。正式版额外核对标签、干净工作树、源码与资产目录。GUI 实拍和多机连通性需独立验收。
+
+Windows 升级回归可运行 `go test -count=1 ./platform/windows/bootstrap ./platform/windows ./core/internal/node`。构建机应保留独立目录和当前用户的隔离环境，实际安装测试必须隔离注册表、实例、快捷方式及用户目录。跨平台回读保留旧安装包格式兼容，新增载荷清单同时记录固定入口的长度和摘要，提取后逐项比对。

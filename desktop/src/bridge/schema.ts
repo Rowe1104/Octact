@@ -194,6 +194,7 @@ export const updateStatus = v.object({
     "available",
     "downloading",
     "ready",
+    "waiting",
     "installing",
     "error",
   ]),

@@ -38,6 +38,7 @@ func loginCommand() (string, error) {
 }
 
 func installedCommand(dir, exe string) (string, error) {
+	exe = (platform{}).ClientExecutable(exe)
 	if !filepath.IsAbs(dir) || !strings.EqualFold(filepath.Dir(exe), filepath.Clean(dir)) || strings.ContainsAny(dir, "\x00\r\n\"") {
 		return "", errors.ErrUnsupported
 	}

@@ -59,6 +59,7 @@ type Engine struct {
 	mu        sync.Mutex
 	activity  activity
 	closing   bool
+	requests  int
 	transfers sync.WaitGroup
 	sockets   map[net.Conn]struct{}
 	hijacked  map[net.Conn]net.Conn // peer to target
@@ -72,7 +73,6 @@ type Engine struct {
 	ocrBusy   atomic.Bool
 	ocrHelper ocrRuntime
 	snapshots snapshotCache
-	seq       atomic.Uint64
 
 	generation atomic.Uint64
 	routeEpoch atomic.Uint64
@@ -522,6 +522,11 @@ func (e *Engine) peerSource(r *http.Request) string {
 }
 
 func (e *Engine) handlePeer(w http.ResponseWriter, r *http.Request) {
+	if !e.admitRequest() {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		return
+	}
+	defer e.finishRequest()
 	conn, _ := r.Context().Value(peerConnKey{}).(net.Conn)
 	stream, quicStream := conn.(*directStream)
 	var t *statusdiag.Trace
@@ -1086,6 +1091,15 @@ func peerArgs(action string, raw json.RawMessage) json.RawMessage {
 }
 
 func (e *Engine) dispatch(ctx context.Context, source, action string, data json.RawMessage) (v any, err error) {
+	// The desktop's own passive refreshes must not keep its update
+	// waiting forever. User operations and remote calls still count.
+	passive := source == "ui" && (action == "settings" || action == "integration_status" || action == "audit_query")
+	if !passive {
+		if !e.admitRequest() {
+			return nil, protocol.ErrBusy
+		}
+		defer e.finishRequest()
+	}
 	start := time.Now()
 	var trace *statusdiag.Trace
 	if action == "host_status" && source == "mcp" {
@@ -1432,7 +1446,7 @@ func (e *Engine) dispatch(ctx context.Context, source, action string, data json.
 			}
 			locale = value
 		}
-		m, err := setup.Current()
+		m, err := setup.CurrentFor(e.native)
 		if err != nil {
 			return nil, config.ErrInvalid
 		}
@@ -1452,7 +1466,7 @@ func (e *Engine) dispatch(ctx context.Context, source, action string, data json.
 		} else if err := decodeStrict(data, &req); err != nil {
 			return nil, err
 		}
-		m, err := setup.Current()
+		m, err := setup.CurrentFor(e.native)
 		if err != nil {
 			return nil, config.ErrInvalid
 		}

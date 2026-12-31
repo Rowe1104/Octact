@@ -1,6 +1,7 @@
 """Native installer formats. Read back payloads without executing downloaded code."""
 from codecs import BOM_UTF8
 import gzip
+import hashlib
 from io import BytesIO
 import json
 import os
@@ -11,7 +12,7 @@ import subprocess
 import tarfile
 import tempfile
 
-from icons import BRAND, HICOLOR, LINUX_ICONS, SCALABLE, TRAY
+from icons import windows_resource, BRAND, HICOLOR, LINUX_ICONS, SCALABLE, TRAY
 from version import STABLE, require
 
 
@@ -32,6 +33,32 @@ def windows_path(kind, key):
     return "resources/" + ("metadata/" if key == "SBOM.json" else "licenses/") + key
 
 
+def bootstrap(work, kind, arch):
+    env = dict(os.environ, GOOS="windows", GOARCH=arch, CGO_ENABLED="0", GOWORK="off")
+    module = work / "bootstrap"
+    module.mkdir()
+    for name in ("go.mod", "go.sum"):
+        shutil.copyfile(name, module / name)
+    for source in (BRAND.parents[1] / "platform/windows/bootstrap").glob("*.go"):
+        if source.name.endswith("_test.go"):
+            continue
+        shutil.copyfile(source, module / source.name)
+    windows_resource(module, arch, desktop=kind == "desktop")
+    result = {}
+    for name in (["setup-agent.exe", "setup-gui.exe"] if kind == "desktop" else ["setup-agent.exe"]):
+        flags = "-s -w -X main.edition=" + kind
+        if name == "setup-gui.exe":
+            flags += " -H windowsgui -X main.gui=yes"
+        subprocess.run(["go", "build", "-trimpath", "-buildvcs=false", "-mod=readonly",
+                        "-ldflags", flags, "-o", str(work / name), "."], cwd=module, env=env, check=True)
+        result[name] = (work / name).read_bytes()
+    return result
+
+
+def sha256(data):
+    return hashlib.sha256(data).hexdigest()
+
+
 def windows(path, payload, kind, tag, sha, arch):
     # Inno's solid, uncompressed stream contains the inventory followed by
     # the exact files in [Files] order. No extraction tool is needed on Linux.
@@ -45,26 +72,26 @@ def windows(path, payload, kind, tag, sha, arch):
             "Icon": "Octact.exe" if kind == "desktop" else "octact-cli.exe",
             "Numeric": "0.0.0.0" if tag == "dev" else tag[1:] + ".0",
             "Output": str(path.parent.resolve()), "Base": path.stem}
-    manifest = json.dumps({"OctactInstaller": info, "files": [[k, len(v)] for k, v in payload.items()]},
-                          separators=(",", ":")).encode() + b"\n"
     with tempfile.TemporaryDirectory() as temp:
         work = Path(temp)
         # Mark only the compiler input as UTF-8 regardless of the runner's code page.
         source = Path("packaging/windows/setup.iss").read_bytes()
         (work / "setup.iss").write_bytes(BOM_UTF8 + source)
-        files = {"resources/metadata/INSTALL.json": manifest}
-        files.update({windows_path(kind, k): v for k, v in payload.items()})
-        require(len(files) == len(payload) + 1, "installer path collision")
-        entries = []
-        for key, data in files.items():
+        launchers = bootstrap(work, kind, arch)
+        files = {windows_path(kind, k): v for k, v in payload.items()}
+        require(len(files) == len(payload), "installer path collision")
+        for key in files:
             require(re.fullmatch(r"[a-zA-Z0-9_./-]+", key) and ".." not in key and not key.startswith("/"),
                     "invalid installer path")
-            f = work / "payload" / key
-            f.parent.mkdir(parents=True, exist_ok=True)
-            f.write_bytes(data)
-            dest = "{app}" + ("\\" + str(Path(key).parent) if "/" in key else "")
-            entries.append(f'Source: "payload\\{Path(key)}"; DestDir: "{dest}"; Flags: ignoreversion')
-        (work / "payload.iss").write_text("\n".join(entries) + "\n", encoding="ascii")
+        manifest = {"OctactInstaller": info,
+                    "Files": [{"Path": k, "Size": len(v), "SHA256": sha256(v)} for k, v in files.items()],
+                    "Lengths": {k: len(v) for k, v in launchers.items()},
+                    "Entries": {k: sha256(v) for k, v in launchers.items()}}
+        index = json.dumps(manifest, separators=(",", ":")).encode() + b"\n"
+        pack = index + b"".join(files.values())
+        (work / "payload.bin").write_bytes(pack)
+        args.update(PackHash=sha256(pack), AgentHash=manifest["Entries"]["setup-agent.exe"],
+                    GuiHash=manifest["Entries"].get("setup-gui.exe", "none"))
         subprocess.run([compiler, "/Q", *[f"/D{k}={v}" for k, v in args.items()], "setup.iss"],
                        cwd=work, check=True)
 
@@ -77,7 +104,36 @@ def read_setup(data, info):
     end = data.find(b"\n", start, start + 16384)
     require(0 < start < end and data[start-4:start] == b"zlb\x1a", "missing Inno payload")
     index = json.loads(data[start:end])
-    require(index["OctactInstaller"] == info and 0 < len(index["files"]) < 65, "wrong installer")
+    require(index["OctactInstaller"] == info, "wrong installer")
+    if "Files" in index:
+        desktop = info.startswith("Octact desktop ")
+        require(0 < len(index["Files"]) < 65, "bad Setup count")
+        result = {}
+        pos = end + 1
+        for entry in index["Files"]:
+            key, size = entry["Path"], entry["Size"]
+            require(type(size) is int and 0 < size <= len(data) - pos and key not in result,
+                    "bad Setup entry")
+            body = data[pos:pos+size]
+            require(sha256(body) == entry["SHA256"], "Setup payload digest")
+            pos += size
+            result[key] = body
+        names = ["setup-agent.exe"] + (["setup-gui.exe"] if desktop else [])
+        require(list(index["Entries"]) == names, "Setup launcher inventory")
+        for name in names:
+            length = index["Lengths"][name]
+            require(type(length) is int and 64 < length <= len(data) - pos and data[pos:pos+2] == b"MZ"
+                    and sha256(data[pos:pos+length]) == index["Entries"][name], "Setup launcher digest")
+            pe = int.from_bytes(data[pos+60:pos+64], "little")
+            machine = b"\x64\x86" if info.split()[3] == "amd64" else b"\x64\xaa"
+            require(pe + 6 <= length and data[pos+pe:pos+pe+6] == b"PE\0\0" + machine, "wrong launcher CPU")
+            pos += length
+        if not desktop:
+            require(len(result) == 4, "unexpected CLI file")
+            result = {key: result[windows_path("cli", key)] for key in
+                      ("octact-cli.exe", "LICENSE", "THIRD_PARTY_NOTICES.txt", "SBOM.json")}
+        return result
+    require(0 < len(index["files"]) < 65, "wrong installer")
     result = {}
     pos = end + 1
     for key, size in index["files"]:

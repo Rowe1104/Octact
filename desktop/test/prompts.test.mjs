@@ -46,7 +46,13 @@ test("update priority, manual visibility, atomic claim consumption and fail-clos
     undefined,
   );
   assert.equal(nextPrompt(base, available), undefined);
-  for (const state of ["checking", "downloading", "ready", "installing"])
+  for (const state of [
+    "checking",
+    "downloading",
+    "ready",
+    "waiting",
+    "installing",
+  ])
     assert.equal(nextPrompt(base, { ...idle, state }, "star"), undefined);
   for (const storage_error of ["ERR_PREFERENCES", "ERR_PREFERENCES_WRITE"]) {
     assert.equal(

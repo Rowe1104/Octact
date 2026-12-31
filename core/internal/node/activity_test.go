@@ -2,10 +2,12 @@ package node
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"octact/core/ports"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -198,6 +200,28 @@ func TestInstallGate(t *testing.T) {
 			e.leave()
 		} else {
 			release()
+		}
+	}
+}
+
+func TestTerminalProbeIDsAcrossUpdates(t *testing.T) {
+	e := new(Engine)
+	ids := []string{"pty_1", "pty_18446744073709551615"}
+	for len(ids) < 64 {
+		ids = append(ids, "pty_"+rand.Text())
+	}
+	if got := e.terminalStatus(strings.Join(ids, ",")); got != strings.Repeat("0", 64) {
+		t.Fatal("mixed identifiers", got)
+	}
+	for i := range ids {
+		ids[i] = "pty_" + rand.Text()
+	}
+	if got := e.terminalStatus(strings.Join(ids, ",")); got != strings.Repeat("0", 64) {
+		t.Fatal("full random batch", got)
+	}
+	for _, id := range []string{"pty_", "pty_-1", "pty_18446744073709551616", "pty_" + strings.Repeat("0", 26), "pty_" + strings.Repeat("A", 25) + "!", "proc_" + rand.Text(), strings.Join(append(ids, "pty_2"), ",")} {
+		if e.terminalStatus(id) != "" {
+			t.Fatal("accepted malformed or oversized probe")
 		}
 	}
 }

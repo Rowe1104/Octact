@@ -3,8 +3,8 @@ package node
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
-	"fmt"
 	"strconv"
 	"strings"
 	"sync"
@@ -197,7 +197,7 @@ func (e *Engine) handleProcessStart(ctx context.Context, data json.RawMessage) (
 	if label == "" {
 		label = strings.Join(req.Argv, " ")
 	}
-	id := fmt.Sprintf("proc_%d", e.seq.Add(1))
+	id := "proc_" + rand.Text()
 	mp := newManagedProc(id, label, req.Cwd, proc)
 	e.mu.Lock()
 	if e.closing {
@@ -533,7 +533,7 @@ func (e *Engine) handlePTYOpen(data json.RawMessage) (any, error) {
 		}
 		return nil, protocol.Code("ERR_PTY_OPEN")
 	}
-	id := fmt.Sprintf("pty_%d", e.seq.Add(1))
+	id := "pty_" + rand.Text()
 	e.mu.Lock()
 	if e.closing {
 		e.mu.Unlock()

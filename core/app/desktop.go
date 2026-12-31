@@ -60,6 +60,7 @@ const DesktopConcurrency = 16
 type document struct {
 	prefs      *desktopPreferences
 	updates    *update.Manager
+	engine     *node.Engine
 	nonce      string
 	last       uint64
 	windowLast uint64
@@ -128,7 +129,24 @@ func (d *document) receive(ctx context.Context, s Surface, line string) {
 		s.Window("clipboard:" + string(data))
 		return
 	}
-	if !ok || !(preferenceAction(url) || updating && len(argsObj) == 0 || local && op == "mcp" && len(argsObj) == 0 || local && slices.Contains([]string{
+	var approved map[string]bool
+	if url == "window:update-install" && len(argsObj) == 1 {
+		values, valid := argsObj["peers"].([]any)
+		if !valid || len(values) > 512 {
+			reply(nil, p.ErrParams)
+			return
+		}
+		approved = map[string]bool{}
+		for _, value := range values {
+			id, valid := value.(string)
+			if !valid || id == "" || len(id) > 256 {
+				reply(nil, p.ErrParams)
+				return
+			}
+			approved[id] = true
+		}
+	}
+	if !ok || !(preferenceAction(url) || updating && (len(argsObj) == 0 || approved != nil) || local && op == "mcp" && len(argsObj) == 0 || local && slices.Contains([]string{
 		"hosts_list", "host_status", "hosts_add", "hosts_delete", "connection_code", "reset_token",
 		"hosts_update", "mesh_credentials", "settings", "settings_update", "audit_query", "audit_export", "integration_status", "setup_apply", "setup_remove", "shutdown",
 	}, op)) {
@@ -160,7 +178,7 @@ func (d *document) receive(ctx context.Context, s Surface, line string) {
 		if updating {
 			// The job belongs to the desktop lifetime. Only the snapshot reply
 			// travels on this request, independent of any network transfer.
-			result, err := d.updateAction(ctx, url)
+			result, err := d.updateAction(ctx, url, approved)
 			if err != nil {
 				reply(nil, err)
 				return
@@ -197,7 +215,7 @@ func (d *document) receive(ctx context.Context, s Surface, line string) {
 	}()
 }
 
-func (d *document) updateAction(ctx context.Context, action string) (update.Status, error) {
+func (d *document) updateAction(ctx context.Context, action string, approved map[string]bool) (update.Status, error) {
 	m := d.updates
 	if m == nil {
 		return update.Status{}, p.Code("ERR_UNAVAILABLE")
@@ -220,7 +238,11 @@ func (d *document) updateAction(ctx context.Context, action string) (update.Stat
 			}
 			return status, nil
 		}
-		err = m.Install(ctx)
+		if d.engine == nil {
+			err = m.Install(ctx)
+		} else {
+			err = m.InstallWhenIdle(ctx, func() (bool, bool) { return d.engine.ReserveUpdate(approved) }, d.engine.ResumeAfterUpdateFailure)
+		}
 	case "window:update-open-dir", "window:open-release":
 		opener, ok := d.host.(ports.UpdateOpener)
 		if !ok {
@@ -366,6 +388,12 @@ func Desktop(h ports.Host, s Surface, dir, folder string) (err error) {
 	}
 	ctx, cancel := signalContext(h)
 	defer cancel()
+	if startup, ok := s.(interface{ WatchStartup(context.CancelFunc) }); ok {
+		startup.WatchStartup(cancel)
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+	}
 
 	login := loginLaunch()
 	if login {
@@ -435,6 +463,7 @@ func Desktop(h ports.Host, s Surface, dir, folder string) (err error) {
 	var random [32]byte
 	rand.Read(random[:])
 	d = document{
+		engine: engine,
 		nonce:  base64.RawURLEncoding.EncodeToString(random[:]),
 		busy:   make(chan struct{}, DesktopConcurrency),
 		client: client,
@@ -443,8 +472,10 @@ func Desktop(h ports.Host, s Surface, dir, folder string) (err error) {
 	}
 	d.attachUpdates(ctx, s)
 	if d.updates != nil {
-		d.updates.SetInstallGate(engine.ReserveInstall)
-		standard := login || len(os.Args) == 1 && os.Getenv("OCTACT_HOME") == ""
+		// Setup relaunches with an explicit instance path, including for
+		// the default desktop. Keep login management on that instance only.
+		home, homeErr := config.DefaultHome()
+		standard := os.Getenv("OCTACT_HOME") == "" && homeErr == nil && dir == home
 		d.prefs = newPreferences(h, dir, engine.Fresh(), standard, d.updates, engine.Activity)
 	}
 	html = bytes.ReplaceAll(html, []byte("OCTACT_DOCUMENT_TOKEN"), []byte(d.nonce))
@@ -486,7 +517,13 @@ func Desktop(h ports.Host, s Surface, dir, folder string) (err error) {
 	}()
 	// The first bridge call establishes that the native surface is ready.
 	watch := sync.OnceFunc(func() {
+		if ctx.Err() != nil {
+			return
+		}
 		close(ready)
+		if started, ok := s.(interface{ DesktopReady() }); ok {
+			started.DesktopReady()
+		}
 		if d.prefs != nil {
 			go d.prefs.run(ctx, func(v preferences) {
 				raw, err := json.Marshal(p.Object{"v": 1, "nonce": d.nonce, "event": "window:preferences", "result": v})

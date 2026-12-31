@@ -106,7 +106,11 @@ runs:
       shell: bash
       run: |
         py=python3
-        if [[ "$GOOS" == windows ]]; then py=python; fi
+        if [[ "$GOOS" == windows ]]; then
+          # Building the stable launchers renders their icons with the pinned Pillow.
+          py="$RUNNER_TEMP/venv/Scripts/python.exe"
+          export GOTMPDIR="$RUNNER_TEMP"
+        fi
         "$py" -B packaging/release/build_installers.py dist dist/installers "${OCTACT_RELEASE_TAG:-dev}" "$GITHUB_SHA" "$GOOS" "$GOARCH"
         if [[ "$GOOS" == linux ]]; then
           for pkg in dist/installers/*.deb; do

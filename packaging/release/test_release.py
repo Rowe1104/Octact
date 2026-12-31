@@ -237,9 +237,14 @@ class WindowsFinish(unittest.TestCase):
             data = (cwd / args[-1]).read_bytes()
             self.assertEqual(data, b"\xef\xbb\xbf" + original)
             self.assertIn("启动 Octact", data.decode("utf-8-sig"))
+            index, data = (cwd / "payload.bin").read_bytes().split(b"\n", 1)
+            self.assertEqual(data, b"execli")
+            self.assertEqual([f["Path"] for f in json.loads(index)["Files"]], ["Octact.exe", "octact-cli.exe"])
 
-        with patch.dict(os.environ, ISCC="ISCC"), patch.object(subprocess, "run", side_effect=compile_setup) as run:
-            installers.windows(Path("Setup.exe"), {"Octact.exe": b"exe"}, "desktop", "dev", "a"*40, "amd64")
+        with patch.dict(os.environ, ISCC="ISCC"), patch.object(installers, "bootstrap", return_value={"setup-agent.exe": b"MZ"}), \
+                patch.object(subprocess, "run", side_effect=compile_setup) as run:
+            installers.windows(Path("Setup.exe"), {"Octact.exe": b"exe", "octact-cli.exe": b"cli"},
+                               "desktop", "dev", "a"*40, "amd64")
             run.assert_called_once()
         self.assertEqual(source.read_bytes(), original)
 
@@ -251,7 +256,7 @@ class WindowsFinish(unittest.TestCase):
                        'en.Shortcut=Create a desktop shortcut', 'zhcn.Shortcut=创建桌面快捷方式'):
             self.assertIn(marker, text)
         for key in ("Launch", "Shortcut", "ShortcutFailed", "LaunchDenied", "LaunchFailed",
-                    "EmptyFolder", "PreviousLocation", "ExistingShortcut"):
+                    "EmptyFolder", "PreviousLocation", "ExistingShortcut", "Busy", "Recovery", "StageFailed"):
             self.assertIn(f"CustomMessage('{key}')", text)
             for language in ("en", "zhcn"):
                 self.assertEqual(text.count(f"{language}.{key}="), 1)
@@ -270,25 +275,30 @@ class WindowsFinish(unittest.TestCase):
                 cli.append(line)
             else:
                 branch.append(line)
-        for marker in ("CloseApplications=yes", "CloseApplicationsFilter=*.exe,*.dll",
-                       "wpFinished", "FinishOption(CustomMessage('Launch'))", "FinishOption(CustomMessage('Shortcut'))",
+        for marker in ("wpFinished", "FinishOption(CustomMessage('Launch'))", "FinishOption(CustomMessage('Shortcut'))",
                        "Result.Checked := True", "CurStep <> ssDone", "if WizardSilent then",
                        "{param:OCTACT_RELAUNCH|0}", "if not IsAdmin then", "ExecAsOriginalUser(",
                        "Elevated <> 0", "CreateProcessWithTokenW", "CreateShellLink(",
                        r'Type: files; Name: "{userdesktop}\Octact.lnk"'):
             self.assertIn(marker, "\n".join(desktop))
             self.assertNotIn(marker, "\n".join(cli))
-        self.assertIn("CloseApplications=no", cli)
-        self.assertIn("RestartApplications=no", desktop)
+        for edition in (cli, desktop):
+            self.assertIn("CloseApplications=no", edition)
+            self.assertIn("CloseApplicationsFilter=*.octact-no-close", edition)
+            self.assertIn("RestartApplications=no", edition)
+            self.assertIn("Result := ReserveUpgrade(Dir);", "\n".join(edition))
 
     def test_login_entry_ownership(self):
         text = Path("packaging/windows/setup.iss").read_text(encoding="utf-8")
-        desktop = text.split('[Code]\n#if Edition == "desktop"')[1].split("#endif")[0]
-        self.assertIn("CurUninstallStep <> usUninstall", desktop)
+        desktop = text.split("procedure RemoveLoginStartup;", 1)[1].split("end;", 1)[0]
+        uninstall = text.split("procedure CurUninstallStepChanged", 1)[1]
+        self.assertIn("Step <> usUninstall", uninstall)
+        self.assertIn('#if Edition == "desktop"\n  RemoveLoginStartup;\n#endif', uninstall)
+        self.assertLess(uninstall.index("Code <> 0"), uninstall.index("RemoveLoginStartup;"))
         self.assertIn("CompareText(Command,", desktop)
         self.assertIn("""Octact.exe') + '" --autostart""", desktop)
         self.assertIn("RegDeleteValue(HKCU, Key, 'Octact')", desktop)
-        self.assertNotIn("RegWrite", text)
+        self.assertNotIn("RegWrite", desktop + uninstall)
         for arch in ("amd64", "arm64"):
             self.assertEqual(set(installers.control_files("cli", "dev", arch)), {"control"})
             scripts = installers.control_files("desktop", "dev", arch)

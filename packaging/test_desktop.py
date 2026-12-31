@@ -139,6 +139,7 @@ class Desktop(unittest.TestCase):
         self.assertIn("SetupIconFile={#SetupIcon}", script)
         self.assertIn(r"UninstallDisplayIcon={app}\{#Icon}", script)
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, ISCC="ISCC"), \
+                patch.object(installers, "bootstrap", return_value={"setup-agent.exe": b"MZ"}), \
                 patch.object(installers.subprocess, "run") as run:
             for kind, exe in [("desktop", "Octact.exe"), ("cli", "octact-cli.exe")]:
                 installers.windows(Path(tmp) / "Setup.exe", {exe: b"exe"}, kind, "dev", "a"*40, "amd64")

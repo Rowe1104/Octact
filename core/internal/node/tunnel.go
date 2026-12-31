@@ -3,6 +3,7 @@ package node
 import (
 	"bufio"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -94,7 +95,7 @@ func (e *Engine) handleTunnelOpen(ctx context.Context, data json.RawMessage) (an
 	}
 	bound := ln.Addr().(*net.TCPAddr)
 	tctx, tcancel := context.WithCancel(e.ctx)
-	id := fmt.Sprintf("tun_%d", e.seq.Add(1))
+	id := "tun_" + rand.Text()
 	alias := "local"
 	hostID := ""
 	if !isLocal {

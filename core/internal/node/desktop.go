@@ -3,6 +3,7 @@ package node
 import (
 	"context"
 	"encoding/json"
+	"time"
 
 	"octact/core/internal/config"
 	"octact/core/internal/protocol"
@@ -65,3 +66,48 @@ func (e *Engine) windowShow(ctx context.Context, source string, data json.RawMes
 	}
 	return result{"ok": true}, nil
 }
+
+// ReserveUpdate closes admission and checks the confirmed connections
+// atomically against the same request lock used by peer and local handlers.
+func (e *Engine) ReserveUpdate(approved map[string]bool) (idle, consentChanged bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.requests != 0 || e.activityLocked() != "idle" {
+		return false, false
+	}
+	if !e.blocks.mu.TryLock() {
+		return false, false
+	}
+	active := len(e.blocks.slots) != 0
+	e.blocks.mu.Unlock()
+	if active {
+		return false, false
+	}
+	if !e.inbound.mu.TryLock() {
+		return false, false
+	}
+	defer e.inbound.mu.Unlock()
+	for _, peer := range e.inbound.peers {
+		if !peer.expired(time.Now()) && !approved[peer.PeerID+"@"+peer.ConnectedAt.Format(time.RFC3339Nano)] {
+			return false, true
+		}
+	}
+	e.activity.installing = true
+	return true, false
+}
+
+func (e *Engine) ResumeAfterUpdateFailure() {
+	e.mu.Lock()
+	e.activity.installing = false
+	e.mu.Unlock()
+}
+func (e *Engine) admitRequest() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.activity.installing {
+		return false
+	}
+	e.requests++
+	return true
+}
+func (e *Engine) finishRequest() { e.mu.Lock(); e.requests--; e.mu.Unlock() }

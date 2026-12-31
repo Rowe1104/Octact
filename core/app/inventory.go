@@ -90,7 +90,7 @@ func runSetup(h ports.Host, args []string, out io.Writer) error {
 		}
 		return enc.Encode(map[string]any{"skills_dir": value, "skills_written": n})
 	}
-	m, err := setup.Current()
+	m, err := setup.CurrentFor(h)
 	if err != nil {
 		return err
 	}

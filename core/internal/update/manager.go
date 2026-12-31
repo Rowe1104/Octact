@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"octact/core/ports"
 )
@@ -66,7 +67,8 @@ func (m *Manager) Status() Status {
 	return m.status
 }
 
-// SetInstallGate is set once by the desktop before accepting bridge calls.
+// SetInstallGate guards immediate installs. InstallWhenIdle supplies its own
+// atomic reservation and must not reserve twice.
 func (m *Manager) SetInstallGate(reserve func() (func(), bool)) { m.reserve = reserve }
 
 // LastCheck excludes cancelled automatic requests and all download events.
@@ -82,7 +84,7 @@ func (m *Manager) Automatic(ctx context.Context, observed uint64) error {
 	if observed != m.checked.Revision {
 		return errBusy
 	}
-	return m.startLocked(ctx, "automatic")
+	return m.startLocked(ctx, "automatic", nil)
 }
 
 func (m *Manager) DisableAutomatic() {
@@ -96,10 +98,20 @@ func (m *Manager) DisableAutomatic() {
 
 // Each action accepts at most one job. Completion and throttled progress
 // are delivered outside the lock. Use the desktop lifecycle as parent.
-func (m *Manager) Check(ctx context.Context) error    { return m.start(ctx, "checking") }
-func (m *Manager) Download(ctx context.Context) error { return m.start(ctx, "downloading") }
-func (m *Manager) Install(ctx context.Context) error  { return m.start(ctx, "installing") }
+func (m *Manager) Check(ctx context.Context) error    { return m.start(ctx, "checking", nil) }
+func (m *Manager) Download(ctx context.Context) error { return m.start(ctx, "downloading", nil) }
+func (m *Manager) Install(ctx context.Context) error  { return m.start(ctx, "installing", nil) }
 
+type admission struct {
+	reserve func() (idle, consentChanged bool)
+	release func()
+}
+
+// InstallWhenIdle owns one cancelable request until the node atomically
+// closes admission. A changed peer set requires a new user decision.
+func (m *Manager) InstallWhenIdle(ctx context.Context, reserve func() (bool, bool), release func()) error {
+	return m.start(ctx, "waiting", &admission{reserve, release})
+}
 func (m *Manager) Cancel() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -111,7 +123,7 @@ func (m *Manager) Cancel() {
 	}
 }
 
-func (m *Manager) start(ctx context.Context, action string) error {
+func (m *Manager) start(ctx context.Context, action string, gate *admission) error {
 	m.mu.Lock()
 	// An earlier job can still be notifying while another begins cancellation.
 	// Re-read both the owner and its done channel after reacquiring the lock.
@@ -140,15 +152,14 @@ func (m *Manager) start(ctx context.Context, action string) error {
 		return nil
 	}
 	defer m.mu.Unlock()
-	return m.startLocked(ctx, action)
+	return m.startLocked(ctx, action, gate)
 }
 
-func (m *Manager) startLocked(ctx context.Context, action string) error {
+func (m *Manager) startLocked(ctx context.Context, action string, gate *admission) error {
 	s := m.status
 	if m.closed || m.cancel != nil || s.State == "installing" {
 		return errBusy
 	}
-	var release func()
 	if action == "automatic" {
 		if s.State == "ready" {
 			return errBusy
@@ -164,16 +175,17 @@ func (m *Manager) startLocked(ctx context.Context, action string) error {
 		if s.State != "available" {
 			return errInvalid
 		}
-	case "installing":
+	case "installing", "waiting":
+		s.ErrorCode = ""
 		if s.State != "ready" || m.lookup.system != "windows" || m.launcher == nil {
 			return errInvalid
 		}
-		if m.reserve != nil {
-			var ok bool
-			release, ok = m.reserve()
+		if gate == nil && m.reserve != nil {
+			release, ok := m.reserve()
 			if !ok {
 				return errBusy
 			}
+			gate = &admission{release: release}
 		}
 	}
 	ctx, cancel := context.WithCancel(ctx)
@@ -182,7 +194,7 @@ func (m *Manager) startLocked(ctx context.Context, action string) error {
 	s.Revision = m.status.Revision + 1
 	s.State = action
 	m.status = s
-	go m.run(ctx, s, m.done, release)
+	go m.run(ctx, s, m.done, gate)
 	return nil
 }
 
@@ -192,12 +204,45 @@ func (m *Manager) emit(s Status) {
 	}
 }
 
-func (m *Manager) run(ctx context.Context, s Status, done chan struct{}, release func()) {
+func (m *Manager) run(ctx context.Context, s Status, done chan struct{}, gate *admission) {
 	checking := s.State == "checking"
 	query := m.lookup
 	defer close(done)
 	m.emit(s)
 	var err error
+	if s.State == "waiting" {
+		for ctx.Err() == nil {
+			idle, changed := gate.reserve()
+			m.mu.Lock()
+			if ctx.Err() != nil || changed {
+				m.mu.Unlock()
+				if idle {
+					gate.release()
+				}
+				s.State = "ready"
+				if changed && ctx.Err() == nil {
+					s.ErrorCode = "ERR_UPDATE_PEERS"
+				}
+				break
+			}
+			if idle {
+				s.State = "installing"
+				s.Revision = m.status.Revision + 1
+				m.status = s
+				m.mu.Unlock()
+				m.emit(s)
+				break
+			}
+			m.mu.Unlock()
+			select {
+			case <-ctx.Done():
+			case <-time.After(250 * time.Millisecond):
+			}
+		}
+		if s.State == "waiting" {
+			s.State = "ready"
+		}
+	}
 	switch s.State {
 	case "checking":
 		s, err = query.check(ctx, s.Current, false)
@@ -242,8 +287,8 @@ func (m *Manager) run(ctx context.Context, s Status, done chan struct{}, release
 		// is permission for the host to exit.
 		err = m.launch(ctx, s)
 		s.InstallerStarted = err == nil
-		if err != nil && release != nil {
-			release()
+		if err != nil && gate != nil {
+			gate.release()
 		}
 	}
 	m.lookup.client.CloseIdleConnections()

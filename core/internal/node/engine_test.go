@@ -369,3 +369,30 @@ func TestMultiNodeEndToEndAndSecurity(t *testing.T) {
 		}
 	}
 }
+
+func TestManagedIDsDoNotCrossEngines(t *testing.T) {
+	for _, tc := range []struct {
+		open, close, key, arg, legacy string
+		args                          map[string]any
+	}{
+		{"pty_open", "pty_close", "pty_id", "pty_id", "pty_1", map[string]any{"host": "local"}},
+		{"process_start", "process_kill", "process_id", "pid_or_id", "proc_1", map[string]any{"host": "local", "command": "worker"}},
+		{"tunnel_open", "tunnel_close", "tunnel_id", "tunnel_id", "tun_1", map[string]any{"host": "local", "remote_addr": "127.0.0.1:1"}},
+	} {
+		t.Run(tc.open, func(t *testing.T) {
+			_, first, _ := launch(t)
+			saved := callJSON(t, first, tc.open, tc.args)[tc.key].(string)
+			closeArgs := func(id string) map[string]any { return map[string]any{tc.arg: id} }
+			callJSON(t, first, tc.close, closeArgs(saved))
+			_, second, _ := launch(t)
+			fresh := callJSON(t, second, tc.open, tc.args)[tc.key].(string)
+			for _, id := range []string{saved, tc.legacy} {
+				raw, _ := json.Marshal(closeArgs(id))
+				if _, err := second.Call(t.Context(), "mcp", tc.close, raw); err == nil || err.Error() != "ERR_NOT_FOUND" {
+					t.Errorf("stale %q against %q: %v", id, fresh, err)
+				}
+			}
+			callJSON(t, second, tc.close, closeArgs(fresh))
+		})
+	}
+}

@@ -188,7 +188,15 @@ const terminalHeader = "X-Octact-PTY-Status"
 
 func validTerminalID(id string) bool {
 	n, ok := strings.CutPrefix(id, "pty_")
-	if !ok || len(n) > 20 {
+	if !ok {
+		return false
+	}
+	// Accept both legacy counters and the random base32 suffix generated
+	// by pty_open. Never interpret the suffix when looking up a terminal.
+	if len(n) == 26 {
+		return strings.Trim(n, "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567") == ""
+	}
+	if len(n) > 20 {
 		return false
 	}
 	_, err := strconv.ParseUint(n, 10, 64)
@@ -196,7 +204,7 @@ func validTerminalID(id string) bool {
 }
 
 func (e *Engine) terminalStatus(ids string) string {
-	if ids == "" || len(ids) > 1600 {
+	if ids == "" || len(ids) > 64*(len("pty_")+26+1)-1 {
 		return ""
 	}
 	list := strings.Split(ids, ",")

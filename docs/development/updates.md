@@ -29,15 +29,28 @@
 
 点击「下载更新」后界面按进度显示已下载字节、总量、百分比和平均速率。安装包进入当前实例目录下的 `updates`，下载过程中独占创建同名 `.part` 文件，边写边计算 SHA-256。取消或失败会尝试删除临时文件。核对大小及摘要、同步并关闭文件后原子改名。已存在的同名文件必须重新通过校验才可复用。校验失败时不要打开该文件，请先排查本地文件和官方发布信息。
 
-- Windows 桌面版在下载校验后保留就绪包，只有确认立即重启才启动安装。若当前节点业务忙碌或状态未知，返回 `ERR_BUSY`，不排队、不自动重启；空闲后需重新确认。启动前重新校验安装包并在启动期间禁止替换和写入。启动参数为 `/SILENT /SP- /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /OCTACT_RELAUNCH=1`。仅在进程启动成功后，工作台才绕过关窗隐藏和退出确认，移除托盘图标并正常关闭节点、WebView 和安装锁。安装成功后安装程序尝试以普通用户身份重启桌面。启动安装程序不代表安装已完成，请核对重启后的版本。若未自动打开，请从开始菜单启动。
+- Windows 桌面版可选择稍后重启，或点击「立即安装并重启」再确认。有入站设备时会说明断开影响。启动前重新校验安装包并在启动期间禁止替换和写入。启动参数为 `/SILENT /SP- /SUPPRESSMSGBOXES /NORESTART /NOCLOSEAPPLICATIONS /OCTACT_RELAUNCH=1 /OCTACT_INSTANCE=<当前实例绝对目录> /OCTACT_PARENT=<本次桌面进程号>`。仅在进程启动成功后，工作台才绕过关窗隐藏和退出确认，移除托盘图标并正常关闭节点、WebView 和安装锁。安装成功后安装程序尝试以普通用户身份重启桌面。启动安装程序不代表安装已完成，请核对重启后的版本。若未自动打开，请从开始菜单启动。
 - Linux 桌面版打开安装包目录，复制界面给出的 `sudo apt install ./文件名.deb` 命令。先退出运行中的 Octact，再在该目录的终端中执行命令，安装后手动启动。工作台不代为提权。
 - 「打开所在目录」只打开已就绪安装包所在的实例更新目录。「查看发布页」只打开官方发布列表或正式标签页。更新日志以纯文本显示。
+
+### Windows 提示文件占用或桌面无法启动
+
+新版 Setup 保留安装根目录的启动器和 MCP 命令。用原路径的 `octact-cli.exe version` 核实当前版本，固定启动器的文件版本不代表当前运行版本。已启动的 MCP 继续使用原版本。更新成功后，新进程使用新版本。待当前任务完成再重载客户端即可使用新功能。
+
+- 桌面发起安装前检查本机正在处理的请求、分块传输、受管进程、终端和隧道。有任务时显示等待状态，继续处理现有任务。可随时取消等待，已下载的安装包会保留。空闲后只启动一次安装程序。若等待期间出现新的入站设备，会返回待安装状态，请检查后重新确认。旧工作台无法获得新检查，首次迁移请主动等待任务完成。
+- 已安装版本的日常更新只写入独立版本目录并切换受保护的记录。首次从平铺安装迁移时会替换根目录入口，正在运行的旧 CLI 可继续使用原映像，迁移窗口内的新连接可能需要重试。旧版连接到已退出节点的 MCP 可能需要手动重载。独立 CLI 和桌面版必须安装到不同目录。
+- 遇到文件占用时，先等任务结束。仅在需要更换入口且无法重命名时才需要正常退出使用该目录的客户端。校验安装包并在原目录重试。可加 `/LOG="日志路径"` 保留诊断记录。禁止选择忽略文件错误。勿手动修改版本目录或从其他机器复制版本选择记录。
+- 查看 `resources/update.log` 区分暂存、切换、首次工作台就绪和回退。若新工作台在就绪前明确失败且有可用的回退版本，固定入口会恢复选择并退出。核对版本后手动启动一次。45 秒未收到就绪事件也会撤销尚未确认的版本选择，并通知对应的迟到工作台自行退出。不会强杀进程或自动重放操作。请先检查是否还有桌面进程，避免重复启动。全新安装、混版或无法验证旧版时没有可信回退点，启动失败后请核实日志并重试已校验安装包。
+
+已发布的 v0.5.0 安装包不含该修复。从 v0.4.0 升级时若桌面打不开，先比较 `Octact.exe`、`octact-cli.exe` 的文件版本、`resources\metadata\INSTALL.json` 和系统卸载记录。若版本不同，先备份实例和客户端配置，按上面的退出步骤重新安装，核对四处版本一致后再启动客户端。桌面入口会校验 CLI 摘要，请勿单独替换其中一个文件。
+
+如果安装程序已经退出但仍有 `.octact-pending`，请保留现场和该目录，参阅[安装程序恢复说明](../../packaging/windows/README.md)。不要直接删除标记后启动。
 
 ## 本地提示与安装互斥
 
 原生桥只允许认证的顶层工作台调用 `window:preferences-status`、`window:set-autostart`、`window:set-auto-check`、`window:snooze-update`、`window:claim-prompt` 和 `window:open-github`，不增加 MCP、CLI 或远端方法。变更事件为 `window:preferences`，与动作响应共享递增的 `revision`。前端忽略旧快照，只有本次领取成功的调用方可展示一次性提示。读取或持久化失败返回 `ERR_PREFERENCES`，系统登记失败返回 `ERR_AUTOSTART`，打开外部目标失败返回 `ERR_UPDATE_OPEN`，失效或重复领取返回 `ERR_BUSY`。
 
-工作台负责判断前台、编辑、操作和弹窗状态。节点跟踪双向业务请求、分块传输、托管进程、PTY 和隧道，忽略空闲连接和状态探测。安装确认时在同一把锁下复查并暂停接收新业务，校验或启动失败后释放，成功后保持到节点退出。范围限于当前运行节点。后续接入多版本启动器及等待任务结束的更新流程时，复用稳定入口解析和 `ReserveInstall`，由唯一安装流程在实际交接时调用，并联合验证取消等待、回退与重启。
+工作台负责判断前台、编辑、操作和弹窗状态。节点跟踪双向业务请求、分块传输、托管进程、PTY 和隧道，忽略空闲连接和状态探测。安装确认时在同一把锁下复查并暂停接收新业务，校验或启动失败后释放，成功后保持到节点退出。范围限于当前运行节点。确认后仅建立一次可取消的安装请求，等待期间不阻止现有业务。任务状态未知时不会启动安装。
 
 新版优先，其次是老用户开启自动检查的邀请，再次是 Star。每次桌面会话至多领取一项一次性邀请。以首次记录桌面使用为起点，超过 72 小时且完成至少 5 次成功的跨节点业务后才有资格领取 Star 提示。只持久化截止到 5 的计数，不追溯旧日志，不记录业务内容，不上传使用统计。领取或点击常驻入口会永久停止主动邀请，外部打开失败仍可手动重试。固定目标为 [Octact 仓库](https://github.com/Rowe1104/Octact)，不发起 OAuth，也不检查标星状态。
 
@@ -45,7 +58,7 @@
 
 Login startup is opt-in for the default installed desktop. A tray icon must be available before the workbench can stay hidden. A manual second launch restores it. On Linux, removing the package invalidates the per-installation XDG target without touching home directories.
 
-Fresh desktop instances check stable releases automatically after a 60–120 second delay, then once per day. Existing instances keep manual checks until explicitly enabled. Automatic checks never download or install packages. A reminder can be deferred for 24 hours per version. Windows requires explicit confirmation and an idle node before handing off the verified installer. Linux installation remains manual.
+Fresh desktop instances check stable releases automatically after a 60–120 second delay, then once per day. Existing instances keep manual checks until explicitly enabled. Automatic checks never download or install packages. A reminder can be deferred for 24 hours per version. On Windows, confirmation starts one cancelable wait. Installation proceeds only when the node is idle and no new inbound session needs approval. Linux installation remains manual.
 
 The optional Star invitation uses only local usage counters. It appears at most once after more than three days and five successful cross-node operations. Opening the repository uses the system browser. Octact never checks whether you starred it.
 

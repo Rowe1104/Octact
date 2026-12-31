@@ -41,7 +41,7 @@ export function useUpdater() {
     if (!mountedRef.current || next.revision <= revisionRef.current) return;
     revisionRef.current = next.revision;
     set(next);
-    if (next.state !== "downloading") {
+    if (next.state !== "downloading" && next.state !== "waiting") {
       if (pendingRef.current?.action === "update_cancel") finish();
       fail((old) => (old?.cancel ? undefined : old));
     }
@@ -81,14 +81,17 @@ export function useUpdater() {
     }, CANCEL_TIMEOUT_MS);
     return () => clearTimeout(timer);
   }, [pending]);
-  async function act(action: UpdateAction): Promise<boolean> {
+  async function act(
+    action: UpdateAction,
+    args: Record<string, unknown> = {},
+  ): Promise<boolean> {
     if (pendingRef.current) return false;
     const request = { action };
     pendingRef.current = request;
     setPending(request);
     fail(undefined);
     try {
-      const next = await api(action);
+      const next = await api(action, args);
       // A newer terminal snapshot can arrive after our timeout. Only this
       // request's own completion may release a pending non-cancel action.
       accept(next);
@@ -128,7 +131,7 @@ export function UpdatePanel({
   options: DesktopOptions;
   version?: string;
   arch?: string;
-  peers: number;
+  peers: string[];
 }) {
   const { locale, t } = useI18n();
   const {
@@ -140,7 +143,11 @@ export function UpdatePanel({
     failure,
     act,
   } = updater;
-  const [confirmedRevision, ask] = useState<number>();
+  const [confirmedRevision, ask] = useState<{
+    revision: number;
+    peers: string[];
+    busy: boolean;
+  }>();
   const state = s?.state ?? "idle",
     available = state === "available",
     ready = state === "ready",
@@ -149,16 +156,23 @@ export function UpdatePanel({
   const reset = s?.rate_limit_reset
     ? new Date(s.rate_limit_reset * 1000).toLocaleString(locale)
     : "";
-  const busy = state === "checking" || downloading || state === "installing";
+  const waiting = state === "waiting";
+  const busy =
+    waiting || state === "checking" || downloading || state === "installing";
   const checkingPending = pendingAction === "update_check";
   const downloadPending = pendingAction === "update_download";
   const openReleasePending = pendingAction === "open_release";
   const openDirPending = pendingAction === "update_open_dir";
   const installPending = pendingAction === "update_install";
   const activity = options.status?.activity;
-  const canInstall = activity === "idle";
+  const canInstall = activity === "idle" || activity === "busy";
   const confirm =
-    ready && canInstall && confirmedRevision === s?.revision && !!s;
+    ready &&
+    canInstall &&
+    confirmedRevision?.revision === s?.revision &&
+    confirmedRevision?.busy === (activity === "busy")
+      ? confirmedRevision
+      : undefined;
   useEffect(() => {
     if (!confirm) ask(undefined);
   }, [confirm]);
@@ -166,27 +180,31 @@ export function UpdatePanel({
   const check = () => void act("update_check");
   async function install() {
     if (!confirm) return;
-    if (!(await act("update_install"))) options.retry();
+    if (!(await act("update_install", { peers: confirm.peers })))
+      options.retry();
     ask(undefined);
   }
-  const statusText =
-    state === "idle"
-      ? t("update.stateIdle")
-      : state === "checking"
-        ? t("update.stateChecking")
-        : state === "up_to_date"
-          ? t("update.stateUpToDate")
-          : state === "ahead"
-            ? t("update.stateAhead", { latest: s?.latest ?? "" })
-            : available
-              ? t("update.stateAvailable", { latest: s?.latest ?? "" })
-              : downloading
-                ? t("update.stateDownloading", { latest: s?.latest ?? "" })
-                : ready
-                  ? t(linux ? "update.stateReadyDeb" : "update.stateReady")
-                  : state === "installing"
-                    ? t("update.stateInstalling")
-                    : describeUpdateError(s?.error_code, locale);
+  const statusText = waiting
+    ? t("update.stateWaiting")
+    : ready && s?.error_code === "ERR_UPDATE_PEERS"
+      ? t("update.err.ERR_UPDATE_PEERS")
+      : state === "idle"
+        ? t("update.stateIdle")
+        : state === "checking"
+          ? t("update.stateChecking")
+          : state === "up_to_date"
+            ? t("update.stateUpToDate")
+            : state === "ahead"
+              ? t("update.stateAhead", { latest: s?.latest ?? "" })
+              : available
+                ? t("update.stateAvailable", { latest: s?.latest ?? "" })
+                : downloading
+                  ? t("update.stateDownloading", { latest: s?.latest ?? "" })
+                  : ready
+                    ? t(linux ? "update.stateReadyDeb" : "update.stateReady")
+                    : state === "installing"
+                      ? t("update.stateInstalling")
+                      : describeUpdateError(s?.error_code, locale);
   return (
     <section
       className="panel"
@@ -316,10 +334,10 @@ export function UpdatePanel({
         {state === "error" && s?.error_code === "ERR_LIMIT" && reset && (
           <small>{t("update.resetTime", { time: reset })}</small>
         )}
-        {ready && !linux && (!canInstall || updater.deferred) && (
+        {ready && !linux && (activity !== "idle" || updater.deferred) && (
           <small role="status">
             {t(
-              canInstall
+              activity === "idle"
                 ? "update.deferred"
                 : activity === "busy"
                   ? "update.tasksBusy"
@@ -327,7 +345,11 @@ export function UpdatePanel({
             )}
           </small>
         )}
-        {(available || ready || downloading || state === "error") && (
+        {(available ||
+          ready ||
+          downloading ||
+          waiting ||
+          state === "error") && (
           <div className="row update-actions">
             {available && (
               <button
@@ -379,7 +401,7 @@ export function UpdatePanel({
                 </BusyLabel>
               </button>
             )}
-            {downloading && (
+            {(downloading || waiting) && (
               <button
                 type="button"
                 className="outline"
@@ -399,7 +421,9 @@ export function UpdatePanel({
                   }
                 >
                   <Icon name="close" />
-                  <span>{t("update.cancelDownload")}</span>
+                  <span>
+                    {t(waiting ? "update.cancelWait" : "update.cancelDownload")}
+                  </span>
                 </BusyLabel>
               </button>
             )}
@@ -427,7 +451,14 @@ export function UpdatePanel({
                       data-loading={
                         (installPending && pendingLoading) || undefined
                       }
-                      onClick={() => ask(s?.revision)}
+                      onClick={() =>
+                        s &&
+                        ask({
+                          revision: s.revision,
+                          peers,
+                          busy: activity === "busy",
+                        })
+                      }
                     >
                       <BusyLabel
                         active={installPending && pendingLoading}
@@ -504,16 +535,17 @@ export function UpdatePanel({
         >
           <p>
             {t(
-              !peers
+              !confirm.peers.length
                 ? "update.confirmBody"
-                : peers === 1
+                : confirm.peers.length === 1
                   ? "update.confirmBodyOne"
                   : "update.confirmBodyMany",
               {
-                count: peers,
+                count: confirm.peers.length,
               },
             )}
           </p>
+          {confirm.busy && <p>{t("update.tasksBusy")}</p>}
           <div className="actions">
             <button
               type="button"

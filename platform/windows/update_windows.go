@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strconv"
 	"syscall"
 	"unsafe"
 )
@@ -77,8 +78,53 @@ func (platform) UpdateDialog(body string, confirm bool) bool {
 
 var setupName = regexp.MustCompile("^Octact-desktop-v(0|[1-9][0-9]{0,17})([.](0|[1-9][0-9]{0,17})){2}-windows-" + runtime.GOARCH + "-Setup[.]exe$")
 
+var retiredCLI = regexp.MustCompile("^octact-cli[.]exe[.]([0-9a-f]{64})[.]old$")
+
+// Setup may have renamed an image still mapped by an existing MCP session.
+// Delete only the verified file, by handle. A live image will be retried on
+// the next launch, without a service, a background process or a reboot.
+func cleanRetiredCLI(exe string) {
+	dir := filepath.Dir(exe)
+	if filepath.Base(exe) != "octact-cli.exe" {
+		return
+	}
+	if _, err := os.Stat(filepath.Join(dir, "resources", "metadata", "INSTALL.json")); err != nil {
+		return
+	}
+	entries, _ := os.ReadDir(dir)
+	for _, entry := range entries {
+		if match := retiredCLI.FindStringSubmatch(entry.Name()); match != nil && entry.Type().IsRegular() {
+			removeRetiredImage(filepath.Join(dir, entry.Name()), match[1])
+		}
+	}
+}
+
+func removeRetiredImage(path, digest string) {
+	name, err := syscall.UTF16PtrFromString(path)
+	if err != nil {
+		return
+	}
+	const deleteAccess = 0x10000
+	h, err := syscall.CreateFile(name, syscall.GENERIC_READ|deleteAccess, syscall.FILE_SHARE_READ, nil, syscall.OPEN_EXISTING, syscall.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+	if err != nil {
+		return
+	}
+	f := os.NewFile(uintptr(h), path)
+	defer f.Close()
+	if !(platform{}).UpdateSafe(f) {
+		return
+	}
+	sum := sha256.New()
+	if n, err := io.Copy(sum, io.LimitReader(f, 64<<20+1)); err != nil || n > 64<<20 || hex.EncodeToString(sum.Sum(nil)) != digest {
+		return
+	}
+	const fileDispositionInfo = 4
+	remove := uint32(1)
+	kernel.NewProc("SetFileInformationByHandle").Call(uintptr(h), fileDispositionInfo, uintptr(unsafe.Pointer(&remove)), 4)
+}
+
 func setupArgs(path string) []string {
-	return []string{path, "/SILENT", "/SP-", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS", "/OCTACT_RELAUNCH=1"}
+	return []string{path, "/SILENT", "/SP-", "/SUPPRESSMSGBOXES", "/NORESTART", "/NOCLOSEAPPLICATIONS", "/OCTACT_RELAUNCH=1", "/OCTACT_INSTANCE=" + filepath.Dir(filepath.Dir(path)), "/OCTACT_PARENT=" + strconv.Itoa(os.Getpid())}
 }
 
 // Deny replacement and writes during the final hash check and process creation.

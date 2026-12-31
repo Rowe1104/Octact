@@ -569,7 +569,10 @@ try {
   for (const activity of ["busy", "unknown"]) {
     await page.evaluate((value) => window.push({ activity: value }), activity);
     await page.waitForFunction(
-      () => document.querySelector(".update-actions .primary")?.disabled,
+      (blocked) =>
+        document.querySelector(".update-actions .primary")?.disabled ===
+        blocked,
+      activity === "unknown",
     );
   }
   await page.evaluate(() => window.push({ activity: "idle" }));
@@ -583,7 +586,7 @@ try {
   await page.evaluate(() => window.push({ activity: "idle" }));
   await install.click();
   await button(page.getByRole("dialog"), "Install & restart").click();
-  assert.deepEqual(await calls(page, "window:update-install"), [{}]);
+  assert.deepEqual(await calls(page, "window:update-install"), [{ peers: [] }]);
   await page.close();
   console.log(
     "PASS independent saves, readback, stale push, draft, hidden/busy/modal gates, snooze, new version, download, cancel, restart confirmation",

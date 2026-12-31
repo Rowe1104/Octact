@@ -170,7 +170,13 @@ try {
             if (
               raw[0] !== "A" ||
               m.authorization !== "Bearer " + "t".repeat(43) ||
-              Object.keys(m.args).length
+              (m.url === "window:update-install"
+                ? Object.keys(m.args).join() !== "peers" ||
+                  !Array.isArray(m.args.peers) ||
+                  !m.args.peers.every((peer) =>
+                    /^[a-f0-9]{64}@\d{4}-/.test(peer),
+                  )
+                : Object.keys(m.args).length !== 0)
             )
               throw Error("update auth");
             events.push([m.url, m.args]);
@@ -192,12 +198,16 @@ try {
             if (m.url === "window:update-download")
               window.sendUpdate({ state: "downloading" });
             if (m.url === "window:update-cancel")
-              window.sendUpdate({
-                state: "error",
-                error_code: "ERR_CANCELLED",
-              });
+              window.sendUpdate(
+                update.state === "waiting"
+                  ? { state: "ready" }
+                  : {
+                      state: "error",
+                      error_code: "ERR_CANCELLED",
+                    },
+              );
             if (m.url === "window:update-install")
-              window.sendUpdate({ state: "installing" });
+              window.sendUpdate({ state: "waiting" });
             const data = JSON.stringify({
               v: 1,
               id: m.id,
@@ -905,6 +915,18 @@ try {
       );
       await panel.getByText("立即安装并重启").click();
       await dialog.getByText("确认安装并重启").click();
+      await panel.getByText(/正在等待任务/).waitFor();
+      const peers = await page.evaluate(
+        () =>
+          window.events.find(([op]) => op === "window:update-install")[1].peers,
+      );
+      assert.equal(peers.length, 2);
+      await panel.getByText("取消等待").click();
+      await panel.getByText("立即安装并重启").waitFor();
+      await panel.getByText("立即安装并重启").click();
+      await dialog.getByText("确认安装并重启").click();
+      await panel.getByText(/正在等待任务/).waitFor();
+      await page.evaluate(() => window.sendUpdate({ state: "installing" }));
       await panel.getByText(/正在启动安装程序/).waitFor();
       assert.equal(
         await page.evaluate(
@@ -912,7 +934,7 @@ try {
             window.events.filter(([op]) => op === "window:update-install")
               .length,
         ),
-        1,
+        2,
       );
     }
     await page.setViewportSize({ width: 960, height: 640 });

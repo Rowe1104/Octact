@@ -1,9 +1,11 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"unsafe"
@@ -56,8 +58,59 @@ func (lang uiLanguage) startupFailure(err error, stage string) string {
 		"Failed to start the workbench · %s\nOctactStage %s\nCheck WebView2 and the permissions on the instance directory."), err, stage)
 }
 
+// WatchStartup runs before single-instance activation and listener setup.
+// Consume an already queued revocation synchronously: a delayed process
+// must not wake an unrelated instance or publish a stale runtime. During
+// WebView initialization cancellation uses the normal node shutdown path.
+func (s *webSurface) WatchStartup(cancel context.CancelFunc) {
+	h := s.startupPipe
+	if h == 0 {
+		return
+	}
+	f := os.NewFile(uintptr(h), "startup")
+	receive := func() {
+		defer f.Close()
+		var b [1]byte
+		if n, _ := f.Read(b[:]); n == 1 && b[0] == 1 {
+			cancel()
+		}
+	}
+	var available uint32
+	ok, _, _ := kernel.NewProc("PeekNamedPipe").Call(uintptr(h), 0, 0, 0, uintptr(unsafe.Pointer(&available)), 0)
+	if ok == 0 {
+		f.Close()
+		return
+	}
+	if available > 0 {
+		receive()
+		return
+	}
+	go receive()
+}
+
+func (s *webSurface) DesktopReady() {
+	if readyHandle != 0 {
+		kernel.NewProc("SetEvent").Call(readyHandle)
+		syscall.CloseHandle(syscall.Handle(readyHandle))
+	}
+}
+
+var readyHandle uintptr
+
 func launchWorkbench() int {
+	h, _ := strconv.ParseUint(os.Getenv("OCTACT_READY_HANDLE"), 10, 64)
+	os.Unsetenv("OCTACT_READY_HANDLE")
+	readyHandle = uintptr(h)
 	s := &webSurface{}
+	pipe, _ := strconv.ParseUint(os.Getenv("OCTACT_STARTUP_PIPE"), 10, 64)
+	os.Unsetenv("OCTACT_STARTUP_PIPE")
+	if pipe != 0 && h != 0 && pipe != h {
+		handle := syscall.Handle(pipe)
+		if typ, err := syscall.GetFileType(handle); err == nil && typ == syscall.FILE_TYPE_PIPE {
+			syscall.SetHandleInformation(handle, syscall.HANDLE_FLAG_INHERIT, 0)
+			s.startupPipe = handle
+		}
+	}
 	s.tray.language.Store(uint32(systemLanguage()))
 	s.StartupStage("session")
 	dir, e := app.DesktopDir()
@@ -92,6 +145,9 @@ func launchWorkbench() int {
 		e = app.Desktop(platform{}, s, dir, s.resources)
 	}
 	if e != nil {
+		if readyHandle != 0 {
+			return 50
+		}
 		lang := s.tray.lang()
 		lang.box(0, "Octact", lang.startupFailure(e, s.stage.Load().(string)), 0x10)
 		return 50

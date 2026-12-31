@@ -71,8 +71,11 @@ func GuardImage(n Native, image string) (io.Closer, error) {
 	if err != nil {
 		return nil, err
 	}
-	if _, err = os.Lstat(filepath.Join(dir, pending)); !os.IsNotExist(err) {
+	if marker, err := os.Lstat(filepath.Join(dir, pending)); !os.IsNotExist(err) {
 		f.Close()
+		if err == nil && marker.IsDir() {
+			return nil, errInstalling
+		}
 		return nil, errInterrupted
 	}
 	return f, nil
@@ -158,6 +161,7 @@ func usage(w io.Writer) int {
 }
 
 var errCancelled = errors.New("ERR_CANCELLED · 需要本机交互确认，未安装")
+var errInstalling = errors.New("ERR_UPDATE_PENDING · 请在安装完成后重试。若安装已中断，请保留 .octact-pending 目录并恢复安装")
 
 const warning = "请先暂停并退出此目录的所有实例。替换程序和离线资源，保留旧版备份，不自动启动。"
 
@@ -179,6 +183,7 @@ func DialogError(err error, locale string) error {
 		errBusy:        "Pause and exit all instances of this installation.",
 		errConflict:    "Check the portable package, conflicting files and directory permissions.",
 		errInterrupted: "Use the original portable version to recover the pending update.",
+		errInstalling:  "Retry when Setup finishes. If interrupted, keep .octact-pending and restore the installation.",
 		errRolledBack:  "Installation failed. The previous version was restored.",
 		errCancelled:   "Installation requires local confirmation. Nothing was installed.",
 		errInvalid:     "Could not verify the release source, version or integrity.",

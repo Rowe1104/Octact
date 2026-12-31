@@ -442,7 +442,8 @@ const zhCN = {
   "update.restartLater": "稍后重启",
   "update.deferred": "准备好后，可随时在这里安装并重启 Octact。",
   "update.confirmBody": "安装更新会关闭并重新启动 Octact。现在继续吗？",
-  "update.tasksBusy": "有任务正在进行，请在任务结束后重启。",
+  "update.tasksBusy":
+    "有任务正在进行。确认后将等待空闲再安装并重启，等待期间可以取消。",
   "update.tasksUnknown": "暂时无法确认任务状态，已暂停安装。",
   "update.stateChecking": "正在检查更新…",
   "update.stateUpToDate": "已是最新版本",
@@ -451,6 +452,9 @@ const zhCN = {
   "update.stateDownloading": "正在下载 {latest}",
   "update.stateReady": "安装包已就绪并通过 SHA-256 校验",
   "update.stateReadyDeb": ".deb 安装包已就绪并通过 SHA-256 校验",
+  "update.stateWaiting": "正在等待任务结束或隧道关闭，空闲后会自动安装。",
+  "update.cancelWait": "取消等待",
+  "update.err.ERR_UPDATE_PEERS": "有新的入站设备，请重新确认后安装。",
   "update.stateInstalling": "正在启动安装程序并重启 Octact…",
   "update.check": "检查更新",
   "update.retry": "重试",
@@ -940,7 +944,8 @@ const enUS: Record<MessageKey, string> = {
     "Return here to install and restart Octact when you’re ready.",
   "update.confirmBody":
     "Installing the update will close and restart Octact. Continue now?",
-  "update.tasksBusy": "Tasks are in progress. Restart when they finish.",
+  "update.tasksBusy":
+    "Tasks are in progress. Confirm to install and restart when idle. You can cancel the wait.",
   "update.tasksUnknown": "Installation paused until task status is available.",
   "update.stateChecking": "Checking for updates…",
   "update.stateUpToDate": "Up to date",
@@ -949,6 +954,11 @@ const enUS: Record<MessageKey, string> = {
   "update.stateDownloading": "Downloading {latest}",
   "update.stateReady": "Installer ready and SHA-256 verified",
   "update.stateReadyDeb": ".deb package ready and SHA-256 verified",
+  "update.stateWaiting":
+    "Waiting for tasks to finish and tunnels to close. Installation will start automatically.",
+  "update.cancelWait": "Cancel wait",
+  "update.err.ERR_UPDATE_PEERS":
+    "A new device connected. Confirm again to install.",
   "update.stateInstalling": "Launching installer and restarting Octact…",
   "update.check": "Check for updates",
   "update.retry": "Retry",
@@ -1092,6 +1102,7 @@ export function describeError(err: unknown, locale: Locale = getLocale()) {
 }
 
 const updateErrorKeys: Record<string, MessageKey> = {
+  ERR_UPDATE_PEERS: "update.err.ERR_UPDATE_PEERS",
   ERR_LIMIT: "update.err.ERR_LIMIT",
   ERR_UPDATE_PROXY: "update.err.ERR_UPDATE_PROXY",
   ERR_UNAVAILABLE: "update.err.ERR_UNAVAILABLE",
