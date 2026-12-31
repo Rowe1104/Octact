@@ -91,19 +91,24 @@ func TestPreferencesBackgroundWriteNotification(t *testing.T) {
 		if first.StorageError != "ERR_PREFERENCES_WRITE" || first.AutoPrompt || first.Activity != "idle" {
 			t.Fatal(first)
 		}
+		d.mu.Lock()
 		writes := h.writes
 		state = "busy"
 		count = 4
+		d.mu.Unlock()
 		next := tick()
 		if next.Activity != "busy" || next.Revision <= first.Revision {
 			t.Fatal(next)
 		}
 		time.Sleep(5 * time.Second)
 		synctest.Wait()
-		if h.writes != writes || len(events) != 0 {
-			t.Fatal("busy retry or duplicate notification", h.writes, writes, len(events))
-		}
+		d.mu.Lock()
+		after := h.writes
 		h.failWrite = false
+		d.mu.Unlock()
+		if after != writes || len(events) != 0 {
+			t.Fatal("busy retry or duplicate notification", after, writes, len(events))
+		}
 		time.Sleep(31 * time.Second)
 		synctest.Wait()
 		select {
@@ -114,8 +119,11 @@ func TestPreferencesBackgroundWriteNotification(t *testing.T) {
 		default:
 			t.Fatal("no recovery event")
 		}
-		if d.saved.Successes != 4 || h.writes != writes+1 {
-			t.Fatal("wrong counter or retry", d.saved, h.writes)
+		d.mu.Lock()
+		saved, attempts := d.saved, h.writes
+		d.mu.Unlock()
+		if saved.Successes != 4 || attempts != writes+1 {
+			t.Fatal("wrong counter or retry", saved, attempts)
 		}
 	})
 }
