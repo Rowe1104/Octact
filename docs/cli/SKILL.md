@@ -1,6 +1,6 @@
 # Octact CLI 操作参考
 
-这里是命令示例。客户端可安装的五份标准 Skill 随程序内置。示例假设 `octact` 在 PATH 中，Windows 请改用 `.\octact-cli.exe`。
+Apple Silicon 实验版请直接查看 [Darwin arm64 实验接入](#darwin-arm64-实验接入)。以下完整命令示例适用于 Windows 和 Linux。客户端可安装的五份标准 Skill 随程序内置。示例假设 `octact` 在 PATH 中，Windows 请改用 `.\octact-cli.exe`。
 
 ## 连接和验证
 
@@ -51,6 +51,51 @@ Windows 示例使用 CLI 的绝对路径。已有旧版接入时，先备份客�
 ```
 
 更多示例见[本机 API 和 MCP](../architecture/protocol-and-mcp.md)。
+
+## Darwin arm64 实验接入
+
+先按[构建指南](../development/build.md#darwin-arm64-实验-cli)启动和配对。[只读 stdio](../architecture/protocol-and-mcp.md#darwin-arm64-只读-stdio) 仅提供 `hosts_list` 和 `host_status`。在客户端核对可执行文件绝对路径与 `setup --prompt` 给出的参数。不要把运行令牌或连接码写入客户端配置。
+
+本机 Orca 的 `orca skills install --help` 说明共享目录为 `~/.agents/skills`。`orca mcp list --help` 说明如何列出服务器，未给出用户可写的配置文件路径。下例仅演示在隔离目录中合并兼容 `mcpServers` 的 JSON 与安装一份 [octact-lan-status](../../skills/experimental/octact-lan-status/SKILL.md)。实际客户端是否读取配置与指南须单独验证。
+
+```sh
+(
+  set -eu
+  lab=$(mktemp -d)
+  lab=$(cd "$lab" && pwd -P)
+  export HOME="$lab" OCTACT_SETUP_HOME="$lab" OCTACT_HOME="$lab/instance"
+  export OCTACT_ORCA_MCP_CONFIG="$lab/orca-test.json"
+  printf '%s\n' '{"mcpServers":{}}' > "$OCTACT_ORCA_MCP_CONFIG"
+  octact setup --list
+  octact setup --agent orca
+  octact setup --list
+  octact setup --remove orca
+  octact setup --list
+)
+```
+
+仅支持 `orca`。安装和撤回须显式指定规范绝对路径。使用 `OCTACT_SETUP_HOME` 时，配置路径须在该目录下，Skills 也以该目录为根。单独导出用 `octact setup --skills-dir <目录>`。配置备份应按敏感文件保护。修改过的同名条目会阻止覆盖与撤回。自改指南保留并报告错误，MCP 条目可能已经移除，须回读确认。检查后清理示例临时目录。
+
+### 主控单文件传输
+
+仅限 Apple Silicon 实验版主控与已配对、支持 v2 文件流的节点。先用 `octact status lab` 核实身份，将完整的 `node_id` 保存到 shell 变量 `id`。停止原前台节点。准备独立的本机收发目录，使用无符号链接的规范绝对路径，当前用户所有，权限 0700，无扩展 ACL。勿使用主目录、实例目录或其上下级目录。仅将要上传的普通文件放入此目录，权限 0600、单硬链接、无扩展 ACL。传输时不要改动文件。
+
+以下命令假定已设置本机私网 IPv4 变量 `ip`，远端为 Linux。回环测试省略 `--listen`。每个授权项都可重复指定，上传最后一项为远端目录，下载最后一项为新建的本机文件名。
+
+```sh
+octact serve --listen "$ip:7680" --file-dir "$HOME/OctactExchange" \
+  --upload "$id" 样本.bin /srv/inbox \
+  --download "$id" /srv/out/report.txt 报告.txt
+```
+
+在使用同一实例的另一终端运行获准操作，或用 `octact mcp --files` 启动一次显式授权的 stdio 会话。MCP 工具名为 `fs_transfer`，参数同下。默认 setup 不配置文件权限。
+
+```sh
+printf '%s\n' '{"from_host":"local","from_path":"样本.bin","to_host":"lab","to_path":"/srv/inbox"}' | octact v2 fs_transfer -
+printf '%s\n' '{"from_host":"lab","from_path":"/srv/out/report.txt","to_host":"local","to_path":"报告.txt"}' | octact v2 fs_transfer -
+```
+
+本机只接受单个非隐藏文件名。下载以排他重命名发布，已有目标保持原样。远端可使用 POSIX 或带盘符的绝对路径，须由目标机维护者确认实际路径与权限，避免符号链接或重解析点。现有 v2 PUT 会创建缺失目录，且不支持原子排他新建。主控在授权目录内生成随机的 `octact-….bin` 文件名，调用者不能指定已有文件名。请以成功结果的 `to_path` 为准，核对字节数和 SHA-256。结果不明时先在目标目录核实，勿自动重放。停服即撤销本次授权。详见[协议与限制](../architecture/protocol-and-mcp.md#darwin-arm64-主控文件传输)。
 
 ## 跨进程浏览器示例
 

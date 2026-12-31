@@ -116,6 +116,9 @@ const legacyDigest = "4a77c5d918b690f74b4ce25dcfe7349d9e94dcb5114ebbbdcee576b59b
 
 // Only exact published or preview guides may be upgraded or removed.
 func managedPrevious(name string, data []byte) bool {
+	if name == "octact-lan-status" {
+		return fmt.Sprintf("%x", sha256.Sum256(data)) == "ebd3aea443ead90385f042a8d1a4044342424b142443ae04bec780634f494744" // 4f1f0130
+	}
 	if name != "octact-computer-use" {
 		return false
 	}
@@ -165,9 +168,16 @@ func removeSkill(path string, expected []byte) error {
 	return nil
 }
 
-func writeSkills(dir string, remove bool, r *Result) error {
+func (m Manager) guides() []skills.Skill {
+	if m.statusOnly {
+		return skills.StatusOnly()
+	}
+	return skills.All()
+}
+
+func (m Manager) writeSkills(dir string, remove bool, r *Result) error {
 	var preserved error
-	for _, s := range skills.All() {
+	for _, s := range m.guides() {
 		path := filepath.Join(dir, s.Name, "SKILL.md")
 		old, err := read(path)
 		if err != nil {
@@ -189,7 +199,7 @@ func writeSkills(dir string, remove bool, r *Result) error {
 		}
 	}
 	// A conflicting destination must never cost the user their old copy.
-	if preserved != nil && !remove {
+	if m.statusOnly || preserved != nil && !remove {
 		return preserved
 	}
 	path := filepath.Join(dir, legacySkill, "SKILL.md")

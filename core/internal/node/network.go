@@ -3,6 +3,7 @@ package node
 import (
 	"context"
 	"encoding/json"
+	"net"
 	"net/netip"
 	"time"
 
@@ -12,6 +13,12 @@ import (
 	"octact/core/internal/transport"
 	"octact/core/ports"
 )
+
+func (e *Engine) lanDialer() *transport.PeerDialer {
+	return &transport.PeerDialer{LANDial: func(ctx context.Context, addr string) (net.Conn, error) {
+		return e.lan.DialLAN(ctx, e.addr, addr)
+	}}
+}
 
 func (e *Engine) networkPort() ports.Network {
 	if e.lan != nil {

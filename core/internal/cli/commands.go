@@ -15,6 +15,12 @@ import (
 func StatusUsage() string {
 	return `Octact experimental LAN status CLI
   serve [--listen <local IPv4:port>]  Start in the foreground
+    [--file-dir <private directory> <grant> ...]
+    Grants: --upload <node ID> <local name> <remote directory>
+            --download <node ID> <remote file> <local name>
+  mcp [--instance-dir <absolute path>] [--files]  Read-only unless explicitly enabled
+  v2 fs_transfer -                    Use a grant on the running node
+  setup [--list | --agent orca | --remove orca | --skills-dir <dir> | --prompt]
   hosts [list | add - [--alias <name>] | rm <host> | code]
   status [host]
   audit [--host <alias>] [--action <act>] [--limit <1..2000>] [--export jsonl|csv]
@@ -32,7 +38,16 @@ func CheckStatusCommand(args []string) error {
 		return protocol.ErrParams
 	}
 	switch args[0] {
-	case "serve", "status", "audit", "reset-token":
+	case "setup":
+		mode, value, err := Setup(args[1:])
+		if err != nil {
+			return err
+		}
+		if (mode == "--agent" || mode == "--remove") && value != "orca" {
+			return protocol.ErrUnavailable
+		}
+		return nil
+	case "serve", "status", "audit", "reset-token", "mcp":
 		return nil
 	case "hosts":
 		if len(args) > 2 && args[1] == "add" && args[2] != "-" {
@@ -41,6 +56,9 @@ func CheckStatusCommand(args []string) error {
 		return nil
 	case "v2":
 		args = args[1:]
+		if len(args) == 2 && args[0] == "fs_transfer" && args[1] == "-" {
+			return nil
+		}
 	}
 	if len(args) == 0 || !slices.Contains(protocol.StatusMethods(), args[0]) {
 		return protocol.ErrUnavailable

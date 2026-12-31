@@ -5,7 +5,9 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -16,6 +18,75 @@ import (
 	"octact/core/app"
 	"octact/core/ports"
 )
+
+func TestTransferDirectory(t *testing.T) {
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	instance := filepath.Join(home, "state")
+	root := filepath.Join(home, "data")
+	for _, dir := range []string{instance, filepath.Join(instance, "audit"), root} {
+		if err := os.Mkdir(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	alias := filepath.Join(home, "alias")
+	if err := os.Symlink(root, alias); err != nil {
+		t.Fatal(err)
+	}
+	h := platform{}
+	for _, dir := range []string{home, instance, filepath.Join(instance, "audit"), alias, root + "/../data"} {
+		if d, err := h.OpenTransferDirectory(dir, instance); err == nil {
+			d.Close()
+			t.Fatal("accepted invalid directory")
+		}
+	}
+	d, err := h.OpenTransferDirectory(root, instance)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	outside := filepath.Join(home, "outside")
+	if os.WriteFile(outside, []byte("keep"), 0600) != nil || os.Symlink(outside, filepath.Join(root, "sym")) != nil || os.Link(outside, filepath.Join(root, "hard")) != nil {
+		t.Fatal("fixture")
+	}
+	write := func(w io.Writer) error { _, err := io.WriteString(w, "new"); return err }
+	for _, name := range []string{".", "..", "../outside", "sym", "hard", "/abs", "nested/name"} {
+		if f, err := d.OpenSource(name); err == nil {
+			f.Close()
+			t.Fatal("unexpected source", name)
+		}
+		if d.Receive(t.Context(), name, write) == nil {
+			t.Fatal("overwrote", name)
+		}
+	}
+	if data, _ := os.ReadFile(outside); string(data) != "keep" {
+		t.Fatal("outside file changed")
+	}
+	// The directory descriptor stays pinned even if the pathname changes.
+	moved := root + "-old"
+	if os.Rename(root, moved) != nil || os.Symlink(home, root) != nil {
+		t.Fatal("move")
+	}
+	done := make(chan error, 2)
+	for range 2 {
+		go func() { done <- d.Receive(t.Context(), "新", write) }()
+	}
+	if (<-done == nil) == (<-done == nil) {
+		t.Fatal("expected one exclusive publish")
+	}
+	if _, err := os.Stat(filepath.Join(home, "新")); !os.IsNotExist(err) {
+		t.Fatal("followed replacement")
+	}
+	if err := h.CheckFile(filepath.Join(moved, "新")); err != nil {
+		t.Fatal(err)
+	}
+	if parts, _ := filepath.Glob(filepath.Join(moved, ".octact-*")); len(parts) != 0 {
+		t.Fatal("staging leak")
+	}
+}
 
 func TestPrivateState(t *testing.T) {
 	h := platform{}
@@ -110,6 +181,9 @@ func TestLANScope(t *testing.T) {
 	}
 	h := platform{}
 	for _, addr := range []string{"0.0.0.0:0", "[::]:0", "[::1]:0", "test.invalid:7680", "203.0.113.10:7680", "100.64.0.1:7680", "169.254.1.2:7680"} {
+		if _, err := h.LANSource(addr); !errors.Is(err, errLAN) {
+			t.Errorf("unexpected source %s: %v", addr, err)
+		}
 		if _, err := h.ListenLAN(t.Context(), addr); !errors.Is(err, errLAN) {
 			t.Errorf("unexpected listener %s: %v", addr, err)
 		}
@@ -126,6 +200,9 @@ func TestLoopbackLAN(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
 	h := platform{listen: "127.0.0.1:0"}
+	if src, err := h.LANSource("127.0.0.1:7680"); err != nil || src != "127.0.0.1:0" {
+		t.Fatal("outbound loopback", err)
+	}
 	ln, err := h.ListenLAN(ctx, "0.0.0.0:7680")
 	if err != nil {
 		t.Fatal(err)
@@ -160,7 +237,7 @@ func TestStatusCLI(t *testing.T) {
 	if rc := app.Run(h, []string{"version"}, &out, &diag); rc != 0 || !strings.Contains(out.String(), "darwin/arm64") || !strings.Contains(out.String(), "host_status") || strings.Contains(out.String(), "exec") {
 		t.Fatal("runtime catalog")
 	}
-	for _, args := range [][]string{{"mcp"}, {"setup", "--list"}, {"update", "check"}, {"desktop"}, {"exec", "echo"}, {"v2", "fs_write"}, {"v2", "settings_update"}, {"tunnel_open"}} {
+	for _, args := range [][]string{{"v2", "mcp"}, {"setup", "--agent", "all"}, {"update", "check"}, {"desktop"}, {"exec", "echo"}, {"v2", "fs_write"}, {"v2", "settings_update"}, {"tunnel_open"}} {
 		out.Reset()
 		diag.Reset()
 		if rc := app.Run(h, args, &out, &diag); rc != 50 || out.Len() != 0 || diag.String() != "ERR_UNAVAILABLE\n" {
@@ -184,5 +261,60 @@ func TestStatusCLI(t *testing.T) {
 	}
 	if _, err := h.OpenPTY(ports.PTYRequest{}); err != errUnavailable {
 		t.Fatal("pty")
+	}
+}
+
+func TestStatusSetupStdio(t *testing.T) {
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	instance := filepath.Join(home, "目标 🐙")
+	file := filepath.Join(home, "合成.json")
+	t.Setenv("HOME", home)
+	t.Setenv("OCTACT_SETUP_HOME", home)
+	t.Setenv("OCTACT_HOME", instance)
+	t.Setenv("OCTACT_ORCA_MCP_CONFIG", file)
+	var stdout, diag bytes.Buffer
+	run := func(input string, args ...string) {
+		t.Helper()
+		stdout.Reset()
+		diag.Reset()
+		if rc := app.Execute(t.Context(), platform{}, args, io.NopCloser(strings.NewReader(input)), &stdout, &diag); rc != 0 || diag.Len() != 0 {
+			t.Fatal(args[0], rc)
+		}
+	}
+	run("", "setup", "--agent", "orca")
+	var config struct {
+		MCPServers map[string]struct{ Args []string }
+	}
+	data, err := os.ReadFile(file)
+	if err != nil || json.Unmarshal(data, &config) != nil {
+		t.Fatal("setup config", err)
+	}
+	args := config.MCPServers["octact"].Args
+	if len(args) != 3 || args[0] != "mcp" || args[1] != "--instance-dir" || args[2] != instance {
+		t.Fatal("wrong instance")
+	}
+	t.Setenv("OCTACT_HOME", filepath.Join(home, "other"))
+	const input = `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}
+{"jsonrpc":"2.0","method":"notifications/initialized"}
+{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"host_status"}}
+`
+	t.Setenv("SHELL", "/中文/🐙")
+	run(input, args...)
+	if !strings.Contains(stdout.String(), "/中文/🐙") {
+		t.Fatal("missing UTF-8 status")
+	}
+	if _, err = os.Stat(filepath.Join(instance, "config.json")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = os.Stat(os.Getenv("OCTACT_HOME")); !os.IsNotExist(err) {
+		t.Fatal("used environment over explicit instance")
+	}
+	t.Setenv("SHELL", "\xff")
+	run(input, args...)
+	if !strings.Contains(stdout.String(), "ERR_ENCODING") || strings.ContainsRune(stdout.String(), '\ufffd') {
+		t.Fatal("malformed shell was not rejected")
 	}
 }

@@ -834,6 +834,10 @@ func (e *Engine) openRemoteFSReader(ctx context.Context, h config.Host, remotePa
 		res.Body.Close()
 		return nil, false, protocol.ErrIO
 	}
+	if e.files != nil && res.Header.Get("X-Octact-Transfer-Kind") != "file" {
+		res.Body.Close()
+		return nil, false, protocol.ErrParams
+	}
 	*mode = path.String()
 	return &downloadSample{ReadCloser: res.Body, pc: pc, path: path, start: start, ctx: ctx}, res.Header.Get("X-Octact-Transfer-Kind") == "dir", nil
 }
@@ -883,6 +887,12 @@ func (e *Engine) pushRemoteFSStream(ctx context.Context, h config.Host, remotePa
 		return transferStats{}, protocol.ErrIO
 	}
 	var stats transferStats
+	if e.files != nil {
+		receipt, err := protocol.ParseObject(data)
+		if err != nil || len(receipt) != 3 || receipt["bytes"] == nil || receipt["is_dir"] != false || receipt["files"] != json.Number("1") {
+			return transferStats{}, protocol.ErrOutcomeUnknown
+		}
+	}
 	if json.Unmarshal(data, &stats) != nil || stats.Bytes < 0 || stats.Files < 0 || stats.IsDir != isDir || !isDir && stats.Files != 1 {
 		pc.failed(path, upload, false)
 		return transferStats{}, protocol.ErrOutcomeUnknown
@@ -918,6 +928,9 @@ func (e *Engine) handleFSTransfer(ctx context.Context, data json.RawMessage) (re
 		defer cancel()
 		detach := context.AfterFunc(e.ctx, cancel)
 		defer detach()
+	}
+	if e.files != nil {
+		return e.transferLANFile(ctx, data)
 	}
 	var req struct {
 		FromHost string `json:"from_host"`

@@ -21,17 +21,30 @@ func All() []Skill {
 	out := make([]Skill, 0, len(entries))
 	for _, e := range entries {
 		data, _ := files.ReadFile(e.Name() + "/SKILL.md")
-		s := Skill{Name: e.Name(), Content: string(data)}
-		for line := range strings.SplitSeq(s.Content, "\n") {
-			if d, ok := strings.CutPrefix(line, "description: "); ok {
-				s.Description = d
-			}
-			if title, ok := strings.CutPrefix(line, "# "); ok {
-				s.Title = title
-				break
-			}
-		}
-		out = append(out, s)
+		out = append(out, guide(e.Name(), string(data)))
 	}
 	return out
+}
+
+// Keep the experimental guide separate from the five full-node Skills.
+//
+//go:embed experimental/octact-lan-status/SKILL.md
+var statusGuide string
+
+func StatusOnly() []Skill {
+	return []Skill{guide("octact-lan-status", statusGuide)}
+}
+
+func guide(name, content string) Skill {
+	s := Skill{Name: name, Content: content}
+	for line := range strings.SplitSeq(s.Content, "\n") {
+		if d, ok := strings.CutPrefix(line, "description: "); ok {
+			s.Description = d
+		}
+		if title, ok := strings.CutPrefix(line, "# "); ok {
+			s.Title = title
+			break
+		}
+	}
+	return s
 }

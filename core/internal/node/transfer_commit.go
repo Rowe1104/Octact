@@ -238,13 +238,7 @@ func receiveTar(ctx context.Context, dst string, tree bool, r io.Reader) (stats 
 			if sum, ok := hdr.PAXRecords[transferDigest]; ok && sum != hex.EncodeToString(digest.Sum(nil)) {
 				return stats, protocol.ErrIO
 			}
-			// archive/tar also reports EOF at an absent footer. Require both zero
-			// records and the transport's EOF, including HTTP chunk termination.
-			var footer [1024]byte
-			if _, err := io.ReadFull(r, footer[:]); err != nil || footer != [1024]byte{} {
-				return stats, protocol.ErrIO
-			}
-			if n, err := io.CopyN(io.Discard, r, 1); n != 0 || !errors.Is(err, io.EOF) {
+			if !completeFooter(r) {
 				return stats, protocol.ErrIO
 			}
 			return stats, b.publish(ctx)
@@ -282,6 +276,17 @@ func receiveTar(ctx context.Context, dst string, tree bool, r io.Reader) (stats 
 		stats.Files++
 		stats.Bytes += hdr.Size
 	}
+}
+
+// archive/tar also reports EOF at an absent footer. Require both zero
+// records and the transport's EOF, including HTTP chunk termination.
+func completeFooter(r io.Reader) bool {
+	var footer [1024]byte
+	if _, err := io.ReadFull(r, footer[:]); err != nil || footer != [1024]byte{} {
+		return false
+	}
+	n, err := io.CopyN(io.Discard, r, 1)
+	return n == 0 && errors.Is(err, io.EOF)
 }
 
 type transferReader struct {

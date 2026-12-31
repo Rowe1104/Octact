@@ -98,9 +98,10 @@ func (body ActionError) Err() error {
 }
 
 type Runtime struct {
-	Addr  string `json:"addr"`
-	Token string `json:"token"`
-	PID   int    `json:"pid"`
+	LANFiles bool   `json:"lan_files,omitempty"`
+	Addr     string `json:"addr"`
+	Token    string `json:"token"`
+	PID      int    `json:"pid"`
 }
 
 // A request context propagates disconnects over HTTP but not its deadline.
@@ -150,11 +151,15 @@ type Server struct {
 }
 
 func Start(ctx context.Context, fs config.Files, dir, version string, call Dispatch, stop func()) (*Server, error) {
+	return StartWithLANFiles(ctx, fs, dir, version, call, stop, false)
+}
+
+func StartWithLANFiles(ctx context.Context, fs config.Files, dir, version string, call Dispatch, stop func(), files bool) (*Server, error) {
 	ln, e := net.Listen("tcp4", "127.0.0.1:0")
 	if e != nil {
 		return nil, e
 	}
-	rt := Runtime{Addr: ln.Addr().String(), Token: config.Secret(), PID: os.Getpid()}
+	rt := Runtime{LANFiles: files, Addr: ln.Addr().String(), Token: config.Secret(), PID: os.Getpid()}
 	slots := make(chan struct{}, 16)
 	var transfers sync.Map
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -167,6 +172,9 @@ func Start(ctx context.Context, fs config.Files, dir, version string, call Dispa
 		}
 		if r.Host != rt.Addr || len(r.Header.Values("Authorization")) != 1 || subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+rt.Token)) != 1 {
 			w.WriteHeader(http.StatusUnauthorized)
+			if ports.StatusOnly(fs) {
+				_ = json.NewEncoder(w).Encode(ErrorResponse(errors.New("ERR_AUTH")))
+			}
 			return
 		}
 		if r.Method != "POST" {
@@ -229,8 +237,11 @@ func Start(ctx context.Context, fs config.Files, dir, version string, call Dispa
 		if source != "mcp" && source != "cli" {
 			source = "ui"
 		}
-		if source == "mcp" && !mcp.Allowed(action) {
+		if source == "mcp" && (!mcp.Allowed(action) || ports.StatusOnly(fs) && !mcp.StatusAllowed(action) && !(files && action == "fs_transfer")) {
 			w.WriteHeader(http.StatusForbidden)
+			if ports.StatusOnly(fs) {
+				_ = json.NewEncoder(w).Encode(ErrorResponse(errors.New("ERR_UNAVAILABLE")))
+			}
 			return
 		}
 		ctx := context.WithValue(r.Context(), urlKey{}, "http://"+rt.Addr+"/v2/mcp")
@@ -386,6 +397,7 @@ func (r Runtime) Call(ctx context.Context, source, action string, args json.RawM
 	req.Header.Set("Authorization", "Bearer "+r.Token)
 	req.Header.Set("X-Octact-Source", source)
 	var acquired atomic.Bool
+	var unknown error
 	if isActivation(action, args) {
 		if ctx.Err() == context.DeadlineExceeded {
 			return nil, ports.GUIError("ERR_TIMEOUT")
@@ -394,10 +406,16 @@ func (r Runtime) Call(ctx context.Context, source, action string, args json.RawM
 			return nil, ports.GUIError("ERR_CANCELLED")
 		}
 		SetActivationBudget(req, action, args)
-		req.GetBody = nil
-		req = req.WithContext(httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
-			GotConn: func(httptrace.GotConnInfo) { acquired.Store(true) },
-		}))
+		unknown = ports.GUIError("ERR_OUTCOME_UNKNOWN")
+	} else if r.LANFiles && action == "fs_transfer" {
+		if ctx.Err() == context.DeadlineExceeded {
+			return nil, errors.New("ERR_TIMEOUT")
+		}
+		if ctx.Err() != nil {
+			return nil, mcp.ExplicitCancel
+		}
+		// A lost local reply can hide a completed publication on either end.
+		unknown = errors.New("ERR_OUTCOME_UNKNOWN")
 	}
 	if action == "fs_transfer" && source == "mcp" {
 		if ctx.Err() != nil {
@@ -431,10 +449,16 @@ func (r Runtime) Call(ctx context.Context, source, action string, args json.RawM
 		})
 		defer stop()
 	}
+	if unknown != nil {
+		req.GetBody = nil
+		req = req.WithContext(httptrace.WithClientTrace(req.Context(), &httptrace.ClientTrace{
+			GotConn: func(httptrace.GotConnInfo) { acquired.Store(true) },
+		}))
+	}
 	res, e := loopback.RoundTrip(req)
 	if e != nil {
 		if acquired.Load() {
-			return nil, ports.GUIError("ERR_OUTCOME_UNKNOWN")
+			return nil, unknown
 		}
 		return nil, errors.New("ERR_NODE_UNREACHABLE")
 	}
@@ -442,7 +466,7 @@ func (r Runtime) Call(ctx context.Context, source, action string, args json.RawM
 	data, e := io.ReadAll(io.LimitReader(res.Body, 32<<20))
 	if e != nil || !json.Valid(data) {
 		if acquired.Load() {
-			return nil, ports.GUIError("ERR_OUTCOME_UNKNOWN")
+			return nil, unknown
 		}
 		return nil, errors.New("ERR_LOCAL_API")
 	}
@@ -452,7 +476,7 @@ func (r Runtime) Call(ctx context.Context, source, action string, args json.RawM
 			return nil, body.RequestError(action, args)
 		}
 		if acquired.Load() {
-			return nil, ports.GUIError("ERR_OUTCOME_UNKNOWN")
+			return nil, unknown
 		}
 		return nil, errors.New("ERR_LOCAL_API")
 	}

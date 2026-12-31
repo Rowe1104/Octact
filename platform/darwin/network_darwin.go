@@ -104,6 +104,17 @@ func (ln lanListener) Accept() (net.Conn, error) {
 	}
 }
 
+func (platform) LANSource(configured string) (string, error) {
+	addr, err := netip.ParseAddrPort(configured)
+	if err != nil {
+		return "", errLAN
+	}
+	if _, err = localLink(addr.Addr()); err != nil {
+		return "", errLAN
+	}
+	return netip.AddrPortFrom(addr.Addr(), 0).String(), nil
+}
+
 func (h platform) ListenLAN(ctx context.Context, configured string) (net.Listener, error) {
 	if h.listen != "" {
 		configured = h.listen
