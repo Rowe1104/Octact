@@ -32,6 +32,16 @@ const (
 
 func Capabilities() []string { return []string{} }
 
+// StatusMethods is the local management surface of a status-only node.
+// Only host_status is also available to authenticated peers.
+func StatusMethods() []string {
+	return []string{
+		"hosts_list", "host_status", "hosts_add", "hosts_delete",
+		"connection_code", "reset_token", "settings", "shutdown",
+		"audit_query", "audit_export",
+	}
+}
+
 func RuntimeMethods() []string {
 	return []string{
 		"hosts_list", "host_status", "hosts_add", "hosts_delete",

@@ -5,6 +5,7 @@ import (
 	"debug/elf"
 	"encoding/json"
 	"fmt"
+	"go/build"
 	"go/parser"
 	"go/token"
 	"os"
@@ -17,11 +18,15 @@ import (
 )
 
 type pkg struct {
-	ImportPath, Dir         string
+	ImportPath, Dir, Name   string
 	GoFiles                 []string
 	Standard                bool
 	Imports, Deps, CgoFiles []string
 }
+
+const experimentalCLI = "octact/platform/darwin"
+
+var darwinFiles = []string{"main_darwin.go", "network_darwin.go", "state_darwin.go"}
 
 func fileImport(p pkg, dep string, allowed ...string) bool {
 	if p.Dir == "" {
@@ -56,7 +61,7 @@ var retiredPrefixes = []string{
 	"octact/core/internal/requests",
 	"octact/core/internal/runtime",
 	"octact/core/internal/ipc",
-	"octact/platform/darwin",
+	experimentalCLI,
 }
 
 func isRetired(path string) bool {
@@ -72,7 +77,10 @@ func forbidden(p pkg) error {
 	if p.Standard {
 		return nil
 	}
-	if isRetired(p.ImportPath) {
+	// Only this executable is exempt. Importing it, depending on it or
+	// adding a subpackage remains forbidden on every target.
+	darwin := p.ImportPath == experimentalCLI && p.Name == "main" && slices.Equal(p.GoFiles, darwinFiles)
+	if isRetired(p.ImportPath) && !darwin {
 		return fmt.Errorf("retired package %s", p.ImportPath)
 	}
 	if len(p.CgoFiles) > 0 {
@@ -91,6 +99,23 @@ func forbidden(p pkg) error {
 	for _, dep := range p.Imports {
 		if isRetired(dep) {
 			return fmt.Errorf("retired import %s -> %s", p.ImportPath, dep)
+		}
+		if darwin {
+			switch dep {
+			case "net":
+				if fileImport(p, dep, "network_darwin.go") {
+					continue
+				}
+			case "unsafe":
+				if fileImport(p, dep, "state_darwin.go") {
+					continue
+				}
+			case "syscall", "golang.org/x/sys/unix":
+				continue
+			}
+			if strings.Contains(strings.SplitN(dep, "/", 2)[0], ".") {
+				return fmt.Errorf("unexpected CLI module %s", dep)
+			}
 		}
 		if native && dep == "syscall" || native && dep == "net" && fileImport(p, dep, "network_windows.go", "network_linux.go") || p.ImportPath == "octact/platform/windows" && dep == "golang.org/x/sys/windows" && fileImport(p, dep, "network_windows.go", "proxy_windows.go") || p.ImportPath == "octact/platform/windows" && dep == "unsafe" {
 			continue
@@ -136,6 +161,8 @@ func forbidden(p pkg) error {
 		}
 		allowed := false
 		switch p.ImportPath {
+		case experimentalCLI:
+			allowed = dep == "octact/core/app" || dep == "octact/core/ports"
 		case "octact/platform/windows", "octact/platform/linux":
 			allowed = dep == "octact/core/app" || dep == "octact/core/ports" || unix && dep == "octact/platform/internal/uds"
 		case "octact/platform/internal/uds":
@@ -163,8 +190,9 @@ func forbidden(p pkg) error {
 		}
 	}
 
-	updater := p.ImportPath == "octact/core/internal/update" || (native || p.ImportPath == "octact/core/app") && slices.Contains(p.Deps, "octact/core/internal/update")
-	nodeTree := p.ImportPath == "octact/core/internal/node" || p.ImportPath == "octact/core/internal/localapi" || (native || p.ImportPath == "octact/core/app") && slices.Contains(p.Deps, "octact/core/internal/node")
+	launcher := native || darwin || p.ImportPath == "octact/core/app"
+	updater := p.ImportPath == "octact/core/internal/update" || launcher && slices.Contains(p.Deps, "octact/core/internal/update")
+	nodeTree := p.ImportPath == "octact/core/internal/node" || p.ImportPath == "octact/core/internal/localapi" || launcher && slices.Contains(p.Deps, "octact/core/internal/node")
 	network := p.ImportPath == "octact/core/ports" || slices.Contains(p.Deps, "octact/core/ports") || nodeTree || p.ImportPath == "octact/core/internal/transport" || p.ImportPath == "octact/core/internal/config" || updater
 	for _, dep := range p.Deps {
 		if isRetired(dep) {
@@ -173,11 +201,11 @@ func forbidden(p pkg) error {
 		if dep == "golang.org/x/sys/windows/registry" && loginRegistry {
 			continue
 		}
-		if slices.Contains(p.Deps, easyTier) && (dep == "golang.org/x/sys/cpu" || dep == "golang.org/x/sys/windows" || dep == "golang.org/x/sys/unix") {
+		if slices.Contains(p.Deps, easyTier) && (dep == "golang.org/x/sys/cpu" || !darwin && dep == "golang.org/x/sys/windows" || dep == "golang.org/x/sys/unix") {
 			continue
 		}
 		if strings.HasPrefix(dep, "octact/platform/") && !(unix && dep == "octact/platform/internal/uds") ||
-			(strings.HasPrefix(dep, "golang.org/x/sys/") && !(unix && dep == "golang.org/x/sys/unix")) ||
+			(strings.HasPrefix(dep, "golang.org/x/sys/") && !((unix || darwin) && dep == "golang.org/x/sys/unix")) ||
 			dep == "runtime/cgo" || dep == "net" && !network || dep == "net/http" && !nodeTree && !updater && !(p.ImportPath == "octact/core/internal/transport" && fileImport(p, dep, "egress.go")) || dep == "os/exec" {
 			return fmt.Errorf("%s depends on %s", p.ImportPath, dep)
 		}
@@ -187,6 +215,13 @@ func forbidden(p pkg) error {
 
 func TestForbiddenImports(t *testing.T) {
 	for _, bad := range []pkg{
+		{ImportPath: experimentalCLI, Name: "helper", GoFiles: darwinFiles},
+		{ImportPath: experimentalCLI, Name: "main", GoFiles: []string{"desktop_darwin.go"}},
+		{ImportPath: experimentalCLI + "/desktop", Name: "main", GoFiles: darwinFiles},
+		{ImportPath: "octact/core/internal/node", Imports: []string{experimentalCLI}},
+		{ImportPath: "octact/platform/linux", Deps: []string{experimentalCLI}},
+		{ImportPath: "octact/platform/windows", Imports: []string{experimentalCLI}},
+		{ImportPath: "octact/core/ports", Imports: []string{"golang.org/x/sys/unix"}},
 		{ImportPath: "octact/core/internal/statusdiag", Imports: []string{"net"}},
 		{ImportPath: "octact/core/internal/statusdiag", Imports: []string{"octact/core/internal/node"}},
 		{ImportPath: "octact/core/internal/setup", Imports: []string{"octact/core/internal/node"}},
@@ -220,12 +255,51 @@ func TestForbiddenImports(t *testing.T) {
 	}
 }
 
+func TestExperimentalCLIBoundary(t *testing.T) {
+	for _, target := range []struct{ os, arch string }{
+		{"darwin", "amd64"}, {"ios", "arm64"}, {"linux", "arm64"}, {"windows", "arm64"},
+	} {
+		ctx := build.Default
+		ctx.GOOS, ctx.GOARCH = target.os, target.arch
+		for _, name := range darwinFiles {
+			if match, err := ctx.MatchFile("../platform/darwin", name); err != nil || match {
+				t.Errorf("%s/%s unexpectedly includes %s: %v", target.os, target.arch, name, err)
+			}
+		}
+	}
+	p := pkg{ImportPath: experimentalCLI, Name: "main", GoFiles: darwinFiles, Dir: t.TempDir()}
+	for _, f := range darwinFiles {
+		if err := os.WriteFile(filepath.Join(p.Dir, f), []byte("package main\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, dep := range []string{"net", "unsafe", "net/http", "os/exec", "golang.org/x/sys/windows", "example.org/desktop",
+		"octact/platform/linux", "octact/platform/internal/uds", "octact/core/internal/node", "github.com/easytier/easytier/easytier-go"} {
+		p.Imports = []string{dep}
+		if err := os.WriteFile(filepath.Join(p.Dir, darwinFiles[0]), []byte("package main\nimport "+strconv.Quote(dep)+"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if forbidden(p) == nil {
+			t.Errorf("unexpected CLI dependency %s", dep)
+		}
+	}
+	p.Imports = nil
+	p.CgoFiles = []string{"bridge.go"}
+	if forbidden(p) == nil {
+		t.Error("unexpected cgo bridge")
+	}
+}
+
 func TestLayers(t *testing.T) {
-	for _, osName := range []string{"windows", "linux"} {
-		for _, arch := range []string{"amd64", "arm64"} {
+	for _, osName := range []string{"windows", "linux", "darwin"} {
+		architectures := []string{"amd64", "arm64"}
+		if osName == "darwin" {
+			architectures = []string{"arm64"}
+		}
+		for _, arch := range architectures {
 			t.Run(osName+"-"+arch, func(t *testing.T) {
 				target := "octact/platform/" + osName
-				cmd := exec.CommandContext(t.Context(), "go", "list", "-mod=readonly", "-deps", "-json=ImportPath,Dir,GoFiles,Standard,Imports,Deps,CgoFiles", "./core/...", target)
+				cmd := exec.CommandContext(t.Context(), "go", "list", "-mod=readonly", "-deps", "-json=ImportPath,Dir,Name,GoFiles,Standard,Imports,Deps,CgoFiles", "./core/...", target)
 				cmd.Dir = ".."
 				cmd.Env = append(os.Environ(), "GOOS="+osName, "GOARCH="+arch, "CGO_ENABLED=0", "GOPROXY=off")
 				output, err := cmd.CombinedOutput()
@@ -285,8 +359,16 @@ func TestLinuxHeadlessStaticELF(t *testing.T) {
 }
 
 func TestRetiredTargets(t *testing.T) {
+	entries, err := os.ReadDir("../platform/darwin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if !entry.Type().IsRegular() || !slices.Contains(darwinFiles, entry.Name()) && entry.Name() != "host_darwin_test.go" {
+			t.Errorf("unexpected Darwin asset: %s", entry.Name())
+		}
+	}
 	retired := []string{
-		"platform/darwin",
 		"packaging/darwin",
 		"packaging/macos_capture.swift",
 		"packaging/windows_tray_probe.py",

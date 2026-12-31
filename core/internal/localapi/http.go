@@ -181,6 +181,11 @@ func Start(ctx context.Context, fs config.Files, dir, version string, call Dispa
 		}
 		action, ok := strings.CutPrefix(r.URL.Path, "/v2/")
 		if action == "mcp" && ok && r.URL.RawQuery == "" {
+			if ports.StatusOnly(fs) {
+				w.WriteHeader(http.StatusBadRequest)
+				_ = json.NewEncoder(w).Encode(ErrorResponse(errors.New("ERR_UNAVAILABLE")))
+				return
+			}
 			if versions := r.Header.Values("MCP-Protocol-Version"); len(versions) > 1 || len(versions) == 1 && versions[0] != mcp.Version {
 				w.WriteHeader(http.StatusBadRequest)
 				return

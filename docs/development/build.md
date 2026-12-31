@@ -28,6 +28,25 @@ CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -mod=readonly -trimpath -o out/
 
 PowerShell 通过 `$env:CGO_ENABLED='0'` 等设置环境。测试本机入口前恢复本机 GOOS 与 GOARCH。Windows 使用 `.\octact-cli.exe version`，Linux 使用 `octact version`，应列出协议 2.0 和当前动作。
 
+## Darwin arm64 实验 CLI
+
+仅供 Apple Silicon 源码验证，未列入正式支持或发布矩阵。`go test ./checks` 额外检查此入口的无 CGO 依赖图。共享传输包仍编入 EasyTier 和 WASM 依赖，此入口不会启动它们，也不会执行公共发现、QUIC 升级或跨网回退。
+
+```sh
+out=$(mktemp -d)
+CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -mod=readonly -trimpath -o "$out/octact" ./platform/darwin
+export PATH="$out:$PATH"
+octact version
+```
+
+新实例默认使用 `~/Library/Application Support/octact`，可在所有终端用相同的绝对路径 `OCTACT_HOME` 隔离。实例目录须为当前用户所有、权限 0700，状态文件须为 0600、单硬链接，不接受扩展 ACL 或符号链接。身份残缺或旧目录布局不明时停止，先备份并核实，勿删除密钥重试。
+
+1. 前台执行 `octact serve`。新实例仅绑定 `127.0.0.1:0`，可用两个独立目录进行本机验证。要与已授权的局域网设备互查，使用 `octact serve --listen <本机私网IPv4>:7680`。选择活动广播接口上的地址，只允许同一子网内的私有 IPv4 单播。拒绝域名、通配地址和公网地址。回环与局域网互不拨号。端口 0 表示临时端口，重启后可能需要换码。
+2. 在可信终端用 `octact hosts code` 获取含密钥的 v2 码，勿写入日志或命令参数。在另一端用 `octact hosts add - --alias lab` 从受信标准输入读取。Darwin 签发的码省略组网字段，导入旧码仅使用 LAN 地址，验证 TLS 1.3 证书指纹、密钥及返回的节点 ID 后才保存。反向访问须独立配对。可用 `octact status lab`、`octact hosts list` 和 `octact audit` 核对。可用内存按空闲页保守估算。
+3. `octact hosts rm lab` 仅删除本地记录。撤销已签发的码须在签发端执行 `octact reset-token`。Ctrl+C、SIGTERM 或 `octact v2 shutdown` 停服。监听覆盖值仅对本次启动生效，旧配置中的组网开关保留。`octact v2 settings` 区分保存值 `easytier_configured` 与运行值 `easytier_enabled`。
+
+远端仅可查状态。MCP、Skills 安装、命令、PTY、文件、隧道、图形与更新操作均不可用，返回 `ERR_UNAVAILABLE`。实验入口不安装服务，不修改路由、防火墙或系统权限。
+
 ## Linux 桌面构建依赖
 
 桌面打包需要目标架构的 C 编译器及 libx11-dev、libxext-dev、libxtst-dev、libxss-dev。发布任务在 Linux 原生构建机准备这些开发包。交叉构建时可用 CC 指定含目标和 sysroot 参数的编译器命令。构建脚本不下载这些依赖。桌面 x11.so 与独立 OCR Helper 使用动态链接，Go 节点仍以 CGO_ENABLED=0 构建。
