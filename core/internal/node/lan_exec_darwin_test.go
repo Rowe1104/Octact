@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf16"
 
 	"octact/core/internal/audit"
 	"octact/core/internal/config"
@@ -44,6 +46,24 @@ func (h execTestHost) Exec(ctx context.Context, req ports.ExecRequest) (ports.Ex
 	case "timeout":
 		<-ctx.Done()
 		return ports.ExecResult{ExitCode: -1, TimedOut: ctx.Err() == context.DeadlineExceeded}, nil
+	case "private-dual":
+		// Fill both streams exactly, including characters escaped by both JSON layers.
+		full := func(tag, tail string) []byte {
+			prefix := h.label + tag + "\"\n"
+			return []byte(prefix + strings.Repeat("&", req.MaxOut-len(prefix)-len(tail)) + tail)
+		}
+		return ports.ExecResult{ExitCode: 7, Stdout: full("private-out", "中"), Stderr: full("private-err", "🐙")}, nil
+	case "private-expand":
+		// Under the raw byte cap, but console decoding puts the last rune
+		// across the UTF-8 boundary in each stream.
+		wide := func(ch, tail string) []byte {
+			raw := []byte{0xff, 0xfe}
+			for _, u := range utf16.Encode([]rune(h.label + strings.Repeat(ch, req.MaxOut/3-1) + tail)) {
+				raw = binary.LittleEndian.AppendUint16(raw, u)
+			}
+			return raw
+		}
+		return ports.ExecResult{ExitCode: 8, Stdout: wide("文", "中"), Stderr: wide("字", "🐙")}, nil
 	case "output":
 		return ports.ExecResult{Stdout: bytes.Repeat([]byte("x"), req.MaxOut), Truncated: true}, nil
 	case "fail":
@@ -165,14 +185,19 @@ func TestDarwinLANExecCLI(t *testing.T) {
 		t.Fatal(err)
 	}
 	scan := bufio.NewScanner(out)
+	// One '&' expands to six JSON bytes plus a second backslash in MCP text.
+	scan.Buffer(nil, 2*7*maxExecOutputBytes+4096)
 	read := func(id int) string {
 		t.Helper()
 		var frame struct{ ID int }
-		if !scan.Scan() || json.Unmarshal(scan.Bytes(), &frame) != nil || frame.ID != id {
+		if !scan.Scan() {
+			t.Fatalf("reading stdio frame %d: %v", id, scan.Err())
+		}
+		if json.Unmarshal(scan.Bytes(), &frame) != nil || frame.ID != id {
 			t.Fatal("wrong or missing stdio frame", id)
 		}
 		for _, secret := range []string{ac.Token, bc.Token, rt.Token, "私有参数", "\uFFFD"} {
-			if strings.Contains(scan.Text(), secret) {
+			if bytes.Contains(scan.Bytes(), []byte(secret)) {
 				t.Fatal("sensitive or invalid response")
 			}
 		}
@@ -208,15 +233,16 @@ func TestDarwinLANExecCLI(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("cancellation not propagated")
 	}
-	call(5, result{"host": "开发机", "command": "fail"})
-	if reply := read(5); !strings.Contains(reply, "boom") || !strings.Contains(reply, `exit_code\":2`) {
+	checkDualExecOutput(t, ctx, rt, execCLI, call, read, &requests)
+	call(7, result{"host": "开发机", "command": "fail"})
+	if reply := read(7); !strings.Contains(reply, "boom") || !strings.Contains(reply, `exit_code\":2`) {
 		t.Fatal("lost exit code")
 	}
 	in.Close()
 	if scan.Scan() || scan.Err() != nil || cmd.Wait() != nil {
 		t.Fatal("unexpected reply after cancellation")
 	}
-	t.Log("two overlapping peers, distinct IDs, Unicode argv, env, stderr, cancellation and nonzero exit preserved")
+	t.Log("two overlapping peers, distinct IDs, Unicode argv, env, stderr, cancellation, unique replies and same-session small request after large frames passed")
 
 	if got := execCLI(`{"host":"开发机","command":"timeout","timeout_sec":1}`, ""); !strings.Contains(got, `"timed_out":true`) {
 		t.Fatal("missing remote timeout receipt")
@@ -247,7 +273,7 @@ func TestDarwinLANExecCLI(t *testing.T) {
 	server.Close()
 	execCLI(simple, "ERR_NODE_UNREACHABLE")
 	raw := run("", "", "audit", "--action", "exec")
-	for _, secret := range []string{ac.Token, bc.Token, rt.Token, "私有参数", "空 格", "/示例", "hold", "提示 🐙"} {
+	for _, secret := range []string{ac.Token, bc.Token, rt.Token, "私有参数", "空 格", "/示例", "hold", "提示 🐙", "private-", "文文文", "字字字"} {
 		if strings.Contains(raw, secret) {
 			t.Fatal("sensitive audit")
 		}
@@ -271,6 +297,67 @@ func TestDarwinLANExecCLI(t *testing.T) {
 	execCLI(simple, "ERR_UNAVAILABLE")
 	stop()
 	t.Log("remote and transport timeout, 512 KiB output, one request on receipt loss, unknown audits, token reset, offline, redaction and grant expiry passed")
+}
+
+func checkDualExecOutput(t *testing.T, ctx context.Context, rt localapi.Runtime,
+	execCLI func(string, string) string, call func(int, result), read func(int) string, requests *atomic.Int32,
+) {
+	t.Helper()
+	const limit = 512 << 10
+	full := func(tag, tail string) string {
+		head := "甲private-" + tag + "\"\n"
+		return head + strings.Repeat("&", limit-len(head)-len(tail)) + tail
+	}
+	for i, tc := range []struct {
+		host, command, stdout, stderr string
+		exit                          int
+		truncated                     bool
+	}{
+		{"开发机", "private-dual", full("out", "中"), full("err", "🐙"), 7, false},
+		{"构建机", "private-expand", "乙" + strings.Repeat("文", limit/3-1), "乙" + strings.Repeat("字", limit/3-1), 8, true},
+	} {
+		args := result{"host": tc.host, "command": tc.command}
+		data, _ := json.Marshal(args)
+		before := requests.Load()
+		check := func(path string, raw []byte, frameBytes int) {
+			t.Helper()
+			var got struct {
+				Stdout, Stderr string
+				Exit           int `json:"exit_code"`
+				Truncated      *bool
+				TimedOut       bool `json:"timed_out"`
+			}
+			if json.Unmarshal(raw, &got) != nil || got.Stdout != tc.stdout || got.Stderr != tc.stderr ||
+				got.Exit != tc.exit || got.Truncated == nil || *got.Truncated != tc.truncated || got.TimedOut {
+				t.Fatalf("%s case %d: invalid dual-stream receipt", path, i)
+			}
+			before++
+			if requests.Load() != before {
+				t.Fatalf("%s case %d: missing or repeated command", path, i)
+			}
+			t.Logf("%s case=%d frame=%d stdout=%d stderr=%d exit=%d truncated=%t requests=1", path, i, frameBytes, len(got.Stdout), len(got.Stderr), got.Exit, *got.Truncated)
+		}
+		cli := execCLI(string(data), "")
+		check("CLI", []byte(cli), len(cli))
+		api, err := rt.Call(ctx, "cli", "exec", data)
+		if err != nil {
+			t.Fatal("local API failed")
+		}
+		check("API", api, len(api))
+		id := 5 + i
+		call(id, args)
+		frame := read(id)
+		var msg struct {
+			Result struct {
+				IsError bool
+				Content []struct{ Type, Text string }
+			}
+		}
+		if json.Unmarshal([]byte(frame), &msg) != nil || msg.Result.IsError || len(msg.Result.Content) != 1 || msg.Result.Content[0].Type != "text" {
+			t.Fatal("expected one MCP text receipt")
+		}
+		check("MCP", []byte(msg.Result.Content[0].Text), len(frame)+1)
+	}
 }
 
 func checkExecBoundaries(t *testing.T, ctx context.Context, rt localapi.Runtime, rawCode string) {
