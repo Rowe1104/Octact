@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
@@ -310,6 +311,22 @@ func (s *Store) loadKey(fresh bool) error {
 func NodeID(der []byte) string {
 	digest := sha256.Sum256(der)
 	return hex.EncodeToString(digest[:])
+}
+
+// MatchesPeer verifies a pinned, self-signed v2 leaf instead of a public CA chain.
+func MatchesPeer(cs tls.ConnectionState, pin string) bool {
+	if len(cs.PeerCertificates) != 1 {
+		return false
+	}
+	leaf := cs.PeerCertificates[0]
+	now := time.Now()
+	return NodeID(leaf.Raw) == pin && !now.Before(leaf.NotBefore) && !now.After(leaf.NotAfter) &&
+		leaf.CheckSignature(leaf.SignatureAlgorithm, leaf.RawTBSCertificate, leaf.Signature) == nil
+}
+
+// AcceptsBearer checks the current node access key, including after rotation.
+func (s *Store) AcceptsBearer(header string) bool {
+	return subtle.ConstantTimeCompare([]byte(header), []byte("Bearer "+s.Settings().Token)) == 1
 }
 
 func Open(fs Files, dir string) (*Store, error) {
