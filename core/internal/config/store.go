@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
@@ -312,6 +313,22 @@ func NodeID(der []byte) string {
 	return hex.EncodeToString(digest[:])
 }
 
+// MatchesPeer verifies a pinned, self-signed v2 leaf instead of a public CA chain.
+func MatchesPeer(cs tls.ConnectionState, pin string) bool {
+	if len(cs.PeerCertificates) != 1 {
+		return false
+	}
+	leaf := cs.PeerCertificates[0]
+	now := time.Now()
+	return NodeID(leaf.Raw) == pin && !now.Before(leaf.NotBefore) && !now.After(leaf.NotAfter) &&
+		leaf.CheckSignature(leaf.SignatureAlgorithm, leaf.RawTBSCertificate, leaf.Signature) == nil
+}
+
+// AcceptsBearer checks the current node access key, including after rotation.
+func (s *Store) AcceptsBearer(header string) bool {
+	return subtle.ConstantTimeCompare([]byte(header), []byte("Bearer "+s.Settings().Token)) == 1
+}
+
 func Open(fs Files, dir string) (*Store, error) {
 	if !filepath.IsAbs(dir) {
 		return nil, ErrInvalid
@@ -359,6 +376,11 @@ func Open(fs Files, dir string) (*Store, error) {
 			RelayPeers:      slices.Clone(DefaultRelayPeers),
 			Theme:           "system",
 			CloseBehavior:   "tray",
+		}
+		if _, limited := fs.(ports.LANOnly); limited {
+			s.settings.ListenAddr = "127.0.0.1:0"
+			s.settings.EasyTierEnabled = false
+			s.settings.RelayPeers = nil
 		}
 		if e = s.save("config.json", s.settings); e != nil {
 			return nil, e
@@ -579,15 +601,25 @@ func (h Host) valid() bool {
 }
 
 func (c Settings) Code(addr string) string {
+	return c.code(addr, true)
+}
+
+func (c Settings) LANCode(addr string) string {
+	return c.code(addr, false)
+}
+
+func (c Settings) code(addr string, mesh bool) string {
 	q := url.Values{
 		"v":    {"2"},
 		"id":   {c.NodeID},
 		"name": {c.Name},
 		"lan":  {addr},
-		"mesh": {c.MeshName},
-		"mkey": {c.MeshSecret},
-		"mip":  {c.MeshIP()},
 		"tok":  {c.Token},
+	}
+	if mesh {
+		q.Set("mesh", c.MeshName)
+		q.Set("mkey", c.MeshSecret)
+		q.Set("mip", c.MeshIP())
 	}
 	return "octact://connect?" + q.Encode()
 }

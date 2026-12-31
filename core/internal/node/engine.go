@@ -6,7 +6,6 @@ package node
 import (
 	"bytes"
 	"context"
-	"crypto/subtle"
 	"crypto/tls"
 	"encoding/json"
 	"errors"
@@ -18,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -39,6 +39,7 @@ type Native = ports.Host
 
 type Engine struct {
 	native      Native
+	lan         ports.LANOnly
 	dir         string
 	version     string
 	store       *config.Store
@@ -90,10 +91,12 @@ type Engine struct {
 }
 
 func New(native Native, dir, version string) *Engine {
+	lan, _ := native.(ports.LANOnly)
 	return &Engine{
 		routeSlots: make(chan struct{}, 16),
 
 		native:   native,
+		lan:      lan,
 		snapshot: networkSnapshot,
 		dir:      dir,
 		version:  version,
@@ -237,7 +240,12 @@ func (e *Engine) Start(parent context.Context) error {
 		return err
 	}
 	cfg := s.Settings()
-	ln, err := listenLAN(cfg.ListenAddr)
+	var ln net.Listener
+	if e.lan != nil {
+		ln, err = e.lan.ListenLAN(parent, cfg.ListenAddr)
+	} else {
+		ln, err = listenLAN(cfg.ListenAddr)
+	}
 	if err != nil {
 		s.Close()
 		return err
@@ -245,15 +253,13 @@ func (e *Engine) Start(parent context.Context) error {
 	e.store = s
 	e.boundConfig = cfg.ListenAddr
 	e.addr = ln.Addr().String()
-	if bound, ok := ln.Addr().(*net.TCPAddr); ok && bound.IP.IsUnspecified() {
+	if bound, ok := ln.Addr().(*net.TCPAddr); e.lan == nil && ok && bound.IP.IsUnspecified() {
 		e.addr = advertise(bound)
 	}
 	ctx, cancel := context.WithCancel(parent)
 	e.ctx = ctx
 
 	multi := newChanListener(ln.Addr())
-	e.direct = newChanListener(ln.Addr())
-	e.directSlots = make(chan struct{}, 16)
 	tlsCfg := &tls.Config{
 		MinVersion:   tls.VersionTLS13,
 		ClientAuth:   tls.RequestClientCert,
@@ -270,9 +276,17 @@ func (e *Engine) Start(parent context.Context) error {
 		TLSNextProto:      make(map[string]func(*http.Server, *tls.Conn, http.Handler)),
 	}
 	// Publish the dialer before the local API can accept its first request.
-	e.mesh = transport.NewMeshSupervisor(ctx, cfg.NodeID, multi.Push, e.networkPort())
-	e.dialer = transport.DefaultPeerDialer(e.mesh)
-	if cfg.EasyTierEnabled {
+	if e.lan != nil {
+		e.dialer = &transport.PeerDialer{LANDial: func(ctx context.Context, addr string) (net.Conn, error) {
+			return e.lan.DialLAN(ctx, e.addr, addr)
+		}}
+	} else {
+		e.direct = newChanListener(ln.Addr())
+		e.directSlots = make(chan struct{}, 16)
+		e.mesh = transport.NewMeshSupervisor(ctx, cfg.NodeID, multi.Push, e.networkPort())
+		e.dialer = transport.DefaultPeerDialer(e.mesh)
+	}
+	if e.mesh != nil && cfg.EasyTierEnabled {
 		e.mesh.Start(true, transport.MeshConfig{
 			Hostname:   cfg.Name,
 			MeshName:   cfg.MeshName,
@@ -284,7 +298,9 @@ func (e *Engine) Start(parent context.Context) error {
 	e.api, err = localapi.Start(ctx, e.native, e.dir, e.version, e.dispatch, cancel)
 	if err != nil {
 		cancel()
-		e.mesh.Close()
+		if e.mesh != nil {
+			e.mesh.Close()
+		}
 		ln.Close()
 		multi.Close()
 		s.Close()
@@ -308,7 +324,9 @@ func (e *Engine) Start(parent context.Context) error {
 		}
 	}()
 
-	go func() { _ = e.server.Serve(e.direct) }()
+	if e.direct != nil {
+		go func() { _ = e.server.Serve(e.direct) }()
+	}
 	served := make(chan struct{})
 	go func() {
 		defer close(served)
@@ -324,7 +342,9 @@ func (e *Engine) Start(parent context.Context) error {
 		e.closeAllResources()
 		_ = ln.Close()
 		_ = multi.Close()
-		_ = e.direct.Close()
+		if e.direct != nil {
+			_ = e.direct.Close()
+		}
 		a := e.server.Close()
 		<-lanDone
 		<-served
@@ -447,27 +467,7 @@ type Status struct {
 	Latency    *int64 `json:"latency_ms,omitempty"`
 }
 
-// Only the peer's own machine details belong on the wire. Connection
-// observations are local to the caller, never supplied by a peer.
-type peerStatus struct {
-	NodeID            string `json:"node_id"`
-	Name              string `json:"name"`
-	Hostname          string `json:"hostname"`
-	OS                string `json:"os"`
-	Arch              string `json:"arch"`
-	Display           bool   `json:"has_display"`
-	Shell             string `json:"default_shell"`
-	Version           string `json:"version"`
-	CPUs              int    `json:"cpu_count"`
-	Memory            uint64 `json:"memory_bytes"`
-	Available         uint64 `json:"available_memory_bytes"`
-	Disk              uint64 `json:"disk_bytes"`
-	Free              uint64 `json:"disk_free_bytes"`
-	Active            int    `json:"active_sessions"`
-	EasyTierEnabled   bool   `json:"easytier_enabled"`
-	EasyTierConnected bool   `json:"easytier_connected"`
-	MeshIP            string `json:"mesh_ip"`
-}
+type peerStatus = protocol.PeerStatus
 
 func (e *Engine) localStatus() (Status, error) {
 	c := e.store.Settings()
@@ -488,6 +488,10 @@ func (e *Engine) localStatus() (Status, error) {
 		shell = "cmd.exe"
 	}
 	etConn := e.mesh != nil && e.mesh.Connected()
+	meshIP := ""
+	if e.lan == nil {
+		meshIP = c.MeshIP()
+	}
 	return Status{peerStatus: peerStatus{
 		NodeID:            c.NodeID,
 		Name:              c.Name,
@@ -503,14 +507,14 @@ func (e *Engine) localStatus() (Status, error) {
 		Disk:              disk,
 		Free:              free,
 		Active:            active,
-		EasyTierEnabled:   c.EasyTierEnabled,
+		EasyTierEnabled:   e.lan == nil && c.EasyTierEnabled,
 		EasyTierConnected: etConn,
-		MeshIP:            c.MeshIP(),
+		MeshIP:            meshIP,
 	}}, nil
 }
 
 func (e *Engine) peerAuthorized(r *http.Request) bool {
-	return subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+e.store.Settings().Token)) == 1
+	return e.store.AcceptsBearer(r.Header.Get("Authorization"))
 }
 
 func (e *Engine) peerSource(r *http.Request) string {
@@ -559,6 +563,22 @@ func (e *Engine) handlePeer(w http.ResponseWriter, r *http.Request) {
 	e.inbound.record(r, conn)
 	e.inbound.mu.Unlock()
 	t.Mark("authorized")
+	// Apply the capability boundary before link negotiation, RPC, streams
+	// and block handlers. Never advertise unsupported upgrades.
+	if ports.StatusOnly(e.native) {
+		switch {
+		case r.Method == "GET" && r.URL.Path == "/v2/status" && r.URL.RawQuery == "":
+			e.handlePeerStatus(w, r)
+		case r.Method == "POST" && r.URL.Path == "/v2/rpc/host_status" && r.URL.RawQuery == "":
+			e.handlePeerRPC(w, r)
+		default:
+			e.log.Record(audit.DirectionInbound, e.peerSource(r), "local", inboundAction(r.URL.Path), 0, protocol.ErrUnavailable.Error())
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(localapi.ErrorResponse(protocol.ErrUnavailable))
+		}
+		return
+	}
 	if business(inboundAction(r.URL.Path)) {
 		if !e.enter() {
 			e.log.Record(audit.DirectionInbound, e.peerSource(r), "local", inboundAction(r.URL.Path), 0, protocol.ErrBusy.Error())
@@ -696,12 +716,7 @@ func pinnedTLSConfig(pin string) *tls.Config {
 		MinVersion:         tls.VersionTLS13,
 		InsecureSkipVerify: true,
 		VerifyConnection: func(cs tls.ConnectionState) error {
-			if len(cs.PeerCertificates) != 1 {
-				return errAuth
-			}
-			leaf := cs.PeerCertificates[0]
-			now := time.Now()
-			if config.NodeID(leaf.Raw) != pin || now.Before(leaf.NotBefore) || now.After(leaf.NotAfter) || leaf.CheckSignature(leaf.SignatureAlgorithm, leaf.RawTBSCertificate, leaf.Signature) != nil {
+			if !config.MatchesPeer(cs, pin) {
 				return errAuth
 			}
 			return nil
@@ -770,6 +785,12 @@ func (e *Engine) probeStatus(parent context.Context, h config.Host, namedMCP boo
 	t.Mark("peer")
 	pc := e.peerFor(h, t)
 	t.Mark("peer_ready")
+	return pc.probeStatus(parent, deadline, namedMCP)
+}
+
+func (pc *peerClient) probeStatus(parent context.Context, deadline time.Time, namedMCP bool) (Status, string, error) {
+	e, h := pc.engine, pc.host
+	t := statusdiag.From(parent)
 	req, err := http.NewRequestWithContext(parent, "GET", "https://"+h.LANAddr+"/v2/status", nil)
 	if err != nil {
 		return Status{}, "", errOffline
@@ -988,7 +1009,7 @@ func (e *Engine) listHosts(ctx context.Context, source string, ping bool) ([]Ent
 		item := &out[i+1]
 		item.Alias = h.Alias
 		item.NodeID = h.NodeID
-		if source == "ui" {
+		if source == "ui" && e.lan == nil {
 			item.LANAddr, item.MeshIP = h.LANAddr, h.MeshIP
 		}
 		if !ping {
@@ -1028,6 +1049,20 @@ type result = map[string]any
 func (e *Engine) settingsPayload() result {
 	c := e.store.Settings()
 	inbound := e.InboundStatus()
+	if e.lan != nil {
+		return result{
+			"active_sessions":     inbound.ActiveSessions,
+			"inbound_peers":       inbound.Peers,
+			"node_id":             c.NodeID,
+			"name":                c.Name,
+			"listen_addr":         e.addr,
+			"configured_listen":   c.ListenAddr,
+			"easytier_configured": c.EasyTierEnabled,
+			"easytier_enabled":    false,
+			"easytier_connected":  false,
+			"lan_only":            true,
+		}
+	}
 	return result{
 		"active_sessions":    inbound.ActiveSessions,
 		"inbound_peers":      inbound.Peers,
@@ -1142,6 +1177,10 @@ func (e *Engine) dispatch(ctx context.Context, source, action string, data json.
 		e.log.RecordTimed(trace, direction, source, hostID, action, time.Since(start), code)
 	}()
 
+	if ports.StatusOnly(e.native) && !slices.Contains(protocol.StatusMethods(), action) {
+		return nil, protocol.ErrUnavailable
+	}
+
 	// Validate the original object before peerArgs can collapse duplicate
 	// fields or strip an invalid host selector.
 	if action == "gui_ocr" {
@@ -1203,6 +1242,9 @@ func (e *Engine) dispatch(ctx context.Context, source, action string, data json.
 		return e.desktopAction(source, action, data)
 
 	case "hosts_add":
+		if e.lan != nil {
+			return e.pairLAN(ctx, source, data)
+		}
 		var a struct {
 			Code       string `json:"code"`
 			Alias      string `json:"alias"`
@@ -1297,6 +1339,9 @@ func (e *Engine) dispatch(ctx context.Context, source, action string, data json.
 			return nil, err
 		}
 		c := e.store.Settings()
+		if e.lan != nil {
+			return result{"code": c.LANCode(e.addr), "node_id": c.NodeID, "lan_addr": e.addr}, nil
+		}
 		return result{"code": c.Code(e.addr), "node_id": c.NodeID, "lan_addr": e.addr, "mesh_ip": c.MeshIP()}, nil
 
 	case "reset_token":

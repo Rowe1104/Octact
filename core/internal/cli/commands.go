@@ -5,11 +5,51 @@ import (
 	"encoding/json"
 	"io"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 
 	"octact/core/internal/protocol"
 )
+
+func StatusUsage() string {
+	return `Octact experimental LAN status CLI
+  serve [--listen <local IPv4:port>]  Start in the foreground
+  hosts [list | add - [--alias <name>] | rm <host> | code]
+  status [host]
+  audit [--host <alias>] [--action <act>] [--limit <1..2000>] [--export jsonl|csv]
+  reset-token
+  v2 <action> [json|-]                See version for available actions
+  version
+Connection codes are secret. Use trusted input and output only.
+`
+}
+
+// CheckStatusCommand runs before opening a client or entering setup/stdio.
+// Keep credentials off the command line and reject raw, unlisted API paths.
+func CheckStatusCommand(args []string) error {
+	if len(args) == 0 {
+		return protocol.ErrParams
+	}
+	switch args[0] {
+	case "serve", "status", "audit", "reset-token":
+		return nil
+	case "hosts":
+		if len(args) > 2 && args[1] == "add" && args[2] != "-" {
+			return protocol.ErrParams
+		}
+		return nil
+	case "v2":
+		args = args[1:]
+	}
+	if len(args) == 0 || !slices.Contains(protocol.StatusMethods(), args[0]) {
+		return protocol.ErrUnavailable
+	}
+	if args[0] == "hosts_add" && (len(args) != 2 || args[1] != "-") {
+		return protocol.ErrParams
+	}
+	return nil
+}
 
 func Usage() string {
 	name := "octact"

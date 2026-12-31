@@ -44,6 +44,9 @@ func Run(p ports.Platform, args []string, stdout, stderr io.Writer) int {
 	}
 	if len(args) == 1 && (args[0] == "version" || args[0] == "--version") {
 		build.Methods = protocol.RuntimeMethods()
+		if ports.StatusOnly(host) {
+			build.Methods = protocol.StatusMethods()
+		}
 		return octact.Run(build, args, stdout, stderr)
 	}
 	ctx, stop := signalContext(host)
@@ -69,12 +72,16 @@ func Run(p ports.Platform, args []string, stdout, stderr io.Writer) int {
 func GuardHelper(h update.Native) (io.Closer, error) { return update.Guard(h) }
 
 func Execute(ctx context.Context, h ports.Host, args []string, in io.ReadCloser, out, diag io.Writer) int {
+	usage := cli.Usage()
+	if ports.StatusOnly(h) {
+		usage = cli.StatusUsage()
+	}
 	if len(args) == 0 {
-		fmt.Fprint(diag, cli.Usage())
+		fmt.Fprint(diag, usage)
 		return 2
 	}
 	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h" || args[0] == "help") {
-		fmt.Fprint(out, cli.Usage())
+		fmt.Fprint(out, usage)
 		return 0
 	}
 	if err := runV2(ctx, h, args, in, out); err != nil {

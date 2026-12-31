@@ -6,6 +6,15 @@ import (
 	"net/netip"
 )
 
+// LANOnly supplies the entire TCP boundary for nodes without discovery,
+// mesh or direct upgrades. ListenLAN must bind one explicit address and
+// restrict accepted peers. DialLAN must check the destination on every dial,
+// including previously saved hosts, without name resolution.
+type LANOnly interface {
+	ListenLAN(context.Context, string) (net.Listener, error)
+	DialLAN(ctx context.Context, local, remote string) (net.Conn, error)
+}
+
 // Network is an optional, unprivileged per-socket capability. Callers must
 // keep system resolution and platform-bound public addresses separate.
 type Network interface {
