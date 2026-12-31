@@ -14,7 +14,9 @@ import (
 	"octact/core/internal/cli"
 	"octact/core/internal/config"
 	"octact/core/internal/localapi"
+	"octact/core/internal/mcp"
 	"octact/core/internal/node"
+	"octact/core/internal/protocol"
 	"octact/core/internal/setup"
 	"octact/core/ports"
 )
@@ -36,15 +38,35 @@ func runV2(ctx context.Context, h ports.Host, args []string, in io.ReadCloser, o
 		return runSetup(h, args[1:], out)
 	}
 	if args[0] == "mcp" {
+		files := ports.StatusOnly(h) && args[len(args)-1] == "--files"
+		if files {
+			args = args[:len(args)-1]
+		}
+		var dir string
 		if len(args) == 3 && args[1] == "--instance-dir" && filepath.IsAbs(args[2]) && filepath.Clean(args[2]) == args[2] {
-			return node.New(h, args[2], Version).ServeMCP(ctx, in, out)
+			dir = args[2]
+		} else if len(args) == 1 {
+			var err error
+			if dir, err = config.Home(); err != nil {
+				return err
+			}
+		} else {
+			return protocol.ErrParams
 		}
-		if len(args) != 1 {
-			return errors.New("ERR_INVALID_PARAMS")
-		}
-		dir, err := config.Home()
-		if err != nil {
-			return err
+		if files {
+			// The authority belongs to this particular foreground process.
+			// Do not cross restarts or fall back to a standalone snapshot.
+			rt, running, err := localapi.Running(ctx, h, dir)
+			if err != nil && err.Error() == protocol.ErrAuth.Error() {
+				return protocol.ErrAuth
+			}
+			if err != nil || !running {
+				return protocol.ErrUnreachable
+			}
+			if !rt.LANFiles {
+				return protocol.ErrUnavailable
+			}
+			return mcp.ServeLANFiles(ctx, in, out, Version, rt.Call)
 		}
 		return node.New(h, dir, Version).ServeMCP(ctx, in, out)
 	}
@@ -54,11 +76,15 @@ func runV2(ctx context.Context, h ports.Host, args []string, in io.ReadCloser, o
 	}
 	switch args[0] {
 	case "serve":
-		if len(args) != 1 {
-			return errors.New("ERR_INVALID_PARAMS")
-		}
 		engine := node.New(h, dir, Version)
-		if err = engine.Start(ctx); err != nil {
+		if len(args) == 1 {
+			err = engine.Start(ctx)
+		} else if ports.StatusOnly(h) && args[1] == "--file-dir" && len(args) >= 7 {
+			err = engine.StartLANFiles(ctx, args[2], args[3:])
+		} else {
+			return protocol.ErrParams
+		}
+		if err != nil {
 			return err
 		}
 		<-engine.Done()
@@ -70,6 +96,9 @@ func runV2(ctx context.Context, h ports.Host, args []string, in io.ReadCloser, o
 		c, err := localapi.Client(h, dir)
 		if err != nil {
 			return errors.New("ERR_NODE_UNREACHABLE")
+		}
+		if ports.StatusOnly(h) && args[1] == "fs_transfer" && !c.LANFiles {
+			return protocol.ErrUnavailable
 		}
 		return cli.Run(ctx, args[1:], in, out, c.Call)
 

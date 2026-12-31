@@ -26,7 +26,7 @@ type pkg struct {
 
 const experimentalCLI = "octact/platform/darwin"
 
-var darwinFiles = []string{"main_darwin.go", "network_darwin.go", "state_darwin.go"}
+var darwinFiles = []string{"files_darwin.go", "main_darwin.go", "network_darwin.go", "state_darwin.go"}
 
 func fileImport(p pkg, dep string, allowed ...string) bool {
 	if p.Dir == "" {

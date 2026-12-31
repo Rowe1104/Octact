@@ -19,6 +19,75 @@ import (
 	"octact/core/ports"
 )
 
+func TestTransferDirectory(t *testing.T) {
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	instance := filepath.Join(home, "state")
+	root := filepath.Join(home, "data")
+	for _, dir := range []string{instance, filepath.Join(instance, "audit"), root} {
+		if err := os.Mkdir(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	alias := filepath.Join(home, "alias")
+	if err := os.Symlink(root, alias); err != nil {
+		t.Fatal(err)
+	}
+	h := platform{}
+	for _, dir := range []string{home, instance, filepath.Join(instance, "audit"), alias, root + "/../data"} {
+		if d, err := h.OpenTransferDirectory(dir, instance); err == nil {
+			d.Close()
+			t.Fatal("accepted invalid directory")
+		}
+	}
+	d, err := h.OpenTransferDirectory(root, instance)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	outside := filepath.Join(home, "outside")
+	if os.WriteFile(outside, []byte("keep"), 0600) != nil || os.Symlink(outside, filepath.Join(root, "sym")) != nil || os.Link(outside, filepath.Join(root, "hard")) != nil {
+		t.Fatal("fixture")
+	}
+	write := func(w io.Writer) error { _, err := io.WriteString(w, "new"); return err }
+	for _, name := range []string{".", "..", "../outside", "sym", "hard", "/abs", "nested/name"} {
+		if f, err := d.OpenSource(name); err == nil {
+			f.Close()
+			t.Fatal("unexpected source", name)
+		}
+		if d.Receive(t.Context(), name, write) == nil {
+			t.Fatal("overwrote", name)
+		}
+	}
+	if data, _ := os.ReadFile(outside); string(data) != "keep" {
+		t.Fatal("outside file changed")
+	}
+	// The directory descriptor stays pinned even if the pathname changes.
+	moved := root + "-old"
+	if os.Rename(root, moved) != nil || os.Symlink(home, root) != nil {
+		t.Fatal("move")
+	}
+	done := make(chan error, 2)
+	for range 2 {
+		go func() { done <- d.Receive(t.Context(), "新", write) }()
+	}
+	if (<-done == nil) == (<-done == nil) {
+		t.Fatal("expected one exclusive publish")
+	}
+	if _, err := os.Stat(filepath.Join(home, "新")); !os.IsNotExist(err) {
+		t.Fatal("followed replacement")
+	}
+	if err := h.CheckFile(filepath.Join(moved, "新")); err != nil {
+		t.Fatal(err)
+	}
+	if parts, _ := filepath.Glob(filepath.Join(moved, ".octact-*")); len(parts) != 0 {
+		t.Fatal("staging leak")
+	}
+}
+
 func TestPrivateState(t *testing.T) {
 	h := platform{}
 	dir := filepath.Join(t.TempDir(), "私有 #🐙")

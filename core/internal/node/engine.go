@@ -41,6 +41,7 @@ type Native = ports.Host
 type Engine struct {
 	native      Native
 	lan         ports.LANOnly
+	files       *lanFiles
 	dir         string
 	version     string
 	store       *config.Store
@@ -228,6 +229,10 @@ func advertise(bound *net.TCPAddr) string {
 func (e *Engine) Addr() string { return e.addr }
 
 func (e *Engine) Start(parent context.Context) error {
+	return e.start(parent, nil)
+}
+
+func (e *Engine) start(parent context.Context, files *lanFiles) error {
 	e.lifecycle.Lock()
 	defer e.lifecycle.Unlock()
 	if e.cancel != nil {
@@ -239,6 +244,12 @@ func (e *Engine) Start(parent context.Context) error {
 	s, err := config.Open(e.native, e.dir)
 	if err != nil {
 		return err
+	}
+	if files != nil {
+		if err = files.bind(s); err != nil {
+			s.Close()
+			return err
+		}
 	}
 	cfg := s.Settings()
 	var ln net.Listener
@@ -294,7 +305,8 @@ func (e *Engine) Start(parent context.Context) error {
 			RelayPeers: cfg.RelayPeers,
 		})
 	}
-	e.api, err = localapi.Start(ctx, e.native, e.dir, e.version, e.dispatch, cancel)
+	e.files = files
+	e.api, err = localapi.StartWithLANFiles(ctx, e.native, e.dir, e.version, e.dispatch, cancel, files != nil)
 	if err != nil {
 		cancel()
 		if e.mesh != nil {
@@ -352,6 +364,9 @@ func (e *Engine) Start(parent context.Context) error {
 		}
 		b := e.api.Close(deadline)
 		e.transfers.Wait()
+		if files != nil {
+			b = errors.Join(b, files.close())
+		}
 		e.expireBlocks(true)
 		e.mu.Lock()
 		for _, c := range e.cache {
@@ -1195,8 +1210,14 @@ func (e *Engine) dispatch(ctx context.Context, source, action string, data json.
 		e.log.RecordTimed(trace, direction, source, hostID, action, time.Since(start), code)
 	}()
 
-	if ports.StatusOnly(e.native) && (!slices.Contains(protocol.StatusMethods(), action) || source == "mcp" && !mcp.StatusAllowed(action)) {
-		return nil, protocol.ErrUnavailable
+	if ports.StatusOnly(e.native) {
+		if action == "fs_transfer" {
+			if e.files == nil || e.lan == nil || (source != "cli" && source != "mcp") {
+				return nil, protocol.ErrUnavailable
+			}
+		} else if !slices.Contains(protocol.StatusMethods(), action) || source == "mcp" && !mcp.StatusAllowed(action) {
+			return nil, protocol.ErrUnavailable
+		}
 	}
 
 	// Validate the original object before peerArgs can collapse duplicate

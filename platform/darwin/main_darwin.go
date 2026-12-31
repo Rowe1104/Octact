@@ -25,9 +25,9 @@ var _ ports.LANOnly = platform{}
 func main() {
 	h := platform{}
 	args := os.Args[1:]
-	if len(args) == 3 && args[0] == "serve" && args[1] == "--listen" && args[2] != "" {
+	if len(args) >= 3 && args[0] == "serve" && args[1] == "--listen" && args[2] != "" {
 		h.listen = args[2]
-		args = args[:1]
+		args = append(args[:1], args[3:]...)
 	}
 	os.Exit(app.Run(h, args, os.Stdout, os.Stderr))
 }

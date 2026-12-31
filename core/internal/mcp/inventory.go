@@ -263,12 +263,38 @@ func normalize(t *toolSpec, a object) bool {
 }
 
 func Serve(ctx context.Context, in io.ReadCloser, out io.Writer, version string, call CallFunc) error {
-	return serve(ctx, in, out, version, call, false)
+	return serve(ctx, in, out, version, call, full)
 }
 
 // ServeStatus exposes only the read-only host catalog over stdio.
 func ServeStatus(ctx context.Context, in io.ReadCloser, out io.Writer, version string, call CallFunc) error {
-	return serve(ctx, in, out, version, call, true)
+	return serve(ctx, in, out, version, call, status)
+}
+
+// ServeLANFiles is for an explicitly enabled, running LAN controller only.
+func ServeLANFiles(ctx context.Context, in io.ReadCloser, out io.Writer, version string, call CallFunc) error {
+	return serve(ctx, in, out, version, call, lanFiles)
+}
+
+var lanTransfer = func() toolSpec {
+	t := *lookup("fs_transfer")
+	t.description = "Transfer one granted file between local and a paired LAN host. Local paths are single names. Upload to an authorized absolute directory and use the returned random to_path. Download from an authorized absolute file path to a new local name. Verify bytes and sha256. No resume."
+	props := object{}
+	for _, key := range []string{"from_host", "from_path", "to_host", "to_path"} {
+		props[key] = object{"type": "string", "minLength": 1}
+	}
+	t.schema = object{"type": "object", "properties": props, "required": []string{"from_host", "from_path", "to_host", "to_path"}, "additionalProperties": false}
+	return t
+}()
+
+func (p profile) lookup(name string) *toolSpec {
+	if p == lanFiles && name == "fs_transfer" {
+		return &lanTransfer
+	}
+	if p != full && !StatusAllowed(name) {
+		return nil
+	}
+	return lookup(name)
 }
 
 func StatusAllowed(name string) bool {
