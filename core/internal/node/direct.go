@@ -10,11 +10,15 @@ import (
 	"octact/core/internal/mcp"
 	"octact/core/internal/protocol"
 	"octact/core/internal/transport"
+	"octact/core/ports"
 )
 
 // ServeMCP selects one backend for the lifetime of a stdio session. Direct
 // sessions never start LAN, an API listener, or an inbound mesh instance.
 func (e *Engine) ServeMCP(ctx context.Context, in io.ReadCloser, out io.Writer) error {
+	if ports.StatusOnly(e.native) || e.lan != nil {
+		return protocol.ErrUnavailable
+	}
 	_, running, err := localapi.Running(ctx, e.native, e.dir)
 	if err != nil {
 		return err

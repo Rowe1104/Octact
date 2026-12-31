@@ -27,6 +27,11 @@ func sameCleanPath(a, b string) bool {
 }
 
 func runV2(ctx context.Context, h ports.Host, args []string, in io.ReadCloser, out io.Writer) error {
+	if ports.StatusOnly(h) {
+		if err := cli.CheckStatusCommand(args); err != nil {
+			return err
+		}
+	}
 	if args[0] == "setup" {
 		return runSetup(h, args[1:], out)
 	}

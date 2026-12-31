@@ -358,6 +358,12 @@ func (e *Engine) peerFor(h config.Host, t *statusdiag.Trace) *peerClient {
 		old.closeIdle()
 	}
 	t.Mark("peer_create")
+	pc := e.newPeerClient(h)
+	e.cache[h.NodeID] = pc
+	return pc
+}
+
+func (e *Engine) newPeerClient(h config.Host) *peerClient {
 	pc := &peerClient{host: h, engine: e, born: time.Now()}
 	pc.dialCtx, pc.retire = context.WithCancel(context.Background())
 	if h.LANAddr != "" && e.dialer.LANDial != nil {
@@ -366,14 +372,15 @@ func (e *Engine) peerFor(h config.Host, t *statusdiag.Trace) *peerClient {
 	if h.MeshName != "" && h.MeshIP != "" && h.MeshSecret != "" && e.dialer.MeshDial != nil && (e.dialer.MeshEnabled == nil || e.dialer.MeshEnabled()) {
 		pc.pools[mesh] = pc.pool(mesh)
 	}
-	pc.pools[direct] = pc.pool(direct)
+	if e.lan == nil {
+		pc.pools[direct] = pc.pool(direct)
+	}
 	for p, tr := range pc.pools {
 		if tr != nil {
 			pc.data[p] = pc.pool(peerPath(p))
 			pc.data[p].MaxConnsPerHost = 6
 		}
 	}
-	e.cache[h.NodeID] = pc
 	return pc
 }
 

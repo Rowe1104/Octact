@@ -377,6 +377,11 @@ func Open(fs Files, dir string) (*Store, error) {
 			Theme:           "system",
 			CloseBehavior:   "tray",
 		}
+		if _, limited := fs.(ports.LANOnly); limited {
+			s.settings.ListenAddr = "127.0.0.1:0"
+			s.settings.EasyTierEnabled = false
+			s.settings.RelayPeers = nil
+		}
 		if e = s.save("config.json", s.settings); e != nil {
 			return nil, e
 		}
@@ -596,15 +601,25 @@ func (h Host) valid() bool {
 }
 
 func (c Settings) Code(addr string) string {
+	return c.code(addr, true)
+}
+
+func (c Settings) LANCode(addr string) string {
+	return c.code(addr, false)
+}
+
+func (c Settings) code(addr string, mesh bool) string {
 	q := url.Values{
 		"v":    {"2"},
 		"id":   {c.NodeID},
 		"name": {c.Name},
 		"lan":  {addr},
-		"mesh": {c.MeshName},
-		"mkey": {c.MeshSecret},
-		"mip":  {c.MeshIP()},
 		"tok":  {c.Token},
+	}
+	if mesh {
+		q.Set("mesh", c.MeshName)
+		q.Set("mkey", c.MeshSecret)
+		q.Set("mip", c.MeshIP())
 	}
 	return "octact://connect?" + q.Encode()
 }
