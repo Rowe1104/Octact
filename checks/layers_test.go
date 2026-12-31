@@ -68,6 +68,10 @@ func isRetired(path string) bool {
 	return false
 }
 
+func inModule(dep, root string) bool {
+	return dep == root || strings.HasPrefix(dep, root+"/")
+}
+
 func forbidden(p pkg) error {
 	if p.Standard {
 		return nil
@@ -79,11 +83,12 @@ func forbidden(p pkg) error {
 		return fmt.Errorf("cgo in %s", p.ImportPath)
 	}
 	// The embedded EasyTier WASM runtime uses its own platform adapters.
-	module := func(path string) bool { return p.ImportPath == path || strings.HasPrefix(p.ImportPath, path+"/") }
+	module := func(path string) bool { return inModule(p.ImportPath, path) }
 	if module("github.com/easytier/easytier/easytier-go") || module("github.com/metacubex/wazero") || module("github.com/quic-go/quic-go") || module("golang.org/x/net") || module("golang.org/x/crypto") || module("golang.org/x/sys") {
 		return nil
 	}
 	const easyTier = "github.com/easytier/easytier/easytier-go"
+	direct := p.ImportPath == "octact/core/internal/transport/direct"
 	unix := p.ImportPath == "octact/platform/linux"
 	native := unix || p.ImportPath == "octact/platform/windows" || p.ImportPath == "octact/platform/internal/uds"
 
@@ -101,10 +106,10 @@ func forbidden(p pkg) error {
 		if strings.HasPrefix(dep, "golang.org/x/sys/") && (!unix || dep != "golang.org/x/sys/unix") {
 			return fmt.Errorf("%s imports %s", p.ImportPath, dep)
 		}
-		if (dep == easyTier || strings.HasPrefix(dep, easyTier+"/")) && p.ImportPath != "octact/core/internal/transport" {
+		if inModule(dep, easyTier) && p.ImportPath != "octact/core/internal/transport" {
 			return fmt.Errorf("EasyTier outside transport: %s", p.ImportPath)
 		}
-		if (dep == "net" || dep == "net/http") && (p.ImportPath == "octact/core/internal/node" || p.ImportPath == "octact/core/internal/localapi") {
+		if (dep == "net" || dep == "net/http") && (direct || p.ImportPath == "octact/core/internal/node" || p.ImportPath == "octact/core/internal/localapi") {
 			continue
 		}
 		if dep == "net" && p.ImportPath == "octact/core/ports" && fileImport(p, dep, "network.go") || dep == "net/http" && p.ImportPath == "octact/core/internal/transport" && fileImport(p, dep, "egress.go") {
@@ -144,6 +149,8 @@ func forbidden(p pkg) error {
 			allowed = dep == "octact/core/internal/setup" || dep == "octact/core/internal/mcp" || dep == "octact/core/internal/audit" || dep == "octact/core/internal/config" || dep == "octact/core/internal/localapi" || dep == "octact/core/internal/protocol" || dep == "octact/core/internal/transport" || dep == "octact/core/ports"
 		case "octact/core/internal/transport":
 			allowed = dep == "octact/core/internal/config" || dep == "octact/core/internal/protocol" || dep == "octact/core/ports"
+		case "octact/core/internal/transport/direct":
+			allowed = dep == "octact/core/internal/config" || dep == "octact/core/internal/protocol"
 		case "octact/core/internal/config", "octact/core/internal/update":
 			allowed = dep == "octact/core/ports"
 		case "octact/core/internal/setup":
@@ -167,13 +174,21 @@ func forbidden(p pkg) error {
 	nodeTree := p.ImportPath == "octact/core/internal/node" || p.ImportPath == "octact/core/internal/localapi" || (native || p.ImportPath == "octact/core/app") && slices.Contains(p.Deps, "octact/core/internal/node")
 	network := p.ImportPath == "octact/core/ports" || slices.Contains(p.Deps, "octact/core/ports") || nodeTree || p.ImportPath == "octact/core/internal/transport" || p.ImportPath == "octact/core/internal/config" || updater
 	for _, dep := range p.Deps {
+		if direct && (inModule(dep, easyTier) || inModule(dep, "github.com/metacubex/wazero")) {
+			return fmt.Errorf("direct status depends on %s", dep)
+		}
+		if direct && (dep == "net" || dep == "net/http") {
+			continue
+		}
 		if isRetired(dep) {
 			return fmt.Errorf("%s depends on retired %s", p.ImportPath, dep)
 		}
 		if dep == "golang.org/x/sys/windows/registry" && loginRegistry {
 			continue
 		}
-		if slices.Contains(p.Deps, easyTier) && (dep == "golang.org/x/sys/cpu" || dep == "golang.org/x/sys/windows" || dep == "golang.org/x/sys/unix") {
+		// Only transitive platform adapters. Direct OS imports are checked above.
+		if (slices.Contains(p.Deps, easyTier) || direct && slices.Contains(p.Imports, "github.com/quic-go/quic-go")) &&
+			(dep == "golang.org/x/sys/cpu" || dep == "golang.org/x/sys/windows" || dep == "golang.org/x/sys/unix") {
 			continue
 		}
 		if strings.HasPrefix(dep, "octact/platform/") && !(unix && dep == "octact/platform/internal/uds") ||
@@ -187,6 +202,11 @@ func forbidden(p pkg) error {
 
 func TestForbiddenImports(t *testing.T) {
 	for _, bad := range []pkg{
+		{ImportPath: "octact/core/internal/transport/direct", Imports: []string{"octact/core/internal/transport"}},
+		{ImportPath: "octact/core/internal/transport/direct", Deps: []string{"github.com/easytier/easytier/easytier-go/platform"}},
+		{ImportPath: "octact/core/internal/transport/direct", Deps: []string{"github.com/metacubex/wazero"}},
+		{ImportPath: "octact/core/internal/transport/direct", Imports: []string{"golang.org/x/sys/unix"}},
+		{ImportPath: "octact/core/internal/node", Imports: []string{"octact/core/internal/transport/direct"}},
 		{ImportPath: "octact/core/internal/statusdiag", Imports: []string{"net"}},
 		{ImportPath: "octact/core/internal/statusdiag", Imports: []string{"octact/core/internal/node"}},
 		{ImportPath: "octact/core/internal/setup", Imports: []string{"octact/core/internal/node"}},

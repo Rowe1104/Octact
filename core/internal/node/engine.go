@@ -6,7 +6,6 @@ package node
 import (
 	"bytes"
 	"context"
-	"crypto/subtle"
 	"crypto/tls"
 	"encoding/json"
 	"errors"
@@ -447,27 +446,7 @@ type Status struct {
 	Latency    *int64 `json:"latency_ms,omitempty"`
 }
 
-// Only the peer's own machine details belong on the wire. Connection
-// observations are local to the caller, never supplied by a peer.
-type peerStatus struct {
-	NodeID            string `json:"node_id"`
-	Name              string `json:"name"`
-	Hostname          string `json:"hostname"`
-	OS                string `json:"os"`
-	Arch              string `json:"arch"`
-	Display           bool   `json:"has_display"`
-	Shell             string `json:"default_shell"`
-	Version           string `json:"version"`
-	CPUs              int    `json:"cpu_count"`
-	Memory            uint64 `json:"memory_bytes"`
-	Available         uint64 `json:"available_memory_bytes"`
-	Disk              uint64 `json:"disk_bytes"`
-	Free              uint64 `json:"disk_free_bytes"`
-	Active            int    `json:"active_sessions"`
-	EasyTierEnabled   bool   `json:"easytier_enabled"`
-	EasyTierConnected bool   `json:"easytier_connected"`
-	MeshIP            string `json:"mesh_ip"`
-}
+type peerStatus = protocol.PeerStatus
 
 func (e *Engine) localStatus() (Status, error) {
 	c := e.store.Settings()
@@ -510,7 +489,7 @@ func (e *Engine) localStatus() (Status, error) {
 }
 
 func (e *Engine) peerAuthorized(r *http.Request) bool {
-	return subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+e.store.Settings().Token)) == 1
+	return e.store.AcceptsBearer(r.Header.Get("Authorization"))
 }
 
 func (e *Engine) peerSource(r *http.Request) string {
@@ -696,12 +675,7 @@ func pinnedTLSConfig(pin string) *tls.Config {
 		MinVersion:         tls.VersionTLS13,
 		InsecureSkipVerify: true,
 		VerifyConnection: func(cs tls.ConnectionState) error {
-			if len(cs.PeerCertificates) != 1 {
-				return errAuth
-			}
-			leaf := cs.PeerCertificates[0]
-			now := time.Now()
-			if config.NodeID(leaf.Raw) != pin || now.Before(leaf.NotBefore) || now.After(leaf.NotAfter) || leaf.CheckSignature(leaf.SignatureAlgorithm, leaf.RawTBSCertificate, leaf.Signature) != nil {
+			if !config.MatchesPeer(cs, pin) {
 				return errAuth
 			}
 			return nil
