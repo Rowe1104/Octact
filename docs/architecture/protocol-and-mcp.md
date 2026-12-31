@@ -1,6 +1,6 @@
 # v2 本机 API 与 MCP
 
-下述完整目录适用于 Windows 和 Linux。Apple Silicon 源码实验版仅支持[只读 stdio 子集](#darwin-arm64-只读-stdio)。
+下述完整目录适用于 Windows 和 Linux。Apple Silicon 源码实验版默认使用[只读 stdio 子集](#darwin-arm64-只读-stdio)，可单独启用[主控文件传输](#darwin-arm64-主控文件传输)。
 
 ## 本机通道
 
@@ -180,6 +180,16 @@ octact v2 log_tail '{"host":"build-linux","path":"/srv/app/run.log","lines":20}'
 - 启动时探测到本机节点后，每次调用重新读取私有运行文件，经认证回环 API 查询。节点停服时调用失败，重启后下一次调用可重新发现端口和令牌。认证失败不会切换到独立会话。
 - 独立会话只用启动时的身份与主机快照，不开监听。只使用保存的 `listen_addr` 中的本机 IPv4 作为源地址，新实例为 `127.0.0.1`。无有效本地接口、通配地址或公网地址均以 `ERR_INVALID_CONFIG` 退出。每次拨号复核回环隔离或同网段私网单播约束，忽略组网开关，不发现公网、升级 QUIC 或回退到其他链路。
 - `serve --listen` 的临时覆盖不会留给独立会话。访问已授权的物理局域网时，先让节点以明确的本地私网 IPv4 启动，再启动 stdio。主机增删或更新配对后重启独立会话。仅删除本机记录无法撤销已加载的快照，立即撤权须在目标机重置访问密钥。
+
+## Darwin arm64 主控文件传输
+
+先按 [CLI 示例](../cli/SKILL.md#主控单文件传输)在前台节点指定专用目录和授权项。授权仅在该进程中有效，按已配对节点的完整指纹、方向、本机文件名、远端路径精确匹配。别名按当前主机记录解析。私有运行文件只增加 `lan_files:true` 能力标记，不保存目录和授权清单。远端入站仍只接受状态查询。
+
+- 普通 `mcp` 和 setup 生成的配置保持只读。`mcp [--instance-dir <绝对路径>] --files` 绑定已启用传输的运行实例，经本机认证 API 调用。停服后没有快照回退，节点重启后须重启此会话。只增加 `fs_transfer`，资源和提示不变。CLI 用 `v2 fs_transfer -` 从标准输入读取同一参数对象。
+- 必填 `from_host`、`from_path`、`to_host`、`to_path` 四个非空字符串。仅一端为 `local`。本机路径为单个文件名，远端为上传目录或下载文件的规范绝对路径。禁止目录传输、转发、覆盖选项和 `host` 简写。未授权返回 `ERR_UNAVAILABLE`，未配对返回 `ERR_UNKNOWN_HOST`，参数错误返回 `ERR_INVALID_PARAMS` 或 MCP -32602。
+- 使用原有 TLS 1.3 固定指纹、Bearer 校验和 LAN 拨号。仅调用 `/v2/stream/fs` 的 PUT 或 GET。每个文件上限 8 GiB，成功返回 `transfer_protocol:"legacy"`、`files:1`、`bytes`、`is_dir:false`、`sha256` 和两端路径与连接类型。上传返回发送内容的 SHA-256，远端 v2 处理器校验完成标记并回报文件数和字节数。下载要求单个普通文件、匹配的 SHA-256 标记、完整归档尾和 HTTP 正常结束。仅使用获准的本机文件名和 0600 权限。
+- 超限为 `ERR_LIMIT`。本机权限、目标已存在或校验失败为 `ERR_IO`，远端路径不存在为 `ERR_NOT_FOUND`。传输开始前取消为 `ERR_CANCELLED`，30 秒无进展会超时。若上传归档已完整交给传输层、未取得有效回执，断连、超时或取消后本机审计保留 `ERR_OUTCOME_UNKNOWN`。CLI 在本机请求发出后丢失响应也按结果未知处理。
+- MCP 用 `notifications/cancelled` 取消在途请求，已取消的请求不另发结果帧。取消不能撤销已发布的文件。结果不明时先核对本机审计、目标目录和文件摘要，切勿直接重发，同一次授权再次上传会生成另一个文件名。不支持续传或跨网回退。
 
 ## 连接 AI 的本机状态
 

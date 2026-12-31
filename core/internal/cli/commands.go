@@ -15,7 +15,11 @@ import (
 func StatusUsage() string {
 	return `Octact experimental LAN status CLI
   serve [--listen <local IPv4:port>]  Start in the foreground
-  mcp [--instance-dir <absolute path>]  Serve read-only status over stdio
+    [--file-dir <private directory> <grant> ...]
+    Grants: --upload <node ID> <local name> <remote directory>
+            --download <node ID> <remote file> <local name>
+  mcp [--instance-dir <absolute path>] [--files]  Read-only unless explicitly enabled
+  v2 fs_transfer -                    Use a grant on the running node
   setup [--list | --agent orca | --remove orca | --skills-dir <dir> | --prompt]
   hosts [list | add - [--alias <name>] | rm <host> | code]
   status [host]
@@ -52,6 +56,9 @@ func CheckStatusCommand(args []string) error {
 		return nil
 	case "v2":
 		args = args[1:]
+		if len(args) == 2 && args[0] == "fs_transfer" && args[1] == "-" {
+			return nil
+		}
 	}
 	if len(args) == 0 || !slices.Contains(protocol.StatusMethods(), args[0]) {
 		return protocol.ErrUnavailable

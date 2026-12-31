@@ -4,7 +4,7 @@
 
 ## 工程边界
 
-- 正式支持 Windows 和 Linux，架构均为 amd64、arm64。另有 [Darwin arm64 实验 CLI](docs/development/build.md#darwin-arm64-实验-cli)，仅限局域网配对、状态与只读 stdio 接入，不进入发布矩阵。协议 v2，重心是 MCP、内置 Skills 与多主机操作。两端运行同一个节点程序，都可以发起和接受连接。
+- 正式支持 Windows 和 Linux，架构均为 amd64、arm64。另有 [Darwin arm64 实验 CLI](docs/development/build.md#darwin-arm64-实验-cli)，仅限局域网配对、状态、默认只读 stdio 与显式授权的主控单文件传输，不进入发布矩阵。协议 v2，重心是 MCP、内置 Skills 与多主机操作。两端运行同一个节点程序，都可以发起和接受连接。
 - `core/` 保持平台无关。系统调用、原生窗口、输入与屏幕能力在 `platform/` 实现，通过 `core/ports` 接入。Linux 无头程序必须为 `CGO_ENABLED=0` 的静态 ELF，禁止动态加载器和图形库强依赖。桌面依赖只在需要图形会话时启用。
 - 桌面启动即开服，有托盘时默认关窗隐藏，无托盘或选择直接退出时关窗退出。实际退出时取消任务并限时优雅停服。无头用 `octact serve`。默认编入 EasyTier WASM，局域网优先。不得默默改写系统路由、安装服务或放宽防火墙。
 - 使用 TLS 1.3、证书 SHA-256 指纹和随机访问密钥。连接码包含秘密，仅经可信渠道传递。删除主机只改本机记录，撤销旧码需在签发端重置访问密钥。进程权限决定可访问范围，不提供急停条、目录策略或逐操作审批。

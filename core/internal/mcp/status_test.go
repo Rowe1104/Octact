@@ -84,6 +84,34 @@ func TestStatusDiscoveryAndDispatch(t *testing.T) {
 	}
 }
 
+func TestLANFileScope(t *testing.T) {
+	entries := fileLists["tools/list"]["tools"].([]object)
+	if len(entries) != 3 || entries[2]["name"] != "fs_transfer" || entries[2]["annotations"] != nil {
+		t.Fatal("wrong file profile")
+	}
+	for _, name := range []string{"exec", "gui_act", "fs_read", "fs_write", "audit_query", "shutdown", "hosts_add"} {
+		if lanFiles.lookup(name) != nil {
+			t.Errorf("exposed %s", name)
+		}
+	}
+	spec := lanFiles.lookup("fs_transfer")
+	p := object{"from_host": "local", "from_path": "样本", "to_host": "lab", "to_path": "/srv/inbox"}
+	if !normalize(spec, p) {
+		t.Fatal("valid transfer rejected")
+	}
+	for key, v := range p {
+		delete(p, key)
+		if normalize(spec, p) {
+			t.Error("accepted missing", key)
+		}
+		p[key] = v
+	}
+	p["host"] = "lab"
+	if normalize(spec, p) || status.lookup("fs_transfer") != nil {
+		t.Fatal("unexpected shorthand or read-only transfer")
+	}
+}
+
 func TestStatusExplicitCancellation(t *testing.T) {
 	r, w := io.Pipe()
 	defer w.Close()
