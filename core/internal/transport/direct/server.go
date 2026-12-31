@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/netip"
 	"sync"
+	"time"
 
 	"github.com/quic-go/quic-go"
 
@@ -125,7 +126,12 @@ func Listen(transport string, bind netip.AddrPort, local *config.Store, peerID s
 func start(addr netip.AddrPort, listener, socket io.Closer, accept func() (serveConn, error)) *Server {
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &Server{addr: addr, done: make(chan struct{}), cancel: cancel}
-	s.stop = sync.OnceFunc(func() { listener.Close() })
+	// Stop retrying immediately while active requests are still draining.
+	stopping := make(chan struct{})
+	s.stop = sync.OnceFunc(func() {
+		close(stopping)
+		listener.Close()
+	})
 	go func() {
 		defer close(s.done)
 		defer cancel()
@@ -136,14 +142,27 @@ func start(addr netip.AddrPort, listener, socket io.Closer, accept func() (serve
 		var active sync.WaitGroup
 		defer active.Wait()
 		slots := make(chan struct{}, 32)
+		var delay time.Duration
 		for {
 			work, err := accept()
 			if err != nil {
-				if !errors.Is(err, net.ErrClosed) && !errors.Is(err, quic.ErrServerClosed) {
-					s.err = err
+				if errors.Is(err, net.ErrClosed) || errors.Is(err, quic.ErrServerClosed) {
+					return
 				}
-				return
+				var ne net.Error
+				if !errors.As(err, &ne) || !ne.Temporary() {
+					s.err = err
+					return
+				}
+				delay = min(max(5*time.Millisecond, 2*delay), time.Second)
+				select {
+				case <-stopping:
+					return
+				case <-time.After(delay):
+					continue
+				}
 			}
+			delay = 0
 			select {
 			case slots <- struct{}{}:
 			case <-ctx.Done():

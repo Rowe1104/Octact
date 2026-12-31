@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"net/http"
 	"net/netip"
@@ -78,6 +79,10 @@ func streamConfig() *quic.Config {
 // can fall back to an independently supplied TCP entry, never an identity or
 // HTTP failure. The entire operation shares the caller's deadline.
 func Probe(ctx context.Context, local *config.Store, target Target) (Result, error) {
+	return probe(ctx, local, target, listenUDP)
+}
+
+func probe(ctx context.Context, local *config.Store, target Target, listen udpListener) (Result, error) {
 	if local == nil || !config.ValidFingerprint(target.NodeID) || !config.ValidSecret(target.Token) ||
 		!target.TCP.IsValid() && !target.QUIC.IsValid() {
 		return Result{}, protocol.ErrParams
@@ -101,7 +106,7 @@ func Probe(ctx context.Context, local *config.Store, target Target) (Result, err
 			trial, stop = context.WithTimeout(ctx, min(time.Second, time.Until(deadline)/2))
 			defer stop()
 		}
-		conn, closeConn, err := dialUDP(trial, target.QUIC, conf)
+		conn, closeConn, err := listen.dial(trial, target.QUIC, conf)
 		if err == nil {
 			defer closeConn()
 			stream, err := conn.OpenStreamSync(ctx)
@@ -117,10 +122,7 @@ func Probe(ctx context.Context, local *config.Store, target Target) (Result, err
 		if ctx.Err() != nil {
 			return Result{}, ctx.Err()
 		}
-		var op *net.OpError
-		var handshake *quic.HandshakeTimeoutError
-		if !target.TCP.IsValid() || !(errors.Is(err, context.DeadlineExceeded) ||
-			errors.As(err, &op) || errors.As(err, &handshake)) {
+		if !target.TCP.IsValid() || !udpUnavailable(err) {
 			return Result{}, fmt.Errorf("QUIC connect: %w", err)
 		}
 	}
@@ -136,6 +138,19 @@ func Probe(ctx context.Context, local *config.Store, target Target) (Result, err
 	}
 	defer conn.Close()
 	return exchange(ctx, conn, local, target, "tcp", target.TCP)
+}
+
+func udpUnavailable(err error) bool {
+	var code protocol.Code
+	var cert *tls.CertificateVerificationError
+	var transport *quic.TransportError
+	if errors.Is(err, context.Canceled) || errors.Is(err, fs.ErrPermission) ||
+		errors.As(err, &code) || errors.As(err, &cert) || errors.As(err, &transport) {
+		return false
+	}
+	var op *net.OpError
+	var handshake *quic.HandshakeTimeoutError
+	return errors.Is(err, context.DeadlineExceeded) || errors.As(err, &op) || errors.As(err, &handshake)
 }
 
 // A channel is either a TLS connection or a single authenticated QUIC stream.
