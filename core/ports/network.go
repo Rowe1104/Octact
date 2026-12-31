@@ -11,6 +11,8 @@ import (
 // restrict accepted peers. DialLAN must check the destination on every dial,
 // including previously saved hosts, without name resolution.
 type LANOnly interface {
+	// LANSource validates an outbound-only local endpoint without binding a listener.
+	LANSource(configured string) (string, error)
 	ListenLAN(context.Context, string) (net.Listener, error)
 	DialLAN(ctx context.Context, local, remote string) (net.Conn, error)
 }

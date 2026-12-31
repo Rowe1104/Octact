@@ -1,5 +1,7 @@
 # v2 本机 API 与 MCP
 
+下述完整目录适用于 Windows 和 Linux。Apple Silicon 源码实验版默认使用[只读 stdio 子集](#darwin-arm64-只读-stdio)，可单独启用[主控文件传输](#darwin-arm64-主控文件传输)。
+
 ## 本机通道
 
 本机接口使用 `POST http://127.0.0.1:<port>/v2/<action>`。地址、PID 和本次启动的令牌保存在用户目录的 `runtime.json`。发送 `Content-Type: application/json` 与 `Authorization: Bearer <运行令牌>`，Host 必须匹配，Origin 缺省或同源。禁止把运行令牌加入 URL、客户端共享配置或日志。此端口与节点对外 TLS 端口分开。
@@ -161,6 +163,33 @@ octact v2 log_tail '{"host":"build-linux","path":"/srv/app/run.log","lines":20}'
 用 `resources/list`、`resources/templates/list` 发现资源，`resources/read` 读取 `octact://hosts`、`octact://host/{alias}/info`（别名按 URL 路径段编码）和 `octact://audit/recent`（最近 50 条）。
 
 用 `prompts/list` 和 `prompts/get` 获取操作提示。`multi_host_health_check` 用于巡检，`remote_debug_service` 需要 `host`、`service_or_log`，`cross_host_deploy` 需要 `from_host`、`to_host`、`artifact_path`、`target_path`。获取提示不会直接执行命令。
+
+## Darwin arm64 只读 stdio
+
+按[构建指南](../development/build.md#darwin-arm64-实验-cli)配对。客户端用可执行文件绝对路径启动 `octact mcp`，自定义实例可用 `mcp --instance-dir <规范绝对路径>`。每行一条 UTF-8 JSON-RPC 2.0，以 LF 结束。先发送 `initialize` 和 `notifications/initialized`。此入口不开放 HTTP MCP、客户端管理 API 或远端管理权限。
+
+| 发现接口 | 可用条目与行为 |
+| --- | --- |
+| `tools/list` | `hosts_list` 默认不探测，`ping:true` 探测所有已保存主机。`host_status` 接受别名、节点 ID 或默认值 `local` |
+| `resources/list` | `octact://hosts` 只列出记录与本机状态。未探测的远端不能判断为离线 |
+| `resources/templates/list` | `octact://host/{alias}/info` 按单个 URL 路径段编码别名 |
+| `prompts/list` | `multi_host_health_check` 无参数，只生成巡检提示 |
+
+仅对授权目标发起查询。并发请求使用不同 ID，按 ID 匹配响应并核对 `node_id`。单个目标失效时，工具返回 `isError:true`，批量探测在对应条目报告 `error_code`。未知主机为 `ERR_UNKNOWN_HOST`，认证失败为 `ERR_AUTH`，不可达为 `ERR_NODE_UNREACHABLE`。无效工具、参数或提示返回 -32602，资源不可用返回 -32002。用 `notifications/cancelled` 和原 `requestId` 取消在途请求。
+
+- 启动时探测到本机节点后，每次调用重新读取私有运行文件，经认证回环 API 查询。节点停服时调用失败，重启后下一次调用可重新发现端口和令牌。认证失败不会切换到独立会话。
+- 独立会话只用启动时的身份与主机快照，不开监听。只使用保存的 `listen_addr` 中的本机 IPv4 作为源地址，新实例为 `127.0.0.1`。无有效本地接口、通配地址或公网地址均以 `ERR_INVALID_CONFIG` 退出。每次拨号复核回环隔离或同网段私网单播约束，忽略组网开关，不发现公网、升级 QUIC 或回退到其他链路。
+- `serve --listen` 的临时覆盖不会留给独立会话。访问已授权的物理局域网时，先让节点以明确的本地私网 IPv4 启动，再启动 stdio。主机增删或更新配对后重启独立会话。仅删除本机记录无法撤销已加载的快照，立即撤权须在目标机重置访问密钥。
+
+## Darwin arm64 主控文件传输
+
+先按 [CLI 示例](../cli/SKILL.md#主控单文件传输)在前台节点指定专用目录和授权项。授权仅在该进程中有效，按已配对节点的完整指纹、方向、本机文件名、远端路径精确匹配。别名按当前主机记录解析。私有运行文件只增加 `lan_files:true` 能力标记，不保存目录和授权清单。远端入站仍只接受状态查询。
+
+- 普通 `mcp` 和 setup 生成的配置保持只读。`mcp [--instance-dir <绝对路径>] --files` 绑定已启用传输的运行实例，经本机认证 API 调用。停服后没有快照回退，节点重启后须重启此会话。只增加 `fs_transfer`，资源和提示不变。CLI 用 `v2 fs_transfer -` 从标准输入读取同一参数对象。
+- 必填 `from_host`、`from_path`、`to_host`、`to_path` 四个非空字符串。仅一端为 `local`。本机路径为单个文件名，远端为上传目录或下载文件的规范绝对路径。禁止目录传输、转发、覆盖选项和 `host` 简写。未授权返回 `ERR_UNAVAILABLE`，未配对返回 `ERR_UNKNOWN_HOST`，参数错误返回 `ERR_INVALID_PARAMS` 或 MCP -32602。
+- 使用原有 TLS 1.3 固定指纹、Bearer 校验和 LAN 拨号。仅调用 `/v2/stream/fs` 的 PUT 或 GET。每个文件上限 8 GiB，成功返回 `transfer_protocol:"legacy"`、`files:1`、`bytes`、`is_dir:false`、`sha256` 和两端路径与连接类型。上传返回发送内容的 SHA-256，远端 v2 处理器校验完成标记并回报文件数和字节数。下载要求单个普通文件、匹配的 SHA-256 标记、完整归档尾和 HTTP 正常结束。仅使用获准的本机文件名和 0600 权限。
+- 超限为 `ERR_LIMIT`。本机权限、目标已存在或校验失败为 `ERR_IO`，远端路径不存在为 `ERR_NOT_FOUND`。传输开始前取消为 `ERR_CANCELLED`，30 秒无进展会超时。若上传归档已完整交给传输层、未取得有效回执，断连、超时或取消后本机审计保留 `ERR_OUTCOME_UNKNOWN`。CLI 在本机请求发出后丢失响应也按结果未知处理。
+- MCP 用 `notifications/cancelled` 取消在途请求，已取消的请求不另发结果帧。取消不能撤销已发布的文件。结果不明时先核对本机审计、目标目录和文件摘要，切勿直接重发，同一次授权再次上传会生成另一个文件名。不支持续传或跨网回退。
 
 ## 连接 AI 的本机状态
 
