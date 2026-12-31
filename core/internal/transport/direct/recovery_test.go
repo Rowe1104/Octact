@@ -23,12 +23,6 @@ type fakeListener chan struct{}
 
 func (l fakeListener) Close() error { close(l); return nil }
 
-type temporaryAcceptError struct{}
-
-func (temporaryAcceptError) Error() string   { return "temporary accept failure" }
-func (temporaryAcceptError) Timeout() bool   { return false }
-func (temporaryAcceptError) Temporary() bool { return true }
-
 func TestAcceptRecovery(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var calls []time.Time
@@ -37,23 +31,56 @@ func TestAcceptRecovery(t *testing.T) {
 		s := start(netip.AddrPort{}, make(fakeListener), nil, func() (serveConn, error) {
 			calls = append(calls, time.Now())
 			switch len(calls) {
-			case 1, 2, 4:
-				return nil, fmt.Errorf("accept: %w", temporaryAcceptError{})
-			case 3:
+			case 10:
 				return func(context.Context) { served++ }, nil
-			default:
+			case 12:
 				return nil, fatal
+			default:
+				return nil, fmt.Errorf("accept: %w", os.ErrDeadlineExceeded)
 			}
 		})
 		await(t, s.done)
-		if err := s.Shutdown(t.Context()); !errors.Is(err, fatal) || served != 1 || len(calls) != 5 {
+		if err := s.Shutdown(t.Context()); !errors.Is(err, fatal) || served != 1 || len(calls) != 12 {
 			t.Fatalf("accepts=%d served=%d shutdown=%v", len(calls), served, err)
 		}
-		first := calls[1].Sub(calls[0])
-		if first <= 0 || calls[2].Sub(calls[1]) <= first || calls[4].Sub(calls[3]) != first {
-			t.Fatal("missing accept backoff or reset", calls)
+		for i := 1; i <= 9; i++ {
+			if calls[i].Sub(calls[i-1]) != min(5*time.Millisecond<<(i-1), time.Second) {
+				t.Fatal("incorrect accept backoff", calls)
+			}
+		}
+		if calls[11].Sub(calls[10]) != 5*time.Millisecond {
+			t.Fatal("accept backoff did not reset", calls)
 		}
 	})
+}
+
+func TestAcceptTerminalErrors(t *testing.T) {
+	for _, cause := range []error{
+		context.Canceled, context.DeadlineExceeded, os.ErrPermission,
+		&net.DNSError{IsTemporary: true},
+		&net.OpError{Op: "accept", Net: "tcp4", Err: os.NewSyscallError("accept", os.ErrInvalid)},
+		&net.OpError{Op: "accept", Net: "tcp4", Err: &net.DNSError{IsTemporary: true}},
+		net.ErrClosed, quic.ErrServerClosed,
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			calls := 0
+			s := start(netip.AddrPort{}, make(fakeListener), nil, func() (serveConn, error) {
+				calls++
+				if calls > 1 {
+					return nil, net.ErrClosed
+				}
+				return nil, fmt.Errorf("wrapped: %w", cause)
+			})
+			await(t, s.done)
+			want := cause
+			if cause == net.ErrClosed || cause == quic.ErrServerClosed {
+				want = nil
+			}
+			if err := s.Shutdown(t.Context()); calls != 1 || !errors.Is(err, want) {
+				t.Errorf("cause=%v accepts=%d shutdown=%v", cause, calls, err)
+			}
+		})
+	}
 }
 
 func TestAcceptShutdownDuringBackoff(t *testing.T) {

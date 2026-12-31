@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"os"
 	"sync"
 	"time"
 
@@ -122,6 +123,24 @@ func Listen(transport string, bind netip.AddrPort, local *config.Store, peerID s
 	}
 }
 
+// A listener deadline can expire independently of the caller's context.
+// For TCP, only let net classify an actual accept system error (including
+// descriptor exhaustion). Never trust a temporary flag on an arbitrary error.
+func retryAccept(err error) bool {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, os.ErrPermission) {
+		return false
+	}
+	if errors.Is(err, os.ErrDeadlineExceeded) {
+		return true
+	}
+	var op *net.OpError
+	if !errors.As(err, &op) || op.Op != "accept" || (op.Net != "tcp" && op.Net != "tcp4" && op.Net != "tcp6") {
+		return false
+	}
+	_, system := op.Err.(*os.SyscallError)
+	return system && op.Temporary()
+}
+
 // The UDP socket must remain open while accepted streams finish draining.
 func start(addr netip.AddrPort, listener, socket io.Closer, accept func() (serveConn, error)) *Server {
 	ctx, cancel := context.WithCancel(context.Background())
@@ -149,8 +168,7 @@ func start(addr netip.AddrPort, listener, socket io.Closer, accept func() (serve
 				if errors.Is(err, net.ErrClosed) || errors.Is(err, quic.ErrServerClosed) {
 					return
 				}
-				var ne net.Error
-				if !errors.As(err, &ne) || !ne.Temporary() {
+				if !retryAccept(err) {
 					s.err = err
 					return
 				}
