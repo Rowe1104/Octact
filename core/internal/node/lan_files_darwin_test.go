@@ -34,7 +34,7 @@ func TestDarwinLANFileCLI(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	bin := buildFileCLI(t, home)
+	bin := buildLANCLI(t, home)
 
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
@@ -76,7 +76,7 @@ func TestDarwinLANFileCLI(t *testing.T) {
 	a, serverA := gate.peer(t, ctx)
 	b, _ := gate.peer(t, ctx)
 	ac, bc := a.store.Settings(), b.store.Settings()
-	command, run, start := fileCommands(t, ctx, bin, home, instance)
+	command, run, start := lanCommands(t, ctx, bin, home, instance)
 	run("", "ERR_NODE_UNREACHABLE", "mcp", "--files")
 	stop := start()
 	run("", "ERR_UNAVAILABLE", "mcp", "--files")
@@ -289,7 +289,7 @@ func TestDarwinLANUploadReceipt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	bin := buildFileCLI(t, home)
+	bin := buildLANCLI(t, home)
 	for _, mode := range []string{"disconnect", "interrupt", "mcp", "idle_timeout"} {
 		t.Run(mode, func(t *testing.T) {
 			if mode == "idle_timeout" && testing.Short() {
@@ -332,7 +332,7 @@ func TestDarwinLANUploadReceipt(t *testing.T) {
 			}}
 			e, _ := gate.peer(t, ctx)
 			cfg := e.store.Settings()
-			command, run, start := fileCommands(t, ctx, bin, home, instance)
+			command, run, start := lanCommands(t, ctx, bin, home, instance)
 			stop := start()
 			run(cfg.LANCode(e.addr), "", "hosts", "add", "-", "--alias", "lab")
 			stop()
@@ -434,7 +434,7 @@ func TestDarwinLANUploadReceipt(t *testing.T) {
 	}
 }
 
-func buildFileCLI(t *testing.T, home string) string {
+func buildLANCLI(t *testing.T, home string) string {
 	t.Helper()
 	bin := filepath.Join(home, "octact")
 	buildArgs := []string{"build", "-mod=readonly", "-trimpath", "-o", bin}
@@ -465,19 +465,7 @@ type fileGates struct {
 
 func (g *fileGates) peer(t *testing.T, ctx context.Context) (*Engine, *httptest.Server) {
 	t.Helper()
-
-	e := New(fixture{}, t.TempDir(), "test")
-	e.ctx = ctx
-	store, err := config.Open(e.native, e.dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	e.store = store
-	t.Cleanup(func() { store.Close() })
-	if err := store.Update(func(s *config.Settings) { s.EasyTierEnabled = false }); err != nil {
-		t.Fatal(err)
-	}
-	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return newLANTestPeer(t, ctx, fixture{}, func(e *Engine, w http.ResponseWriter, r *http.Request) {
 		if g.holdPUT != nil && r.Method == "PUT" && r.URL.Path == "/v2/stream/fs" {
 			g.holdPUT(e, r)
 			return
@@ -516,6 +504,25 @@ func (g *fileGates) peer(t *testing.T, ctx context.Context) (*Engine, *httptest.
 			return
 		}
 		e.handlePeer(w, r)
+	})
+}
+
+func newLANTestPeer(t *testing.T, ctx context.Context, host Native, serve func(*Engine, http.ResponseWriter, *http.Request)) (*Engine, *httptest.Server) {
+	t.Helper()
+
+	e := New(host, t.TempDir(), "test")
+	e.ctx = ctx
+	store, err := config.Open(e.native, e.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.store = store
+	t.Cleanup(func() { store.Close() })
+	if err := store.Update(func(s *config.Settings) { s.EasyTierEnabled = false }); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		serve(e, w, r)
 	}))
 	srv.Config.ConnContext = timedPeerContext
 	srv.TLS = &tls.Config{Certificates: []tls.Certificate{store.Certificate()}, MinVersion: tls.VersionTLS13, ClientAuth: tls.RequestClientCert}
@@ -525,7 +532,7 @@ func (g *fileGates) peer(t *testing.T, ctx context.Context) (*Engine, *httptest.
 	return e, srv
 }
 
-func fileCommands(t *testing.T, ctx context.Context, bin, home, instance string) (func(...string) *exec.Cmd, func(string, string, ...string) string, func(...string) func()) {
+func lanCommands(t *testing.T, ctx context.Context, bin, home, instance string) (func(...string) *exec.Cmd, func(string, string, ...string) string, func(...string) func()) {
 	command := func(args ...string) *exec.Cmd {
 		cmd := exec.CommandContext(ctx, bin, args...)
 		cmd.Env = []string{"HOME=" + home, "OCTACT_HOME=" + instance, "TMPDIR=" + home, "GORACE=atexit_sleep_ms=0"}

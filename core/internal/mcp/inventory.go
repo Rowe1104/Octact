@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"maps"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -141,6 +142,9 @@ func matches(s object, v any) bool {
 		if limit, ok := s["maxLength"].(int); ok && utf8.RuneCountInString(x) > limit {
 			return false
 		}
+		if excluded, ok := s["not"].(object); ok && excluded["const"] == x {
+			return false
+		}
 		choices, ok := s["enum"].([]string)
 		return !ok || slices.Contains(choices, x)
 	case "boolean":
@@ -276,6 +280,22 @@ func ServeLANFiles(ctx context.Context, in io.ReadCloser, out io.Writer, version
 	return serve(ctx, in, out, version, call, lanFiles)
 }
 
+func ServeLANExec(ctx context.Context, in io.ReadCloser, out io.Writer, version string, call CallFunc) error {
+	return serve(ctx, in, out, version, call, lanExec)
+}
+
+// Keep the standard command schema and normalization, without its local default.
+var lanCommand = func() toolSpec {
+	t := *lookup("exec")
+	t.description = "Run one authorized command on a granted LAN peer. Check the node ID and user approval first. Never retry automatically."
+	t.schema = maps.Clone(t.schema)
+	props := maps.Clone(t.schema["properties"].(object))
+	props["host"] = object{"type": "string", "minLength": 1, "maxLength": 128, "not": object{"const": "local"}, "description": "Required paired alias or node ID."}
+	t.schema["properties"] = props
+	t.schema["required"] = []string{"host"}
+	return t
+}()
+
 var lanTransfer = func() toolSpec {
 	t := *lookup("fs_transfer")
 	t.description = "Transfer one granted file between local and a paired LAN host. Local paths are single names. Upload to an authorized absolute directory and use the returned random to_path. Download from an authorized absolute file path to a new local name. Verify bytes and sha256. No resume."
@@ -288,6 +308,9 @@ var lanTransfer = func() toolSpec {
 }()
 
 func (p profile) lookup(name string) *toolSpec {
+	if p == lanExec && name == "exec" {
+		return &lanCommand
+	}
 	if p == lanFiles && name == "fs_transfer" {
 		return &lanTransfer
 	}

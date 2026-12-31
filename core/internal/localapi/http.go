@@ -97,11 +97,20 @@ func (body ActionError) Err() error {
 	return ports.WithActivationCheck(ports.WithPointerReason(errors.New(body.Code), body.PointerReason), body.ActivationStage, body.ForegroundCheck)
 }
 
+type LANAccess struct {
+	LANFiles bool `json:"lan_files,omitempty"`
+	LANExec  bool `json:"lan_exec,omitempty"`
+}
+
+func (a LANAccess) allows(action string) bool {
+	return a.LANFiles && action == "fs_transfer" || a.LANExec && action == "exec"
+}
+
 type Runtime struct {
-	LANFiles bool   `json:"lan_files,omitempty"`
-	Addr     string `json:"addr"`
-	Token    string `json:"token"`
-	PID      int    `json:"pid"`
+	LANAccess
+	Addr  string `json:"addr"`
+	Token string `json:"token"`
+	PID   int    `json:"pid"`
 }
 
 // A request context propagates disconnects over HTTP but not its deadline.
@@ -151,15 +160,15 @@ type Server struct {
 }
 
 func Start(ctx context.Context, fs config.Files, dir, version string, call Dispatch, stop func()) (*Server, error) {
-	return StartWithLANFiles(ctx, fs, dir, version, call, stop, false)
+	return StartWithLANAccess(ctx, fs, dir, version, call, stop, LANAccess{})
 }
 
-func StartWithLANFiles(ctx context.Context, fs config.Files, dir, version string, call Dispatch, stop func(), files bool) (*Server, error) {
+func StartWithLANAccess(ctx context.Context, fs config.Files, dir, version string, call Dispatch, stop func(), access LANAccess) (*Server, error) {
 	ln, e := net.Listen("tcp4", "127.0.0.1:0")
 	if e != nil {
 		return nil, e
 	}
-	rt := Runtime{LANFiles: files, Addr: ln.Addr().String(), Token: config.Secret(), PID: os.Getpid()}
+	rt := Runtime{LANAccess: access, Addr: ln.Addr().String(), Token: config.Secret(), PID: os.Getpid()}
 	slots := make(chan struct{}, 16)
 	var transfers sync.Map
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -237,7 +246,7 @@ func StartWithLANFiles(ctx context.Context, fs config.Files, dir, version string
 		if source != "mcp" && source != "cli" {
 			source = "ui"
 		}
-		if source == "mcp" && (!mcp.Allowed(action) || ports.StatusOnly(fs) && !mcp.StatusAllowed(action) && !(files && action == "fs_transfer")) {
+		if source == "mcp" && (!mcp.Allowed(action) || ports.StatusOnly(fs) && !mcp.StatusAllowed(action) && !access.allows(action)) {
 			w.WriteHeader(http.StatusForbidden)
 			if ports.StatusOnly(fs) {
 				_ = json.NewEncoder(w).Encode(ErrorResponse(errors.New("ERR_UNAVAILABLE")))
@@ -386,6 +395,13 @@ func InputOutcome(err error, action string, args []byte) error {
 
 func (r Runtime) Call(ctx context.Context, source, action string, args json.RawMessage) (reply json.RawMessage, err error) {
 	defer func() { err = InputOutcome(err, action, args) }()
+	if r.LANExec && action == "exec" && len(args) != 0 {
+		// Reject malformed input before acquiring a connection. Otherwise an
+		// empty HTTP 400 could look like a lost command receipt.
+		if !utf8.Valid(args) || !json.Valid(args) || !bytes.HasPrefix(bytes.TrimSpace(args), []byte("{")) {
+			return nil, errors.New("ERR_INVALID_PARAMS")
+		}
+	}
 	if len(bytes.TrimSpace(args)) == 0 {
 		args = json.RawMessage("{}")
 	}
@@ -407,14 +423,14 @@ func (r Runtime) Call(ctx context.Context, source, action string, args json.RawM
 		}
 		SetActivationBudget(req, action, args)
 		unknown = ports.GUIError("ERR_OUTCOME_UNKNOWN")
-	} else if r.LANFiles && action == "fs_transfer" {
+	} else if r.allows(action) {
 		if ctx.Err() == context.DeadlineExceeded {
 			return nil, errors.New("ERR_TIMEOUT")
 		}
 		if ctx.Err() != nil {
 			return nil, mcp.ExplicitCancel
 		}
-		// A lost local reply can hide a completed publication on either end.
+		// A lost local reply can hide a completed transfer or command.
 		unknown = errors.New("ERR_OUTCOME_UNKNOWN")
 	}
 	if action == "fs_transfer" && source == "mcp" {

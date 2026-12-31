@@ -117,7 +117,9 @@ const legacyDigest = "4a77c5d918b690f74b4ce25dcfe7349d9e94dcb5114ebbbdcee576b59b
 // Only exact published or preview guides may be upgraded or removed.
 func managedPrevious(name string, data []byte) bool {
 	if name == "octact-lan-status" {
-		return fmt.Sprintf("%x", sha256.Sum256(data)) == "ebd3aea443ead90385f042a8d1a4044342424b142443ae04bec780634f494744" // 4f1f0130
+		digest := fmt.Sprintf("%x", sha256.Sum256(data))
+		return digest == "ebd3aea443ead90385f042a8d1a4044342424b142443ae04bec780634f494744" || // 4f1f0130
+			digest == "fb381b01fabcbdf4e649ed06ba26b3e3f3c3c3161fdd28b8054782035e8bc73b" // 1810831e
 	}
 	if name != "octact-computer-use" {
 		return false

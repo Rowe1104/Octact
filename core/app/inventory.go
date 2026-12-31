@@ -39,7 +39,8 @@ func runV2(ctx context.Context, h ports.Host, args []string, in io.ReadCloser, o
 	}
 	if args[0] == "mcp" {
 		files := ports.StatusOnly(h) && args[len(args)-1] == "--files"
-		if files {
+		commands := ports.StatusOnly(h) && args[len(args)-1] == "--exec"
+		if files || commands {
 			args = args[:len(args)-1]
 		}
 		var dir string
@@ -53,7 +54,7 @@ func runV2(ctx context.Context, h ports.Host, args []string, in io.ReadCloser, o
 		} else {
 			return protocol.ErrParams
 		}
-		if files {
+		if files || commands {
 			// The authority belongs to this particular foreground process.
 			// Do not cross restarts or fall back to a standalone snapshot.
 			rt, running, err := localapi.Running(ctx, h, dir)
@@ -62,6 +63,12 @@ func runV2(ctx context.Context, h ports.Host, args []string, in io.ReadCloser, o
 			}
 			if err != nil || !running {
 				return protocol.ErrUnreachable
+			}
+			if commands {
+				if !rt.LANExec {
+					return protocol.ErrUnavailable
+				}
+				return mcp.ServeLANExec(ctx, in, out, Version, rt.Call)
 			}
 			if !rt.LANFiles {
 				return protocol.ErrUnavailable
@@ -81,6 +88,8 @@ func runV2(ctx context.Context, h ports.Host, args []string, in io.ReadCloser, o
 			err = engine.Start(ctx)
 		} else if ports.StatusOnly(h) && args[1] == "--file-dir" && len(args) >= 7 {
 			err = engine.StartLANFiles(ctx, args[2], args[3:])
+		} else if ports.StatusOnly(h) && args[1] == "--allow-exec" {
+			err = engine.StartLANExec(ctx, args[1:])
 		} else {
 			return protocol.ErrParams
 		}
@@ -97,7 +106,7 @@ func runV2(ctx context.Context, h ports.Host, args []string, in io.ReadCloser, o
 		if err != nil {
 			return errors.New("ERR_NODE_UNREACHABLE")
 		}
-		if ports.StatusOnly(h) && args[1] == "fs_transfer" && !c.LANFiles {
+		if ports.StatusOnly(h) && (args[1] == "fs_transfer" && !c.LANFiles || args[1] == "exec" && !c.LANExec) {
 			return protocol.ErrUnavailable
 		}
 		return cli.Run(ctx, args[1:], in, out, c.Call)

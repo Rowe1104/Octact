@@ -97,6 +97,24 @@ printf '%s\n' '{"from_host":"lab","from_path":"/srv/out/report.txt","to_host":"l
 
 本机只接受单个非隐藏文件名。下载以排他重命名发布，已有目标保持原样。远端可使用 POSIX 或带盘符的绝对路径，须由目标机维护者确认实际路径与权限，避免符号链接或重解析点。现有 v2 PUT 会创建缺失目录，且不支持原子排他新建。主控在授权目录内生成随机的 `octact-….bin` 文件名，调用者不能指定已有文件名。请以成功结果的 `to_path` 为准，核对字节数和 SHA-256。结果不明时先在目标目录核实，勿自动重放。停服即撤销本次授权。详见[协议与限制](../architecture/protocol-and-mcp.md#darwin-arm64-主控文件传输)。
 
+### 主控命令调用
+
+仅在目标维护者明确授权后使用。先用 `octact status lab` 核对已配对的 Windows 或 Linux 节点，将完整的 `node_id` 存入 `id`。授权允许持有本机运行令牌的客户端以目标端节点进程的权限执行任意命令，无逐条审批或目录限制。不要将此权限交给不可信客户端。
+
+停止原前台节点并单独启动命令模式。示例中的 `ip` 为本机私网 IPv4，回环实验省略 `--listen`。多个目标逐个重复 `--allow-exec <完整节点 ID>`。不能同时使用文件模式。
+
+```sh
+octact serve --listen "$ip:7680" --allow-exec "$id"
+```
+
+在同一实例的另一终端用标准输入提交 JSON。以下只读示例适用于 Linux，使用已核实的节点 ID。
+
+```sh
+printf '{"host":"%s","argv":["hostname"],"timeout_sec":10}\n' "$id" | octact v2 exec -
+```
+
+也可用 `octact mcp --exec` 显式启动 stdio 会话。确认 `tools/list` 包含 `exec`，逐次核对用户授权与目标。不要传入秘密。检查退出码、超时和截断标记。取消、超时、断连或回执丢失后先用 `octact audit --action exec` 和目标端记录核实，切勿自动重发。停服即撤销授权。详见[参数与错误](../architecture/protocol-and-mcp.md#darwin-arm64-主控命令调用)。
+
 ## 跨进程浏览器示例
 
 先核实实际安装路径、授权和桌面空闲。下例假定已获前台操作授权，`lab` 是主机别名。每行给出工具名和参数，按观察结果逐步执行，勿整段重放。CLI 可用 `.\octact-cli.exe v2 <工具名> -` 从标准输入读取该行的 UTF-8 JSON 对象。

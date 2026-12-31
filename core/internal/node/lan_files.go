@@ -83,7 +83,7 @@ func (e *Engine) StartLANFiles(parent context.Context, dir string, args []string
 	if err != nil {
 		return protocol.ErrIO
 	}
-	if err = e.start(parent, files); err != nil {
+	if err = e.start(parent, files, nil); err != nil {
 		files.close()
 	}
 	return err

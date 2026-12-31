@@ -42,6 +42,7 @@ type Engine struct {
 	native      Native
 	lan         ports.LANOnly
 	files       *lanFiles
+	execPeers   map[string]uint64
 	dir         string
 	version     string
 	store       *config.Store
@@ -229,10 +230,10 @@ func advertise(bound *net.TCPAddr) string {
 func (e *Engine) Addr() string { return e.addr }
 
 func (e *Engine) Start(parent context.Context) error {
-	return e.start(parent, nil)
+	return e.start(parent, nil, nil)
 }
 
-func (e *Engine) start(parent context.Context, files *lanFiles) error {
+func (e *Engine) start(parent context.Context, files *lanFiles, execPeers map[string]uint64) error {
 	e.lifecycle.Lock()
 	defer e.lifecycle.Unlock()
 	if e.cancel != nil {
@@ -244,6 +245,14 @@ func (e *Engine) start(parent context.Context, files *lanFiles) error {
 	s, err := config.Open(e.native, e.dir)
 	if err != nil {
 		return err
+	}
+	for id := range execPeers {
+		h, ok := s.Find(id)
+		if !ok || h.NodeID != id || id == s.Settings().NodeID {
+			s.Close()
+			return protocol.Code("ERR_UNKNOWN_HOST")
+		}
+		execPeers[id] = h.Registration
 	}
 	if files != nil {
 		if err = files.bind(s); err != nil {
@@ -306,7 +315,10 @@ func (e *Engine) start(parent context.Context, files *lanFiles) error {
 		})
 	}
 	e.files = files
-	e.api, err = localapi.StartWithLANFiles(ctx, e.native, e.dir, e.version, e.dispatch, cancel, files != nil)
+	e.execPeers = execPeers
+	e.api, err = localapi.StartWithLANAccess(ctx, e.native, e.dir, e.version, e.dispatch, cancel, localapi.LANAccess{
+		LANFiles: files != nil, LANExec: len(execPeers) != 0,
+	})
 	if err != nil {
 		cancel()
 		if e.mesh != nil {
@@ -980,6 +992,15 @@ func (e *Engine) callRemoteRPC(ctx context.Context, h config.Host, action string
 	if res.StatusCode == http.StatusUnauthorized {
 		return nil, errAuth
 	}
+	if e.lan != nil && action == "exec" {
+		reply, err := readLANExecReply(res)
+		if err == nil {
+			pc.success(path, control, networkTime(res, time.Since(start)), 0)
+		} else if err == protocol.ErrOutcomeUnknown {
+			pc.failed(path, control, false)
+		}
+		return reply, err
+	}
 	data, err := io.ReadAll(io.LimitReader(res.Body, 32<<20))
 	if err != nil {
 		pc.failed(path, control, false)
@@ -1211,6 +1232,18 @@ func (e *Engine) dispatch(ctx context.Context, source, action string, data json.
 	}()
 
 	if ports.StatusOnly(e.native) {
+		if action == "exec" {
+			if len(e.execPeers) == 0 || e.lan == nil || (source != "cli" && source != "mcp") {
+				return nil, protocol.ErrUnavailable
+			}
+			v, hostID, err = e.execLAN(ctx, data)
+			if hostID != "" {
+				direction = audit.DirectionOutbound
+			} else {
+				hostID = "local"
+			}
+			return v, err
+		}
 		if action == "fs_transfer" {
 			if e.files == nil || e.lan == nil || (source != "cli" && source != "mcp") {
 				return nil, protocol.ErrUnavailable

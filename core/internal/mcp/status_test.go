@@ -112,6 +112,25 @@ func TestLANFileScope(t *testing.T) {
 	}
 }
 
+func TestLANExecScope(t *testing.T) {
+	entries := execLists["tools/list"]["tools"].([]object)
+	if len(entries) != 3 || entries[0]["name"] != "hosts_list" || entries[1]["name"] != "host_status" || entries[2]["name"] != "exec" || entries[2]["annotations"] != nil {
+		t.Fatal("unexpected exec catalog")
+	}
+	spec := lanExec.lookup("exec")
+	if spec.schema["properties"].(object)["host"].(object)["default"] != nil || lookup("exec").schema["properties"].(object)["host"].(object)["default"] != "local" {
+		t.Fatal("shared schema mutated or local default exposed")
+	}
+	for _, args := range []object{{"command": "ok"}, {"host": "local", "command": "ok"}, {"host": "lab", "argv": []any{"a"}, "command": "ok"}, {"host": "lab", "command": "ok", "env": []any{"KEY=x", "KEY=y"}}} {
+		if normalize(spec, args) {
+			t.Fatal("invalid command accepted")
+		}
+	}
+	if !normalize(spec, object{"host": "lab", "argv": []any{"a", ""}}) || !normalize(lookup("exec"), object{"command": "ok"}) {
+		t.Fatal("valid exec rejected")
+	}
+}
+
 func TestStatusExplicitCancellation(t *testing.T) {
 	r, w := io.Pipe()
 	defer w.Close()
