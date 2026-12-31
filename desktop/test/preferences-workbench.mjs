@@ -338,6 +338,65 @@ async function available(page, latest = "v0.6.0") {
   }, latest);
 }
 try {
+  const revisit = await load({ locale: "en-US", width: 840, height: 640 });
+  await available(revisit);
+  await idle(revisit);
+  await button(card(revisit), "Update now").click();
+  await panel(revisit).locator("progress").waitFor();
+  const original = await panel(revisit).elementHandle();
+  assert.ok(original);
+  await button(panel(revisit), "Cancel download").click();
+  await button(panel(revisit), "Retry").click();
+  await available(revisit);
+  await revisit
+    .locator(".settings-scroll")
+    .evaluate((el) => (el.scrollTop = 0));
+  await idle(revisit);
+  await button(card(revisit), "Update now").focus();
+  await revisit.keyboard.press("Enter");
+  const cancel = button(panel(revisit), "Cancel download");
+  await cancel.waitFor();
+  await shot(revisit, "repeat-download");
+  assert.ok(
+    await original.evaluate(
+      (el) => el.isConnected && document.activeElement === el,
+    ),
+    "repeat request lost panel or focus",
+  );
+  for (const item of [panel(revisit).locator("progress"), cancel]) {
+    const visible = await item.evaluate((el) => {
+      const rect = el.getBoundingClientRect(),
+        clip = el.closest(".settings-scroll").getBoundingClientRect();
+      return (
+        rect.top >= clip.top &&
+        rect.bottom <= clip.bottom &&
+        el.contains(
+          document.elementFromPoint(
+            rect.x + rect.width / 2,
+            rect.y + rect.height / 2,
+          ),
+        )
+      );
+    });
+    assert.ok(visible, "download control outside scroll viewport");
+  }
+  const draft = revisit.getByLabel(/Local alias/);
+  await draft.fill("未保存 · Draft");
+  await revisit.evaluate(() =>
+    window.update({ percent: 35, downloaded_bytes: 35, total_bytes: 100 }),
+  );
+  await cancel.focus();
+  await revisit.keyboard.press("Space");
+  await panel(revisit)
+    .getByText(/Download cancelled/)
+    .waitFor();
+  assert.equal(await draft.inputValue(), "未保存 · Draft");
+  assert.equal((await calls(revisit, "window:update-download")).length, 2);
+  assert.deepEqual(await calls(revisit, "settings_update"), []);
+  await revisit.close();
+  console.log(
+    "PASS second Update now restores panel focus, progress and cancellation without remounting or saving edits",
+  );
   const adopt = await load({ locale: "en-US" });
   await settings(adopt);
   await adopt.evaluate(() =>
@@ -368,6 +427,21 @@ try {
     window.push({ storage_error: undefined });
   });
   await damaged.locator("#auto_check:enabled").waitFor();
+  await damaged.evaluate(() =>
+    window.push({ storage_error: "ERR_PREFERENCES_WRITE", auto_check: false }),
+  );
+  await damaged.locator("#auto_check:disabled").waitFor();
+  await damaged.getByText("ERR_PREFERENCES_WRITE", { exact: true }).waitFor();
+  await damaged.getByText(/Check write access and disk space/).waitFor();
+  await damaged.locator("#autostart:enabled").waitFor();
+  await damaged
+    .getByText("Desktop preferences not saved", { exact: true })
+    .waitFor();
+  assert.equal(
+    await damaged.getByText("All changes saved", { exact: true }).count(),
+    0,
+  );
+  await shot(damaged, "preferences-write-failure");
   await damaged.close();
   const page = await load();
   await settings(page);

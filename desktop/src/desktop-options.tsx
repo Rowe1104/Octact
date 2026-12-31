@@ -157,7 +157,11 @@ export function OptionSwitch({
           <label htmlFor={field}>{title}</label>
           <small id={field + "-hint"}>
             {storageError
-              ? t("settings.preferencesDamaged")
+              ? t(
+                  storageError === "ERR_PREFERENCES_WRITE"
+                    ? "settings.preferencesWriteFailed"
+                    : "settings.preferencesDamaged",
+                )
               : blocked
                 ? t(
                     access === "unknown"

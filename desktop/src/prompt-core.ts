@@ -7,7 +7,7 @@ export function nextPrompt(
   update: UpdateStatus | undefined,
   claimed?: Exclude<PromptKind, "update">,
 ): PromptKind | undefined {
-  if (prefs?.activity !== "idle" || !update) return;
+  if (prefs?.activity !== "idle" || prefs.storage_error || !update) return;
   // A deferred or manually discovered update is still visible in Settings.
   // Never fill its place with a lower-priority invitation.
   if (update.state === "available")

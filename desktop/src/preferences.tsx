@@ -58,6 +58,7 @@ export function SettingsPage({
   version,
   arch,
   section,
+  sectionRequest,
   changeTheme,
   changing,
   changingTheme = "",
@@ -72,6 +73,7 @@ export function SettingsPage({
   version?: string;
   arch?: string;
   section: "general" | "mesh" | "update";
+  sectionRequest: number;
   changeTheme: (theme: string) => void;
   changing: boolean;
   changingTheme?: string;
@@ -110,7 +112,7 @@ export function SettingsPage({
         ? "instant"
         : "smooth",
     });
-  }, [section]);
+  }, [section, sectionRequest]);
 
   const saved = {
     close: cfg.close_behavior,
@@ -577,7 +579,13 @@ export function SettingsPage({
               role="status"
               className={dirty ? "save-status dirty" : "save-status"}
             >
-              {dirty ? t("settings.dirty") : t("settings.synced")}
+              {dirty
+                ? t("settings.dirty")
+                : options.snapshot?.storage_error === "ERR_PREFERENCES_WRITE"
+                  ? t("settings.preferencesUnsaved")
+                  : options.snapshot?.storage_error
+                    ? t("settings.readFailed")
+                    : t("settings.synced")}
             </small>
           )}
           <div className="row">

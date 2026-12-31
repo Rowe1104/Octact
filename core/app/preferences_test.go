@@ -11,11 +11,12 @@ import (
 )
 
 type loginFixture struct {
-	reads int
+	reads, opens, writes int
 	bridgeUpdateHost
 	enabled, failWrite, failOpen bool
 	access                       error
 	openedURL                    string
+	onOpen                       func()
 }
 
 func (h *loginFixture) LoginEnabled() (bool, error) { h.reads++; return h.enabled, h.access }
@@ -27,13 +28,18 @@ func (h *loginFixture) SetLoginEnabled(on bool) error {
 	return nil
 }
 func (h *loginFixture) Replace(a, b string) error {
+	h.writes++
 	if h.failWrite {
 		return os.ErrPermission
 	}
 	return os.Rename(a, b)
 }
 func (h *loginFixture) OpenUpdateTarget(url string) error {
+	h.opens++
 	h.openedURL = url
+	if h.onOpen != nil {
+		h.onOpen()
+	}
 	if h.failOpen {
 		return os.ErrInvalid
 	}

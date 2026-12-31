@@ -45,8 +45,12 @@ type savedPreferences struct {
 }
 
 type desktopPreferences struct {
-	mu                sync.Mutex
-	saved             savedPreferences
+	mu    sync.Mutex
+	saved savedPreferences
+	// Only passive changes may be retried. Failed interactive writes roll back.
+	pending           *savedPreferences
+	retryWrite        time.Time
+	opening           bool
 	path              string
 	host              ports.Host
 	login             ports.LoginStartup
@@ -69,7 +73,10 @@ func newPreferences(h ports.Host, dir string, fresh, standard bool, m *update.Ma
 		d.login, _ = h.(ports.LoginStartup)
 	}
 	if _, err := os.Lstat(d.path); errors.Is(err, os.ErrNotExist) {
-		d.invalid = d.save(savedPreferences{First: now.Unix(), Auto: fresh, Offer: !fresh}) != nil
+		initial := savedPreferences{First: now.Unix(), Auto: fresh, Offer: !fresh}
+		if d.save(initial) != nil {
+			d.pending = &initial
+		}
 	} else {
 		d.reload()
 	}
@@ -95,17 +102,25 @@ func (d *desktopPreferences) reload() {
 	d.invalid = false
 }
 
+func (d *desktopPreferences) blocked() bool { return d.invalid || !d.retryWrite.IsZero() }
+
 func (d *desktopPreferences) save(next savedPreferences) error {
 	if d.invalid {
 		return errPreferences
 	}
-	if next == d.saved {
+	if next == d.saved && d.retryWrite.IsZero() {
 		return nil
 	}
 	b, err := json.Marshal(next)
 	if err != nil || ports.SaveState(d.host, d.path, b) != nil {
+		if d.retryWrite.IsZero() {
+			d.updates.DisableAutomatic()
+			d.signal()
+		}
+		d.retryWrite = time.Now().Add(30 * time.Second)
 		return errPreferences
 	}
+	d.retryWrite = time.Time{}
 	d.saved = next
 	return nil
 }
@@ -125,27 +140,44 @@ func (s savedPreferences) due(now time.Time) bool {
 	return s.Auto && now.Unix() >= s.Retry && (s.Checked == 0 || now.Sub(time.Unix(s.Checked, 0)) >= 24*time.Hour)
 }
 
-// Only the manager's completed checks advance the schedule. A desktop can
-// exit between ticks, so the shutdown path also flushes the counters.
+// Stage each observation exactly once even during a storage outage.
+// saved remains the last committed value. Only an explicit reread, the
+// retry deadline or shutdown can retry a failed write.
 func (d *desktopPreferences) sync(now time.Time) error {
-	// The status already reports this read failure. There is nothing safe to flush.
+	return d.flush(now, true)
+}
+
+func (d *desktopPreferences) flush(now time.Time, force bool) error {
 	if d.invalid {
 		return nil
 	}
 	_, success := d.activity()
-	last := d.updates.LastCheck()
+	return d.observe(now, force, success, d.updates.LastCheck())
+}
+
+func (d *desktopPreferences) observe(now time.Time, force bool, success uint64, last update.Status) error {
 	next := d.saved
-	next.StarDone = next.StarDone || d.starOpened
+	if d.pending != nil {
+		next = *d.pending
+	}
 	if !next.StarDone && success > d.counted {
 		next.Successes = min(5, next.Successes+(success-d.counted))
+		d.counted = success
 	}
+	next.StarDone = next.StarDone || d.starOpened
 	if last.Revision > d.recorded {
 		next.record(now, last)
+		d.recorded = last.Revision
+	}
+	if !force && now.Before(d.retryWrite) {
+		d.pending = &next
+		return errPreferences
 	}
 	if err := d.save(next); err != nil {
+		d.pending = &next
 		return err
 	}
-	d.counted, d.recorded = success, last.Revision
+	d.pending = nil
 	return nil
 }
 
@@ -172,6 +204,9 @@ func (d *desktopPreferences) snapshot(now time.Time, refreshLogin bool) preferen
 	if d.invalid {
 		v.Auto = false
 		v.StorageError = errPreferences.Error()
+	} else if !d.retryWrite.IsZero() {
+		v.Auto = false
+		v.StorageError = "ERR_PREFERENCES_WRITE"
 	} else {
 		d.prompts(&v, d.updates.Status(), now)
 	}
@@ -211,10 +246,9 @@ func (d *desktopPreferences) action(url string, args p.Object) (preferences, err
 	if d.invalid && url == "window:preferences-status" && len(args) == 0 {
 		d.reload()
 	}
-	if err := d.sync(now); err != nil {
-		return preferences{}, err
-	}
-	if d.invalid && url != "window:preferences-status" && url != "window:open-github" && url != "window:set-autostart" {
+	// A failed flush must not suppress activity updates or native controls.
+	_ = d.flush(now, url == "window:preferences-status" && len(args) == 0)
+	if d.blocked() && url != "window:preferences-status" && url != "window:open-github" && url != "window:set-autostart" {
 		return preferences{}, errPreferences
 	}
 	next := d.saved
@@ -269,12 +303,16 @@ func (d *desktopPreferences) action(url string, args p.Object) (preferences, err
 		if len(args) != 0 {
 			return preferences{}, p.ErrParams
 		}
+		if d.opening {
+			return preferences{}, p.ErrBusy
+		}
+		d.starOpened = true
 		next.StarDone = true
 	default:
 		return preferences{}, p.ErrParams
 	}
-	if !d.invalid {
-		if err := d.save(next); err != nil {
+	if !d.blocked() {
+		if err := d.save(next); err != nil && url != "window:open-github" {
 			return preferences{}, err
 		}
 	}
@@ -286,11 +324,12 @@ func (d *desktopPreferences) action(url string, args p.Object) (preferences, err
 	}
 	d.signal()
 	if url == "window:open-github" {
-		d.starOpened = true
+		d.opening = true
 		opener, ok := d.host.(ports.UpdateOpener)
 		d.mu.Unlock()
 		failed := !ok || opener.OpenUpdateTarget(githubPage) != nil
 		d.mu.Lock()
+		d.opening = false
 		if failed {
 			return preferences{}, p.Code("ERR_UPDATE_OPEN")
 		}
@@ -311,11 +350,13 @@ func (d *desktopPreferences) run(ctx context.Context, notify func(preferences)) 
 		}
 		d.mu.Lock()
 		now := time.Now()
-		if ctx.Err() != nil || d.sync(now) != nil {
+		if ctx.Err() != nil {
 			d.mu.Unlock()
 			continue
 		}
-		if !d.invalid && !now.Before(d.start) && d.saved.due(now) {
+		// A write fault is part of the snapshot; do not suppress notifications.
+		_ = d.flush(now, false)
+		if !d.blocked() && !now.Before(d.start) && d.saved.due(now) {
 			_ = d.updates.Automatic(ctx, d.recorded)
 		}
 		v := d.snapshot(now, false)

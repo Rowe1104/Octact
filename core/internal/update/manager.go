@@ -113,7 +113,9 @@ func (m *Manager) Cancel() {
 
 func (m *Manager) start(ctx context.Context, action string) error {
 	m.mu.Lock()
-	if action == "checking" && m.discarding {
+	// An earlier job can still be notifying while another begins cancellation.
+	// Re-read both the owner and its done channel after reacquiring the lock.
+	for action == "checking" && m.discarding && !m.closed {
 		done := m.done
 		m.mu.Unlock()
 		select {
@@ -121,10 +123,11 @@ func (m *Manager) start(ctx context.Context, action string) error {
 			return errCancel
 		case <-done:
 		}
-		if ctx.Err() != nil {
-			return errCancel
-		}
 		m.mu.Lock()
+	}
+	if ctx.Err() != nil {
+		m.mu.Unlock()
+		return errCancel
 	}
 	if action == "checking" && !m.closed && m.automatic && m.cancel != nil {
 		// Transfer ownership before notifying the UI. No second network job.

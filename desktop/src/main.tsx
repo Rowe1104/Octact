@@ -67,9 +67,10 @@ function App() {
   const setup = useSetup();
   const [page, go] = useState<Page>("hosts"),
     [auditDirection, filterAudit] = useState(""),
-    [section, selectSection] = useState<"general" | "mesh" | "update">(
-      "general",
-    );
+    [destination, selectSection] = useState<{
+      section: "general" | "mesh" | "update";
+      request: number;
+    }>({ section: "general", request: 0 });
   const [cfg, save] = useState<Settings>(),
     [hosts, list] = useState<Host[]>([]),
     [probes, setProbes] = useState<HostProbeMap>({});
@@ -398,7 +399,7 @@ function App() {
     }
   }
   function settings(section: "general" | "mesh" | "update") {
-    selectSection(section);
+    selectSection(({ request }) => ({ section, request: request + 1 }));
     go("settings");
   }
   const inbound = cfg?.inbound_peers.length ?? 0;
@@ -650,7 +651,8 @@ function App() {
                   updater={updater}
                   options={options}
                   cfg={cfg}
-                  section={section}
+                  section={destination.section}
+                  sectionRequest={destination.request}
                   version={local?.status?.version}
                   arch={local?.status?.arch ?? local?.arch}
                   changeTheme={changeTheme}

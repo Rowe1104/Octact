@@ -235,7 +235,9 @@ export const preferences = v.object({
   activity: v.picklist(["idle", "busy", "unknown"]),
   update_prompt: bool,
   auto_check_prompt: bool,
-  storage_error: v.optional(v.literal("ERR_PREFERENCES")),
+  storage_error: v.optional(
+    v.picklist(["ERR_PREFERENCES", "ERR_PREFERENCES_WRITE"]),
+  ),
   star_prompt: bool,
 });
 export type Preferences = v.InferOutput<typeof preferences>;

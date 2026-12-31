@@ -377,6 +377,8 @@ const zhCN = {
   "settings.autoCheck": "自动检查更新",
   "settings.autoCheckHint": "每天检查一次正式版。下载和安装前会征求你的同意。",
   "settings.readFailed": "无法确认设置，请重新读取。",
+  "settings.preferencesWriteFailed":
+    "偏好保存失败，已暂停自动检查和提示。请检查写入权限和磁盘空间后重新读取。",
   "settings.preferencesDamaged":
     "无法读取桌面偏好，已暂停自动检查和提示。修复文件后请重新读取。",
   "settings.saveFailed": "未能确认更改，请核对当前设置。",
@@ -422,6 +424,7 @@ const zhCN = {
   "settings.invalidSecret": "同网密钥无效",
   "settings.dirty": "有未保存的更改",
   "settings.synced": "设置已同步",
+  "settings.preferencesUnsaved": "桌面偏好尚未保存",
   "settings.discard": "撤销更改",
   "settings.save": "保存设置",
 
@@ -868,6 +871,8 @@ const enUS: Record<MessageKey, string> = {
   "settings.autoCheckHint":
     "Check for stable releases daily. Octact asks before downloading or installing.",
   "settings.readFailed": "Could not verify this setting. Read it again.",
+  "settings.preferencesWriteFailed":
+    "Could not save desktop preferences. Automatic checks and prompts are paused. Check write access and disk space, then reload.",
   "settings.preferencesDamaged":
     "Desktop preferences could not be read. Automatic checks and prompts are paused. Repair the file and reload settings.",
   "settings.saveFailed":
@@ -915,6 +920,7 @@ const enUS: Record<MessageKey, string> = {
   "settings.invalidSecret": "Invalid network secret",
   "settings.dirty": "Unsaved changes",
   "settings.synced": "All changes saved",
+  "settings.preferencesUnsaved": "Desktop preferences not saved",
   "settings.discard": "Discard",
   "settings.save": "Save settings",
 
