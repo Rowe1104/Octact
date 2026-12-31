@@ -201,7 +201,7 @@ func TestRejectUnsafeMemberAndHardlink(t *testing.T) {
 	if err := os.Link(filepath.Join(s.dir(v), "octact-cli.exe"), alias); err != nil {
 		t.Fatal(err)
 	}
-	if s.removable(v) {
+	if s.cleanup(v, false) == nil {
 		t.Fatal("unexpected hardlink removal")
 	}
 	if !exists(alias) {
@@ -384,4 +384,156 @@ func TestFlatTrustMatrix(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestMissingInstallParents(t *testing.T) {
+	base := t.TempDir()
+	s := store{filepath.Join(base, "新用户 甲", "Programs", "Octact"), "desktop"}
+	if guard, err := s.lock(false); err == nil {
+		guard.Close()
+		t.Fatal("launch created directories")
+	}
+	if exists(filepath.Join(base, "新用户 甲")) {
+		t.Fatal("launch changed disk")
+	}
+	guard, err := s.lock(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	guard.Close()
+	if err := put(base, "file", []byte("keep")); err != nil {
+		t.Fatal(err)
+	}
+	s.root = filepath.Join(base, "file", "child", "Octact")
+	if guard, err = s.lock(true); err == nil {
+		guard.Close()
+		t.Fatal("accepted file as parent")
+	}
+}
+func TestUnexpectedMemberDefersWholeTree(t *testing.T) {
+	s, v := fixture(t)
+	a := selection{Current: fixtureVersion(t, s, "v2.0.0"), Retired: []version{v}}
+	if e := s.publish(a); e != nil {
+		t.Fatal(e)
+	}
+	if err := put(s.dir(v), "extra", []byte("keep")); err != nil {
+		t.Fatal(err)
+	}
+	s.collect(a)
+	if held, e := s.verify(v); e != nil {
+		t.Error("partial deletion before checking extra files", e)
+	} else {
+		held.close()
+	}
+	if err := os.Remove(filepath.Join(s.dir(v), "extra")); err != nil {
+		t.Fatal(err)
+	}
+	s.collect(a)
+	if exists(s.dir(v)) {
+		t.Fatal("retry left retired version")
+	}
+}
+
+func TestCleanupResumesOnlyAuthenticatedDeletion(t *testing.T) {
+	s, v := fixture(t)
+	current := fixtureVersion(t, s, "v2.0.0")
+	previous := fixtureVersion(t, s, "v1.1.1")
+	a := selection{Current: current, Previous: previous, Retired: []version{v}}
+	if e := s.publish(a); e != nil {
+		t.Fatal(e)
+	}
+	path := filepath.Join(s.dir(v), "octact-cli.exe")
+	raw, err := s.inventoryBytes(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	s.collect(a)
+	if !exists(s.dir(v)) || exists(s.path(cleanupName(v))) {
+		t.Fatal("accepted missing file with no journal")
+	}
+	// Model the state after deletion of the first member, before INSTALL.json.
+	if err := s.write(cleanupName(v), selection{Current: v, Cleanup: raw}); err != nil {
+		t.Fatal(err)
+	}
+	if held, err := s.verify(v); err == nil {
+		held.close()
+		t.Fatal("launch accepted a partial tree")
+	}
+	remaining := filepath.Join(s.dir(v), inventory)
+	if err := os.WriteFile(remaining, []byte("unknown"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if s.uninstall() == nil {
+		t.Fatal("accepted modified remainder")
+	}
+	for _, live := range []version{current, previous} {
+		held, err := s.verify(live)
+		if err != nil {
+			t.Fatal(err)
+		}
+		held.close()
+	}
+	if err := os.WriteFile(remaining, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := put(s.dir(v), "extra", []byte("keep")); err != nil {
+		t.Fatal(err)
+	}
+	s.collect(a)
+	if !exists(remaining) {
+		t.Fatal("deleted files with unknown member")
+	}
+	if err := os.Remove(filepath.Join(s.dir(v), "extra")); err != nil {
+		t.Fatal(err)
+	}
+	held, err := pin(remaining, int64(len(raw)), v.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.collect(a)
+	held.Close()
+	if !exists(remaining) {
+		t.Fatal("removed locked file")
+	}
+	if err := os.Remove(remaining); err != nil {
+		t.Fatal(err)
+	}
+	s.collect(a)
+	if exists(s.dir(v)) || exists(s.path(cleanupName(v))) {
+		t.Fatal("retry left empty tree or journal")
+	}
+	if err := s.uninstall(); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.uninstall(); err != nil {
+		t.Fatal("retry after helper success", err)
+	}
+}
+func TestCleanupJournalBoundToVersion(t *testing.T) {
+	s, v := fixture(t)
+	other := fixtureVersion(t, s, "v2.0.0")
+	raw, err := s.inventoryBytes(other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.write(cleanupName(v), selection{Current: v, Cleanup: raw}); err != nil {
+		t.Fatal(err)
+	}
+	if s.cleanup(v, true) == nil {
+		t.Fatal("accepted another manifest")
+	}
+	if err := os.WriteFile(s.path(cleanupName(v)), []byte("bad"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if s.cleanup(v, true) == nil {
+		t.Fatal("accepted corrupted journal")
+	}
+	held, err := s.verify(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	held.close()
 }

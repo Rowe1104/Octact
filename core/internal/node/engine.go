@@ -73,7 +73,6 @@ type Engine struct {
 	ocrBusy   atomic.Bool
 	ocrHelper ocrRuntime
 	snapshots snapshotCache
-	seq       atomic.Uint64
 
 	generation atomic.Uint64
 	routeEpoch atomic.Uint64

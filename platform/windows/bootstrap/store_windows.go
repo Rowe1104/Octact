@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 	"unsafe"
@@ -50,6 +51,7 @@ type selection struct {
 	Next              map[string]string
 	Retired           []version
 	Backup            map[string]string
+	Cleanup           []byte `json:",omitempty"`
 }
 type store struct{ root, kind string }
 
@@ -75,19 +77,21 @@ func (s store) lock(create bool) (*os.File, error) {
 	if !filepath.IsAbs(s.root) || filepath.Clean(s.root) != s.root || filepath.Dir(s.root) == s.root {
 		return nil, invalid
 	}
-	for d := filepath.Dir(s.root); filepath.Dir(d) != d; d = filepath.Dir(d) {
-		if !safe(d, true) {
-			return nil, invalid
-		}
+	// Setup stages before Inno creates the destination. Walk from the volume
+	// down so we never create a child through a rejected parent.
+	var dirs []string
+	for d := s.path("versions"); filepath.Dir(d) != d; d = filepath.Dir(d) {
+		dirs = append(dirs, d)
 	}
-	for _, dir := range []string{s.root, s.path(""), s.path("versions")} {
-		if create {
-			if err := mkdir(dir); err != nil {
-				return nil, err
-			}
+	for _, dir := range slices.Backward(dirs) {
+		if safe(dir, true) {
+			continue
 		}
-		if !safe(dir, true) {
+		if !create {
 			return nil, invalid
+		}
+		if err := mkdir(dir); err != nil {
+			return nil, err
 		}
 	}
 	for i := 0; i < 150; i++ {
@@ -215,30 +219,41 @@ func (s store) decode(raw []byte) (manifest, version, error) {
 	}
 	return m, version{digest(raw), parts[2]}, nil
 }
-func (s store) inspect(v version) (manifest, error) {
-	var m manifest
+func (s store) inventoryBytes(v version) ([]byte, error) {
 	if !valid(v) || !safe(s.path("versions"), true) || !safe(s.dir(v), true) {
-		return m, invalid
+		return nil, invalid
 	}
 	for _, dir := range []string{"resources", "resources/metadata"} {
 		if !safe(filepath.Join(s.dir(v), dir), true) {
-			return m, invalid
+			return nil, invalid
 		}
 	}
 	p := filepath.Join(s.dir(v), inventory)
 	if !safe(p, false) {
-		return m, invalid
+		return nil, invalid
 	}
 	st, e := os.Stat(p)
 	if e != nil || st.Size() > 16384 {
-		return m, invalid
+		return nil, invalid
 	}
-	b, e := os.ReadFile(p)
+	f, e := os.Open(p)
 	if e != nil {
-		return m, e
+		return nil, e
+	}
+	defer f.Close()
+	b, e := io.ReadAll(io.LimitReader(f, 16385))
+	if e != nil {
+		return nil, e
 	}
 	if digest(b) != v.ID {
-		return m, invalid
+		return nil, invalid
+	}
+	return b, nil
+}
+func (s store) inspect(v version) (manifest, error) {
+	b, e := s.inventoryBytes(v)
+	if e != nil {
+		return manifest{}, e
 	}
 	m, id, e := s.decode(b)
 	if e != nil || id != v {
@@ -247,7 +262,11 @@ func (s store) inspect(v version) (manifest, error) {
 	return m, nil
 }
 func pin(path string, size int64, sum string) (*os.File, error) {
-	h, e := windows.CreateFile(wide(path), windows.GENERIC_READ, windows.FILE_SHARE_READ, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+	return openMember(path, size, sum, windows.GENERIC_READ, windows.FILE_SHARE_READ)
+}
+
+func openMember(path string, size int64, sum string, access, share uint32) (*os.File, error) {
+	h, e := windows.CreateFile(wide(path), access, share, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
 	if e != nil {
 		return nil, e
 	}

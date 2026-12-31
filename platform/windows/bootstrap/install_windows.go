@@ -295,8 +295,10 @@ func (s store) install(op, path, expected string) error {
 			return invalid
 		}
 		if current, err := s.read("current.dat"); err == nil {
-			if v != current.Current && v != current.Previous && s.removable(v) {
-				s.remove(v)
+			if v != current.Current && v != current.Previous {
+				if err := s.cleanup(v, true); err != nil {
+					return err
+				}
 			}
 			os.Remove(s.path("staged.dat"))
 			s.log("staging canceled")
@@ -312,14 +314,27 @@ func (s store) install(op, path, expected string) error {
 	}
 	if op == "stage" {
 		if exists(s.path("current.dat")) || exists(s.path("good.dat")) {
-			if _, err := s.load(); err != nil {
+			a, err := s.load()
+			if err != nil {
 				return err
+			}
+			// Finish an interrupted retirement before restaging the same ID.
+			if exists(s.path(cleanupName(v))) {
+				prior, _ := s.read("staged.dat")
+				if v == a.Current || v == a.Previous || (!slices.Contains(a.Retired, v) && prior.Current != v) {
+					return invalid
+				}
+				if err := s.cleanup(v, true); err != nil {
+					return err
+				}
 			}
 		}
 		if prior, err := s.read("staged.dat"); err == nil && prior.Current != v {
 			current, err := s.read("current.dat")
-			if err == nil && prior.Current != current.Current && prior.Current != current.Previous && s.removable(prior.Current) {
-				s.remove(prior.Current)
+			if err == nil && prior.Current != current.Current && prior.Current != current.Previous {
+				if err := s.cleanup(prior.Current, true); err != nil {
+					return err
+				}
 			}
 		}
 		staged := selection{Current: v}
@@ -400,60 +415,6 @@ func (s store) install(op, path, expected string) error {
 }
 func exists(p string) bool { _, err := os.Lstat(p); return !os.IsNotExist(err) }
 
-// Restrict deletion to inventoried files in an authenticated retired tree.
-// A mapped image, open resource or unexpected file defers collection.
-func (s store) removable(v version) bool {
-	held, e := s.verify(v)
-	if e != nil {
-		return false
-	}
-	held.close()
-	m, err := s.inspect(v)
-	if err != nil {
-		return false
-	}
-	for _, entry := range m.Files {
-		p := filepath.Join(s.dir(v), entry.Path)
-		h, e := windows.CreateFile(wide(p), windows.GENERIC_WRITE|windows.DELETE, 0, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
-		if e != nil {
-			return false
-		}
-		windows.CloseHandle(h)
-	}
-	return true
-}
-func (s store) remove(v version) bool {
-	m, e := s.inspect(v)
-	if e != nil {
-		return false
-	}
-	// Constrain every deletion to the opened version root even if a parent
-	// directory changes between the sharing probe and cleanup.
-	root, e := os.OpenRoot(s.dir(v))
-	if e != nil {
-		return false
-	}
-	defer root.Close()
-	for _, item := range m.Files {
-		path := filepath.FromSlash(item.Path)
-		if root.Remove(path) != nil {
-			return false
-		}
-		for dir := filepath.Dir(path); dir != "."; dir = filepath.Dir(dir) {
-			if root.Remove(dir) != nil {
-				break
-			}
-		}
-	}
-	if root.Remove(filepath.FromSlash(inventory)) != nil {
-		return false
-	}
-	root.Remove(filepath.Join("resources", "metadata"))
-	root.Remove("resources")
-	root.Close()
-	return os.Remove(s.dir(v)) == nil
-}
-
 func (s store) collect(a selection) {
 	keep := []version{}
 	seen := map[string]bool{a.Current.ID: true, a.Previous.ID: true}
@@ -462,10 +423,7 @@ func (s store) collect(a selection) {
 			continue
 		}
 		seen[v.ID] = true
-		if !exists(s.dir(v)) {
-			continue
-		}
-		if !s.removable(v) || !s.remove(v) {
+		if s.cleanup(v, true) != nil {
 			keep = append(keep, v)
 			s.log("deferred " + v.Tag)
 		}
@@ -487,24 +445,38 @@ func (s store) uninstall() error {
 	defer guard.Close()
 	a, e := s.load()
 	if e != nil {
+		// The helper may have exited after removing the last index and
+		// before Inno removed its own files. No version may remain then.
+		if os.IsNotExist(e) && !exists(s.path("good.dat")) {
+			if entries, err := os.ReadDir(s.path("versions")); err == nil && len(entries) == 0 {
+				return nil
+			}
+		}
 		return e
 	}
-	versions := append(a.Retired, a.Current, a.Previous)
+	versions := append([]version{}, a.Retired...)
 	if st, err := s.read("staged.dat"); err == nil {
 		versions = append(versions, st.Current, st.Previous)
+	} else if !os.IsNotExist(err) {
+		return err
 	}
+	// In a retry or downgrade, staged/retired can also name the live tree.
+	versions = slices.DeleteFunc(versions, func(v version) bool { return v == a.Current || v == a.Previous })
+	versions = append(versions, a.Previous, a.Current)
 	for _, v := range versions {
-		if valid(v) && exists(s.dir(v)) && !s.removable(v) {
+		if valid(v) && s.cleanup(v, false) != nil {
 			return invalid
 		}
 	}
 	for _, v := range versions {
-		if valid(v) && exists(s.dir(v)) && !s.remove(v) {
+		if valid(v) && s.cleanup(v, true) != nil {
 			return invalid
 		}
 	}
-	for _, name := range []string{"entries.dat", "staged.dat", "pending.dat", "good.dat", "current.dat", "update.log"} {
-		os.Remove(s.path(name))
+	for _, name := range []string{"entries.dat", "staged.dat", "pending.dat", "good.dat", "update.log", "current.dat"} {
+		if err := os.Remove(s.path(name)); err != nil && !os.IsNotExist(err) {
+			return err
+		}
 	}
 	return nil
 }
