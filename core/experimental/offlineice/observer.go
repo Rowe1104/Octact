@@ -72,9 +72,18 @@ func (s *socket) observe(ctx context.Context, o observer) (candidate addr, proof
 	if !o.Enabled {
 		return addr{}, "", errUnknownMapping
 	}
+	if len(o.Key) != ed25519.PublicKeySize || p.Local != (addr{}) || p.Remote != (addr{}) {
+		return addr{}, "", errDenied
+	}
+	return s.binding(ctx, o.Front, o.parse)
+}
+
+type parseBinding func([]byte, [stun.TransactionIDSize]byte, approval) (addr, string, error)
+
+func (s *socket) binding(ctx context.Context, front addr, parse parseBinding) (candidate addr, proof string, err error) {
+	p := s.policy
 	if !fixtureIP(s.bound.Addr()) || endpoint(s.LocalAddr()) != s.bound || s.bound.Port() == 0 ||
-		o.Front.Addr() != s.bound.Addr() || o.Front.Port() == 0 || o.Front == s.bound ||
-		len(o.Key) != ed25519.PublicKeySize || p.Local != (addr{}) || p.Remote != (addr{}) ||
+		front.Addr() != s.bound.Addr() || front.Port() == 0 || front == s.bound ||
 		p.validWindow(time.Now()) != nil || s.boundOnce.Load() || s.closed.Load() || !s.observing.CompareAndSwap(false, true) {
 		return addr{}, "", errDenied
 	}
@@ -110,7 +119,7 @@ func (s *socket) observe(ctx context.Context, o observer) (candidate addr, proof
 	if e != nil || ctx.Err() != nil || !time.Now().Before(deadline) {
 		return addr{}, "", errBlocked
 	}
-	if n, e := s.PacketConn.WriteTo(req.Raw, udp(o.Front)); e != nil || n != len(req.Raw) {
+	if n, e := s.PacketConn.WriteTo(req.Raw, udp(front)); e != nil || n != len(req.Raw) {
 		return addr{}, "", errBlocked
 	}
 	s.probes.Store(1)
@@ -119,11 +128,11 @@ func (s *socket) observe(ctx context.Context, o observer) (candidate addr, proof
 		if e != nil || !time.Now().Before(deadline) {
 			return addr{}, "", errBlocked
 		}
-		if endpoint(from) != o.Front {
+		if endpoint(from) != front {
 			s.filtered.Add(1)
 			continue
 		}
-		candidate, proof, err = o.parse(s.buf[:n], req.TransactionID, p)
+		candidate, proof, err = parse(s.buf[:n], req.TransactionID, p)
 		if err != nil || candidate == s.bound || p.validWindow(time.Now()) != nil {
 			return addr{}, "", errDenied
 		}

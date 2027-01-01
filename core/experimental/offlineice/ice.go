@@ -21,6 +21,7 @@ import (
 type round struct {
 	s         *socket
 	source    *observer
+	standard  *cardIdentity
 	proof     string
 	agent     *ice.Agent
 	offer     []byte
@@ -73,7 +74,7 @@ func gather(ctx context.Context, s *socket, source *observer, proof string) (*ro
 		ice.WithRemoteIPFilter(func(remote net.IP) bool { return remote.Equal(ip.AsSlice()) }),
 		ice.WithLoggerFactory(&logging.DefaultLoggerFactory{Writer: io.Discard, DefaultLogLevel: logging.LogLevelDisabled}),
 	}
-	if source != nil {
+	if s.observing.Load() {
 		opts = append(opts, ice.WithUDPMux(oneBinding{s}))
 	}
 	if p.Local != bound {
@@ -117,11 +118,11 @@ func matches(c ice.Candidate, a addr) bool {
 
 func (r *round) exchange(offer []byte) ([]byte, error) {
 	p := r.s.policy
-	if len(r.offer) != 0 || r.started {
+	if len(r.offer) != 0 || r.started || p.valid(time.Now()) != nil {
 		return nil, errDenied
 	}
 	if !p.Offerer {
-		c, err := p.acceptFrom(offer, nil, time.Now(), r.source)
+		c, err := r.receive(offer, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -135,14 +136,22 @@ func (r *round) exchange(offer []byte) ([]byte, error) {
 	}
 	local := p.outgoing(u, pwd, offer)
 	if r.source != nil {
-		if p.validWindow(time.Now()) != nil {
-			return nil, errDenied
-		}
 		local.observed(r.proof)
 	}
 	raw := encode(local)
+	if r.standard != nil {
+		raw = r.standard.sign(raw)
+	}
 	r.offer = append([]byte(nil), raw...)
 	return raw, nil
+}
+
+func (r *round) receive(raw, offer []byte) (card, error) {
+	p := r.s.policy
+	if r.standard != nil {
+		return r.standard.accept(p, raw, offer, time.Now())
+	}
+	return p.acceptFrom(raw, offer, time.Now(), r.source)
 }
 
 func (r *round) connect(ctx context.Context, answer []byte) (net.PacketConn, error) {
@@ -158,7 +167,7 @@ func (r *round) connect(ctx context.Context, answer []byte) (net.PacketConn, err
 		}
 	}()
 	if p.Offerer {
-		c, err := p.acceptFrom(answer, r.offer, time.Now(), r.source)
+		c, err := r.receive(answer, r.offer)
 		if err != nil {
 			return nil, err
 		}
