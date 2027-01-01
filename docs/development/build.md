@@ -42,7 +42,7 @@ CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -mod=readonly -tags=octact_nati
 - 实验入口的依赖图排除 EasyTier 和 wazero。共享模块清单与默认构建仍保留依赖。分层检查同时验证两种构建的四个目标及 Linux 静态 ELF。
 - 普通实验服务和独立 stdio 仅拨主机记录中的明确 TCP 数字地址，禁用代理、域名解析、公共发现、网卡绑定、网络变更预拨和旧 QUIC 升级。允许显式私网地址，排除文档、基准、链路本地、组播等特殊地址。仅当配置的监听地址为回环时才允许拨回环。手动添加须有指纹。旧码可导入，只有虚拟路径可达的主机在此构建中不可达。生成的 v2 码省略组网三项，仍含节点访问密钥。
 - 启动不改写已有的组网偏好。`settings` 分开报告 `easytier_configured` 与始终为假的 `easytier_enabled`。桌面暂停自动检查更新。用户显式触发的更新、隧道与业务操作仍按原权限执行。网络隔离覆盖启动与节点传输，不能当作整个进程的网络沙箱。
-- 本机运行记录通过 `native_only` 标明实验节点。实验客户端拒绝把操作交给缺少该标记的运行实例。回退时正常停服，改用不带标签的程序。跨机 TCP 和 QUIC 首拨、网络协助及文件恢复仍需单独验证，不能据此切换默认版本。
+- 本机运行记录通过 `native_only` 标明实验节点。实验客户端拒绝把操作交给缺少该标记的运行实例。回退前，签发端先用 `invite_revoke` 撤销待兑邀请和已签发的授权。对已兑换的授权，持有方用 `invite_status` 确认返回 `ERR_AUTH`，再用 `invite_forget` 清除出站记录。不可达不能证明已撤销。双向授权须交换角色分别处理，TCP 与 QUIC 授权也须在各自模式下分别撤销。确认后再停服，改用不带标签的程序。跨机 TCP 和 QUIC 首拨、网络协助及文件恢复仍需单独验证，不能据此切换默认版本。
 
 ### 短期邀请的回环验收
 
@@ -63,7 +63,7 @@ go test -tags=octact_native -count=30 -run '^TestInviteQUICProcesses$' -v ./core
 go test -tags=octact_native -race -count=3 -run '^TestInvite(QUIC|UDP)' -v ./core/internal/config ./core/internal/transport ./core/internal/node
 ```
 
-首条命令每轮分别以 IPv4、IPv6 回环运行两个前台子进程。预期对端离线时签发不发包，兑换和查询在对端停服时返回 `ERR_NODE_UNREACHABLE`。恢复原入口后仅首次兑换成功，重启不复活旧卡，撤销后反向独立授权仍可用。第二条命令检查端口冲突、数据报来源与出口、证书错误、并发撤销、超时取消、停服后重新绑定、同端口 TCP 陷阱、旧码和独立 stdio 隔离。无需连接实验室或公共节点。
+首条命令每轮分别以 IPv4、IPv6 回环运行两个前台子进程。接收端离线时，签发邀请不发包。签发端停服时，兑换返回 `ERR_NODE_UNREACHABLE`。首次兑换成功前，本机没有出站记录，`invite_status` 返回 `ERR_NOT_FOUND`。已有出站记录时，若签发端停服，查询才返回 `ERR_NODE_UNREACHABLE`。恢复原入口后仅首次兑换成功，重启不复活旧卡，撤销后反向独立授权仍可用。第二条命令检查端口冲突、数据报来源与出口、证书错误、并发撤销、超时取消、停服后重新绑定、同端口 TCP 陷阱、旧码和独立 stdio 隔离。无需连接实验室或公共节点。
 
 另用 `TestInviteUDPWatch` 验证合成接口的逐包定点检查、变化时全量复核和拒绝路径。计数不能代表 Windows 实机耗时。
 
