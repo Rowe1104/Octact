@@ -54,8 +54,9 @@ func (host) Overview(string) (uint64, uint64, uint64, uint64, error) {
 }
 
 type setup struct {
-	Plan  approval
-	Offer []byte
+	Plan    approval
+	Offer   []byte
+	Observe *observer
 }
 type start struct {
 	Answer       []byte
@@ -68,6 +69,7 @@ type start struct {
 type result struct {
 	Sent, Checks, Data, Filtered, Rejected, Overlap int64
 	Bound, Closed                                   bool
+	Probes                                          int64
 }
 type event struct {
 	Stage string
@@ -97,11 +99,14 @@ func TestEndpoint(t *testing.T) {
 	}
 	in := json.NewDecoder(io.LimitReader(os.Stdin, 8192))
 	out := json.NewEncoder(os.Stdout)
-	var init struct{ Dir string }
+	var init bootstrap
 	if in.Decode(&init) != nil {
 		t.Fatal("init")
 	}
-	c, err := net.ListenUDP("udp4", udp(netip.AddrPortFrom(loop, 0)))
+	if !fixtureIP(init.IP) {
+		t.Fatal("invalid family")
+	}
+	c, err := net.ListenUDP(family(init.IP), udp(netip.AddrPortFrom(init.IP, 0)))
 	if err != nil {
 		t.Fatal("bind")
 	}
@@ -134,7 +139,30 @@ func TestEndpoint(t *testing.T) {
 	defer stop()
 	unblock := context.AfterFunc(ctx, func() { os.Stdin.Close() })
 	defer unblock()
-	r, err := prepare(ctx, c, req.Plan)
+	var r *round
+	if req.Observe != nil {
+		s := &socket{PacketConn: c, bound: endpoint(c.LocalAddr()), policy: req.Plan}
+		var ports [2]addr
+		candidate, proof, observeErr := s.observe(ctx, *req.Observe)
+		err = observeErr
+		if err == nil {
+			if out.Encode(event{Stage: "observed"}) != nil || in.Decode(&ports) != nil {
+				t.Fatal("port approval")
+			}
+			r, err = prepareObserved(ctx, s, *req.Observe, ports, candidate, proof)
+		}
+		record("ice_observe", at, err)
+		if err != nil {
+			if s.Close() != nil {
+				t.Error("close binding")
+			}
+			out.Encode(event{Stage: outcome(err), Stats: s.stats()})
+			return
+		}
+		at = time.Now()
+	} else {
+		r, err = prepare(ctx, c, req.Plan)
+	}
 	if err != nil {
 		record("ice_exchange", at, err)
 		out.Encode(event{Stage: outcome(err)})
@@ -145,8 +173,14 @@ func TestEndpoint(t *testing.T) {
 		if r.Close() != nil {
 			t.Error("close")
 		}
-		out.Encode(event{Stage: "closed", Stats: result{s.sent.Load(), s.checks.Load(), s.data.Load(), s.filtered.Load(), s.rejected.Load(), s.overlaps.Load(), s.boundOnce.Load(), s.closed.Load()}})
+		out.Encode(event{Stage: "closed", Stats: s.stats()})
 	}()
+	if req.Observe != nil {
+		if len(req.Offer) != 0 || out.Encode(event{Stage: "gathered"}) != nil || in.Decode(&req.Offer) != nil {
+			t.Fatal("offline handoff")
+		}
+		at = time.Now()
+	}
 	raw, err := r.exchange(req.Offer)
 	record("ice_exchange", at, err)
 	if err != nil {
@@ -175,7 +209,7 @@ func TestEndpoint(t *testing.T) {
 		out.Encode(event{Stage: outcome(err)})
 		return
 	}
-	p := req.Plan
+	p := s.policy
 	h := host{}
 	renamed, release := make(chan struct{}), make(chan struct{})
 	if cmd.DelayReceipt {
@@ -238,6 +272,26 @@ func TestEndpoint(t *testing.T) {
 	}
 }
 
+func (s *socket) stats() result {
+	return result{
+		Sent: s.sent.Load(), Checks: s.checks.Load(), Data: s.data.Load(), Filtered: s.filtered.Load(),
+		Rejected: s.rejected.Load(), Overlap: s.overlaps.Load(), Bound: s.boundOnce.Load(),
+		Closed: s.closed.Load(), Probes: s.probes.Load(),
+	}
+}
+
+type bootstrap struct {
+	Dir string
+	IP  netip.Addr
+}
+
+func family(ip netip.Addr) string {
+	if ip.Is6() {
+		return "udp6"
+	}
+	return "udp4"
+}
+
 type instance struct{ dir, id, token string }
 
 func fresh(t *testing.T) instance {
@@ -266,7 +320,7 @@ type child struct {
 	rt          localapi.Runtime
 }
 
-func spawn(t *testing.T, v instance) *child {
+func spawn(t *testing.T, v instance, ip netip.Addr) *child {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
 	t.Cleanup(cancel)
@@ -291,9 +345,9 @@ func spawn(t *testing.T, v instance) *child {
 			_ = cmd.Wait()
 		}
 	})
-	c.send(t, struct{ Dir string }{v.dir})
+	c.send(t, bootstrap{v.dir, ip})
 	c.bound = c.read(t, "bound").Bound
-	if c.bound.Addr() != loop || c.bound.Port() == 0 {
+	if c.bound.Addr() != ip || c.bound.Port() == 0 {
 		t.Fatal("invalid bind")
 	}
 	return c
@@ -333,7 +387,7 @@ func (c *child) finish(t *testing.T, prepared bool) result {
 	if _, err := os.Stat(filepath.Join(c.dir, "runtime.json")); !os.IsNotExist(err) {
 		t.Fatal("runtime record still present")
 	}
-	probe, err := net.ListenUDP("udp4", udp(c.bound))
+	probe, err := net.ListenUDP(family(c.bound.Addr()), udp(c.bound))
 	if err != nil {
 		t.Fatal("port still held")
 	}

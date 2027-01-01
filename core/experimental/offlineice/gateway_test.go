@@ -16,8 +16,10 @@ import (
 // is forwarded to bound B from published A. Never learn a forwarding target.
 type gateway struct {
 	public                              [2]addr
+	front, server                       *net.UDPConn
+	bindings, arrivals                  atomic.Int64
 	ports                               [2]*net.UDPConn
-	changed                             *net.UDPConn
+	changed                             [2]*net.UDPConn
 	drift                               atomic.Bool
 	opened                              [2]atomic.Bool
 	block                               bool
@@ -27,13 +29,20 @@ type gateway struct {
 }
 
 func mapped(t *testing.T, mode string, ports [2]addr) *gateway {
+	return mappedIP(t, mode, ports, loop, false)
+}
+
+func mappedIP(t *testing.T, mode string, ports [2]addr, ip netip.Addr, observe bool) *gateway {
 	g := &gateway{block: mode == "block" || mode == "cancel"}
 	g.drift.Store(mode == "dependent")
 	listen := func(a addr) *net.UDPConn {
 		if !a.IsValid() {
-			a = netip.AddrPortFrom(loop, 0)
+			a = netip.AddrPortFrom(ip, 0)
 		}
-		c, err := net.ListenUDP("udp4", udp(a))
+		if !fixtureIP(ip) || a.Addr() != ip {
+			t.Fatal("gateway family")
+		}
+		c, err := net.ListenUDP(family(ip), udp(a))
 		if err != nil {
 			t.Fatal("gateway bind")
 		}
@@ -44,7 +53,10 @@ func mapped(t *testing.T, mode string, ports [2]addr) *gateway {
 		g.ports[i] = listen(ports[i])
 		g.public[i] = endpoint(g.ports[i].LocalAddr())
 	}
-	g.changed = listen(addr{})
+	g.changed = [2]*net.UDPConn{listen(addr{}), listen(addr{})}
+	if observe {
+		g.front, g.server = listen(addr{}), listen(addr{})
+	}
 	t.Cleanup(g.close)
 	return g
 }
@@ -57,6 +69,12 @@ func (g *gateway) forward(ends [2]*child) {
 				n, src, err := g.ports[i].ReadFromUDPAddrPort(buf[:])
 				if err != nil {
 					return
+				}
+				if g.server != nil && src == endpoint(g.server.LocalAddr()) {
+					if _, err := g.front.WriteToUDPAddrPort(buf[:n], ends[i].bound); err != nil {
+						g.bad.Add(1)
+					}
+					continue
 				}
 				if src != ends[1-i].bound {
 					g.bad.Add(1)
@@ -76,7 +94,7 @@ func (g *gateway) forward(ends [2]*child) {
 				}
 				out := g.ports[1-i]
 				if g.drift.Load() {
-					out = g.changed
+					out = g.changed[1-i]
 					g.shifted.Add(1)
 				}
 				if _, err := out.WriteToUDPAddrPort(buf[:n], ends[i].bound); err != nil {
@@ -92,7 +110,13 @@ func (g *gateway) close() {
 		for _, c := range g.ports {
 			c.Close()
 		}
+		if g.server != nil {
+			g.front.Close()
+			g.server.Close()
+		}
 		g.wg.Wait()
-		g.changed.Close()
+		for _, c := range g.changed {
+			c.Close()
+		}
 	})
 }
