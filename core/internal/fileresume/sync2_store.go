@@ -57,6 +57,7 @@ type PlanStatus struct {
 	Offer    Offer
 	Prehash  time.Duration // sender's first pass, excluding sync and revalidation
 	Previous *FileVersion  // nil on the receiver means the target must remain absent
+	Receipt  *Receipt      `json:",omitempty"` // only on confirmed receiver status
 }
 
 // ErrNoPlan distinguishes an absent publication from a missing file in an
@@ -197,7 +198,7 @@ func (s PlanStore) loadRecord(root *os.Root, n int64) (record, error) {
 	}
 	raw := data[:len(data)-sha256.Size]
 	if sha256.Sum256(raw) != [32]byte(data[len(raw):]) || json.Unmarshal(raw, &r) != nil ||
-		!r.Offer.valid() || (r.Phase != Planned && r.Phase != Opened) ||
+		!r.Offer.valid() || r.Receipt != nil || (r.Phase != Planned && r.Phase != Opened) ||
 		!strings.HasPrefix(r.Dir, "task-") || !nameOK(r.Dir) || strings.Contains(r.Dir, "/") {
 		return record{}, ErrIntegrity
 	}
@@ -317,7 +318,7 @@ func (s PlanStore) scanRecords(ctx context.Context, root *os.Root, b Binding, id
 			if err != nil {
 				return record{}, err
 			}
-			if p.Phase == Cancelled {
+			if p.Phase == Cancelled || p.Phase == Committed {
 				continue
 			}
 			if err := other.distinct(root, *add); err != nil {

@@ -15,8 +15,10 @@ type SyncDisk interface {
 	Space(dir string) (available, total uint64, err error)
 	// Identity returns a volume and file number for a pinned file or directory.
 	Identity(f *os.File) ([2]uint64, error)
+	// Publish moves a sibling without replacing any existing entry.
+	Publish(dir *os.File, from, to string) error
 	// Checkpoint replaces only private metadata. SyncDir flushes directory
-	// updates where available. Windows requests write-through on the move.
+	// updates where available. Windows requests write-through on both moves.
 	Checkpoint(dir *os.File, from, to string) error
 	SyncDir(dir *os.File) error
 }

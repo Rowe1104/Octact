@@ -167,7 +167,7 @@ func (s PlanStore) Page(ctx context.Context, b Binding, id [16]byte, index int64
 		if err != nil {
 			return nil, err
 		}
-		if p.Phase == Cancelled || p.Phase == Cancelling {
+		if !p.active() {
 			return nil, ErrState
 		}
 	}
@@ -193,9 +193,8 @@ func (s PlanStore) verify(ctx context.Context, root *os.Root, r record) (PlanSta
 		if err != nil {
 			return PlanStatus{}, err
 		}
-		if p.Phase == Cancelled || p.Phase == Cancelling {
-			r.Phase = p.Phase
-			return r.PlanStatus, nil
+		if !p.active() {
+			return r.finalStatus(p)
 		}
 	}
 	if err := r.verifyPages(ctx, root); err != nil {

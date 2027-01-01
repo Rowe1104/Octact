@@ -62,6 +62,8 @@ type progress struct {
 	Phase              Phase
 	Through            int64 // exclusive block index
 	Repair             BlockRange
+	Staged             FileVersion
+	RepairedBytes      uint64 // additional durable body writes below Through
 }
 
 type BlockRange struct{ First, Count int64 }
@@ -161,8 +163,10 @@ func (r record) progress(root *os.Root) (progress, error) {
 			return progress{}, ErrIntegrity
 		}
 	case Receiving, Cancelling, Cancelled:
-	case Prepared:
-		if p.Through != r.Offer.Blocks() || p.Repair.Count != 0 {
+	case Prepared, intent, Unpublished, receipted, Committed:
+		if p.Through != r.Offer.Blocks() || p.Repair != (BlockRange{}) ||
+			p.Staged.Size != r.Offer.Version.Size || p.Staged.Modified.IsZero() ||
+			p.Staged.SHA256 != r.Offer.Version.SHA256 || p.Phase != Prepared && r.Previous != nil {
 			return progress{}, ErrIntegrity
 		}
 	default:
@@ -280,10 +284,17 @@ type receiveTask struct {
 }
 
 func (s Receiver) run(ctx context.Context, b Binding, o Offer, fn func(*receiveTask) error) error {
+	if b != o.Binding || !o.valid() {
+		return ErrBinding
+	}
+	return s.locked(ctx, b, o.ID, &o, fn)
+}
+
+func (s Receiver) locked(ctx context.Context, b Binding, id [16]byte, expected *Offer, fn func(*receiveTask) error) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if s.Disk == nil || b != o.Binding || !o.valid() {
+	if s.Disk == nil || !b.valid() || id == [16]byte{} {
 		return ErrBinding
 	}
 	root, err := s.root(false)
@@ -291,11 +302,11 @@ func (s Receiver) run(ctx context.Context, b Binding, o Offer, fn func(*receiveT
 		return err
 	}
 	defer root.Close()
-	r, err := s.scanRecords(ctx, root, b, o.ID, nil)
+	r, err := s.scanRecords(ctx, root, b, id, nil)
 	if err != nil {
 		return err
 	}
-	if r.Phase != Opened || r.Offer != o {
+	if r.Phase != Opened || expected != nil && r.Offer != *expected {
 		return ErrBinding
 	}
 	t := &receiveTask{Receiver: s, record: r, files: r.folder(root), pageIndex: -1}
@@ -393,7 +404,7 @@ func (t *receiveTask) space(needed int64) error {
 }
 
 func (t *receiveTask) start(ctx context.Context, write bool) error {
-	if t.p.Phase == Cancelled || t.p.Phase == Cancelling {
+	if !t.p.active() {
 		return ErrState
 	}
 	if err := t.check(ctx); err != nil {
