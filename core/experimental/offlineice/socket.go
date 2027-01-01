@@ -31,7 +31,8 @@ type labNet struct {
 
 func (f labNet) Interfaces() ([]*transport.Interface, error) {
 	i := transport.NewInterface(net.Interface{Index: 1, MTU: 1500, Name: "fixture", Flags: net.FlagUp | net.FlagLoopback})
-	i.AddAddress(&net.IPNet{IP: loop.AsSlice(), Mask: net.CIDRMask(8, 32)})
+	ip := f.s.bound.Addr()
+	i.AddAddress(&net.IPNet{IP: ip.AsSlice(), Mask: net.CIDRMask(ip.BitLen(), ip.BitLen())})
 	return []*transport.Interface{i}, nil
 }
 
@@ -43,15 +44,32 @@ func (f labNet) ListenUDP(network string, l *net.UDPAddr) (transport.UDPConn, er
 	return f.s, nil
 }
 
+// The observed path uses the UDPMux interface solely for one handoff.
+// No mux reader or additional socket. Pion interface enumeration otherwise
+// excludes ::1 as IPv4-compatible in v4.4.11.
+type oneBinding struct{ s *socket }
+
+func (m oneBinding) GetListenAddresses() []net.Addr { return []net.Addr{udp(m.s.bound)} }
+func (m oneBinding) RemoveConnByUfrag(string)       {}
+func (m oneBinding) Close() error                   { return m.s.Close() }
+func (m oneBinding) GetConn(u string, a net.Addr) (net.PacketConn, error) {
+	if u == "" || endpoint(a) != m.s.bound || m.s.reading.Load() || !m.s.boundOnce.CompareAndSwap(false, true) {
+		m.s.rejected.Add(1)
+		return nil, errDenied
+	}
+	return m.s, nil
+}
+
 // Do not embed UDPConn: its address-port and ancillary methods would bypass
 // the filter. Never learn peer-reflexive destinations from incoming packets.
 type socket struct {
 	net.PacketConn
 	bound                                            addr
 	policy                                           approval
-	boundOnce, reading, active, closed               atomic.Bool
+	observing, boundOnce, reading, active, closed    atomic.Bool
 	overlaps, rejected, filtered, checks, data, sent atomic.Int64
 	onCheck                                          func()
+	probes                                           atomic.Int64
 	closeOnce                                        sync.Once
 	buf                                              [65536]byte
 }
