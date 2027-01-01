@@ -17,12 +17,13 @@ import (
 type gateway struct {
 	public                              [2]addr
 	front, server                       *net.UDPConn
+	backend                             addr
 	bindings, arrivals                  atomic.Int64
 	ports                               [2]*net.UDPConn
 	changed                             [2]*net.UDPConn
 	drift                               atomic.Bool
 	opened                              [2]atomic.Bool
-	block                               bool
+	block, wrongSource                  bool
 	bad, checks, data, dropped, shifted atomic.Int64
 	wg                                  sync.WaitGroup
 	once                                sync.Once
@@ -33,7 +34,7 @@ func mapped(t *testing.T, mode string, ports [2]addr) *gateway {
 }
 
 func mappedIP(t *testing.T, mode string, ports [2]addr, ip netip.Addr, observe bool) *gateway {
-	g := &gateway{block: mode == "block" || mode == "cancel"}
+	g := &gateway{wrongSource: mode == "wrongsource", block: mode == "block" || mode == "cancel"}
 	g.drift.Store(mode == "dependent")
 	listen := func(a addr) *net.UDPConn {
 		if !a.IsValid() {
@@ -56,6 +57,7 @@ func mappedIP(t *testing.T, mode string, ports [2]addr, ip netip.Addr, observe b
 	g.changed = [2]*net.UDPConn{listen(addr{}), listen(addr{})}
 	if observe {
 		g.front, g.server = listen(addr{}), listen(addr{})
+		g.backend = endpoint(g.server.LocalAddr())
 	}
 	t.Cleanup(g.close)
 	return g
@@ -70,8 +72,12 @@ func (g *gateway) forward(ends [2]*child) {
 				if err != nil {
 					return
 				}
-				if g.server != nil && src == endpoint(g.server.LocalAddr()) {
-					if _, err := g.front.WriteToUDPAddrPort(buf[:n], ends[i].bound); err != nil {
+				if g.front != nil && src == g.backend {
+					front := g.front
+					if g.wrongSource {
+						front = g.changed[i]
+					}
+					if _, err := front.WriteToUDPAddrPort(buf[:n], ends[i].bound); err != nil {
 						g.bad.Add(1)
 					}
 					continue
@@ -110,8 +116,10 @@ func (g *gateway) close() {
 		for _, c := range g.ports {
 			c.Close()
 		}
-		if g.server != nil {
+		if g.front != nil {
 			g.front.Close()
+		}
+		if g.server != nil {
 			g.server.Close()
 		}
 		g.wg.Wait()

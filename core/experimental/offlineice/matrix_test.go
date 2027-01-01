@@ -196,15 +196,19 @@ func (x *trial) checkAudit(t *testing.T, status, exchanged bool) {
 		store.Close()
 	}
 	for _, c := range x.ends {
-		data, err := audit.NewJournal(c.dir).Export(audit.Filter{}, "jsonl")
-		if err != nil || strings.Contains(data, "ice_exchange") != exchanged ||
-			strings.Contains(data, "ice_observe") != (x.source != nil) || strings.Contains(data, "invite_status") != status {
-			t.Fatal("audit missing")
-		}
-		for _, s := range append(x.secrets, "127.0.0.1", "::1", "octact://", "PRIVATE KEY", "合成节点", "\uFFFD") {
-			if s == "" || strings.Contains(data, s) {
-				t.Fatal("audit redaction")
-			}
+		checkJournal(t, c.dir, x.secrets, status, exchanged, x.source != nil)
+	}
+}
+
+func checkJournal(t *testing.T, dir string, secrets []string, status, exchanged, observed bool) {
+	data, err := audit.NewJournal(dir).Export(audit.Filter{}, "jsonl")
+	if err != nil || strings.Contains(data, "ice_exchange") != exchanged ||
+		strings.Contains(data, "ice_observe") != observed || strings.Contains(data, "invite_status") != status {
+		t.Fatal("audit missing")
+	}
+	for _, s := range append(secrets, "127.0.0.1", "::1", "octact://", "PRIVATE KEY", "合成节点", "\uFFFD") {
+		if s == "" || strings.Contains(data, s) {
+			t.Fatal("audit redaction")
 		}
 	}
 }

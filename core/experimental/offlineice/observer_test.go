@@ -81,13 +81,19 @@ func (g *gateway) verifyObservation(t *testing.T, want int64) {
 		t.Fatal("binding evidence")
 	}
 	for _, c := range []*net.UDPConn{g.front, g.server, g.ports[0], g.ports[1], g.changed[0], g.changed[1]} {
-		a := endpoint(c.LocalAddr())
-		probe, err := net.ListenUDP(family(a.Addr()), udp(a))
-		if err != nil {
-			t.Fatal("fixture port held")
+		if c != nil {
+			checkReleased(t, endpoint(c.LocalAddr()))
 		}
-		probe.Close()
 	}
+}
+
+func checkReleased(t *testing.T, a addr) {
+	t.Helper()
+	probe, err := net.ListenUDP(family(a.Addr()), udp(a))
+	if err != nil {
+		t.Fatal("fixture port held")
+	}
+	probe.Close()
 }
 
 func observedTrial(t *testing.T, ip netip.Addr, mode string) *trial {
