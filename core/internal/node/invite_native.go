@@ -128,7 +128,7 @@ func (s *invitations) local(ctx context.Context, action string, data json.RawMes
 		if s.e.endpoint != nil && !s.e.endpoint.tcp.Available() {
 			return nil, peer, protocol.ErrUnreachable
 		}
-		i, err := s.IssueTCP(peer, s.e.addr, s.peerTCP())
+		i, err := s.IssueAt(peer, config.InviteAddresses{TCP: s.e.addr, PeerTCP: s.peerTCP()})
 		if err != nil {
 			return nil, peer, inviteWriteError(err)
 		}
@@ -233,7 +233,7 @@ func (s *invitations) answer(r *http.Request, peer string) (any, error) {
 	id, auth := r.Header.Get(epochHeader), r.Header.Get("Authorization")
 	if r.URL.Path == grantStatusPath {
 		token, ok := strings.CutPrefix(auth, grantScheme)
-		g := config.Grant{ID: id, TCP: s.e.addr, PeerTCP: s.peerTCP(), Token: token}
+		g := config.Grant{ID: id, InviteAddresses: config.InviteAddresses{TCP: s.e.addr, PeerTCP: s.peerTCP()}, Token: token}
 		if !ok || r.Method != http.MethodGet || len(r.Header.Values(expiryHeader)) != 0 || !s.Accepts(peer, g) {
 			return nil, protocol.ErrAuth
 		}
@@ -253,7 +253,7 @@ func (s *invitations) answer(r *http.Request, peer string) (any, error) {
 	if !ok || r.Method != http.MethodPost || err != nil || !exactHeader(r.Header, expiryHeader, strconv.FormatInt(exp, 10)) {
 		return nil, protocol.ErrAuth
 	}
-	i := config.Invite{ID: id, Issuer: s.e.store.Settings().NodeID, Peer: peer, TCP: s.e.addr, PeerTCP: s.peerTCP(), Secret: secret, Expires: exp}
+	i := config.Invite{ID: id, Issuer: s.e.store.Settings().NodeID, Peer: peer, InviteAddresses: config.InviteAddresses{TCP: s.e.addr, PeerTCP: s.peerTCP()}, Secret: secret, Expires: exp}
 	if r.URL.Path == redeemPath {
 		if !s.e.enter() {
 			return nil, protocol.ErrBusy

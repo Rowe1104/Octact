@@ -45,7 +45,7 @@ func (s *invitations) receive(ctx context.Context, i config.Invite, recoverRecei
 		}
 		return protocol.ErrAuth
 	}
-	if s.Remember(i.Issuer, config.Grant{ID: v.ID, TCP: i.TCP, PeerTCP: i.PeerTCP, Token: v.Token}) != nil {
+	if s.Remember(i.Issuer, config.Grant{ID: v.ID, InviteAddresses: i.InviteAddresses, Token: v.Token}) != nil {
 		return protocol.ErrOutcomeUnknown
 	}
 	return nil

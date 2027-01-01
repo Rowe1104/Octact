@@ -180,7 +180,7 @@ func TestInviteTCPIsolation(t *testing.T) {
 	if !ok || fresh.ID == g.ID || fresh.Token == g.Token {
 		t.Fatal("reissue did not rotate the grant")
 	}
-	if be.invites.(*invitations).Accepts(a.id, config.Grant{ID: g.ID, Token: fresh.Token, TCP: g.TCP, PeerTCP: g.PeerTCP}) {
+	if be.invites.(*invitations).Accepts(a.id, config.Grant{ID: g.ID, Token: fresh.Token, InviteAddresses: g.InviteAddresses}) {
 		t.Fatal("stale authorization epoch")
 	}
 	inviteCall(t, rb, "invite_revoke", a.id, "")
