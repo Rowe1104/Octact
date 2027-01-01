@@ -205,3 +205,44 @@ func (platform) WatchNetwork(ctx context.Context, changed func()) error {
 	<-ctx.Done()
 	return ctx.Err()
 }
+
+// watchSourceChanges subscribes before the first address snapshot. Reuse
+// the process-wide callback thunk and unregister outside the callback.
+func watchSourceChanges(changed func()) (func() error, error) {
+	var handles []windows.Handle
+	subscribers.Store(&handles, changed)
+	stop := func() error {
+		subscribers.Delete(&handles)
+		var err error
+		for _, h := range handles {
+			err = errors.Join(err, windows.CancelMibChangeNotify2(h))
+		}
+		return err
+	}
+	for _, register := range []func(uint16, uintptr, unsafe.Pointer, bool, *windows.Handle) error{
+		windows.NotifyIpInterfaceChange, windows.NotifyUnicastIpAddressChange,
+	} {
+		var h windows.Handle
+		if err := register(windows.AF_UNSPEC, notifyNetwork, nil, false, &h); err != nil {
+			return nil, errors.Join(err, stop())
+		}
+		handles = append(handles, h)
+	}
+	return sync.OnceValue(stop), nil
+}
+
+func activeSource(index int, local netip.Prefix) bool {
+	if index <= 0 || !local.IsValid() {
+		return false
+	}
+	link := windows.MibIfRow2{InterfaceIndex: uint32(index)}
+	if windows.GetIfEntry2Ex(windows.MibIfEntryNormalWithoutStatistics, &link) != nil ||
+		link.OperStatus != windows.IfOperStatusUp || link.AdminStatus != 1 ||
+		link.Type == windows.IF_TYPE_SOFTWARE_LOOPBACK || link.InterfaceLuid == 0 {
+		return false
+	}
+	addr := windows.MibUnicastIpAddressRow{InterfaceLuid: link.InterfaceLuid, Address: socketAddress(local.Addr())}
+	return windows.GetUnicastIpAddressEntry(&addr) == nil &&
+		addr.DadState == windows.IpDadStatePreferred && addr.SkipAsSource == 0 &&
+		int(addr.OnLinkPrefixLength) == local.Bits()
+}
