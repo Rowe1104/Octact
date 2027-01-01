@@ -31,7 +31,7 @@ go test -tags="$tags" -count=1 -timeout=6m -v ./...
 GORACE=atexit_sleep_ms=0 go test -tags="$tags" -race -count=1 -timeout=6m ./...
 ```
 
-`TestFieldProcesses`、`TestFieldTiming` 和 `TestFieldBOM` 需要普通账户和私有临时目录。Windows 测试程序须位于符合[私有目录要求](P3-FIELD.md)的本地非系统 E 盘。
+`TestFieldProcesses`、`TestFieldTiming` 和 `TestFieldBOM` 需要普通账户和私有临时目录。Windows 的测试临时目录须在符合[私有目录要求](P3-FIELD.md)的本地非系统 E 盘。每个子进程使用专用目录中的测试程序副本，核对程序旁创建的实际临时目录及退出后的目录内容。`TestFieldFullPipe` 保持管道打开且不排空，检查超时、退出、重绑和清理。Unix 另测 SIGINT，Windows 的进程级中断需原生复验。Linux CI 在根模块执行双标签定向测试，并显式进入本目录执行 vet 与 race。
 
 `TestEndpoint` 只在测试启动的两个子进程中运行，父进程直接运行该项会跳过。已知地址与签名观察的测试控制器为每一侧创建独立临时目录与合成身份，使用模拟平台能力，状态中仍有运行主机的系统字段。不要保留实例、私有管道内容或状态正文。结束测试即退出并删除临时目录。回退到 [P2 入口](../../../docs/development/build.md) 时无需迁移数据。
 
