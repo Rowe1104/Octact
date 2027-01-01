@@ -66,6 +66,7 @@ type Host struct {
 }
 
 type Store struct {
+	pairings      pairingSlot
 	registrations uint64
 	fresh         bool
 	mu            sync.RWMutex
@@ -401,7 +402,11 @@ func Open(fs Files, dir string) (*Store, error) {
 	return s, nil
 }
 
-func (s *Store) Close() error                 { return s.lock.Close() }
+func (s *Store) Close() error {
+	s.pairings.close(s)
+	return s.lock.Close()
+}
+
 func (s *Store) Certificate() tls.Certificate { return s.certificate }
 
 // Fresh reports whether this instance created its configuration under the node lock.
