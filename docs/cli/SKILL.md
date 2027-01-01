@@ -21,6 +21,8 @@ octact audit --host build-linux --limit 10
 
 `octact hosts rm build-linux` 只删除本机保存的记录。要使旧凭据失效，在签发机执行 `octact reset-token`，再向仍受信任的控制端分发新码。
 
+仅隔离实验构建提供 [双端 TCP 只读邀请](../development/build.md#双机最小复验)。`invite-id` 仅在停服时读取或初始化本机身份，`serve --invite-tcp` 须指定两端入口和对端指纹。邀请操作只由本机 CLI 通过标准输入完成。不要把邀请交给 MCP、Skills、`hosts add` 或独立 stdio。
+
 ## 接入和撤回
 
 标准 stdio MCP 可单独使用，Skills 是控制端的可选操作指南。只接入 MCP 时，按客户端格式合入下方 JSON 或 TOML 片段，保留其他服务器和自定义字段。也可在「连接 AI → 高级配置」复制当前实例的配置。重载客户端后调用 `hosts_list` 核对别名。

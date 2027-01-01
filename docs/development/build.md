@@ -40,21 +40,41 @@ CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -mod=readonly -tags=octact_nati
 ```
 
 - 实验入口的依赖图排除 EasyTier 和 wazero。共享模块清单与默认构建仍保留依赖。分层检查同时验证两种构建的四个目标及 Linux 静态 ELF。
-- 服务和独立 stdio 都仅拨主机记录中的明确 TCP 数字地址，禁用代理、域名解析、公共发现、网卡绑定、网络变更预拨和旧 QUIC 升级。允许显式私网地址，排除文档、基准、链路本地、组播等特殊地址。仅当配置的监听地址为回环时才允许拨回环。手动添加须有指纹。旧码可导入，只有虚拟路径可达的主机在此构建中不可达。生成的 v2 码省略组网三项，仍含节点访问密钥。
+- 普通实验服务和独立 stdio 仅拨主机记录中的明确 TCP 数字地址，禁用代理、域名解析、公共发现、网卡绑定、网络变更预拨和旧 QUIC 升级。允许显式私网地址，排除文档、基准、链路本地、组播等特殊地址。仅当配置的监听地址为回环时才允许拨回环。手动添加须有指纹。旧码可导入，只有虚拟路径可达的主机在此构建中不可达。生成的 v2 码省略组网三项，仍含节点访问密钥。
 - 启动不改写已有的组网偏好。`settings` 分开报告 `easytier_configured` 与始终为假的 `easytier_enabled`。桌面暂停自动检查更新。用户显式触发的更新、隧道与业务操作仍按原权限执行。网络隔离覆盖启动与节点传输，不能当作整个进程的网络沙箱。
 - 本机运行记录通过 `native_only` 标明实验节点。实验客户端拒绝把操作交给缺少该标记的运行实例。回退时正常停服，改用不带标签的程序。未验收的跨机可达性、网络协助、原生 QUIC 首拨和文件恢复仍需单独验证，不能据此切换默认版本。
 
 ### 短期邀请的回环验收
 
-[只读邀请](../architecture/protocol-and-mcp.md#原生回环实验的只读邀请)仅用于原生构建的显式回环测试。不要修改真实实例。以下用例创建独立临时目录、证书和两个节点子进程，通过本机 API 和标准输入完成 IPv4、IPv6 回环兑换、只读状态、重复消费拒绝及撤销。其他用例覆盖并发兑换、过期、身份冲突、回执丢失与旧码隔离。
+[只读邀请](../architecture/protocol-and-mcp.md#原生-tcp-实验的只读邀请)使用独立临时目录与合成身份。不要修改真实实例。以下用例覆盖原有回环卡片、新双端卡片、合成接口、双进程 IPv4 和 IPv6 回环、离线签发、重复消费、并发、过期、错身份、重启、回执丢失、撤销和旧码隔离。
 
 ```sh
 go test -count=1 -run '^TestInvite' ./core/internal/node
-go test -count=1 -tags=octact_native -v -run '^TestInvite' ./core/app ./core/internal/config ./core/internal/node
-go test -count=3 -race -tags=octact_native -run '^TestInvite' ./core/app ./core/internal/config ./core/internal/node
+go test -count=1 -tags=octact_native -v -run '^TestInvite' ./core/app ./core/internal/config ./core/internal/transport ./core/internal/node
+go test -count=3 -race -tags=octact_native -run '^TestInvite' ./core/app ./core/internal/config ./core/internal/transport ./core/internal/node
 ```
 
-这些用例使用模拟平台能力和真实 TCP/TLS。`TestInviteNodePersistence` 在文件改名后注入目录同步错误，并在原端口重启节点，核对单写句柄、回执和撤销结果。`TestInviteLostReceipt` 单独统计兑换与回查请求。未覆盖真实断电、局域网、跨机、UDP 首拨、休眠恢复或配置迁移。不要据此切换默认栈。
+这些用例使用模拟平台能力和真实 TCP/TLS。`TestInviteNodePersistence` 对两种授权表在文件改名后注入目录同步错误，并在原端口重启节点，核对单写句柄、回执和撤销结果。`TestInviteLostReceipt` 单独统计兑换与回查请求。`TestInviteTCPLostReceipt` 在授权表替换后切断实际连接，重启签发端再回查。未覆盖真实断电、局域网、跨机、UDP 首拨、休眠恢复或配置迁移。不要据此切换默认栈。
+
+### 双机最小复验
+
+**跨机实测待验收。** 仅供两台获准的隔离测试机，已有同族双向路由和准入规则。两边均使用上述带标签的独立 CLI。下文以 `octact-native` 代称对应平台的程序。每台选择不同的全新私有绝对目录作为 `OCTACT_HOME`，该机所有终端指向同一目录。Windows 用非系统盘。勿启动普通 `serve` 或桌面，勿改路由、防火墙或真实配对。
+
+1. 两边停服时各运行 `octact-native invite-id`。首次运行在本机初始化身份，不开监听，只输出公开指纹。通过可信渠道逐字核对 A、B 的完整指纹，约定双方可用的固定数字入口，形如 `IPv4:端口` 或 `[IPv6]:端口`。下表尖括号均须替换。端口冲突或地址不可用时先排查本机配置，程序不会换端口。
+2. 先启动 B，另开终端在 B 执行签发。此时 A 可离线。核对双方时钟，五分钟内启动 A 并兑换。用受信任的保密通道把签发输出的完整 JSON 直接交给 A 的标准输入。关闭终端录制、回显和历史采集，勿把输出放入命令行、环境变量、聊天或日志。表中每条 `v2` 命令均以标准输入读完一个 JSON 对象并结束输入。
+
+| 主机 | 命令 | 标准输入或预期 |
+| --- | --- | --- |
+| B | `octact-native serve --invite-tcp "<B入口>" "<A入口>" "<A指纹>"` | 保持前台运行 |
+| B | `octact-native v2 invite_issue -` | `{"peer":"<A指纹>"}`，输出含秘密 |
+| A | `octact-native serve --invite-tcp "<A入口>" "<B入口>" "<B指纹>"` | 保持前台运行 |
+| A | `octact-native v2 invite_redeem -` | B 的签发输出。成功只返回对端指纹与公开授权 ID |
+| A | `octact-native v2 invite_status -` | `{"peer":"<B指纹>"}`，核对 `node_id`、名称、系统和资源字段 |
+| B | `octact-native v2 invite_status -` | `{"peer":"<A指纹>"}`，新实例应返回 `ERR_NOT_FOUND` |
+| B | `octact-native v2 invite_revoke -` | `{"peer":"<A指纹>"}`，此后 A 再次查询应返回 `ERR_AUTH` |
+| A | `octact-native v2 invite_forget -` | `{"peer":"<B指纹>"}`，清除出站记录 |
+
+双方各运行 `octact-native v2 shutdown` 停服。测反向时交换角色单独签发。若兑换返回 `ERR_OUTCOME_UNKNOWN`，仅用原卡执行 `v2 invite_recover -` 回查，无法确认则先由签发端撤销。遇到身份冲突立即停止操作，重新核对指纹。不可达时检查已声明的地址、路由与端口，不探测其他目标。此模式要求每端看到的源 IP 均与预先指定的对端 IP 一致，不支持改写源地址的 NAT 或端口映射，也不提供发现、转发、命令或文件能力。无须且不应导入旧连接码。
 
 ## Darwin arm64 实验 CLI
 
