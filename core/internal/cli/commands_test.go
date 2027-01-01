@@ -56,6 +56,7 @@ func TestStatusCommandBoundary(t *testing.T) {
 		}
 	}
 	for _, args := range [][]string{
+		{"v2", "invite_issue", "-"}, {"invite_redeem", "-"}, {"v2", "invite_status", "-"},
 		{"hosts", "add", "inline"}, {"v2", "hosts_add", "{}"}, {"hosts_add", "{}"},
 		{"v2", "exec"}, {"v2", "exec", "{}"}, {"v2", "exec", "-", "-"}, {"v2", "host_status?x"}, {"v2", "settings_update"}, {"v2", "mcp"}, {"setup", "--agent", "all"}, {"setup", "--remove", "codex"}, {"exec"},
 	} {

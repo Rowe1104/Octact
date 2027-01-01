@@ -239,6 +239,14 @@ func StartWithLANAccess(ctx context.Context, fs config.Files, dir, version strin
 			return
 		}
 		source := r.Header.Get("X-Octact-Source")
+		// Older raw CLI clients accept arbitrary inline JSON. Require a
+		// client that knows this version's stdin-only workflow.
+		if nativeOnly && strings.HasPrefix(action, "invite_") && (source != "cli" || len(r.Header.Values("X-Octact-Source")) != 1 ||
+			len(r.Header.Values("X-Octact-Invite-API")) != 1 || r.Header.Get("X-Octact-Invite-API") != "1") {
+			w.WriteHeader(http.StatusForbidden)
+			_ = json.NewEncoder(w).Encode(ErrorResponse(errors.New("ERR_UNAVAILABLE")))
+			return
+		}
 		if (action == "mesh_credentials" || action == "hosts_update" || action == "window_show") && (source != "ui" || len(r.Header.Values("X-Octact-Source")) != 1) {
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
@@ -425,7 +433,15 @@ func (r Runtime) Call(ctx context.Context, source, action string, args json.RawM
 	req.Header.Set("X-Octact-Source", source)
 	var acquired atomic.Bool
 	var unknown error
-	if isActivation(action, args) {
+	if nativeOnly && strings.HasPrefix(action, "invite_") {
+		if !utf8.Valid(args) || !json.Valid(args) || !bytes.HasPrefix(bytes.TrimSpace(args), []byte("{")) {
+			return nil, errors.New("ERR_INVALID_PARAMS")
+		}
+		req.Header.Set("X-Octact-Invite-API", "1")
+		if action != "invite_status" {
+			unknown = errors.New("ERR_OUTCOME_UNKNOWN")
+		}
+	} else if isActivation(action, args) {
 		if ctx.Err() == context.DeadlineExceeded {
 			return nil, ports.GUIError("ERR_TIMEOUT")
 		}

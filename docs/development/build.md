@@ -44,6 +44,18 @@ CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -mod=readonly -tags=octact_nati
 - 启动不改写已有的组网偏好。`settings` 分开报告 `easytier_configured` 与始终为假的 `easytier_enabled`。桌面暂停自动检查更新。用户显式触发的更新、隧道与业务操作仍按原权限执行。网络隔离覆盖启动与节点传输，不能当作整个进程的网络沙箱。
 - 本机运行记录通过 `native_only` 标明实验节点。实验客户端拒绝把操作交给缺少该标记的运行实例。回退时正常停服，改用不带标签的程序。未验收的跨机可达性、网络协助、原生 QUIC 首拨和文件恢复仍需单独验证，不能据此切换默认版本。
 
+### 短期邀请的回环验收
+
+[只读邀请](../architecture/protocol-and-mcp.md#原生回环实验的只读邀请)仅用于原生构建的显式回环测试。不要修改真实实例。以下用例创建独立临时目录、证书和两个节点子进程，通过本机 API 和标准输入完成 IPv4、IPv6 回环兑换、只读状态、重复消费拒绝及撤销。其他用例覆盖并发兑换、过期、身份冲突、回执丢失与旧码隔离。
+
+```sh
+go test -count=1 -run '^TestInvite' ./core/internal/node
+go test -count=1 -tags=octact_native -v -run '^TestInvite' ./core/app ./core/internal/config ./core/internal/node
+go test -count=3 -race -tags=octact_native -run '^TestInvite' ./core/app ./core/internal/config ./core/internal/node
+```
+
+这些用例使用模拟平台能力和真实 TCP/TLS。`TestInviteNodePersistence` 在文件改名后注入目录同步错误，并在原端口重启节点，核对单写句柄、回执和撤销结果。`TestInviteLostReceipt` 单独统计兑换与回查请求。未覆盖真实断电、局域网、跨机、UDP 首拨、休眠恢复或配置迁移。不要据此切换默认栈。
+
 ## Darwin arm64 实验 CLI
 
 仅供 Apple Silicon 源码验证，未列入正式支持或发布矩阵。`go test ./checks` 额外检查此入口的无 CGO 依赖图。共享传输包仍编入 EasyTier 和 WASM 依赖，此入口不会启动它们，也不会执行公共发现、QUIC 升级或跨网回退。

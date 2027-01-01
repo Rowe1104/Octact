@@ -43,7 +43,7 @@ func StatusMethods() []string {
 }
 
 func RuntimeMethods() []string {
-	return []string{
+	return append([]string{
 		"hosts_list", "host_status", "hosts_add", "hosts_delete",
 		"connection_code", "reset_token", "settings", "settings_update",
 		"integration_status", "setup_apply", "setup_remove", "mcp", "shutdown",
@@ -55,5 +55,5 @@ func RuntimeMethods() []string {
 		"tunnel_open", "tunnel_list", "tunnel_close",
 		"gui_windows", "gui_snapshot", "gui_capture", "gui_ocr", "gui_act", "gui_wait",
 		"audit_query", "audit_export",
-	}
+	}, InviteMethods()...)
 }
