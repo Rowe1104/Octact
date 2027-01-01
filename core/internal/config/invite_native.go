@@ -22,34 +22,63 @@ import (
 )
 
 const (
-	invitePrefix = "octact://invite?v=1&"
-	inviteLife   = 5 * time.Minute
-	pairingFile  = "pairings-v1.json"
-	maxPeers     = 256
+	invitePrefix    = "octact://invite?v=1&"
+	tcpInvitePrefix = "octact://invite?v=2&"
+	tcpPairingFile  = "pairings-v2.json"
+	inviteLife      = 5 * time.Minute
+	pairingFile     = "pairings-v1.json"
+	maxPeers        = 256
 )
 
 var ErrInvite = errors.New("ERR_AUTH")
 
-// This slice only accepts explicit loopback listeners, never an advertised
-// address obtained from a wildcard bind. The exact TCP port is part of the grant.
+// The original single-address cards are always loopback-only.
 func InviteEndpoint(addr string) bool {
 	ap, err := netip.ParseAddrPort(addr)
 	return err == nil && ap.Port() != 0 && ap.String() == addr && ap.Addr().IsLoopback() &&
 		!ap.Addr().Is4In6() && ap.Addr().Zone() == ""
 }
 
+// InvitePair validates both declared listeners without resolving names or
+// consulting the network. Loopback fixtures cannot reach a real interface.
+func InvitePair(local, remote string) (netip.AddrPort, netip.AddrPort, bool) {
+	a, errA := netip.ParseAddrPort(local)
+	b, errB := netip.ParseAddrPort(remote)
+	valid := func(ap netip.AddrPort) bool {
+		ip := ap.Addr()
+		return ap.Port() != 0 && !ip.Is4In6() && ip.Zone() == "" && (ip.IsLoopback() || UsableIP(ip))
+	}
+	ok := errA == nil && errB == nil && a.String() == local && b.String() == remote &&
+		valid(a) && valid(b) && a != b && a.Addr().BitLen() == b.Addr().BitLen() &&
+		a.Addr().IsLoopback() == b.Addr().IsLoopback() && (a.Addr().IsLoopback() || a.Addr() != b.Addr())
+	return a, b, ok
+}
+
+func validEndpoints(schema int, tcp, peerTCP string) bool {
+	if schema == 1 {
+		return peerTCP == "" && InviteEndpoint(tcp)
+	}
+	_, _, ok := InvitePair(tcp, peerTCP)
+	return schema == 2 && ok
+}
+
 // Each new invitation has a fresh public ID, also used as its grant epoch.
 // The secret itself is not persisted by the issuer.
 type Invite struct {
-	ID, Issuer, Peer, TCP, Secret string
-	Expires                       int64
+	ID, Issuer, Peer, TCP, PeerTCP, Secret string
+	Expires                                int64
 }
 
 func (i Invite) Code() string {
-	return invitePrefix + url.Values{
+	q := url.Values{
 		"dir": {"peer-to-issuer-status"}, "id": {i.ID}, "issuer": {i.Issuer}, "peer": {i.Peer},
 		"tcp": {i.TCP}, "exp": {strconv.FormatInt(i.Expires, 10)}, "secret": {i.Secret},
-	}.Encode()
+	}
+	if i.PeerTCP != "" {
+		q.Set("peer_tcp", i.PeerTCP)
+		return tcpInvitePrefix + q.Encode()
+	}
+	return invitePrefix + q.Encode()
 }
 
 func validID(id string) bool {
@@ -62,7 +91,15 @@ func (i Invite) live(now time.Time) bool {
 }
 
 func ParseInvite(code, peer string, now time.Time) (Invite, error) {
-	raw, ok := strings.CutPrefix(code, invitePrefix)
+	return parseInvite(code, peer, now, invitePrefix, 1)
+}
+
+func ParseTCPInvite(code, peer string, now time.Time) (Invite, error) {
+	return parseInvite(code, peer, now, tcpInvitePrefix, 2)
+}
+
+func parseInvite(code, peer string, now time.Time, prefix string, schema int) (Invite, error) {
+	raw, ok := strings.CutPrefix(code, prefix)
 	if !ok || len(code) > 1024 {
 		return Invite{}, ErrInvite
 	}
@@ -72,11 +109,11 @@ func ParseInvite(code, peer string, now time.Time) (Invite, error) {
 	}
 	exp, err := strconv.ParseInt(q.Get("exp"), 10, 64)
 	i := Invite{ID: q.Get("id"), Issuer: q.Get("issuer"), Peer: peer,
-		TCP: q.Get("tcp"), Secret: q.Get("secret"), Expires: exp}
+		TCP: q.Get("tcp"), PeerTCP: q.Get("peer_tcp"), Secret: q.Get("secret"), Expires: exp}
 	// Canonical round-trip rejects duplicates, omitted/unknown fields, a
 	// different recipient or direction, fragments and alternative encodings.
 	if err != nil || !i.live(now) || !validID(i.ID) || !ValidFingerprint(i.Issuer) ||
-		!ValidFingerprint(peer) || i.Issuer == peer || !InviteEndpoint(i.TCP) ||
+		!ValidFingerprint(peer) || i.Issuer == peer || !validEndpoints(schema, i.TCP, i.PeerTCP) ||
 		!ValidSecret(i.Secret) || i.Code() != code {
 		return Invite{}, ErrInvite
 	}
@@ -85,9 +122,10 @@ func ParseInvite(code, peer string, now time.Time) (Invite, error) {
 
 // Grant is private to this instance. Never convert it to a legacy Host.
 type Grant struct {
-	ID    string `json:"id"`
-	TCP   string `json:"tcp"`
-	Token string `json:"token"`
+	ID      string `json:"id"`
+	TCP     string `json:"tcp"`
+	PeerTCP string `json:"peer_tcp,omitempty"`
+	Token   string `json:"token"`
 }
 
 type issued struct {
@@ -109,13 +147,13 @@ func digest(s string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func (v pairingState) valid(id string) bool {
-	if v.Schema != 1 || v.NodeID != id || !ValidFingerprint(v.Generation) ||
+func (v pairingState) valid(id string, schema int) bool {
+	if v.Schema != schema || v.NodeID != id || !ValidFingerprint(v.Generation) ||
 		v.Inbound == nil || v.Outbound == nil || len(v.Inbound) > maxPeers || len(v.Outbound) > maxPeers {
 		return false
 	}
 	valid := func(peer string, g Grant) bool {
-		return peer != id && ValidFingerprint(peer) && validID(g.ID) && InviteEndpoint(g.TCP)
+		return peer != id && ValidFingerprint(peer) && validID(g.ID) && validEndpoints(schema, g.TCP, g.PeerTCP)
 	}
 	for peer, r := range v.Inbound {
 		if !valid(peer, r.Grant) || !ValidFingerprint(r.Proof) || r.Expires <= 0 ||
@@ -149,10 +187,20 @@ func (slot *pairingSlot) close(s *Store) {
 type Pairings struct {
 	store *Store
 	state pairingState
+	file  string
 	now   func() time.Time
 }
 
 func (s *Store) OpenPairings() (*Pairings, error) {
+	return s.openPairings(pairingFile, 1)
+}
+
+// The explicit pair never imports loopback-only grants, or vice versa.
+func (s *Store) OpenTCPPairings() (*Pairings, error) {
+	return s.openPairings(tcpPairingFile, 2)
+}
+
+func (s *Store) openPairings(file string, schema int) (*Pairings, error) {
 	if _, limited := s.fs.(ports.LANOnly); limited || ports.StatusOnly(s.fs) {
 		return nil, ErrInvalid
 	}
@@ -161,12 +209,12 @@ func (s *Store) OpenPairings() (*Pairings, error) {
 	if s.lock == nil || s.pairings.closed || s.pairings.active != nil {
 		return nil, ErrInvalid
 	}
-	v := pairingState{Schema: 1, NodeID: s.settings.NodeID, Generation: digest(s.settings.Token),
+	v := pairingState{Schema: schema, NodeID: s.settings.NodeID, Generation: digest(s.settings.Token),
 		Inbound: map[string]issued{}, Outbound: map[string]Grant{}}
-	data, err := s.read(pairingFile)
+	data, err := s.read(file)
 	if err == nil {
 		var disk pairingState
-		if json.Unmarshal(data, &disk) != nil || !disk.valid(s.settings.NodeID) {
+		if json.Unmarshal(data, &disk) != nil || !disk.valid(s.settings.NodeID, schema) {
 			return nil, ErrInvalid
 		}
 		// A private, versioned snapshot has a single encoding. Fail closed on
@@ -178,13 +226,21 @@ func (s *Store) OpenPairings() (*Pairings, error) {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, ErrInvalid
 	}
-	s.pairings.active = &Pairings{store: s, state: v, now: time.Now}
+	s.pairings.active = &Pairings{store: s, file: file, state: v, now: time.Now}
 	return s.pairings.active, nil
 }
 
 func (v pairingState) matches(data []byte) bool {
 	canonical, err := json.MarshalIndent(v, "", "  ")
 	return err == nil && bytes.Equal(data, append(canonical, '\n'))
+}
+
+// Active lets a caller reject new remote work before sending a credential.
+// Every read and commit still checks ownership under the same lock.
+func (p *Pairings) Active() bool {
+	p.store.mu.RLock()
+	defer p.store.mu.RUnlock()
+	return p.store.pairings.active == p
 }
 
 func (p *Pairings) Close() {
@@ -214,13 +270,13 @@ func (e pairingWriteError) Unwrap() error { return e.cause }
 
 // Call with store.mu held. Report success only after the synced replacement.
 func (p *Pairings) commit(v pairingState) error {
-	if p.store.pairings.active != p || !v.valid(p.store.settings.NodeID) {
+	if p.store.pairings.active != p || !v.valid(p.store.settings.NodeID, p.state.Schema) {
 		return ErrInvalid
 	}
-	if err := p.store.save(pairingFile, v); err != nil {
+	if err := p.store.save(p.file, v); err != nil {
 		// Rename can succeed before directory sync fails. Reconcile the
 		// visible snapshot under the lock, without claiming durability.
-		data, readErr := p.store.read(pairingFile)
+		data, readErr := p.store.read(p.file)
 		switch {
 		case readErr == nil && v.matches(data):
 			p.state = v
@@ -238,10 +294,14 @@ func (p *Pairings) commit(v pairingState) error {
 
 // Issue rotates just peer -> this node, superseding even an unused card.
 func (p *Pairings) Issue(peer, tcp string) (Invite, error) {
+	return p.IssueTCP(peer, tcp, "")
+}
+
+func (p *Pairings) IssueTCP(peer, tcp, peerTCP string) (Invite, error) {
 	p.store.mu.Lock()
 	defer p.store.mu.Unlock()
 	v := p.current()
-	if !ValidFingerprint(peer) || peer == v.NodeID || !InviteEndpoint(tcp) {
+	if !ValidFingerprint(peer) || peer == v.NodeID || !validEndpoints(v.Schema, tcp, peerTCP) {
 		return Invite{}, ErrInvalid
 	}
 	now := p.now()
@@ -253,9 +313,9 @@ func (p *Pairings) Issue(peer, tcp string) (Invite, error) {
 	}
 	var id [16]byte
 	rand.Read(id[:])
-	i := Invite{ID: hex.EncodeToString(id[:]), Issuer: v.NodeID, Peer: peer, TCP: tcp,
+	i := Invite{ID: hex.EncodeToString(id[:]), Issuer: v.NodeID, Peer: peer, TCP: tcp, PeerTCP: peerTCP,
 		Secret: Secret(), Expires: now.Add(inviteLife).Unix()}
-	v.Inbound[peer] = issued{Grant: Grant{ID: i.ID, TCP: tcp}, Expires: i.Expires, Proof: digest(i.Secret)}
+	v.Inbound[peer] = issued{Grant: Grant{ID: i.ID, TCP: tcp, PeerTCP: peerTCP}, Expires: i.Expires, Proof: digest(i.Secret)}
 	if err := p.commit(v); err != nil {
 		return Invite{}, err
 	}
@@ -269,7 +329,7 @@ func (p *Pairings) Exchange(i Invite, receipt bool) (Grant, error) {
 	defer p.store.mu.Unlock()
 	v := p.current()
 	r, ok := v.Inbound[i.Peer]
-	if p.store.pairings.active != p || !ok || i.Issuer != v.NodeID || r.ID != i.ID || r.TCP != i.TCP ||
+	if p.store.pairings.active != p || !ok || i.Issuer != v.NodeID || r.ID != i.ID || r.TCP != i.TCP || r.PeerTCP != i.PeerTCP ||
 		r.Expires != i.Expires || !i.live(p.now()) || !ValidSecret(i.Secret) ||
 		subtle.ConstantTimeCompare([]byte(r.Proof), []byte(digest(i.Secret))) != 1 ||
 		receipt != (r.Token != "") {
@@ -291,7 +351,7 @@ func (p *Pairings) Accepts(peer string, g Grant) bool {
 	p.store.mu.RLock()
 	defer p.store.mu.RUnlock()
 	r, ok := p.current().Inbound[peer]
-	return p.store.pairings.active == p && ok && r.ID == g.ID && r.TCP == g.TCP && r.Token != "" &&
+	return p.store.pairings.active == p && ok && r.ID == g.ID && r.TCP == g.TCP && r.PeerTCP == g.PeerTCP && r.Token != "" &&
 		subtle.ConstantTimeCompare([]byte(r.Token), []byte(g.Token)) == 1
 }
 

@@ -20,21 +20,23 @@ import (
 // Simulate a directory sync failure after the snapshot became visible.
 type inviteFaultHost struct {
 	fixture
-	failSync, failRead atomic.Bool
+	file                          string
+	failSync, failRead, failReset atomic.Bool
 }
 
 func (h *inviteFaultHost) Replace(temp, target string) error {
 	if err := os.Rename(temp, target); err != nil {
 		return err
 	}
-	if filepath.Base(target) == "pairings-v1.json" && h.failSync.Swap(false) {
+	name := filepath.Base(target)
+	if (name == h.file && h.failSync.Swap(false)) || (name == "config.json" && h.failReset.Swap(false)) {
 		return errors.New("private directory sync detail")
 	}
 	return nil
 }
 
 func (h *inviteFaultHost) CheckFile(path string) error {
-	if filepath.Base(path) == "pairings-v1.json" && h.failRead.Load() {
+	if filepath.Base(path) == h.file && h.failRead.Load() {
 		return os.ErrPermission
 	}
 	return nil
@@ -43,8 +45,10 @@ func (h *inviteFaultHost) CheckFile(path string) error {
 func restartInviteNode(t *testing.T, e *Engine) (*Engine, localapi.Runtime) {
 	t.Helper()
 	addr, id := e.addr, e.store.Settings().NodeID
-	if err := e.store.Update(func(c *config.Settings) { c.ListenAddr = addr }); err != nil {
-		t.Fatal(err)
+	if e.endpoint == nil {
+		if err := e.store.Update(func(c *config.Settings) { c.ListenAddr = addr }); err != nil {
+			t.Fatal(err)
+		}
 	}
 	old := e.invites.(*invitations)
 	if err := e.Stop(t.Context()); err != nil {
@@ -57,7 +61,13 @@ func restartInviteNode(t *testing.T, e *Engine) (*Engine, localapi.Runtime) {
 		t.Fatal("runtime record not removed")
 	}
 	next := New(e.native, e.dir, "restart")
-	if err := next.Start(t.Context()); err != nil {
+	var err error
+	if ep := e.endpoint; ep != nil {
+		err = next.StartInviteTCP(t.Context(), addr, ep.tcp.Remote(), ep.peer)
+	} else {
+		err = next.Start(t.Context())
+	}
+	if err != nil {
 		t.Fatal("restart failed")
 	}
 	t.Cleanup(func() {
@@ -75,9 +85,26 @@ func restartInviteNode(t *testing.T, e *Engine) (*Engine, localapi.Runtime) {
 }
 
 func TestInviteNodePersistence(t *testing.T) {
-	ha, hb := new(inviteFaultHost), new(inviteFaultHost)
-	a, ra, _ := launchWithHost(t, ha)
-	b, rb, _ := launchWithHost(t, hb)
+	t.Run("loopback", func(t *testing.T) { testInvitePersistence(t, false) })
+	t.Run("tcp", func(t *testing.T) { testInvitePersistence(t, true) })
+}
+
+func testInvitePersistence(t *testing.T, tcp bool) {
+	ha, hb := &inviteFaultHost{file: "pairings-v1.json"}, &inviteFaultHost{file: "pairings-v1.json"}
+	var a, b *Engine
+	var ra, rb localapi.Runtime
+	if tcp {
+		ha.file, hb.file = "pairings-v2.json", "pairings-v2.json"
+		x, lx := reserveInvite(t)
+		y, ly := reserveInvite(t)
+		lx.Close()
+		a, ra = x.startWithHost(t, y, ha)
+		ly.Close()
+		b, rb = y.startWithHost(t, x, hb)
+	} else {
+		a, ra, _ = launchWithHost(t, ha)
+		b, rb, _ = launchWithHost(t, hb)
+	}
 	aid, bid := a.store.Settings().NodeID, b.store.Settings().NodeID
 	if _, err := b.store.OpenPairings(); err == nil {
 		t.Fatal("second snapshot opened")
@@ -124,7 +151,14 @@ func TestInviteNodePersistence(t *testing.T) {
 		card = inviteCall(t, rb, "invite_issue", aid, "")
 		inviteCall(t, ra, "invite_redeem", card, "")
 	}
-	if _, err := rb.Call(t.Context(), "cli", "reset_token", nil); err != nil {
+	if tcp {
+		hb.failReset.Store(true)
+		if _, err := rb.Call(t.Context(), "cli", "reset_token", nil); err == nil || err.Error() != unknown {
+			t.Error("uncertain reset not reported")
+		}
+		inviteCall(t, ra, "invite_status", bid, "ERR_AUTH")
+		inviteCall(t, rb, "invite_recover", reverse, "ERR_IO")
+	} else if _, err := rb.Call(t.Context(), "cli", "reset_token", nil); err != nil {
 		t.Fatal(err)
 	}
 	b, rb = restartInviteNode(t, b)

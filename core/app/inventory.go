@@ -81,11 +81,30 @@ func runV2(ctx context.Context, h ports.Host, args []string, in io.ReadCloser, o
 	if err != nil {
 		return err
 	}
+	if node.NativeOnly && args[0] == "invite-id" {
+		if _, limited := h.(ports.LANOnly); limited || ports.StatusOnly(h) || len(args) != 1 {
+			return protocol.ErrParams
+		}
+		// Bootstrap a local identity without opening a wildcard listener
+		// or printing a legacy code. The instance must be stopped.
+		s, err := config.Open(h, dir)
+		if err != nil {
+			return err
+		}
+		id := s.Settings().NodeID
+		if err = s.Close(); err != nil {
+			return err
+		}
+		_, err = fmt.Fprintln(out, id)
+		return err
+	}
 	switch args[0] {
 	case "serve":
 		engine := node.New(h, dir, Version)
 		if len(args) == 1 {
 			err = engine.Start(ctx)
+		} else if node.NativeOnly && len(args) == 5 && args[1] == "--invite-tcp" {
+			err = engine.StartInviteTCP(ctx, args[2], args[3], args[4])
 		} else if ports.StatusOnly(h) && args[1] == "--file-dir" && len(args) >= 7 {
 			err = engine.StartLANFiles(ctx, args[2], args[3:])
 		} else if ports.StatusOnly(h) && args[1] == "--allow-exec" {

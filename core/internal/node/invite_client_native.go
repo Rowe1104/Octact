@@ -36,7 +36,7 @@ func (s *invitations) receive(ctx context.Context, i config.Invite, recoverRecei
 	req.Header.Set(expiryHeader, strconv.FormatInt(i.Expires, 10))
 	req.Header.Set(epochHeader, i.ID)
 	var v receipt
-	if err = s.request(req, i.Issuer, &v); err != nil {
+	if err = s.request(req, i.Issuer, i.PeerTCP, &v); err != nil {
 		return err
 	}
 	if v.Issuer != i.Issuer || v.Peer != i.Peer || v.ID != i.ID || !config.ValidSecret(v.Token) || v.Token == i.Secret {
@@ -45,7 +45,7 @@ func (s *invitations) receive(ctx context.Context, i config.Invite, recoverRecei
 		}
 		return protocol.ErrAuth
 	}
-	if s.Remember(i.Issuer, config.Grant{ID: v.ID, TCP: i.TCP, Token: v.Token}) != nil {
+	if s.Remember(i.Issuer, config.Grant{ID: v.ID, TCP: i.TCP, PeerTCP: i.PeerTCP, Token: v.Token}) != nil {
 		return protocol.ErrOutcomeUnknown
 	}
 	return nil
@@ -61,7 +61,7 @@ func (s *invitations) status(ctx context.Context, issuer string, g config.Grant)
 	req.Header.Set("Authorization", grantScheme+g.Token)
 	req.Header.Set(epochHeader, g.ID)
 	var st protocol.PeerStatus
-	if err = s.request(req, issuer, &st); err != nil {
+	if err = s.request(req, issuer, g.PeerTCP, &st); err != nil {
 		return protocol.PeerStatus{}, err
 	}
 	current, ok := s.Outbound(issuer)
@@ -76,9 +76,22 @@ func (s *invitations) status(ctx context.Context, issuer string, g config.Grant)
 
 // One fresh, non-resumable TLS connection per operation. RoundTrip does
 // not follow redirects. Never share the legacy Bearer pool or retry a POST.
-func (s *invitations) request(req *http.Request, issuer string, dst any) error {
+func (s *invitations) request(req *http.Request, issuer, peerTCP string, dst any) error {
 	ctx := req.Context()
-	if !config.InviteEndpoint(req.Host) || !config.ValidFingerprint(issuer) {
+	if ep := s.e.endpoint; ep != nil {
+		// A well-formed card or saved grant is not itself permission to
+		// select a new destination, local listener or issuer.
+		if req.Host != ep.tcp.Remote() || peerTCP != s.e.addr || issuer != ep.peer {
+			return protocol.ErrAuth
+		}
+		select {
+		case s.tcpSlots <- struct{}{}:
+			defer func() { <-s.tcpSlots }()
+		default:
+			return protocol.ErrBusy
+		}
+		req.Header.Set(peerTCPHeader, peerTCP)
+	} else if peerTCP != "" || !config.InviteEndpoint(req.Host) || !config.ValidFingerprint(issuer) {
 		return protocol.ErrAuth
 	}
 	req.Header.Set(callerHeader, s.e.store.Settings().NodeID)
@@ -99,6 +112,10 @@ func (s *invitations) request(req *http.Request, issuer string, dst any) error {
 			if err = conn.HandshakeContext(ctx); err != nil {
 				raw.Close()
 				return nil, err
+			}
+			if ep := s.e.endpoint; ep != nil && !ep.tcp.Available() {
+				conn.Close()
+				return nil, protocol.ErrUnreachable
 			}
 			return conn, nil
 		},

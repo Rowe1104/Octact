@@ -76,9 +76,16 @@ func Usage() string {
 	if runtime.GOOS == "windows" {
 		name = "octact-cli.exe"
 	}
+	extra := ""
+	if len(protocol.InviteMethods()) != 0 {
+		extra = "  invite-id                     Print the stopped instance's public fingerprint\n" +
+			"  serve --invite-tcp <local IP:port> <peer IP:port> <peer fingerprint>\n" +
+			"                                Serve only pinned status invitations\n" +
+			"  v2 invite_<action> -          Read invitation JSON from trusted stdin\n"
+	}
 	return "Usage: " + name + ` <command>
   serve                         Start the node
-  mcp                           Serve MCP over stdio
+` + extra + `  mcp                           Serve MCP over stdio
   setup [--list | --agent <id|all> | --remove <id> | --skills-dir <dir> | --prompt]
     IDs: orca, claude-code, codex, cursor, antigravity
   hosts [list | add <code|-> [--alias <name>] | rm <host> | code]
