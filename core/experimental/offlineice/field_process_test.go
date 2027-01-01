@@ -12,12 +12,15 @@ import (
 	"net/netip"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"octact/core/ports"
 	"octact/platform/p3field"
 )
 
@@ -33,7 +36,8 @@ func TestFieldChild(t *testing.T) {
 	if err != nil || !f.loopback {
 		t.Fatal("loopback only")
 	}
-	ctx := t.Context()
+	ctx, stopSignals := signal.NotifyContext(t.Context(), os.Interrupt)
+	defer stopSignals()
 	if os.Getenv("OCTACT_BLOCK_TEST") == "1" {
 		var stop context.CancelFunc
 		ctx, stop = context.WithTimeout(ctx, 1200*time.Millisecond)
@@ -41,7 +45,24 @@ func TestFieldChild(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	os.Exit(fieldStatus(ctx, p3field.Host{}, args, os.Stdin, os.Stdout, os.Stderr, timingFixture(os.Getenv("OCTACT_TIMING_CASE"), cancel)))
+	mode := os.Getenv("OCTACT_TIMING_CASE")
+	if mode == "short-deadline" {
+		var stop context.CancelFunc
+		ctx, stop = context.WithTimeout(ctx, 350*time.Millisecond)
+		defer stop()
+	}
+	var sys ports.FieldPlatform = p3field.Host{}
+	if mode == "revoke-failure" && f.issuer {
+		sys = &failRetirement{FieldPlatform: sys}
+	}
+	os.Exit(fieldStatus(ctx, sys, args, os.Stdin, os.Stdout, os.Stderr, func(run *fieldRun) {
+		parent, err := os.Stat(filepath.Dir(run.dir))
+		wd, wdErr := os.Stat(".")
+		if err != nil || wdErr != nil || !os.SameFile(parent, wd) {
+			t.Fatal("wrong scratch parent")
+		}
+		timingFixture(mode, cancel)(run)
+	}))
 }
 
 type fieldProcess struct {
@@ -52,19 +73,50 @@ type fieldProcess struct {
 	dir string
 }
 
-func launchField(t *testing.T, ctx context.Context, role, mode string, bound, front addr) *fieldProcess {
+func fieldCommand(t *testing.T, ctx context.Context, role, mode string, bound, front addr) (*exec.Cmd, string) {
 	t.Helper()
 	dir := t.TempDir()
 	args := role + " loopback " + bound.String()
 	if front.IsValid() {
 		args += " --binding " + front.String()
 	}
-	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestFieldChild$")
+	exe := os.Args[0]
+	if runtime.GOOS == "windows" {
+		// Windows creates scratch next to the executable, independent of TMP.
+		src, err := os.Open(exe)
+		need(t, err)
+		defer src.Close()
+		exe = filepath.Join(dir, "field.test.exe")
+		dst, err := os.OpenFile(exe, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0700)
+		need(t, err)
+		_, err = io.Copy(dst, src)
+		need(t, err)
+		need(t, dst.Close())
+	}
+	cmd := exec.CommandContext(ctx, exe, "-test.run=^TestFieldChild$")
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "OCTACT_LOOPBACK_CHILD="+args, "TMPDIR="+dir, "OCTACT_HOME="+filepath.Join(dir, "never-used"), "OCTACT_TIMING_CASE="+mode)
+	cmd.Env = append(os.Environ(), "OCTACT_LOOPBACK_CHILD="+args, "TMPDIR="+dir, "TEMP="+dir, "TMP="+dir, "OCTACT_BLOCK_TEST=0", "OCTACT_HOME="+filepath.Join(dir, "never-used"), "OCTACT_TIMING_CASE="+mode)
 	if mode == "block" || mode == "dependent" {
 		cmd.Env = append(cmd.Env, "OCTACT_BLOCK_TEST=1")
 	}
+	return cmd, dir
+}
+
+func checkFieldDirectory(t *testing.T, dir string) {
+	t.Helper()
+	files, err := os.ReadDir(dir)
+	need(t, err)
+	if runtime.GOOS == "windows" && len(files) == 1 && files[0].Name() == "field.test.exe" {
+		return
+	}
+	if len(files) != 0 {
+		t.Fatal("residual private state")
+	}
+}
+
+func launchField(t *testing.T, ctx context.Context, role, mode string, bound, front addr) *fieldProcess {
+	t.Helper()
+	cmd, dir := fieldCommand(t, ctx, role, mode, bound, front)
 	in, err := cmd.StdinPipe()
 	need(t, err)
 	out, err := cmd.StdoutPipe()
@@ -115,8 +167,8 @@ func (p *fieldProcess) finish(t *testing.T, success bool) map[string]string {
 	}
 	err := p.cmd.Wait()
 	diag := p.log.String()
-	files, readErr := os.ReadDir(p.dir)
-	if success != (err == nil) || !strings.Contains(diag, "cleanup=removed") || len(files) != 0 || readErr != nil {
+	checkFieldDirectory(t, p.dir)
+	if success != (err == nil) || !strings.Contains(diag, "cleanup=removed") {
 		t.Fatal("unexpected exit or residual state", p.cmd.ProcessState)
 	}
 	for _, leak := range []string{"octact://", "127.0.0.1", "::1", "PRIVATE KEY", "identity ", "pin ", "offer ", "answer ", "receipt ", "observed ", "\ufffd", "Octact 只读实验"} {

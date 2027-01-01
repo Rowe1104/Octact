@@ -208,7 +208,7 @@ func fieldStatus(parent context.Context, sys ports.FieldPlatform, args []string,
 		fmt.Fprintln(log, "STOP retirement=unconfirmed")
 		return 3
 	}
-	if parent.Err() != nil {
+	if parent.Err() == context.Canceled {
 		return 130
 	}
 	if err != nil {
