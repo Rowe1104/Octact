@@ -25,6 +25,9 @@ type activity struct {
 }
 
 func business(action string) bool {
+	if NativeOnly && strings.HasPrefix(action, "invite_") {
+		return action != "invite_status"
+	}
 	switch action {
 	case "host_status", "hosts_list", "direct", "unknown":
 		return false

@@ -51,6 +51,7 @@ type Engine struct {
 	store       *config.Store
 	log         *audit.Journal
 	api         *localapi.Server
+	invites     inviteHandler
 	server      *http.Server
 	direct      *chanListener
 	directSlots chan struct{}
@@ -283,6 +284,14 @@ func (e *Engine) start(parent context.Context, files *lanFiles, execPeers map[st
 	if bound, ok := ln.Addr().(*net.TCPAddr); e.lan == nil && ok && bound.IP.IsUnspecified() {
 		e.addr = advertise(bound)
 	}
+	if NativeOnly {
+		e.invites, err = e.openInvites()
+		if err != nil {
+			ln.Close()
+			s.Close()
+			return err
+		}
+	}
 	ctx, cancel := context.WithCancel(parent)
 	e.ctx = ctx
 
@@ -333,6 +342,7 @@ func (e *Engine) start(parent context.Context, files *lanFiles, execPeers map[st
 		}
 		ln.Close()
 		multi.Close()
+		// Store.Close retires the pairing slot under the instance lock.
 		s.Close()
 		return err
 	}
@@ -367,6 +377,9 @@ func (e *Engine) start(parent context.Context, files *lanFiles, execPeers map[st
 
 	go func() {
 		<-ctx.Done()
+		if e.invites != nil {
+			e.invites.Close()
+		}
 		deadline, stop := context.WithTimeout(context.Background(), 1500*time.Millisecond)
 		defer stop()
 		e.closeAllResources()
@@ -562,6 +575,12 @@ func (e *Engine) peerAuthorized(r *http.Request) bool {
 	return e.store.AcceptsBearer(r.Header.Get("Authorization"))
 }
 
+type inviteHandler interface {
+	Close()
+	serve(http.ResponseWriter, *http.Request)
+	local(context.Context, string, json.RawMessage) (value any, peer string, err error)
+}
+
 func (e *Engine) peerSource(r *http.Request) string {
 	id := r.Header.Get("X-Octact-Peer")
 	if config.ValidFingerprint(id) {
@@ -576,6 +595,11 @@ func (e *Engine) handlePeer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer e.finishRequest()
+	// Invitation credentials must never enter the Bearer/RPC handler.
+	if NativeOnly && e.invites != nil && strings.HasPrefix(r.URL.Path, "/v2/invite/") {
+		e.invites.serve(w, r)
+		return
+	}
 	conn, _ := r.Context().Value(peerConnKey{}).(net.Conn)
 	stream, quicStream := conn.(*directStream)
 	var t *statusdiag.Trace
@@ -1286,6 +1310,17 @@ func (e *Engine) dispatch(ctx context.Context, source, action string, data json.
 		} else if !slices.Contains(protocol.StatusMethods(), action) || source == "mcp" && !mcp.StatusAllowed(action) {
 			return nil, protocol.ErrUnavailable
 		}
+	}
+
+	if NativeOnly && strings.HasPrefix(action, "invite_") {
+		if source != "cli" || e.invites == nil {
+			return nil, protocol.ErrUnavailable
+		}
+		if action == "invite_redeem" || action == "invite_recover" || action == "invite_status" {
+			direction = audit.DirectionOutbound
+		}
+		v, hostID, err = e.invites.local(ctx, action, data)
+		return v, err
 	}
 
 	// Validate the original object before peerArgs can collapse duplicate

@@ -1,0 +1,220 @@
+//go:build octact_native
+
+package node
+
+import (
+	"context"
+	"crypto/tls"
+	"encoding/json"
+	"net/http"
+	"net/netip"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"octact/core/internal/audit"
+	"octact/core/internal/config"
+	"octact/core/internal/protocol"
+	"octact/core/ports"
+)
+
+const (
+	redeemPath      = "/v2/invite/redeem"
+	receiptPath     = "/v2/invite/receipt"
+	grantStatusPath = "/v2/invite/status"
+	inviteScheme    = "Octact-Invite-1 "
+	grantScheme     = "Octact-Grant-1 "
+	epochHeader     = "X-Octact-Invite-ID"
+	expiryHeader    = "X-Octact-Invite-Expires"
+	callerHeader    = "X-Octact-Peer"
+)
+
+type invitations struct {
+	*config.Pairings
+	e        *Engine
+	outbound sync.Mutex
+}
+
+func (e *Engine) openInvites() (inviteHandler, error) {
+	bind, err := netip.ParseAddrPort(e.boundConfig)
+	if err != nil || !bind.Addr().IsLoopback() || bind.Addr().Is4In6() || bind.Addr().Zone() != "" ||
+		!config.InviteEndpoint(e.addr) || e.lan != nil || ports.StatusOnly(e.native) {
+		return nil, nil
+	}
+	p, err := e.store.OpenPairings()
+	if err != nil {
+		return nil, err
+	}
+	return &invitations{Pairings: p, e: e}, nil
+}
+
+// Pairings returns ErrInvalid for a rejected write or a verified unchanged
+// snapshot. Any other write failure may follow a successful rename.
+func inviteWriteError(err error) error {
+	if err == config.ErrInvalid {
+		return protocol.ErrIO
+	}
+	return protocol.ErrOutcomeUnknown
+}
+
+func (s *invitations) local(ctx context.Context, action string, data json.RawMessage) (any, string, error) {
+	obj, err := protocol.ParseStrictJSON(data, 2048)
+	if err != nil || len(obj) != 1 {
+		return nil, "", protocol.ErrParams
+	}
+	self := s.e.store.Settings().NodeID
+	if action == "invite_redeem" || action == "invite_recover" {
+		card, _ := obj["card"].(string)
+		i, err := config.ParseInvite(card, self, time.Now())
+		if err != nil {
+			return nil, "", protocol.ErrAuth
+		}
+		// Don't let a delayed reply replace a newer grant or undo a forget.
+		if !s.outbound.TryLock() {
+			return nil, i.Issuer, protocol.ErrBusy
+		}
+		defer s.outbound.Unlock()
+		err = s.receive(ctx, i, action == "invite_recover")
+		if err != nil {
+			return nil, i.Issuer, err
+		}
+		return result{"peer": i.Issuer, "id": i.ID}, i.Issuer, nil
+	}
+	peer, _ := obj["peer"].(string)
+	if !config.ValidFingerprint(peer) || peer == self {
+		return nil, "", protocol.ErrParams
+	}
+	switch action {
+	case "invite_issue":
+		i, err := s.Issue(peer, s.e.addr)
+		if err != nil {
+			return nil, peer, inviteWriteError(err)
+		}
+		return result{"card": i.Code()}, peer, nil
+	case "invite_forget", "invite_revoke":
+		if action == "invite_forget" {
+			if !s.outbound.TryLock() {
+				return nil, peer, protocol.ErrBusy
+			}
+			defer s.outbound.Unlock()
+		}
+		if err := s.Remove(peer, action == "invite_revoke"); err != nil {
+			return nil, peer, inviteWriteError(err)
+		}
+		return result{"ok": true}, peer, nil
+	case "invite_status":
+		g, ok := s.Outbound(peer)
+		if !ok {
+			return nil, peer, protocol.ErrNotFound
+		}
+		st, err := s.status(ctx, peer, g)
+		return st, peer, err
+	default:
+		return nil, peer, protocol.ErrUnavailable
+	}
+}
+
+// Only these private messages cross the peer TLS channel. A receipt never
+// reaches the CLI and a status response carries no business capabilities.
+type receipt struct {
+	Issuer string `json:"issuer"`
+	Peer   string `json:"peer"`
+	ID     string `json:"id"`
+	Token  string `json:"token"`
+}
+
+func (s *invitations) serve(w http.ResponseWriter, r *http.Request) {
+	start := time.Now()
+	w.Header().Set("Connection", "close")
+	w.Header().Set("Cache-Control", "no-store")
+	action, source, code := "unknown", "remote:unknown", protocol.ErrAuth.Error()
+	defer func() {
+		s.e.log.Record(audit.DirectionInbound, source, "local", action, time.Since(start), code)
+	}()
+	switch r.URL.Path {
+	case redeemPath:
+		action = "invite_redeem"
+	case receiptPath:
+		action = "invite_recover"
+	case grantStatusPath:
+		action = "invite_status"
+	default:
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+	if r.TLS == nil || r.TLS.Version != tls.VersionTLS13 || r.TLS.DidResume ||
+		len(r.Header.Values(callerHeader)) != 1 || !verifiedCaller(r) {
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+	peer := r.Header.Get(callerHeader)
+	source = "remote:" + peer
+	if r.Host != s.e.addr || r.RequestURI != r.URL.Path || r.ContentLength != 0 || len(r.TransferEncoding) != 0 ||
+		len(r.Header.Values("Authorization")) != 1 || len(r.Header.Values(epochHeader)) != 1 {
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+	value, err := s.answer(r, peer)
+	if err != nil {
+		if err == protocol.ErrAuth {
+			w.WriteHeader(http.StatusUnauthorized)
+		} else {
+			code = err.Error()
+			w.WriteHeader(http.StatusInternalServerError)
+		}
+		return
+	}
+	raw, err := json.Marshal(value)
+	if err != nil {
+		code = protocol.ErrIO.Error()
+		w.WriteHeader(http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if _, err = w.Write(raw); err != nil {
+		code = protocol.ErrIO.Error()
+		return
+	}
+	code = ""
+}
+
+func (s *invitations) answer(r *http.Request, peer string) (any, error) {
+	id, auth := r.Header.Get(epochHeader), r.Header.Get("Authorization")
+	if r.URL.Path == grantStatusPath {
+		token, ok := strings.CutPrefix(auth, grantScheme)
+		g := config.Grant{ID: id, TCP: s.e.addr, Token: token}
+		if !ok || r.Method != http.MethodGet || len(r.Header.Values(expiryHeader)) != 0 || !s.Accepts(peer, g) {
+			return nil, protocol.ErrAuth
+		}
+		status, err := s.e.localStatus()
+		if err != nil || !validStatusText(status.Name, status.Hostname, status.Shell, status.Version) {
+			return nil, protocol.ErrIO
+		}
+		// Revocation during a slow platform overview must win.
+		if !s.Accepts(peer, g) {
+			return nil, protocol.ErrAuth
+		}
+		return status.peerStatus, nil
+	}
+	secret, ok := strings.CutPrefix(auth, inviteScheme)
+	exp, err := strconv.ParseInt(r.Header.Get(expiryHeader), 10, 64)
+	if !ok || r.Method != http.MethodPost || err != nil || !exactHeader(r.Header, expiryHeader, strconv.FormatInt(exp, 10)) {
+		return nil, protocol.ErrAuth
+	}
+	i := config.Invite{ID: id, Issuer: s.e.store.Settings().NodeID, Peer: peer, TCP: s.e.addr, Secret: secret, Expires: exp}
+	if r.URL.Path == redeemPath {
+		if !s.e.enter() {
+			return nil, protocol.ErrBusy
+		}
+		defer s.e.leave()
+	}
+	g, err := s.Exchange(i, r.URL.Path == receiptPath)
+	if err == config.ErrInvite {
+		return nil, protocol.ErrAuth
+	}
+	if err != nil {
+		return nil, inviteWriteError(err)
+	}
+	return receipt{Issuer: i.Issuer, Peer: peer, ID: g.ID, Token: g.Token}, nil
+}
