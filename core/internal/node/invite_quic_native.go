@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/quic-go/quic-go"
@@ -170,12 +171,59 @@ func inviteDialError(err error) error {
 	return err
 }
 
+// Do not print raw net/http or QUIC errors. They may contain the URL, the
+// peer address or untrusted connection-close text.
+func inviteFailureStep(ctx context.Context, err error) string {
+	switch ctx.Err() {
+	case context.Canceled:
+		return "caller_canceled"
+	case context.DeadlineExceeded:
+		return "caller_deadline"
+	}
+	if _, ok := errors.AsType[*quic.IdleTimeoutError](err); ok {
+		return "quic_idle_timeout"
+	}
+	if _, ok := errors.AsType[*quic.HandshakeTimeoutError](err); ok {
+		return "quic_handshake_timeout"
+	}
+	if errors.Is(err, errAuth) {
+		return "authentication_failed"
+	}
+	return "roundtrip_failed"
+}
+
 type inviteQUICStream struct {
 	*quic.Stream
 	session *quic.Conn
 	pair    *transport.InviteUDP
 	client  bool
 	once    sync.Once
+	// net/http may close the stream concurrently with request processing.
+	trace atomic.Pointer[func(string)]
+}
+
+func (s *inviteQUICStream) mark(step string) {
+	if fn := s.trace.Load(); fn != nil {
+		(*fn)(step)
+	}
+}
+
+func (s *inviteQUICStream) Read(b []byte) (int, error) {
+	n, err := s.Stream.Read(b)
+	if err == io.EOF {
+		s.mark("stream_eof")
+	}
+	return n, err
+}
+
+func (s *inviteQUICStream) Write(b []byte) (int, error) {
+	n, err := s.Stream.Write(b)
+	if err == nil && n == len(b) {
+		s.mark("stream_write")
+	} else {
+		s.mark("stream_write_failed")
+	}
+	return n, err
 }
 
 func (s *inviteQUICStream) LocalAddr() net.Addr  { return s.session.LocalAddr() }
@@ -191,9 +239,16 @@ func (s *inviteQUICStream) valid() bool {
 func (s *inviteQUICStream) Close() error {
 	s.once.Do(func() {
 		s.CancelRead(0)
-		_ = s.Stream.Close()
+		// Close can also return nil after session shutdown. Do not infer
+		// that a FIN reached the peer from the local return value.
+		if err := s.Stream.Close(); err != nil {
+			s.mark("send_close_error")
+		} else {
+			s.mark("send_close_ok")
+		}
 		if s.client {
 			s.session.CloseWithError(0, "")
+			s.mark("session_closed")
 		}
 	})
 	return nil
