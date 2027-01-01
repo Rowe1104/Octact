@@ -118,7 +118,10 @@ func (t *receiveTask) scan(ctx context.Context, verifyWhole bool, missing func(B
 func (s Receiver) Resume(ctx context.Context, b Binding, o Offer, source Source, missing func(BlockRange) error) (Progress, error) {
 	var st Progress
 	err := s.run(ctx, b, o, func(t *receiveTask) error {
-		if t.p.Phase == Cancelled || t.p.Phase == Cancelling {
+		if !t.p.active() {
+			if _, err := t.finalStatus(t.p); err != nil {
+				return err
+			}
 			st.Phase = t.p.Phase
 			return nil
 		}
@@ -186,6 +189,7 @@ func (s Receiver) Prepare(ctx context.Context, b Binding, o Offer, source Source
 			return err
 		}
 		t.p.Phase = Prepared
+		t.p.Staged = FileVersion{Size: after.Size(), Modified: after.ModTime().UTC(), SHA256: o.Version.SHA256}
 		if err = t.persist(ctx); err != nil {
 			return err
 		}
@@ -199,6 +203,9 @@ func (s Receiver) Cancel(ctx context.Context, b Binding, o Offer) error {
 	return s.run(ctx, b, o, func(t *receiveTask) error {
 		if t.p.Phase == Cancelled {
 			return t.syncDir(t.files.root, t.files.dir)
+		}
+		if !t.p.active() && t.p.Phase != Cancelling && t.p.Phase != Unpublished {
+			return ErrState
 		}
 		if t.p.Phase != Cancelling {
 			if err := t.check(ctx); err != nil {

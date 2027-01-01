@@ -38,7 +38,15 @@ func (Disk) Identity(f *os.File) ([2]uint64, error) {
 // and never allow a copy fallback.
 func (Disk) SyncDir(*os.File) error { return nil }
 
+func (Disk) Publish(dir *os.File, from, to string) error {
+	return move(dir, from, to, windows.MOVEFILE_WRITE_THROUGH)
+}
+
 func (Disk) Checkpoint(dir *os.File, from, to string) error {
+	return move(dir, from, to, windows.MOVEFILE_WRITE_THROUGH|windows.MOVEFILE_REPLACE_EXISTING)
+}
+
+func move(dir *os.File, from, to string, flags uint32) error {
 	src, err := windows.UTF16PtrFromString(filepath.Join(dir.Name(), from))
 	if err != nil {
 		return err
@@ -47,7 +55,7 @@ func (Disk) Checkpoint(dir *os.File, from, to string) error {
 	if err != nil {
 		return err
 	}
-	return windows.MoveFileEx(src, dst, windows.MOVEFILE_WRITE_THROUGH|windows.MOVEFILE_REPLACE_EXISTING)
+	return windows.MoveFileEx(src, dst, flags)
 }
 
 func (Disk) Space(dir string) (uint64, uint64, error) {

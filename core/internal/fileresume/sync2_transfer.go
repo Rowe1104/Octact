@@ -235,7 +235,11 @@ func (t *receiveTask) receive(ctx context.Context, source Source, ack Acknowledg
 		return err
 	}
 	if r.First < t.p.Through {
+		if ^uint64(0)-t.p.RepairedBytes < uint64(n) {
+			return ErrIntegrity
+		}
 		t.p.Phase = Receiving
+		t.p.Staged = FileVersion{}
 		t.p.Repair = r
 		if err = t.persist(ctx); err != nil {
 			return err
@@ -254,6 +258,9 @@ func (t *receiveTask) receive(ctx context.Context, source Source, ack Acknowledg
 	}
 	if err = t.io.flush(t.data); err != nil {
 		return err
+	}
+	if r.First < t.p.Through {
+		t.p.RepairedBytes += uint64(n)
 	}
 	t.p.Through = max(t.p.Through, r.First+r.Count)
 	t.p.Repair = BlockRange{}
@@ -274,7 +281,7 @@ func (t *receiveTask) receive(ctx context.Context, source Source, ack Acknowledg
 // before reconnecting. Only the callback carries durable acknowledgements.
 func (s Receiver) Transfer(ctx context.Context, b Binding, o Offer, source Source, ack Acknowledge) error {
 	return s.run(ctx, b, o, func(t *receiveTask) error {
-		if t.p.Phase == Cancelled || t.p.Phase == Cancelling {
+		if !t.p.active() {
 			return ErrState
 		}
 		if err := checkSender(ctx, b, o, source); err != nil {
