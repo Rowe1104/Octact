@@ -28,7 +28,7 @@ func TestFieldRecoveryPolicy(t *testing.T) {
 		calls int
 		want  error
 	}{
-		{"confirm", 2, nil}, {"auth", 1, protocol.ErrAuth}, {"canceled", 1, protocol.ErrOutcomeUnknown},
+		{"expired", 0, context.DeadlineExceeded}, {"confirm", 2, nil}, {"auth", 1, protocol.ErrAuth}, {"canceled", 1, protocol.ErrOutcomeUnknown},
 		{"extra", 2, protocol.ErrOutcomeUnknown}, {"busy", 2, protocol.ErrOutcomeUnknown}, {"wrong_id", 2, protocol.ErrOutcomeUnknown},
 		{"wrong_peer", 2, protocol.ErrOutcomeUnknown}, {"wrong_endpoint", 0, errDenied},
 	} {
@@ -40,6 +40,9 @@ func TestFieldRecoveryPolicy(t *testing.T) {
 				invite.UDP = "127.0.0.1:3123"
 			}
 			f := fieldRun{s: &socket{policy: p}, invite: invite.Code(), mark: func(string, string) {}}
+			if tc.mode == "expired" {
+				f.s.window.Store(&packetWindow{ctx, time.Now().Add(-time.Second)})
+			}
 			var count int
 			var card []byte
 			err := f.redeem(ctx, func(got context.Context, source, action string, args json.RawMessage) (json.RawMessage, error) {

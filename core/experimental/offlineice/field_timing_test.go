@@ -47,6 +47,34 @@ func (c *replyLoss) ReadFrom(b []byte) (int, net.Addr, error) {
 // command option, environment switch or delay in the standalone program.
 func timingFixture(mode string, cancel context.CancelFunc) func(*fieldRun) {
 	return func(f *fieldRun) {
+		// Arm one blocking validation only after the full handoff. Both
+		// processes must independently fail before ICE or any local redemption.
+		switch mode {
+		case "slow8", "slow12", "cancel-check":
+			orig := f.mark
+			var pending atomic.Bool
+			f.mark = func(op, step string) {
+				orig(op, step)
+				if op == "ice" && step == "start" {
+					pending.Store(true)
+				}
+			}
+			f.beforeCheck = func() {
+				if !pending.Swap(false) {
+					return
+				}
+				switch mode {
+				case "slow8":
+					time.Sleep(8 * time.Second)
+				case "slow12":
+					time.Sleep(12200 * time.Millisecond)
+				case "cancel-check":
+					cancel()
+				}
+				orig("fixture", "snapshot_returned")
+			}
+			return
+		}
 		if !f.opts.issuer {
 			return
 		}
@@ -185,5 +213,31 @@ func TestFieldTiming(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestFieldStartDeadline(t *testing.T) {
+	for _, mode := range []string{"slow8", "slow12", "cancel-check"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			a, b := timingPeers(t, netip.IPv6Loopback(), mode)
+			left, right := a.finish(t, false), b.finish(t, false)
+			want := "ERR_TIMEOUT"
+			if mode == "cancel-check" {
+				want = "ERR_CANCELLED"
+			}
+			for i, child := range []*fieldProcess{a, b} {
+				stats := []map[string]string{left, right}[i]
+				log := child.log.String()
+				if stats["stage"] != "ice" || stats["result"] != want || stats["sent"] != "0" || stats["checks"] != "0" || stats["data"] != "0" ||
+					!strings.Contains(log, "step=snapshot_returned") || strings.Contains(log, "op=invite_redeem") || strings.Contains(log, "op=invite_recover") || strings.Contains(log, "op=node") {
+					t.Fatal("late ICE check or invitation")
+				}
+			}
+			if strings.Count(b.log.String(), "op=invite_revoke step=offline_done") != 1 {
+				t.Fatal("issued invitation not retired")
+			}
+			t.Logf("result=%s sent=0 checks=0 redeem=0 offline_revoke=1 cleanup=2", want)
+		})
 	}
 }
