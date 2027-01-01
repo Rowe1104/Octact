@@ -1,8 +1,8 @@
 # 离线会合与同端口 QUIC 实验
 
-仅在本机受控测试中使用。入口为本目录的 Go 测试，要求同时启用 `octact_native` 和 `octact_ice_lab`。根模块不引入 Pion，默认构建和单独启用 `octact_native` 均不提供此入口。没有新增产品命令、远端管理操作、MCP 工具或持久偏好。
+本目录提供受控回环测试和独立的 [p3status 单对端只读实验](P3-FIELD.md)，要求同时启用 `octact_native` 和 `octact_ice_lab`。根模块不引入 Pion，默认构建和单独启用 `octact_native` 均不提供此入口。没有新增产品命令、远端管理操作、MCP 工具或持久偏好。
 
-**观察结果不能证明身份，也不授予发包或访问权限。** 两种观察模式各用一个独立入口，均需单独的端口许可。删除任一标签即可停用全部实验。
+**观察结果不能证明身份，也不授予发包或访问权限。** 下文的两个观察测试各用一个独立入口，均需单独的端口许可。独立命令默认不观察，只接受显式许可的单个对端。删除任一标签即可停用全部实验。
 
 ## 在仓库根目录复验
 
@@ -27,9 +27,11 @@ cd core/experimental/offlineice
 tags=octact_native,octact_ice_lab
 go mod tidy -diff
 go vet -tags="$tags" ./...
-go test -tags="$tags" -count=10 -timeout=6m -v .
-GORACE=atexit_sleep_ms=0 go test -tags="$tags" -race -count=3 .
+go test -tags="$tags" -count=1 -timeout=6m -v ./...
+GORACE=atexit_sleep_ms=0 go test -tags="$tags" -race -count=1 -timeout=6m ./...
 ```
+
+`TestFieldProcesses`、`TestFieldTiming` 和 `TestFieldBOM` 需要普通账户和私有临时目录。Windows 测试程序须位于符合[私有目录要求](P3-FIELD.md)的本地非系统 E 盘。
 
 `TestEndpoint` 只在测试启动的两个子进程中运行，父进程直接运行该项会跳过。已知地址与签名观察的测试控制器为每一侧创建独立临时目录与合成身份，使用模拟平台能力，状态中仍有运行主机的系统字段。不要保留实例、私有管道内容或状态正文。结束测试即退出并删除临时目录。回退到 [P2 入口](../../../docs/development/build.md) 时无需迁移数据。
 
