@@ -22,11 +22,11 @@ func TestFieldLocalScope(t *testing.T) {
 			t.Fatal(err)
 		}
 		e := New(fixture{}, a.dir, "test")
-		if err = e.StartFieldStatus(t.Context(), pc, pair, strings.Repeat("a", 64), b.id, issuer, nil); err != protocol.ErrAuth {
+		if err = e.StartFieldStatus(t.Context(), pc, pair, strings.Repeat("a", 64), b.id, issuer, time.Now().Add(time.Minute), nil, nil); err != protocol.ErrAuth {
 			t.Fatal("wrong local pin")
 		}
 		e = New(fixture{}, a.dir, "test")
-		if err = e.StartFieldStatus(t.Context(), pc, pair, a.id, b.id, issuer, nil); err != nil {
+		if err = e.StartFieldStatus(t.Context(), pc, pair, a.id, b.id, issuer, time.Now().Add(time.Minute), nil, nil); err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() {

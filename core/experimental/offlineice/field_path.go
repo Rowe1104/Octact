@@ -18,6 +18,9 @@ func (f *fieldRun) observe(ctx context.Context) (addr, error) {
 	if !f.binding.Available() {
 		return addr{}, errDenied
 	}
+	if err := ctx.Err(); err != nil {
+		return addr{}, err
+	}
 	if !f.opts.service.IsValid() {
 		return addr{}, nil
 	}
@@ -27,8 +30,14 @@ func (f *fieldRun) observe(ctx context.Context) (addr, error) {
 		return addr{}, err
 	}
 	service, err := f.binding.Permit(s.bound.String(), f.opts.service.String())
+	if err := ctx.Err(); err != nil {
+		return addr{}, err
+	}
 	if line != "observe" || err != nil || !service.Available() || endpoint(s.LocalAddr()) != s.bound {
 		return addr{}, errDenied
+	}
+	if err := ctx.Err(); err != nil {
+		return addr{}, err
 	}
 	s.policy.Until = time.Now().Add(time.Minute).Unix()
 	if s.policy.validWindow(time.Now()) != nil {
@@ -44,6 +53,9 @@ func (f *fieldRun) observe(ctx context.Context) (addr, error) {
 	if _, err := fieldAddress(a.String(), f.opts.loopback); err != nil ||
 		a.Addr().BitLen() != s.bound.Addr().BitLen() || a == f.opts.service || !service.Available() {
 		return addr{}, errDenied
+	}
+	if err := ctx.Err(); err != nil {
+		return addr{}, err
 	}
 	_, err = fmt.Fprintln(f.out, "observed", a)
 	return a, err
@@ -64,13 +76,19 @@ func (f *fieldRun) authorizePath(ctx context.Context, cancel context.CancelFunc,
 	if err != nil {
 		return err
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	f.pair = pair
 	s.permit = func() bool {
 		defer f.trace.checked(time.Now())
 		if f.beforeCheck != nil {
 			f.beforeCheck()
 		}
-		if ctx.Err() != nil || endpoint(s.LocalAddr()) != s.bound || !pair.Available() {
+		if ctx.Err() != nil || s.window.Load().err() != nil {
+			return false
+		}
+		if endpoint(s.LocalAddr()) != s.bound || !pair.Available() {
 			cancel()
 			return false
 		}
@@ -180,15 +198,38 @@ func (f *fieldRun) nominate(ctx context.Context) (net.PacketConn, error) {
 	if err != nil {
 		return nil, err
 	}
-	if line != "start" {
+	if line != "start" || !f.startedChecks.IsZero() {
 		return nil, errDenied
 	}
-	if !f.pair.Available() {
-		return nil, errDenied
-	}
+	// Both budgets start at the confirmed input, including the first
+	// blocking source check. An earlier caller or card expiry always wins.
 	f.startedChecks = time.Now()
 	f.mark("ice", "start")
-	check, cancel := context.WithTimeout(ctx, 7*time.Second)
+	f.pairUntil = f.startedChecks.Add(12 * time.Second)
+	if end := time.Unix(f.s.policy.Until, 0); end.Before(f.pairUntil) {
+		f.pairUntil = end
+	}
+	if end, ok := ctx.Deadline(); ok && end.Before(f.pairUntil) {
+		f.pairUntil = end
+	}
+	iceUntil := f.startedChecks.Add(7 * time.Second)
+	if f.pairUntil.Before(iceUntil) {
+		iceUntil = f.pairUntil
+	}
+	check, cancel := context.WithDeadline(ctx, iceUntil)
 	defer cancel()
-	return f.path.connect(check, f.answer)
+	window := &packetWindow{check, iceUntil}
+	f.s.window.Store(window)
+	if err := f.s.valid(time.Now()); err != nil {
+		return nil, err
+	}
+	pc, err := f.path.connect(check, f.answer)
+	if expired := window.err(); expired != nil {
+		return nil, expired
+	}
+	if err != nil {
+		return nil, err
+	}
+	f.s.window.Store(&packetWindow{ctx, f.pairUntil})
+	return pc, nil
 }

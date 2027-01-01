@@ -115,3 +115,11 @@ func fieldLinks(snapshot ports.FieldSnapshot) func() ([]inviteLink, error) {
 		return links, nil
 	}
 }
+
+// WithFieldWindow shares the original source and destination checks with
+// QUIC. A slow snapshot cannot authorize a connection after its cutoff.
+func (p *InviteUDP) WithFieldWindow(open func() bool) *InviteUDP {
+	guarded := *p
+	guarded.checkBinding = func() bool { return open() && p.Available() && open() }
+	return &guarded
+}

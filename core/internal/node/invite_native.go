@@ -327,7 +327,22 @@ func (s *invitations) answer(r *http.Request, peer string) (any, error) {
 		}
 		defer s.e.leave()
 	}
-	g, err := s.Exchange(i, r.URL.Path == receiptPath)
+	lookup := r.URL.Path == receiptPath
+	var g config.Grant
+	if ep := s.e.endpoint; ep != nil && ep.allowLocal != nil {
+		// Only a disposable field endpoint has a time-bounded pairing phase.
+		path, ok := ep.path.(interface{ pairingWindow() (time.Time, func()) })
+		if !ok {
+			return nil, protocol.ErrAuth
+		}
+		until, granted := path.pairingWindow()
+		g, err = s.ExchangeBefore(r.Context(), until, i, lookup)
+		if err == nil && !lookup && granted != nil {
+			granted()
+		}
+	} else {
+		g, err = s.Exchange(i, lookup)
+	}
 	if err == config.ErrInvite {
 		return nil, protocol.ErrAuth
 	}

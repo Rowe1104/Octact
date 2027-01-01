@@ -178,7 +178,13 @@ func (r *round) connect(ctx context.Context, answer []byte) (net.PacketConn, err
 	} else if len(answer) != 0 {
 		return nil, errDenied
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if err := s.valid(time.Now()); err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	candidate, err := ice.NewCandidateHost(&ice.CandidateHostConfig{

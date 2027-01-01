@@ -41,7 +41,18 @@ func (f *fieldRun) status(ctx context.Context, pc net.PacketConn) (err error) {
 			err = errors.Join(err, protocol.ErrIO)
 		}
 	}()
-	if err = e.StartFieldStatus(ctx, fieldPackets{pc, f.s}, f.pair, p.Self, p.Peer, p.Offerer, f.mark); err != nil {
+	// The issuer can serve the independently bounded status request only
+	// after committing the grant. A lookup never renews the pairing budget.
+	granted := func() {
+		if p.Offerer && f.s.withinWindow() {
+			f.s.window.Store(&packetWindow{ctx, f.pairUntil.Add(5 * time.Second)})
+		}
+	}
+	pairPath := f.pair.WithFieldWindow(f.s.withinWindow)
+	if err = e.StartFieldStatus(ctx, fieldPackets{pc, f.s}, pairPath, p.Self, p.Peer, p.Offerer, f.pairUntil, granted, f.mark); err != nil {
+		if expired := f.s.window.Load().err(); expired != nil {
+			return expired
+		}
 		return err
 	}
 	defer func() {
@@ -58,6 +69,9 @@ func (f *fieldRun) status(ctx context.Context, pc net.PacketConn) (err error) {
 			f.mark("node", "stop_timeout")
 		}
 	}()
+	if err := f.s.window.Load().err(); err != nil {
+		return err
+	}
 	rt, err := localapi.Client(f.fs, f.dir)
 	if err != nil {
 		return err
@@ -100,14 +114,19 @@ func (f *fieldRun) status(ctx context.Context, pc net.PacketConn) (err error) {
 	}
 	// Pairing starts at the coordinated ICE start, never at the beginning
 	// of interactive input. A receipt query cannot extend that deadline.
-	pair, stop := context.WithDeadline(ctx, f.startedChecks.Add(12*time.Second))
+	pair, stop := context.WithDeadline(ctx, f.pairUntil)
 	err = f.redeem(pair, rt.Call)
 	stop()
 	if err != nil {
 		return err
 	}
+	if err := f.s.window.Load().err(); err != nil {
+		return err
+	}
 	budget, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
+	endStatus, _ := budget.Deadline()
+	f.s.window.Store(&packetWindow{budget, endStatus})
 	f.stage = "status"
 	f.mark("invite_status", "local_begin")
 	raw, err := rt.Call(budget, "cli", "invite_status", peer)
@@ -151,12 +170,15 @@ func (f *fieldRun) redeem(ctx context.Context, call func(context.Context, string
 	if err != nil || i.Issuer != p.Peer || i.UDP != p.Remote.String() || i.PeerUDP != p.Local.String() {
 		return errDenied
 	}
-	if ctx.Err() != nil {
-		return ctx.Err()
+	if err := f.pairingError(ctx); err != nil {
+		return err
 	}
 	f.stage = "redeem"
 	f.mark("invite_redeem", "local_begin")
 	card, _ := json.Marshal(map[string]string{"card": f.invite})
+	if err := f.pairingError(ctx); err != nil {
+		return err
+	}
 	raw, err := call(ctx, "cli", "invite_redeem", card)
 	if err != nil {
 		if err.Error() != protocol.ErrOutcomeUnknown.Error() {
@@ -167,11 +189,14 @@ func (f *fieldRun) redeem(ctx context.Context, call func(context.Context, string
 		if ctx.Err() == context.DeadlineExceeded {
 			f.mark("invite_redeem", "budget_exhausted")
 		}
-		if ctx.Err() != nil || time.Now().Unix() >= p.Until {
+		if f.pairingError(ctx) != nil {
 			return protocol.ErrOutcomeUnknown
 		}
 		f.stage = "recover"
 		f.mark("invite_recover", "local_begin")
+		if f.pairingError(ctx) != nil {
+			return protocol.ErrOutcomeUnknown
+		}
 		raw, err = call(ctx, "cli", "invite_recover", card)
 		if err != nil {
 			f.mark("invite_recover", "local_failed")
@@ -186,4 +211,17 @@ func (f *fieldRun) redeem(ctx context.Context, call func(context.Context, string
 	}
 	f.mark("invite_"+f.stage, "local_done")
 	return nil
+}
+
+func (f *fieldRun) pairingError(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if d, ok := ctx.Deadline(); ok && !time.Now().Before(d) {
+		return context.DeadlineExceeded
+	}
+	if time.Now().Unix() >= f.s.policy.Until {
+		return context.DeadlineExceeded
+	}
+	return f.s.window.Load().err()
 }

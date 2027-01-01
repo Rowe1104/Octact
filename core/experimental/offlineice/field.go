@@ -64,6 +64,7 @@ type fieldRun struct {
 	mark               func(string, string)
 	beforeCheck        func()
 	startedChecks      time.Time
+	pairUntil          time.Time
 	issuedID           string
 	revoked, recovered bool
 	stopPending        bool
