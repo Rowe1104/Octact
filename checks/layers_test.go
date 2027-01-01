@@ -178,6 +178,8 @@ func forbidden(p pkg) error {
 			allowed = dep == "octact/core/internal/config" || dep == "octact/core/internal/protocol" || dep == "octact/core/ports"
 		case "octact/core/internal/transport/direct":
 			allowed = dep == "octact/core/internal/config" || dep == "octact/core/internal/protocol"
+		case "octact/core/internal/fileresume":
+			allowed = dep == "octact/core/ports" && fileImport(p, dep, "sync2_store.go")
 		case "octact/core/internal/config", "octact/core/internal/update":
 			allowed = dep == "octact/core/ports"
 		case "octact/core/internal/setup":

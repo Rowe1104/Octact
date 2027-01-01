@@ -23,7 +23,7 @@ func privateFile(t *testing.T, b PlanStore, i int64, name string) string {
 	root, err := b.root(false)
 	must(t, err)
 	defer root.Close()
-	r, err := loadRecord(root, i)
+	r, err := b.loadRecord(root, i)
 	must(t, err)
 	return filepath.Join(b.Root, planDir, r.Dir, name)
 }
@@ -48,6 +48,7 @@ func TestSync2Child(t *testing.T) {
 	}
 	var c childOpen
 	must(t, json.NewDecoder(os.Stdin).Decode(&c))
+	c.Sender.Disk, c.Receiver.Disk = testDisk(), testDisk()
 	o := c.Offer
 	snapshot, err := c.Sender.Query(t.Context(), o.Binding, o.ID)
 	must(t, err)
