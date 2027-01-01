@@ -85,8 +85,8 @@ func (s *invitations) request(req *http.Request, issuer, peerTCP string, dst any
 			return protocol.ErrAuth
 		}
 		select {
-		case ep.outbound <- struct{}{}:
-			defer func() { <-ep.outbound }()
+		case s.tcpSlots <- struct{}{}:
+			defer func() { <-s.tcpSlots }()
 		default:
 			return protocol.ErrBusy
 		}

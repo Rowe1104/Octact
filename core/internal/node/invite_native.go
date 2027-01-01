@@ -36,6 +36,7 @@ type invitations struct {
 	*config.Pairings
 	e        *Engine
 	outbound sync.Mutex
+	tcpSlots chan struct{}
 }
 
 func (e *Engine) StartInviteTCP(ctx context.Context, local, remote, peer string) error {
@@ -46,7 +47,7 @@ func (e *Engine) StartInviteTCP(ctx context.Context, local, remote, peer string)
 	if err != nil {
 		return err
 	}
-	return e.start(ctx, startOptions{endpoint: &inviteEndpoint{peer: peer, tcp: pair, outbound: make(chan struct{}, 3)}})
+	return e.start(ctx, startOptions{endpoint: &inviteEndpoint{peer: peer, tcp: pair}})
 }
 
 func (e *Engine) openInvites() (inviteHandler, error) {
@@ -55,7 +56,7 @@ func (e *Engine) openInvites() (inviteHandler, error) {
 		if err != nil {
 			return nil, err
 		}
-		return &invitations{Pairings: p, e: e}, nil
+		return &invitations{Pairings: p, e: e, tcpSlots: make(chan struct{}, 3)}, nil
 	}
 	bind, err := netip.ParseAddrPort(e.boundConfig)
 	if err != nil || !bind.Addr().IsLoopback() || bind.Addr().Is4In6() || bind.Addr().Zone() != "" ||

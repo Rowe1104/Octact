@@ -395,3 +395,53 @@ func TestInviteTCPLostReceipt(t *testing.T) {
 	}
 	t.Log("one redemption, socket closed after rename, explicit receipt lookup and status after restart")
 }
+
+type tcpPausedOverview struct {
+	fixture
+	entered, resume chan struct{}
+}
+
+func (h *tcpPausedOverview) Overview(dir string) (uint64, uint64, uint64, uint64, error) {
+	h.entered <- struct{}{}
+	<-h.resume
+	return h.fixture.Overview(dir)
+}
+
+func TestInviteTCPConcurrentRevoke(t *testing.T) {
+	a, la := reserveInvite(t)
+	b, lb := reserveInvite(t)
+	h := &tcpPausedOverview{entered: make(chan struct{}, 4), resume: make(chan struct{})}
+	release := sync.OnceFunc(func() { close(h.resume) })
+	defer release()
+	la.Close()
+	_, ra := a.start(t, b)
+	lb.Close()
+	_, rb := b.startWithHost(t, a, h)
+	card := inviteCall(t, rb, "invite_issue", a.id, "")
+	inviteCall(t, ra, "invite_redeem", card, "")
+	input, _ := json.Marshal(result{"peer": b.id})
+	done := make(chan error, 3)
+	for range 3 {
+		go func() {
+			_, err := ra.Call(t.Context(), "cli", "invite_status", input)
+			done <- err
+		}()
+	}
+	deadline := time.After(3 * time.Second)
+	for range 3 {
+		select {
+		case <-h.entered:
+		case <-deadline:
+			t.Fatal("status calls did not reach the issuer")
+		}
+	}
+	inviteCall(t, ra, "invite_status", b.id, "ERR_BUSY")
+	inviteCall(t, rb, "invite_revoke", a.id, "")
+	release()
+	for range 3 {
+		if err := <-done; err == nil || err.Error() != "ERR_AUTH" {
+			t.Fatal("in-flight status survived revocation")
+		}
+	}
+	inviteCall(t, ra, "invite_status", b.id, "ERR_AUTH")
+}

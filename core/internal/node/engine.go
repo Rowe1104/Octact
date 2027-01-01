@@ -241,9 +241,8 @@ func (e *Engine) Addr() string { return e.addr }
 // Only the experimental foreground entry supplies an endpoint. Never
 // derive it from saved settings, a wildcard listener or an invitation.
 type inviteEndpoint struct {
-	peer     string
-	outbound chan struct{}
-	tcp      interface {
+	peer string
+	tcp  interface {
 		Listen(context.Context) (net.Listener, error)
 		Dialer() *transport.PeerDialer
 		Remote() string
