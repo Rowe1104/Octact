@@ -1,0 +1,129 @@
+//go:build octact_native && octact_ice_lab
+
+package offlineice
+
+import (
+	"net"
+	"net/netip"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/pion/stun/v4"
+	"github.com/pion/transport/v5"
+)
+
+func udp(a addr) *net.UDPAddr { return net.UDPAddrFromAddrPort(a) }
+func endpoint(a net.Addr) addr {
+	u, ok := a.(*net.UDPAddr)
+	if !ok || u == nil || u.Port < 1 || u.Port > 65535 || u.Zone != "" {
+		return addr{}
+	}
+	return netip.AddrPortFrom(u.AddrPort().Addr().Unmap(), uint16(u.Port))
+}
+
+// Like P0-C, expose a synthetic network with no stdnet delegate. There is
+// exactly one host address and one handoff of the already bound socket.
+type labNet struct {
+	transport.Net
+	s *socket
+}
+
+func (f labNet) Interfaces() ([]*transport.Interface, error) {
+	i := transport.NewInterface(net.Interface{Index: 1, MTU: 1500, Name: "fixture", Flags: net.FlagUp | net.FlagLoopback})
+	i.AddAddress(&net.IPNet{IP: loop.AsSlice(), Mask: net.CIDRMask(8, 32)})
+	return []*transport.Interface{i}, nil
+}
+
+func (f labNet) ListenUDP(network string, l *net.UDPAddr) (transport.UDPConn, error) {
+	if (network != "udp" && network != "udp4") || l == nil || l.Zone != "" || l.Port != 0 || !l.IP.Equal(loop.AsSlice()) || !f.s.boundOnce.CompareAndSwap(false, true) {
+		f.s.rejected.Add(1)
+		return nil, denied
+	}
+	return f.s, nil
+}
+
+// Do not embed UDPConn: its address-port and ancillary methods would bypass
+// the filter. Never learn peer-reflexive destinations from incoming packets.
+type socket struct {
+	net.PacketConn
+	bound                                            addr
+	policy                                           approval
+	boundOnce, reading, active, closed               atomic.Bool
+	overlaps, rejected, filtered, checks, data, sent atomic.Int64
+	onCheck                                          func()
+	closeOnce                                        sync.Once
+	buf                                              [65536]byte
+}
+
+func (s *socket) live() bool {
+	return s.active.Load() && !s.closed.Load() && time.Now().Unix() < s.policy.Until
+}
+
+func (s *socket) Close() error {
+	var err error
+	s.closeOnce.Do(func() { s.closed.Store(true); err = s.PacketConn.Close() })
+	return err
+}
+
+func (s *socket) ReadFrom(b []byte) (int, net.Addr, error) {
+	if !s.reading.CompareAndSwap(false, true) {
+		s.overlaps.Add(1)
+		return 0, nil, denied
+	}
+	defer s.reading.Store(false)
+	for {
+		n, from, err := s.PacketConn.ReadFrom(s.buf[:])
+		if err != nil {
+			return 0, nil, err
+		}
+		if !s.live() || endpoint(from) != s.policy.Remote || n > len(b) || n == 0 {
+			s.filtered.Add(1)
+			continue
+		}
+		if stun.IsMessage(s.buf[:n]) {
+			s.checks.Add(1)
+		} else {
+			s.data.Add(1)
+		}
+		return copy(b, s.buf[:n]), udp(s.policy.Remote), nil
+	}
+}
+
+func (s *socket) WriteTo(b []byte, to net.Addr) (int, error) {
+	if !s.live() {
+		return 0, net.ErrClosed
+	}
+	if endpoint(to) != s.policy.Remote || endpoint(s.LocalAddr()) != s.bound {
+		s.rejected.Add(1)
+		return 0, denied
+	}
+	n, err := s.PacketConn.WriteTo(b, udp(s.policy.Remote))
+	if err == nil {
+		s.sent.Add(1)
+		if s.onCheck != nil && stun.IsMessage(b) {
+			s.onCheck()
+		}
+	}
+	return n, err
+}
+
+func (*socket) RemoteAddr() net.Addr         { return nil }
+func (s *socket) SetReadBuffer(n int) error  { return s.PacketConn.(*net.UDPConn).SetReadBuffer(n) }
+func (s *socket) SetWriteBuffer(n int) error { return s.PacketConn.(*net.UDPConn).SetWriteBuffer(n) }
+func (*socket) Read([]byte) (int, error)     { return 0, denied }
+func (*socket) Write([]byte) (int, error)    { return 0, denied }
+func (*socket) ReadMsgUDP([]byte, []byte) (int, int, int, *net.UDPAddr, error) {
+	return 0, 0, 0, nil, denied
+}
+
+func (*socket) WriteMsgUDP([]byte, []byte, *net.UDPAddr) (int, int, error) { return 0, 0, denied }
+func (s *socket) ReadFromUDP(b []byte) (int, *net.UDPAddr, error) {
+	n, a, err := s.ReadFrom(b)
+	if err != nil {
+		return 0, nil, err
+	}
+	return n, a.(*net.UDPAddr), nil
+}
+
+func (s *socket) WriteToUDP(b []byte, a *net.UDPAddr) (int, error) { return s.WriteTo(b, a) }
