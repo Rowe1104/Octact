@@ -2,7 +2,11 @@
 
 package ports
 
-import "net/netip"
+import (
+	"context"
+	"net/netip"
+	"os"
+)
 
 // FieldLink is one address in a fresh, complete P3 interface snapshot. Keep
 // inactive addresses too: a peer cannot be any address of this machine.
@@ -20,5 +24,7 @@ type FieldPlatform interface {
 	Scratch() (string, error)
 	Private(path string, dir bool) error
 	Snapshot() FieldSnapshot
+	ReadInput(context.Context, *os.File, []byte) (int, error)
+	WriteOutput(context.Context, *os.File, []byte) (int, error)
 	Overview(dir string) (uint64, uint64, uint64, uint64, error)
 }
