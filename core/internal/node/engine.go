@@ -246,16 +246,26 @@ type invitePath interface {
 	Available() bool
 }
 
+// A disposable ICE round may further limit the local API and record only
+// fixed phase labels. Ordinary invitation processes leave both hooks unset.
 type inviteEndpoint struct {
-	peer     string
-	path     invitePath
-	dialer   *transport.PeerDialer
-	dialQUIC func(context.Context, *tls.Config) (net.Conn, error)
+	allowLocal func(string) bool
+	trace      func(string, string)
+	peer       string
+	path       invitePath
+	dialer     *transport.PeerDialer
+	dialQUIC   func(context.Context, *tls.Config) (net.Conn, error)
 }
 
 func (e *Engine) Start(parent context.Context) error {
 	return e.start(parent, startOptions{})
 }
+
+// Deny MCP at the HTTP boundary without changing the pairing store's
+// capability checks for ordinary status-only hosts.
+type inviteAPIFiles struct{ config.Files }
+
+func (inviteAPIFiles) StatusOnly() bool { return true }
 
 type startOptions struct {
 	files     *lanFiles
@@ -320,6 +330,9 @@ func (e *Engine) start(parent context.Context, opts startOptions) error {
 	}
 	e.store = s
 	e.endpoint = endpoint
+	if endpoint != nil && endpoint.trace != nil {
+		endpoint.trace("node", "listener_ready")
+	}
 	e.boundConfig = cfg.ListenAddr
 	e.addr = ln.Addr().String()
 	if bound, ok := ln.Addr().(*net.TCPAddr); endpoint == nil && e.lan == nil && ok && bound.IP.IsUnspecified() {
@@ -372,7 +385,11 @@ func (e *Engine) start(parent context.Context, opts startOptions) error {
 	}
 	e.files = files
 	e.execPeers = execPeers
-	e.api, err = localapi.StartWithLANAccess(ctx, e.native, e.dir, e.version, e.dispatch, cancel, localapi.LANAccess{
+	var apiFS config.Files = e.native
+	if endpoint != nil && endpoint.allowLocal != nil {
+		apiFS = inviteAPIFiles{apiFS}
+	}
+	e.api, err = localapi.StartWithLANAccess(ctx, apiFS, e.dir, e.version, e.dispatch, cancel, localapi.LANAccess{
 		LANFiles: files != nil, LANExec: len(execPeers) != 0,
 	})
 	if err != nil {
@@ -1310,6 +1327,15 @@ func peerArgs(action string, raw json.RawMessage) json.RawMessage {
 }
 
 func (e *Engine) dispatch(ctx context.Context, source, action string, data json.RawMessage) (v any, err error) {
+	if ep := e.endpoint; ep != nil && ep.allowLocal != nil {
+		if source != "cli" || !ep.allowLocal(action) {
+			return nil, protocol.ErrUnavailable
+		}
+		if !e.beginTransfer() {
+			return nil, protocol.ErrBusy
+		}
+		defer e.transfers.Done()
+	}
 	// The desktop's own passive refreshes must not keep its update
 	// waiting forever. User operations and remote calls still count.
 	passive := source == "ui" && (action == "settings" || action == "integration_status" || action == "audit_query")

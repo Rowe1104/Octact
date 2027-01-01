@@ -186,6 +186,15 @@ type receipt struct {
 }
 
 func (s *invitations) serve(w http.ResponseWriter, r *http.Request) {
+	// A status lab may destroy the private instance immediately after Stop.
+	// HTTP Server.Close alone doesn't join a late handler (including audit).
+	if ep := s.e.endpoint; ep != nil && ep.allowLocal != nil {
+		if !s.e.beginTransfer() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		defer s.e.transfers.Done()
+	}
 	start := time.Now()
 	w.Header().Set("Connection", "close")
 	w.Header().Set("Cache-Control", "no-store")
@@ -204,6 +213,7 @@ func (s *invitations) serve(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
 		return
 	}
+	var mark func(string)
 	if ep := s.e.endpoint; ep != nil && ep.dialQUIC != nil {
 		stream, ok := r.Context().Value(peerConnKey{}).(*inviteQUICStream)
 		if !ok || !stream.valid() {
@@ -212,6 +222,11 @@ func (s *invitations) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		state := stream.session.ConnectionState().TLS
 		r.TLS = &state
+		if ep.trace != nil {
+			mark = func(step string) { ep.trace(action, step) }
+			stream.trace.Store(&mark)
+			mark("request_received")
+		}
 	}
 	if r.TLS == nil || r.TLS.Version != tls.VersionTLS13 || r.TLS.DidResume ||
 		len(r.Header.Values(callerHeader)) != 1 || !verifiedCaller(r) {
@@ -249,6 +264,17 @@ func (s *invitations) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	if mark != nil {
+		switch action {
+		case "invite_redeem":
+			// Exchange returned only after the pairing snapshot was committed.
+			mark("grant_persisted")
+		case "invite_recover":
+			mark("receipt_found")
+		case "invite_status":
+			mark("status_checked")
+		}
+	}
 	raw, err := json.Marshal(value)
 	if err != nil {
 		code = protocol.ErrIO.Error()
@@ -259,6 +285,9 @@ func (s *invitations) serve(w http.ResponseWriter, r *http.Request) {
 	if _, err = w.Write(raw); err != nil {
 		code = protocol.ErrIO.Error()
 		return
+	}
+	if mark != nil {
+		mark("response_buffered")
 	}
 	code = ""
 }
@@ -280,6 +309,10 @@ func (s *invitations) answer(r *http.Request, peer string) (any, error) {
 		if (s.e.endpoint != nil && !s.e.endpoint.path.Available()) || !s.Accepts(peer, g) {
 			return nil, protocol.ErrAuth
 		}
+		if ep := s.e.endpoint; ep != nil && ep.allowLocal != nil && config.InviteEndpoint(s.e.addr) {
+			// The loopback rehearsal never exports the host or shell name.
+			status.Hostname, status.Shell = "fixture", "synthetic"
+		}
 		return status.peerStatus, nil
 	}
 	secret, ok := strings.CutPrefix(auth, inviteScheme)
@@ -294,7 +327,22 @@ func (s *invitations) answer(r *http.Request, peer string) (any, error) {
 		}
 		defer s.e.leave()
 	}
-	g, err := s.Exchange(i, r.URL.Path == receiptPath)
+	lookup := r.URL.Path == receiptPath
+	var g config.Grant
+	if ep := s.e.endpoint; ep != nil && ep.allowLocal != nil {
+		// Only a disposable field endpoint has a time-bounded pairing phase.
+		path, ok := ep.path.(interface{ pairingWindow() (time.Time, func()) })
+		if !ok {
+			return nil, protocol.ErrAuth
+		}
+		until, granted := path.pairingWindow()
+		g, err = s.ExchangeBefore(r.Context(), until, i, lookup)
+		if err == nil && !lookup && granted != nil {
+			granted()
+		}
+	} else {
+		g, err = s.Exchange(i, lookup)
+	}
 	if err == config.ErrInvite {
 		return nil, protocol.ErrAuth
 	}

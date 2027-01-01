@@ -71,7 +71,7 @@ func gather(ctx context.Context, s *socket, source *observer, proof string) (*ro
 		ice.WithCandidateTypes([]ice.CandidateType{ice.CandidateTypeHost}),
 		ice.WithMulticastDNSMode(ice.MulticastDNSModeDisabled),
 		ice.WithUrls(nil), ice.WithDisableActiveTCP(),
-		ice.WithRemoteIPFilter(func(remote net.IP) bool { return remote.Equal(ip.AsSlice()) }),
+		ice.WithRemoteIPFilter(func(remote net.IP) bool { return remote.Equal(p.Remote.Addr().AsSlice()) }),
 		ice.WithLoggerFactory(&logging.DefaultLoggerFactory{Writer: io.Discard, DefaultLogLevel: logging.LogLevelDisabled}),
 	}
 	if s.observing.Load() {
@@ -79,7 +79,7 @@ func gather(ctx context.Context, s *socket, source *observer, proof string) (*ro
 	}
 	if p.Local != bound {
 		opts = append(opts, ice.WithAddressRewriteRules(ice.AddressRewriteRule{
-			Local: ip.String(), External: []string{ip.String()}, AsCandidateType: ice.CandidateTypeHost,
+			Local: ip.String(), External: []string{p.Local.Addr().String()}, AsCandidateType: ice.CandidateTypeHost,
 			OriginalPort: int(bound.Port()), NewPort: int(p.Local.Port()),
 		}))
 	}
@@ -118,7 +118,7 @@ func matches(c ice.Candidate, a addr) bool {
 
 func (r *round) exchange(offer []byte) ([]byte, error) {
 	p := r.s.policy
-	if len(r.offer) != 0 || r.started || p.valid(time.Now()) != nil {
+	if len(r.offer) != 0 || r.started || r.s.valid(time.Now()) != nil {
 		return nil, errDenied
 	}
 	if !p.Offerer {
@@ -149,7 +149,10 @@ func (r *round) exchange(offer []byte) ([]byte, error) {
 func (r *round) receive(raw, offer []byte) (card, error) {
 	p := r.s.policy
 	if r.standard != nil {
-		return r.standard.accept(p, raw, offer, time.Now())
+		if err := r.s.valid(time.Now()); err != nil {
+			return card{}, err
+		}
+		return r.standard.verifyCard(p, raw, offer, time.Now())
 	}
 	return p.acceptFrom(raw, offer, time.Now(), r.source)
 }
@@ -175,7 +178,13 @@ func (r *round) connect(ctx context.Context, answer []byte) (net.PacketConn, err
 	} else if len(answer) != 0 {
 		return nil, errDenied
 	}
-	if err := p.valid(time.Now()); err != nil {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := s.valid(time.Now()); err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	candidate, err := ice.NewCandidateHost(&ice.CandidateHostConfig{
@@ -206,9 +215,9 @@ func (r *round) connect(ctx context.Context, answer []byte) (net.PacketConn, err
 		endpoint(s.LocalAddr()) != s.bound || s.checks.Load() == 0 || !s.live() {
 		return nil, errDenied
 	}
-	// v4.4.11 may cache the pre-rewrite port in LocalAddr. Both addresses
-	// are pinned to loopback, and the nominated tuple must be the published one.
-	if a := endpoint(c.LocalAddr()); a != s.bound && a != p.Local {
+	// v4.4.11 caches the candidate IP and pre-rewrite port in LocalAddr.
+	// Check the actual bind and published tuple independently above.
+	if a := endpoint(c.LocalAddr()); a != p.Local && (a.Addr() != p.Local.Addr() || a.Port() != s.bound.Port()) {
 		return nil, errDenied
 	}
 	if err := ctx.Err(); err != nil {

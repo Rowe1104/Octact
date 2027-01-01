@@ -81,10 +81,18 @@ func (s *socket) observe(ctx context.Context, o observer) (candidate addr, proof
 type parseBinding func([]byte, [stun.TransactionIDSize]byte, approval) (addr, string, error)
 
 func (s *socket) binding(ctx context.Context, front addr, parse parseBinding) (candidate addr, proof string, err error) {
-	p := s.policy
 	if !fixtureIP(s.bound.Addr()) || endpoint(s.LocalAddr()) != s.bound || s.bound.Port() == 0 ||
-		front.Addr() != s.bound.Addr() || front.Port() == 0 || front == s.bound ||
-		p.validWindow(time.Now()) != nil || s.boundOnce.Load() || s.closed.Load() || !s.observing.CompareAndSwap(false, true) {
+		front.Addr() != s.bound.Addr() || front.Port() == 0 || front == s.bound {
+		return addr{}, "", errDenied
+	}
+	return s.probe(ctx, front, parse)
+}
+
+// The caller checks either the loopback fixture or the explicit service
+// permission. Neither mode can derive a peer destination from the reply.
+func (s *socket) probe(ctx context.Context, front addr, parse parseBinding) (candidate addr, proof string, err error) {
+	p := s.policy
+	if p.validWindow(time.Now()) != nil || s.boundOnce.Load() || s.closed.Load() || !s.observing.CompareAndSwap(false, true) {
 		return addr{}, "", errDenied
 	}
 	if !s.reading.CompareAndSwap(false, true) {

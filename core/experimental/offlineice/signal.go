@@ -88,6 +88,11 @@ func (p approval) acceptFrom(raw, offer []byte, now time.Time, source *observer)
 	if err := p.valid(now); err != nil {
 		return card{}, err
 	}
+	return p.matchCard(raw, offer, source)
+}
+
+// Both paths validate their own endpoint policy before comparing the complete card.
+func (p approval) matchCard(raw, offer []byte, source *observer) (card, error) {
 	if len(raw) == 0 {
 		return card{}, errMissingCard
 	}

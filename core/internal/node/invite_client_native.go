@@ -45,10 +45,32 @@ func (s *invitations) receive(ctx context.Context, i config.Invite, recoverRecei
 		}
 		return protocol.ErrAuth
 	}
+	if ep := s.e.endpoint; ep != nil && ep.trace != nil {
+		ep.trace(inviteOperation(path), "receipt_verified")
+	}
 	if s.Remember(i.Issuer, config.Grant{ID: v.ID, InviteAddresses: i.InviteAddresses, Token: v.Token}) != nil {
+		if ep := s.e.endpoint; ep != nil && ep.trace != nil {
+			ep.trace(inviteOperation(path), "remember_failed")
+		}
 		return protocol.ErrOutcomeUnknown
 	}
+	if ep := s.e.endpoint; ep != nil && ep.trace != nil {
+		ep.trace(inviteOperation(path), "grant_remembered")
+	}
 	return nil
+}
+
+func inviteOperation(path string) string {
+	switch path {
+	case redeemPath:
+		return "invite_redeem"
+	case receiptPath:
+		return "invite_recover"
+	case grantStatusPath:
+		return "invite_status"
+	default:
+		return "unknown"
+	}
 }
 
 func (s *invitations) status(ctx context.Context, issuer string, g config.Grant) (protocol.PeerStatus, error) {
@@ -138,12 +160,35 @@ func (s *invitations) request(req *http.Request, issuer string, addr config.Invi
 	}
 	defer tr.CloseIdleConnections()
 	var sent atomic.Bool
-	req = req.WithContext(httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
-		GotConn: func(httptrace.GotConnInfo) { sent.Store(true) },
-	}))
+	trace := &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { sent.Store(true) }}
+	var mark func(string)
+	if ep := s.e.endpoint; ep != nil && ep.trace != nil {
+		op := inviteOperation(req.URL.Path)
+		mark = func(step string) { ep.trace(op, step) }
+		trace.GotConn = func(info httptrace.GotConnInfo) {
+			sent.Store(true)
+			if stream, ok := info.Conn.(*inviteQUICStream); ok {
+				stream.trace.Store(&mark)
+			}
+			mark("connection_ready")
+		}
+		trace.WroteRequest = func(info httptrace.WroteRequestInfo) {
+			if info.Err == nil {
+				mark("request_written")
+			} else {
+				mark("request_write_failed")
+			}
+		}
+		trace.GotFirstResponseByte = func() { mark("first_response_byte") }
+		mark("request_start")
+	}
+	req = req.WithContext(httptrace.WithClientTrace(ctx, trace))
 	res, err := tr.RoundTrip(req)
 	uncertain := req.URL.Path == redeemPath && sent.Load()
 	if err != nil {
+		if mark != nil {
+			mark(inviteFailureStep(ctx, err))
+		}
 		if uncertain {
 			return protocol.ErrOutcomeUnknown
 		}
@@ -159,7 +204,13 @@ func (s *invitations) request(req *http.Request, issuer string, addr config.Invi
 		return protocol.ErrUnreachable
 	}
 	defer res.Body.Close()
+	if mark != nil {
+		mark("response_headers")
+	}
 	if res.StatusCode == http.StatusUnauthorized {
+		if mark != nil {
+			mark("authorization_denied")
+		}
 		return protocol.ErrAuth
 	}
 	if res.StatusCode == http.StatusNotFound {
@@ -169,10 +220,16 @@ func (s *invitations) request(req *http.Request, issuer string, addr config.Invi
 	raw, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
 	if err != nil || len(raw) > limit || res.StatusCode != http.StatusOK ||
 		!exactHeader(res.Header, "Content-Type", "application/json") || !validInviteReply(raw, dst) {
+		if mark != nil {
+			mark("invalid_or_incomplete_response")
+		}
 		if uncertain {
 			return protocol.ErrOutcomeUnknown
 		}
 		return protocol.ErrIO
+	}
+	if mark != nil {
+		mark("response_checked")
 	}
 	return nil
 }

@@ -3,6 +3,7 @@
 package offlineice
 
 import (
+	"context"
 	"net"
 	"net/netip"
 	"sync"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/pion/stun/v4"
 	"github.com/pion/transport/v5"
+	"octact/core/internal/config"
 )
 
 func udp(a addr) *net.UDPAddr { return net.UDPAddrFromAddrPort(a) }
@@ -64,8 +66,12 @@ func (m oneBinding) GetConn(u string, a net.Addr) (net.PacketConn, error) {
 // the filter. Never learn peer-reflexive destinations from incoming packets.
 type socket struct {
 	net.PacketConn
-	bound                                            addr
-	policy                                           approval
+	bound  addr
+	policy approval
+	// Non-nil only for a separately authorized field path. An invalid
+	// physical binding retires the round, even if the address later returns.
+	permit                                           func() bool
+	window                                           atomic.Pointer[packetWindow]
 	observing, boundOnce, reading, active, closed    atomic.Bool
 	overlaps, rejected, filtered, checks, data, sent atomic.Int64
 	onCheck                                          func()
@@ -74,8 +80,59 @@ type socket struct {
 	buf                                              [65536]byte
 }
 
+// A single UDP reader survives the transition from ICE to pairing and
+// status. Keep the phase that admitted an in-flight snapshot so a transition
+// cannot renew a packet whose original deadline has already passed.
+type packetWindow struct {
+	ctx   context.Context
+	until time.Time
+}
+
+func (w *packetWindow) err() error {
+	if w == nil {
+		return nil
+	}
+	if err := w.ctx.Err(); err != nil {
+		return err
+	}
+	now := time.Now()
+	if d, ok := w.ctx.Deadline(); ok && !now.Before(d) {
+		return context.DeadlineExceeded
+	}
+	if !now.Before(w.until) {
+		return context.DeadlineExceeded
+	}
+	return nil
+}
+
+func (s *socket) withinWindow() bool {
+	return !s.closed.Load() && time.Now().Unix() < s.policy.Until && s.window.Load().err() == nil
+}
+
 func (s *socket) live() bool {
-	return s.active.Load() && !s.closed.Load() && time.Now().Unix() < s.policy.Until
+	w := s.window.Load()
+	return s.active.Load() && s.withinWindow() && (s.permit == nil || s.permit()) &&
+		s.active.Load() && w.err() == nil && s.withinWindow()
+}
+
+func (s *socket) valid(now time.Time) error {
+	if s.permit == nil {
+		return s.policy.valid(now)
+	}
+	if err := s.window.Load().err(); err != nil {
+		return err
+	}
+	if _, _, ok := config.InvitePair(s.policy.Local.String(), s.policy.Remote.String()); !ok {
+		return errDenied
+	}
+	allowed := s.permit()
+	if err := s.window.Load().err(); err != nil {
+		return err
+	}
+	if !allowed {
+		return errDenied
+	}
+	return s.policy.validWindow(time.Now())
 }
 
 func (s *socket) Close() error {
@@ -109,12 +166,16 @@ func (s *socket) ReadFrom(b []byte) (int, net.Addr, error) {
 }
 
 func (s *socket) WriteTo(b []byte, to net.Addr) (int, error) {
+	w := s.window.Load()
 	if !s.live() {
 		return 0, net.ErrClosed
 	}
 	if endpoint(to) != s.policy.Remote || endpoint(s.LocalAddr()) != s.bound {
 		s.rejected.Add(1)
 		return 0, errDenied
+	}
+	if !s.active.Load() || w.err() != nil || !s.withinWindow() {
+		return 0, net.ErrClosed
 	}
 	n, err := s.PacketConn.WriteTo(b, udp(s.policy.Remote))
 	if err == nil {
@@ -126,11 +187,21 @@ func (s *socket) WriteTo(b []byte, to net.Addr) (int, error) {
 	return n, err
 }
 
-func (*socket) RemoteAddr() net.Addr         { return nil }
-func (s *socket) SetReadBuffer(n int) error  { return s.PacketConn.(*net.UDPConn).SetReadBuffer(n) }
-func (s *socket) SetWriteBuffer(n int) error { return s.PacketConn.(*net.UDPConn).SetWriteBuffer(n) }
-func (*socket) Read([]byte) (int, error)     { return 0, errDenied }
-func (*socket) Write([]byte) (int, error)    { return 0, errDenied }
+func (*socket) RemoteAddr() net.Addr { return nil }
+func (s *socket) SetReadBuffer(n int) error {
+	if c, ok := s.PacketConn.(interface{ SetReadBuffer(int) error }); ok {
+		return c.SetReadBuffer(n)
+	}
+	return errDenied
+}
+func (s *socket) SetWriteBuffer(n int) error {
+	if c, ok := s.PacketConn.(interface{ SetWriteBuffer(int) error }); ok {
+		return c.SetWriteBuffer(n)
+	}
+	return errDenied
+}
+func (*socket) Read([]byte) (int, error)  { return 0, errDenied }
+func (*socket) Write([]byte) (int, error) { return 0, errDenied }
 func (*socket) ReadMsgUDP([]byte, []byte) (int, int, int, *net.UDPAddr, error) {
 	return 0, 0, 0, nil, errDenied
 }
@@ -145,3 +216,24 @@ func (s *socket) ReadFromUDP(b []byte) (int, *net.UDPAddr, error) {
 }
 
 func (s *socket) WriteToUDP(b []byte, a *net.UDPAddr) (int, error) { return s.WriteTo(b, a) }
+
+type result struct {
+	Sent, Checks, Data, Filtered, Rejected, Overlap int64
+	Bound, Closed                                   bool
+	Probes                                          int64
+}
+
+func (s *socket) stats() result {
+	return result{
+		Sent: s.sent.Load(), Checks: s.checks.Load(), Data: s.data.Load(), Filtered: s.filtered.Load(),
+		Rejected: s.rejected.Load(), Overlap: s.overlaps.Load(), Bound: s.boundOnce.Load(),
+		Closed: s.closed.Load(), Probes: s.probes.Load(),
+	}
+}
+
+func family(ip netip.Addr) string {
+	if ip.Is6() {
+		return "udp6"
+	}
+	return "udp4"
+}

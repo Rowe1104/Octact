@@ -66,11 +66,6 @@ type start struct {
 	WrongSelf    bool
 	DelayReceipt bool
 }
-type result struct {
-	Sent, Checks, Data, Filtered, Rejected, Overlap int64
-	Bound, Closed                                   bool
-	Probes                                          int64
-}
 type event struct {
 	Stage string
 	Bound addr
@@ -272,24 +267,9 @@ func TestEndpoint(t *testing.T) {
 	}
 }
 
-func (s *socket) stats() result {
-	return result{
-		Sent: s.sent.Load(), Checks: s.checks.Load(), Data: s.data.Load(), Filtered: s.filtered.Load(),
-		Rejected: s.rejected.Load(), Overlap: s.overlaps.Load(), Bound: s.boundOnce.Load(),
-		Closed: s.closed.Load(), Probes: s.probes.Load(),
-	}
-}
-
 type bootstrap struct {
 	Dir string
 	IP  netip.Addr
-}
-
-func family(ip netip.Addr) string {
-	if ip.Is6() {
-		return "udp6"
-	}
-	return "udp4"
 }
 
 type instance struct{ dir, id, token string }
