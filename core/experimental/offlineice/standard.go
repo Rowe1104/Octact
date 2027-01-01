@@ -57,11 +57,19 @@ func prepareStandard(ctx context.Context, s *socket, service standardBinding, ow
 // Accept a single complete XOR-MAPPED-ADDRESS, with or without a final
 // FINGERPRINT. This intentionally narrow profile excludes the signed receipt.
 func parseStandard(raw []byte, tx [stun.TransactionIDSize]byte, _ approval) (addr, string, error) {
+	a, err := parseXOR(raw, tx)
+	if err != nil || !fixtureIP(a.Addr()) {
+		return addr{}, "", errDenied
+	}
+	return a, "", nil
+}
+
+func parseXOR(raw []byte, tx [stun.TransactionIDSize]byte) (addr, error) {
 	m := &stun.Message{Raw: raw}
 	var mapped stun.XORMappedAddress
 	if !stun.IsMessage(raw) || m.Decode() != nil || m.Type != stun.BindingSuccess || m.TransactionID != tx ||
 		mapped.GetFrom(m) != nil {
-		return addr{}, "", errDenied
+		return addr{}, errDenied
 	}
 	fields := []stun.Setter{stun.BindingSuccess, stun.NewTransactionIDSetter(tx), mapped}
 	if m.Contains(stun.AttrFingerprint) {
@@ -69,10 +77,10 @@ func parseStandard(raw []byte, tx [stun.TransactionIDSize]byte, _ approval) (add
 	}
 	canonical, err := stun.Build(fields...)
 	ip, ok := netip.AddrFromSlice(mapped.IP)
-	if err != nil || !ok || !fixtureIP(ip) || mapped.Port == 0 || !bytes.Equal(raw, canonical.Raw) {
-		return addr{}, "", errDenied
+	if err != nil || !ok || mapped.Port == 0 || !bytes.Equal(raw, canonical.Raw) {
+		return addr{}, errDenied
 	}
-	return netip.AddrPortFrom(ip, uint16(mapped.Port)), "", nil
+	return netip.AddrPortFrom(ip, uint16(mapped.Port)), nil
 }
 
 type cardIdentity struct {
@@ -119,6 +127,13 @@ func (id *cardIdentity) sign(raw []byte) []byte {
 }
 
 func (id *cardIdentity) accept(p approval, raw, offer []byte, now time.Time) (card, error) {
+	if err := p.valid(now); err != nil {
+		return card{}, err
+	}
+	return id.verifyCard(p, raw, offer, now)
+}
+
+func (id *cardIdentity) verifyCard(p approval, raw, offer []byte, now time.Time) (card, error) {
 	if len(raw) == 0 {
 		return card{}, errMissingCard
 	}
@@ -129,5 +144,8 @@ func (id *cardIdentity) accept(p approval, raw, offer []byte, now time.Time) (ca
 	if !ed25519.Verify(id.peer, signatureInput(body), raw[:ed25519.SignatureSize]) {
 		return card{}, errDenied
 	}
-	return p.accept(body, offer, now)
+	if p.validWindow(now) != nil {
+		return card{}, errDenied
+	}
+	return p.matchCard(body, offer, nil)
 }
