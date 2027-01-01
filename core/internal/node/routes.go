@@ -358,10 +358,10 @@ func (e *Engine) newPeerClient(h config.Host) *peerClient {
 	if h.LANAddr != "" && e.dialer.LANDial != nil {
 		pc.pools[lan] = pc.pool(lan)
 	}
-	if h.MeshName != "" && h.MeshIP != "" && h.MeshSecret != "" && e.dialer.MeshDial != nil && (e.dialer.MeshEnabled == nil || e.dialer.MeshEnabled()) {
+	if h.MeshName != "" && h.MeshIP != "" && h.MeshSecret != "" && e.dialer.MeshAvailable() {
 		pc.pools[mesh] = pc.pool(mesh)
 	}
-	if e.lan == nil {
+	if e.lan == nil && transport.BuildPolicy.Allows(direct) {
 		pc.pools[direct] = pc.pool(direct)
 	}
 	for p, tr := range pc.pools {

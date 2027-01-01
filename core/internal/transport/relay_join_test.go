@@ -1,3 +1,5 @@
+//go:build !octact_native
+
 package transport
 
 import (

@@ -53,6 +53,9 @@ func TestAllCoolingTriesEarliestDeadline(t *testing.T) {
 }
 
 func TestUpgradeRetriesAndPrioritizesControl(t *testing.T) {
+	if NativeOnly {
+		t.Skip("legacy QUIC upgrade is excluded from octact_native")
+	}
 	a, _, _ := launch(t)
 	b, _, _ := launch(t)
 	var attempts atomic.Int32

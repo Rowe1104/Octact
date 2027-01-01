@@ -38,7 +38,7 @@ func publicAddress(ip netip.Addr) bool {
 // ResolvePublic has no system resolver fallback, no redirects and no proxy.
 // Each answer is scoped to this attempt. No cache survives a network change.
 func ResolvePublic(ctx context.Context, n ports.Network, host string, v6 bool) ([]netip.Addr, error) {
-	if n == nil || !trustedPublic(host) {
+	if BuildPolicy != Legacy || n == nil || !trustedPublic(host) {
 		return nil, net.ErrClosed
 	}
 	typ := dnsmessage.TypeA
