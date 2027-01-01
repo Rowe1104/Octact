@@ -629,7 +629,7 @@ func (e *Engine) handlePeer(w http.ResponseWriter, r *http.Request) {
 		if verifiedCaller(r) {
 			w.Header().Set(syncHeader, "1")
 		}
-		w.Header().Set(featureHeader, "direct-1 blocks-1")
+		advertiseCapabilities(w.Header(), transport.Legacy)
 		e.handlePeerStatus(w, r)
 	case r.Method == "POST" && strings.HasPrefix(r.URL.Path, "/v2/rpc/"):
 		e.handlePeerRPC(w, r)
@@ -861,10 +861,12 @@ func (pc *peerClient) probeStatus(parent context.Context, deadline time.Time, na
 			retire()
 			cancel()
 			if parent.Err() != nil || pc.dialCtx.Err() != nil {
+				observeStatus(t, p, pathStart, pathFailed)
 				break
 			}
 			if err != nil {
 				deadline = deadline.Add(min(time.Since(pathStart), meshPrimeBudget))
+				observeStatus(t, p, pathStart, pathFailed)
 				pc.failed(p, statusProbe, true)
 				continue
 			}
@@ -889,6 +891,18 @@ func (pc *peerClient) probeStatus(parent context.Context, deadline time.Time, na
 		if t != nil {
 			wire = traceRequest(wire, t)
 		}
+		// Keep the inline sockets private until the status identity is verified.
+		var link *inlineOffer
+		if p == mesh && e.networkPort() != nil {
+			t.Mark("offer")
+			link = pc.offerLinks(wire)
+			defer func() {
+				if link != nil {
+					link.set.Close()
+				}
+			}()
+			t.Mark("offered")
+		}
 		res, used, err := pc.send(wire, p)
 		if t != nil {
 			end := time.Now()
@@ -898,6 +912,7 @@ func (pc *peerClient) probeStatus(parent context.Context, deadline time.Time, na
 			}
 		}
 		if errors.Is(err, errAuth) {
+			observeStatus(t, p, pathStart, pathRejected)
 			stop()
 			return Status{}, "", errAuth
 		}
@@ -916,30 +931,37 @@ func (pc *peerClient) probeStatus(parent context.Context, deadline time.Time, na
 				}
 			}
 			if valid && e.lan != nil && !validStatusText(status.Name, status.Hostname, status.OS, status.Arch, status.Shell, status.Version, status.MeshIP) {
+				observeStatus(t, p, pathStart, pathFailed)
 				stop()
 				return Status{}, "", protocol.ErrEncoding
 			}
 			if valid && status.NodeID != h.NodeID {
 				t.Mark("mismatch")
+				observeStatus(t, p, pathStart, pathRejected)
 				stop()
 				return Status{}, "", errAuth
 			}
 			if valid && trial.Err() == nil {
 				t.Mark("verified")
+				observeStatus(t, p, pathStart, pathVerified)
 				bits = res.Header.Get(terminalHeader)
 				stop()
 				pc.success(p, statusProbe, time.Since(start), 0)
 				// Never trust a peer's claims about the caller's connection.
 				status.connectionInfo = sample.result(pc)
-				if res.Header.Get(featureHeader) == "direct-1 blocks-1" {
-					pc.blocks.Store(true)
-					if e.networkPort() != nil {
-						pc.tryDirect(p, local, remote)
-					}
+				caps := statusCapabilities(res.Header, transport.Legacy)
+				pc.blocks.Store(caps.blocks)
+				pc.delta.Store(caps.sync)
+				if caps.upgrade && link != nil {
+					pc.acceptLinks(link, res.Header)
+					link = nil // acceptLinks takes ownership
+				} else if caps.upgrade && e.networkPort() != nil {
+					pc.tryDirect(p, local, remote)
 				}
 				return status, p.String(), nil
 			}
 		}
+		observeStatus(t, p, pathStart, pathFailed)
 		stop()
 		if parent.Err() != nil {
 			break
