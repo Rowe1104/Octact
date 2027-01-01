@@ -192,7 +192,7 @@ func TestSync2WholeDigest(t *testing.T) {
 	_, b, _ := stores(t)
 	o := original
 	o.Version.SHA256[0] ^= 1
-	_, err := b.Open(ctx, o.Binding, o, pagesFor(a, original))
+	_, err := receiverFor(b).Open(ctx, o.Binding, o, pagesFor(a, original))
 	must(t, err)
 	r := Receiver{PlanStore: b}
 	s := inconsistentSource{a, original, o}

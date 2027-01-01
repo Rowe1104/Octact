@@ -3,6 +3,7 @@
 package syncdisk
 
 import (
+	"encoding/binary"
 	"errors"
 	"os"
 	"path/filepath"
@@ -13,9 +14,17 @@ import (
 type Disk struct{}
 
 func (Disk) TryLock(f *os.File) (bool, error) {
-	// Lock beyond the bounded record so concurrent readers can still scan it.
+	return tryLock(f, windows.LOCKFILE_EXCLUSIVE_LOCK)
+}
+
+func (Disk) TryReadLock(f *os.File) (bool, error) {
+	return tryLock(f, 0)
+}
+
+func tryLock(f *os.File, mode uint32) (bool, error) {
+	// Lock beyond the bounded record or receiver manifest to allow reads.
 	ov := windows.Overlapped{Offset: 1 << 30}
-	err := windows.LockFileEx(windows.Handle(f.Fd()), windows.LOCKFILE_EXCLUSIVE_LOCK|windows.LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &ov)
+	err := windows.LockFileEx(windows.Handle(f.Fd()), mode|windows.LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &ov)
 	if errors.Is(err, windows.ERROR_LOCK_VIOLATION) {
 		return false, nil
 	}
@@ -66,4 +75,17 @@ func (Disk) Space(dir string) (uint64, uint64, error) {
 	var available, total uint64
 	err = windows.GetDiskFreeSpaceEx(name, &available, &total, nil)
 	return available, total, err
+}
+
+func (Disk) Allocated(f *os.File) (uint64, error) {
+	// FILE_STANDARD_INFO starts with AllocationSize (LARGE_INTEGER).
+	var info [24]byte
+	if err := windows.GetFileInformationByHandleEx(windows.Handle(f.Fd()), windows.FileStandardInfo, &info[0], uint32(len(info))); err != nil {
+		return 0, err
+	}
+	n := binary.LittleEndian.Uint64(info[:])
+	if int64(n) < 0 {
+		return 0, os.ErrInvalid
+	}
+	return n, nil
 }

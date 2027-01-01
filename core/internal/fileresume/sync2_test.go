@@ -18,6 +18,8 @@ import (
 	"time"
 )
 
+func receiverFor(b PlanStore) Receiver { return Receiver{PlanStore: b} }
+
 func privateFile(t *testing.T, b PlanStore, i int64, name string) string {
 	t.Helper()
 	root, err := b.root(false)
@@ -55,7 +57,7 @@ func TestSync2Child(t *testing.T) {
 	if snapshot.Offer != o {
 		t.Fatal("sender restart")
 	}
-	_, err = c.Receiver.Open(t.Context(), o.Binding, o, pagesFor(c.Sender, o))
+	_, err = receiverFor(c.Receiver).Open(t.Context(), o.Binding, o, pagesFor(c.Sender, o))
 	if errors.Is(err, ErrBusy) {
 		os.Exit(24)
 	}
@@ -85,7 +87,7 @@ func restartOpen(t *testing.T, a, b PlanStore, o Offer) {
 	}
 	q, err := b.Query(t.Context(), o.Binding, o.ID)
 	must(t, err)
-	again, err := b.Open(t.Context(), o.Binding, o, nil)
+	again, err := receiverFor(b).Open(t.Context(), o.Binding, o, nil)
 	must(t, err)
 	if q.Offer != o || q.Phase != Opened || !reflect.DeepEqual(q, again) {
 		t.Fatal("replay changed record")
@@ -155,11 +157,11 @@ func TestSync2RestartAndBinding(t *testing.T) {
 	} {
 		x := o
 		mutate(&x)
-		if _, err := b.Open(ctx, x.Binding, x, nil); !errors.Is(err, ErrBinding) {
+		if _, err := receiverFor(b).Open(ctx, x.Binding, x, nil); !errors.Is(err, ErrBinding) {
 			t.Fatalf("conflict %d: %v", i, err)
 		}
 		if x.Binding != o.Binding {
-			if _, err := b.Open(ctx, x.Binding, o, nil); !errors.Is(err, ErrBinding) {
+			if _, err := receiverFor(b).Open(ctx, x.Binding, o, nil); !errors.Is(err, ErrBinding) {
 				t.Fatal(err)
 			}
 			if _, err := b.Query(ctx, x.Binding, x.ID); !errors.Is(err, ErrBinding) {
@@ -172,7 +174,7 @@ func TestSync2RestartAndBinding(t *testing.T) {
 	}
 	x := o
 	x.ID[0]++
-	if _, err := b.Open(ctx, x.Binding, x, pagesFor(a, o)); !errors.Is(err, ErrBusy) {
+	if _, err := receiverFor(b).Open(ctx, x.Binding, x, pagesFor(a, o)); !errors.Is(err, ErrBusy) {
 		t.Fatal(err)
 	}
 	checkFile(t, dst, "old")
@@ -180,7 +182,7 @@ func TestSync2RestartAndBinding(t *testing.T) {
 	if _, err := b.Query(ctx, o.Binding, o.ID); !errors.Is(err, ErrTarget) {
 		t.Fatal(err)
 	}
-	if _, err := b.Open(ctx, o.Binding, o, nil); !errors.Is(err, ErrTarget) {
+	if _, err := receiverFor(b).Open(ctx, o.Binding, o, nil); !errors.Is(err, ErrTarget) {
 		t.Fatal(err)
 	}
 	checkFile(t, dst, "bad")
@@ -196,7 +198,7 @@ func TestSync2ChangesAndCorruption(t *testing.T) {
 				must(t, os.WriteFile(dst, []byte("old"), 0600))
 			}
 			ctx := t.Context()
-			_, err := b.Open(ctx, o.Binding, o, pagesFor(a, o))
+			_, err := receiverFor(b).Open(ctx, o.Binding, o, pagesFor(a, o))
 			must(t, err)
 			path := privateFile(t, b, 0, "pages")
 			want := ErrIntegrity
@@ -247,12 +249,12 @@ func TestSync2Aliases(t *testing.T) {
 	src := filepath.Join(a.Root, o.Source)
 	ctx := t.Context()
 	must(t, os.Link(src, dst))
-	if _, err := b.Open(ctx, o.Binding, o, pagesFor(a, o)); !errors.Is(err, ErrTarget) {
+	if _, err := receiverFor(b).Open(ctx, o.Binding, o, pagesFor(a, o)); !errors.Is(err, ErrTarget) {
 		t.Fatal(err)
 	}
 	must(t, os.Remove(dst))
 	if os.Symlink(src, dst) == nil {
-		if _, err := b.Open(ctx, o.Binding, o, pagesFor(a, o)); !errors.Is(err, ErrTarget) {
+		if _, err := receiverFor(b).Open(ctx, o.Binding, o, pagesFor(a, o)); !errors.Is(err, ErrTarget) {
 			t.Fatal(err)
 		}
 		must(t, os.Remove(dst))
@@ -260,18 +262,18 @@ func TestSync2Aliases(t *testing.T) {
 	for _, name := range []string{"../x", "d/../y", "/x", "z//x", "a\\b", "x:stream", "z. ", ".OCTACT-RESUME-1/data", "\xff", "\uFFFD"} {
 		x := o
 		x.Target = name
-		if _, err := b.Open(ctx, x.Binding, x, pagesFor(a, o)); !errors.Is(err, ErrBinding) {
+		if _, err := receiverFor(b).Open(ctx, x.Binding, x, pagesFor(a, o)); !errors.Is(err, ErrBinding) {
 			t.Fatal(name, err)
 		}
 	}
 	must(t, os.WriteFile(dst, []byte("old"), 0600))
 	must(t, os.Link(dst, filepath.Join(b.Root, "alias")))
-	_, err := b.Open(ctx, o.Binding, o, pagesFor(a, o))
+	_, err := receiverFor(b).Open(ctx, o.Binding, o, pagesFor(a, o))
 	must(t, err)
 	x := o
 	x.ID[0]++
 	x.Target = "alias"
-	if _, err := b.Open(ctx, x.Binding, x, pagesFor(a, o)); !errors.Is(err, ErrBusy) {
+	if _, err := receiverFor(b).Open(ctx, x.Binding, x, pagesFor(a, o)); !errors.Is(err, ErrBusy) {
 		t.Fatal(err)
 	}
 	checkFile(t, src, "source")
@@ -286,11 +288,11 @@ func TestSync2OpenDuringChange(t *testing.T) {
 			must(t, os.WriteFile(dst, []byte("old"), 0600))
 			x := o
 			x.Replace = false
-			if _, err := b.Open(t.Context(), x.Binding, x, nil); !errors.Is(err, ErrTarget) {
+			if _, err := receiverFor(b).Open(t.Context(), x.Binding, x, nil); !errors.Is(err, ErrTarget) {
 				t.Fatal("missing overwrite permission", err)
 			}
 		}
-		_, err := b.Open(t.Context(), o.Binding, o, func(ctx context.Context, i int64) ([]byte, error) {
+		_, err := receiverFor(b).Open(t.Context(), o.Binding, o, func(ctx context.Context, i int64) ([]byte, error) {
 			if existing {
 				rewrite(t, dst, "new")
 			} else {
@@ -311,17 +313,18 @@ func TestSync2OpenDuringChange(t *testing.T) {
 func TestSync2JournalHole(t *testing.T) {
 	a, b, o := planned(t)
 	ctx := t.Context()
-	_, err := b.Open(ctx, o.Binding, o, pagesFor(a, o))
+	_, err := receiverFor(b).Open(ctx, o.Binding, o, pagesFor(a, o))
 	must(t, err)
 	x := o
 	x.ID[0]++
 	x.Target = "another"
-	_, err = b.Open(ctx, x.Binding, x, pagesFor(a, o))
+	_, err = receiverFor(b).Open(ctx, x.Binding, x, pagesFor(a, o))
 	must(t, err)
+	must(t, receiverFor(b).Cancel(ctx, o.Binding, o))
 	y := x
 	y.ID[0]++
 	y.Target = "last"
-	_, err = b.Open(ctx, y.Binding, y, pagesFor(a, o))
+	_, err = receiverFor(b).Open(ctx, y.Binding, y, pagesFor(a, o))
 	must(t, err)
 	must(t, os.Remove(filepath.Join(b.Root, slot(0))))
 	for i := 0; i < 2; i++ {
@@ -331,7 +334,7 @@ func TestSync2JournalHole(t *testing.T) {
 		if _, err := b.Query(ctx, y.Binding, y.ID); !errors.Is(err, ErrIntegrity) {
 			t.Fatal("journal corruption reported as absence", err)
 		}
-		if _, err := b.Open(ctx, o.Binding, o, pagesFor(a, o)); !errors.Is(err, ErrIntegrity) {
+		if _, err := receiverFor(b).Open(ctx, o.Binding, o, pagesFor(a, o)); !errors.Is(err, ErrIntegrity) {
 			t.Fatal("reused missing slot", err)
 		}
 	}
@@ -345,7 +348,7 @@ func TestSync2Concurrent(t *testing.T) {
 	started, release := make(chan struct{}), make(chan struct{})
 	blocked := make(chan error, 1)
 	go func() {
-		_, err := b.Open(ctx, o.Binding, o, func(ctx context.Context, i int64) ([]byte, error) {
+		_, err := receiverFor(b).Open(ctx, o.Binding, o, func(ctx context.Context, i int64) ([]byte, error) {
 			close(started)
 			select {
 			case <-release:
@@ -374,7 +377,7 @@ func TestSync2Concurrent(t *testing.T) {
 			if i%2 == 1 {
 				y.Target = "e\u0301"
 			}
-			_, err := b.Open(ctx, y.Binding, y, next)
+			_, err := receiverFor(b).Open(ctx, y.Binding, y, next)
 			results <- err
 		})
 	}
@@ -391,12 +394,15 @@ func TestSync2Concurrent(t *testing.T) {
 	if wins != 1 {
 		t.Fatal(wins)
 	}
-	_, err := b.Open(ctx, o.Binding, o, next)
+	if _, err := receiverFor(b).Open(ctx, o.Binding, o, next); !errors.Is(err, ErrBusy) {
+		t.Fatal("both reservations in use", err)
+	}
+	close(release)
+	must(t, <-blocked)
+	_, err := receiverFor(b).Open(ctx, o.Binding, o, nil)
 	must(t, err)
 	_, err = b.Query(ctx, o.Binding, o.ID)
 	must(t, err)
-	close(release)
-	must(t, <-blocked)
 	if _, err := os.Lstat(filepath.Join(b.Root, slot(2))); !os.IsNotExist(err) {
 		t.Fatal("duplicate publication", err)
 	}
@@ -419,24 +425,24 @@ func TestSync2Failures(t *testing.T) {
 		func(context.Context, int64) ([]byte, error) { return make([]byte, pageBytes+1), nil },
 		func(context.Context, int64) ([]byte, error) { return make([]byte, 32), nil },
 	} {
-		if _, err := b.Open(ctx, o.Binding, o, next); err == nil {
+		if _, err := receiverFor(b).Open(ctx, o.Binding, o, next); err == nil {
 			t.Fatal("accepted invalid pages")
 		}
 	}
 	paused, cancel := context.WithCancel(ctx)
-	_, err := b.Open(paused, o.Binding, o, func(_ context.Context, i int64) ([]byte, error) { cancel(); return pagesFor(a, o)(ctx, i) })
+	_, err := receiverFor(b).Open(paused, o.Binding, o, func(_ context.Context, i int64) ([]byte, error) { cancel(); return pagesFor(a, o)(ctx, i) })
 	if !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
 	}
 	// Force a real exclusive-create error after the pages have been written.
 	var foreign string
-	_, err = b.Open(ctx, o.Binding, o, func(ctx context.Context, i int64) ([]byte, error) {
+	_, err = receiverFor(b).Open(ctx, o.Binding, o, func(ctx context.Context, i int64) ([]byte, error) {
 		entries, err := os.ReadDir(filepath.Join(b.Root, planDir))
 		must(t, err)
-		if len(entries) != 1 {
+		if len(entries) != 2 || entries[0].Name() != "accounting.lock" {
 			t.Fatal("unexpected leftovers")
 		}
-		foreign = filepath.Join(b.Root, planDir, entries[0].Name(), "record")
+		foreign = filepath.Join(b.Root, planDir, entries[1].Name(), "record")
 		must(t, os.WriteFile(foreign, []byte("foreign"), 0600))
 		return pagesFor(a, o)(ctx, i)
 	})
@@ -452,13 +458,17 @@ func TestSync2Failures(t *testing.T) {
 	if len(entries) != 1 || entries[0].Name() != "record" {
 		t.Fatal("owned temporary files left behind")
 	}
+	if _, err = receiverFor(b).Usage(ctx); !errors.Is(err, ErrIntegrity) {
+		t.Fatal("unpublished record ignored", err)
+	}
+	_, b, _ = stores(t)
 	x := o
 	x.Version.Size = math.MaxInt64
-	_, err = b.Open(ctx, x.Binding, x, func(context.Context, int64) ([]byte, error) { return nil, fail })
-	if !errors.Is(err, fail) {
+	_, err = receiverFor(b).Open(ctx, x.Binding, x, func(context.Context, int64) ([]byte, error) { t.Fatal("oversize requested page"); return nil, fail })
+	if !errors.Is(err, ErrSpace) {
 		t.Fatal(err)
 	}
-	_, err = b.Open(ctx, o.Binding, o, pagesFor(a, o))
+	_, err = receiverFor(b).Open(ctx, o.Binding, o, pagesFor(a, o))
 	must(t, err)
 }
 
@@ -475,7 +485,7 @@ func TestSync2Unauthenticated(t *testing.T) {
 	_, _, o := planned(t)
 	stale := o.Binding
 	stale.Generation++
-	if _, err := b.Open(t.Context(), stale, o, nil); !errors.Is(err, ErrBinding) {
+	if _, err := receiverFor(b).Open(t.Context(), stale, o, nil); !errors.Is(err, ErrBinding) {
 		t.Fatal(err)
 	}
 	for _, store := range []PlanStore{a, b} {
@@ -496,14 +506,14 @@ func TestSync2LinkBoundaries(t *testing.T) {
 	}
 	outside := directory(t)
 	symlink(outside, filepath.Join(b.Root, planDir))
-	if _, err := b.Open(ctx, o.Binding, o, pagesFor(a, o)); !errors.Is(err, ErrIntegrity) {
+	if _, err := receiverFor(b).Open(ctx, o.Binding, o, pagesFor(a, o)); !errors.Is(err, ErrIntegrity) {
 		t.Fatal("accepted private directory link", err)
 	}
 	must(t, os.Remove(filepath.Join(b.Root, planDir)))
 	symlink(outside, filepath.Join(b.Root, "linked"))
 	x := o
 	x.Target = "linked/target"
-	if _, err := b.Open(ctx, x.Binding, x, pagesFor(a, o)); !errors.Is(err, ErrBinding) {
+	if _, err := receiverFor(b).Open(ctx, x.Binding, x, pagesFor(a, o)); !errors.Is(err, ErrBinding) {
 		t.Fatal("accepted linked parent", err)
 	}
 	src := filepath.Join(a.Root, o.Source)
@@ -526,10 +536,10 @@ func TestSync2ReplacedStaging(t *testing.T) {
 	a, b, o := planned(t)
 	var path string
 	var renameErr error
-	_, err := b.Open(t.Context(), o.Binding, o, func(ctx context.Context, i int64) ([]byte, error) {
+	_, err := receiverFor(b).Open(t.Context(), o.Binding, o, func(ctx context.Context, i int64) ([]byte, error) {
 		entries, err := os.ReadDir(filepath.Join(b.Root, planDir))
 		must(t, err)
-		path = filepath.Join(b.Root, planDir, entries[0].Name(), "pages")
+		path = filepath.Join(b.Root, planDir, entries[1].Name(), "pages")
 		if renameErr = os.Rename(path, path+".moved"); renameErr != nil {
 			return nil, renameErr
 		}
@@ -551,7 +561,7 @@ func TestSync2ReplacedStaging(t *testing.T) {
 func TestSync2ReplacedRoot(t *testing.T) {
 	a, b, o := planned(t)
 	var renameErr error
-	_, err := b.Open(t.Context(), o.Binding, o, func(ctx context.Context, i int64) ([]byte, error) {
+	_, err := receiverFor(b).Open(t.Context(), o.Binding, o, func(ctx context.Context, i int64) ([]byte, error) {
 		if renameErr = os.Rename(b.Root, b.Root+".moved"); renameErr != nil {
 			return nil, renameErr
 		}

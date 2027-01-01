@@ -318,7 +318,7 @@ func (s PlanStore) scanRecords(ctx context.Context, root *os.Root, b Binding, id
 			if err != nil {
 				return record{}, err
 			}
-			if p.Phase == Cancelled || p.Phase == Committed {
+			if p.released() {
 				continue
 			}
 			if err := other.distinct(root, *add); err != nil {

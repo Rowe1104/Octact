@@ -44,7 +44,7 @@ func (r record) finalStatus(p progress) (PlanStatus, error) {
 			ID: r.Offer.ID, Plan: p.Plan, Target: p.Staged, FileID: p.DataID,
 			Blocks: p.Through, RepairedBytes: p.RepairedBytes,
 		}
-	case Cancelled, Cancelling, Unpublished:
+	case Cancelled, Cancelling, Unpublished, Expired:
 	default:
 		return PlanStatus{}, ErrUnknown
 	}
@@ -158,7 +158,7 @@ func (t *receiveTask) publish(ctx context.Context, source Source) error {
 	if err := checkSender(ctx, t.Offer.Binding, t.Offer, source); err != nil {
 		return err
 	}
-	if err := t.space(0); err != nil {
+	if err := t.space(ctx); err != nil {
 		return err
 	}
 	if err := t.evidence(ctx, false); err != nil {

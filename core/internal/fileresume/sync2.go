@@ -74,7 +74,7 @@ func (s PlanStore) Plan(ctx context.Context, b Binding, files Files) (PlanStatus
 // Open checks the authenticated binding and imports a manifest at the
 // receiver. Exact retries fetch no pages. The receiver need not have access
 // to the sender's filesystem.
-func (s PlanStore) Open(ctx context.Context, b Binding, o Offer, next PageSource) (PlanStatus, error) {
+func (s Receiver) Open(ctx context.Context, b Binding, o Offer, next PageSource) (PlanStatus, error) {
 	if err := ctx.Err(); err != nil {
 		return PlanStatus{}, err
 	}
@@ -89,12 +89,12 @@ func (s PlanStore) Open(ctx context.Context, b Binding, o Offer, next PageSource
 	r := record{PlanStatus: PlanStatus{Phase: Opened, Offer: o}}
 	existing, err := s.scanRecords(ctx, root, b, o.ID, &r)
 	if err == nil {
-		return s.verify(ctx, root, existing)
+		return openedStatus(s.verify(ctx, root, existing))
 	}
 	if !errors.Is(err, ErrNoPlan) {
 		return PlanStatus{}, err
 	}
-	return s.stage(ctx, root, r, func(t *staging, r *record) error {
+	return openedStatus(s.stage(ctx, root, r, func(t *staging, r *record) error {
 		if err := s.target(ctx, t.root, r, t); err != nil {
 			return err
 		}
@@ -115,8 +115,15 @@ func (s PlanStore) Open(ctx context.Context, b Binding, o Offer, next PageSource
 		if err = s.target(ctx, t.root, r, nil); err != nil {
 			return err
 		}
-		return r.initReceiver(t)
-	})
+		return r.initReceiver(t, s.clock())
+	}))
+}
+
+func openedStatus(st PlanStatus, err error) (PlanStatus, error) {
+	if st.Phase == Expired {
+		return PlanStatus{}, ErrUnknown
+	}
+	return st, err
 }
 
 // Query requires a fresh authenticated binding. It rechecks disk contents,
@@ -171,12 +178,31 @@ func (s PlanStore) Page(ctx context.Context, b Binding, id [16]byte, index int64
 			return nil, ErrState
 		}
 	}
-	f, err := r.pages(root)
+	f, err := r.readPages(ctx, root)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
 	return r.Offer.readPage(f, index, make([]byte, pageBytes+32))
+}
+
+// Read-only receiver lookups do not hold the transfer lock. Hold a shared
+// manifest lock through the lookup and recheck the phase after acquiring
+// it. Once cleanup fences new readers it can drain existing ones safely.
+func (r record) readPages(ctx context.Context, root *os.Root) (*os.File, error) {
+	f, err := r.pages(root)
+	if err != nil || r.Phase == Planned {
+		return f, err
+	}
+	ok, err := r.disk.TryReadLock(f)
+	if err != nil || !ok {
+		return nil, errors.Join(ErrBusy, err, f.Close())
+	}
+	p, err := r.sharedProgress(ctx, root)
+	if err != nil || !p.active() {
+		return nil, errors.Join(ErrState, err, f.Close())
+	}
+	return f, nil
 }
 
 func (r record) verifyPages(ctx context.Context, root *os.Root) error {
@@ -197,10 +223,10 @@ func (s PlanStore) verify(ctx context.Context, root *os.Root, r record) (PlanSta
 			return r.finalStatus(p)
 		}
 	}
-	if err := r.verifyPages(ctx, root); err != nil {
-		return PlanStatus{}, err
-	}
 	if r.Phase == Planned {
+		if err := r.verifyPages(ctx, root); err != nil {
+			return PlanStatus{}, err
+		}
 		t := task{req: Request{Source: filepath.Join(root.Name(), filepath.FromSlash(r.Offer.Source))}}
 		src, err := t.source()
 		if err != nil {
@@ -210,8 +236,17 @@ func (s PlanStore) verify(ctx context.Context, root *os.Root, r record) (PlanSta
 		if err := r.checkSource(ctx, root, src); err != nil {
 			return PlanStatus{}, err
 		}
-	} else if err := s.target(ctx, root, &r, nil); err != nil {
-		return PlanStatus{}, err
+	} else {
+		pages, err := r.readPages(ctx, root)
+		if err != nil {
+			return PlanStatus{}, err
+		}
+		if err = r.Offer.verifyManifest(ctx, pages); err == nil {
+			err = s.target(ctx, root, &r, nil)
+		}
+		if err = errors.Join(err, pages.Close()); err != nil {
+			return PlanStatus{}, err
+		}
 	}
 	return r.PlanStatus, nil
 }

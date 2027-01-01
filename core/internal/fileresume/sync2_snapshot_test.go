@@ -30,7 +30,7 @@ func TestSync2SnapshotReplacement(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Windows can deny rename while the old snapshot is open")
 	}
-	for _, op := range []string{"query", "open", "page", "busy", "corrupt", "extra link"} {
+	for _, op := range []string{"query", "open", "page", "usage", "busy", "corrupt", "extra link"} {
 		t.Run(op, func(t *testing.T) {
 			ctx := t.Context()
 			a, r, o := opened(t, 9, false)
@@ -42,7 +42,13 @@ func TestSync2SnapshotReplacement(t *testing.T) {
 					return
 				}
 				writes++
-				if writes == 1 {
+				if op == "usage" {
+					// A writer already holding the task lock can publish a
+					// checkpoint while another process rebuilds accounting.
+					must(t, r.run(ctx, o.Binding, o, func(task *receiveTask) error {
+						return task.persist(ctx)
+					}))
+				} else if writes == 1 {
 					must(t, r.Transfer(ctx, o.Binding, o, a, nil))
 				} else {
 					must(t, r.Prepare(ctx, o.Binding, o, a))
@@ -60,7 +66,9 @@ func TestSync2SnapshotReplacement(t *testing.T) {
 				x := o
 				x.ID[0] ^= 1
 				x.Target = "另一目标 + Ω"
-				_, err = reader.Open(ctx, x.Binding, x, pagesFor(a, o))
+				_, err = receiverFor(reader).Open(ctx, x.Binding, x, pagesFor(a, o))
+			case "usage":
+				_, err = receiverFor(reader).Usage(ctx)
 			case "page":
 				_, err = reader.Page(ctx, o.Binding, o.ID, 0)
 			default:
