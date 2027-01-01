@@ -40,3 +40,17 @@ runs:
         CGO_ENABLED: '1'
       shell: bash
       run: go test -mod=readonly -count=1 -race ./...
+    - name: Check isolated ICE on both loopback families
+      shell: bash
+      env:
+        CGO_ENABLED: '1'
+        GOWORK: 'off'
+        GORACE: atexit_sleep_ms=0
+      run: |
+        tags=octact_native,octact_ice_lab
+        (cd core/experimental/offlineice && go mod download && git diff --exit-code -- go.mod go.sum)
+        export GOPROXY=off GOFLAGS=-mod=readonly
+        go test -race -tags="$tags" -count=1 -run '^TestField' ./core/internal/{audit,config,node,transport} ./platform/p3field
+        cd core/experimental/offlineice
+        go vet -tags="$tags" ./...
+        go test -race -tags="$tags" -count=1 -timeout=6m ./...
