@@ -403,7 +403,7 @@ func Open(fs Files, dir string) (*Store, error) {
 }
 
 func (s *Store) Close() error {
-	s.closePairings()
+	s.pairings.close(s)
 	return s.lock.Close()
 }
 

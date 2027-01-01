@@ -4,4 +4,4 @@ package config
 
 type pairingSlot struct{}
 
-func (*Store) closePairings() {}
+func (*pairingSlot) close(*Store) {}

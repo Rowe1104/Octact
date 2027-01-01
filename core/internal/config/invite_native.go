@@ -138,10 +138,10 @@ type pairingSlot struct {
 	closed bool
 }
 
-func (s *Store) closePairings() {
+func (slot *pairingSlot) close(s *Store) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.pairings = pairingSlot{closed: true}
+	*slot = pairingSlot{closed: true}
 }
 
 // Pairings shares Store.mu with reset_token. Only the listening node opens it
