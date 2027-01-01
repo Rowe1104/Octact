@@ -34,7 +34,7 @@ type execTestHost struct {
 }
 
 func (h execTestHost) Exec(ctx context.Context, req ports.ExecRequest) (ports.ExecResult, error) {
-	if req.MaxOut != maxExecOutputBytes {
+	if req.MaxOut != maxExecOutputBytes+3 {
 		return ports.ExecResult{}, protocol.ErrLimit
 	}
 	switch req.Command {
@@ -50,7 +50,7 @@ func (h execTestHost) Exec(ctx context.Context, req ports.ExecRequest) (ports.Ex
 		// Fill both streams exactly, including characters escaped by both JSON layers.
 		full := func(tag, tail string) []byte {
 			prefix := h.label + tag + "\"\n"
-			return []byte(prefix + strings.Repeat("&", req.MaxOut-len(prefix)-len(tail)) + tail)
+			return []byte(prefix + strings.Repeat("&", maxExecOutputBytes-len(prefix)-len(tail)) + tail)
 		}
 		return ports.ExecResult{ExitCode: 7, Stdout: full("private-out", "中"), Stderr: full("private-err", "🐙")}, nil
 	case "private-expand":
@@ -58,12 +58,25 @@ func (h execTestHost) Exec(ctx context.Context, req ports.ExecRequest) (ports.Ex
 		// across the UTF-8 boundary in each stream.
 		wide := func(ch, tail string) []byte {
 			raw := []byte{0xff, 0xfe}
-			for _, u := range utf16.Encode([]rune(h.label + strings.Repeat(ch, req.MaxOut/3-1) + tail)) {
+			for _, u := range utf16.Encode([]rune(h.label + strings.Repeat(ch, maxExecOutputBytes/3-1) + tail)) {
 				raw = binary.LittleEndian.AppendUint16(raw, u)
 			}
 			return raw
 		}
 		return ports.ExecResult{ExitCode: 8, Stdout: wide("文", "中"), Stderr: wide("字", "🐙")}, nil
+	case "private-aligned", "private-split":
+		// A 524286-byte control and the same prefix cut two bytes into
+		// the next rune at 524288. Both streams report truncation.
+		n := maxExecOutputBytes / 3
+		if req.Command == "private-aligned" {
+			req.MaxOut = n * 3
+		}
+		host := cappedExecHost{stdout: strings.Repeat("文", n+1), stderr: strings.Repeat("字", n+1)}
+		return host.Exec(ctx, req)
+	case "private-gb":
+		// GB18030 路 repeated, then 涓汉. Only the last byte rules out UTF-8.
+		raw := strings.Repeat("\xc2\xb7", maxExecOutputBytes/2-1) + "\xe4\xb8\xba\xba"
+		return cappedExecHost{stdout: raw, stderr: raw}.Exec(ctx, req)
 	case "output":
 		return ports.ExecResult{Stdout: bytes.Repeat([]byte("x"), req.MaxOut), Truncated: true}, nil
 	case "fail":
@@ -234,8 +247,8 @@ func TestDarwinLANExecCLI(t *testing.T) {
 		t.Fatal("cancellation not propagated")
 	}
 	checkDualExecOutput(t, ctx, rt, execCLI, call, read, &requests)
-	call(7, result{"host": "开发机", "command": "fail"})
-	if reply := read(7); !strings.Contains(reply, "boom") || !strings.Contains(reply, `exit_code\":2`) {
+	call(10, result{"host": "开发机", "command": "fail"})
+	if reply := read(10); !strings.Contains(reply, "boom") || !strings.Contains(reply, `exit_code\":2`) {
 		t.Fatal("lost exit code")
 	}
 	in.Close()
@@ -315,6 +328,9 @@ func checkDualExecOutput(t *testing.T, ctx context.Context, rt localapi.Runtime,
 	}{
 		{"开发机", "private-dual", full("out", "中"), full("err", "🐙"), 7, false},
 		{"构建机", "private-expand", "乙" + strings.Repeat("文", limit/3-1), "乙" + strings.Repeat("字", limit/3-1), 8, true},
+		{"开发机", "private-aligned", strings.Repeat("文", limit/3), strings.Repeat("字", limit/3), 0, true},
+		{"开发机", "private-split", strings.Repeat("文", limit/3), strings.Repeat("字", limit/3), 0, true},
+		{"开发机", "private-gb", strings.Repeat("路", limit/3), strings.Repeat("路", limit/3), 0, true},
 	} {
 		args := result{"host": tc.host, "command": tc.command}
 		data, _ := json.Marshal(args)

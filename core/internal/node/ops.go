@@ -19,7 +19,9 @@ const (
 	defaultExecTimeout = 60
 	maxExecTimeout     = 3600
 	maxExecOutputBytes = 512 << 10
-	maxPTYBufferBytes  = 256 << 10
+	// Retain enough lookahead per stream to verify a split UTF-8 rune.
+	maxExecCaptureBytes = maxExecOutputBytes + utf8.UTFMax - 1
+	maxPTYBufferBytes   = 256 << 10
 )
 
 func (e *Engine) handleExec(ctx context.Context, data json.RawMessage) (any, error) {
@@ -53,7 +55,7 @@ func (e *Engine) handleExec(ctx context.Context, data json.RawMessage) (any, err
 		Argv:    req.Argv,
 		Cwd:     req.Cwd,
 		Env:     req.Env,
-		MaxOut:  maxExecOutputBytes,
+		MaxOut:  maxExecCaptureBytes,
 	})
 	if err != nil {
 		if strings.HasPrefix(err.Error(), "ERR_") {
@@ -61,14 +63,55 @@ func (e *Engine) handleExec(ctx context.Context, data json.RawMessage) (any, err
 		}
 		return nil, protocol.Code("ERR_EXEC_FAILED")
 	}
+	stdout, outTruncated := decodeExecOutput(res.Stdout, res.Truncated)
+	stderr, errTruncated := decodeExecOutput(res.Stderr, res.Truncated)
 	return result{
 		"exit_code":   res.ExitCode,
-		"stdout":      protocol.DecodeConsole(res.Stdout),
-		"stderr":      protocol.DecodeConsole(res.Stderr),
+		"stdout":      stdout,
+		"stderr":      stderr,
 		"timed_out":   res.TimedOut,
-		"truncated":   res.Truncated,
+		"truncated":   res.Truncated || outTruncated || errTruncated,
 		"duration_ms": time.Since(start).Milliseconds(),
 	}, nil
+}
+
+func decodeExecOutput(raw []byte, truncated bool) (string, bool) {
+	if len(raw) <= maxExecOutputBytes {
+		return protocol.DecodeConsole(raw), false
+	}
+	// Only trim a confirmed split rune in otherwise clean UTF-8. Passing a
+	// partial rune to DecodeConsole can make the entire stream look like GB18030.
+	end := maxExecOutputBytes
+	start := end
+	for start > end-(utf8.UTFMax-1) && !utf8.RuneStart(raw[start]) {
+		start--
+	}
+	if start < end {
+		r, size := utf8.DecodeRune(raw[start:])
+		mayContinue := truncated && len(raw) == maxExecCaptureBytes
+		if start+size > end && r != utf8.RuneError &&
+			validExecUTF8Tail(raw[start+size:], mayContinue) &&
+			utf8.Valid(raw[:start]) && !bytes.ContainsRune(raw[:start], utf8.RuneError) {
+			end = start
+		}
+	}
+	return protocol.DecodeConsole(raw[:end]), true
+}
+
+// Later bytes can disprove UTF-8 even when the split rune is valid. Only a
+// clipped capture can end in an incomplete (but still possible) next rune.
+func validExecUTF8Tail(tail []byte, mayContinue bool) bool {
+	for len(tail) > 0 {
+		if !utf8.FullRune(tail) {
+			return mayContinue
+		}
+		r, size := utf8.DecodeRune(tail)
+		if r == utf8.RuneError {
+			return false
+		}
+		tail = tail[size:]
+	}
+	return true
 }
 
 // Background process management
