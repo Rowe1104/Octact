@@ -13,3 +13,12 @@ type FieldLink struct {
 }
 
 type FieldSnapshot func() ([]FieldLink, error)
+
+// FieldPlatform is supplied by the standalone command, never by a peer.
+type FieldPlatform interface {
+	StateFS
+	Scratch() (string, error)
+	Private(path string, dir bool) error
+	Snapshot() FieldSnapshot
+	Overview(dir string) (uint64, uint64, uint64, uint64, error)
+}
