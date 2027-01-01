@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/http/httptrace"
@@ -52,6 +53,7 @@ type Engine struct {
 	log         *audit.Journal
 	api         *localapi.Server
 	invites     inviteHandler
+	endpoint    *inviteEndpoint
 	server      *http.Server
 	direct      *chanListener
 	directSlots chan struct{}
@@ -236,11 +238,31 @@ func advertise(bound *net.TCPAddr) string {
 
 func (e *Engine) Addr() string { return e.addr }
 
-func (e *Engine) Start(parent context.Context) error {
-	return e.start(parent, nil, nil)
+// Only the experimental foreground entry supplies an endpoint. Never
+// derive it from saved settings, a wildcard listener or an invitation.
+type inviteEndpoint struct {
+	peer     string
+	outbound chan struct{}
+	tcp      interface {
+		Listen(context.Context) (net.Listener, error)
+		Dialer() *transport.PeerDialer
+		Remote() string
+		Available() bool
+	}
 }
 
-func (e *Engine) start(parent context.Context, files *lanFiles, execPeers map[string]uint64) error {
+func (e *Engine) Start(parent context.Context) error {
+	return e.start(parent, startOptions{})
+}
+
+type startOptions struct {
+	files     *lanFiles
+	execPeers map[string]uint64
+	endpoint  *inviteEndpoint
+}
+
+func (e *Engine) start(parent context.Context, opts startOptions) error {
+	files, execPeers, endpoint := opts.files, opts.execPeers, opts.endpoint
 	e.lifecycle.Lock()
 	defer e.lifecycle.Unlock()
 	if e.cancel != nil {
@@ -269,7 +291,13 @@ func (e *Engine) start(parent context.Context, files *lanFiles, execPeers map[st
 	}
 	cfg := s.Settings()
 	var ln net.Listener
-	if e.lan != nil {
+	if endpoint != nil {
+		if !NativeOnly || endpoint.peer == cfg.NodeID || len(execPeers) != 0 || files != nil || e.lan != nil || ports.StatusOnly(e.native) {
+			s.Close()
+			return protocol.ErrParams
+		}
+		ln, err = endpoint.tcp.Listen(parent)
+	} else if e.lan != nil {
 		ln, err = e.lan.ListenLAN(parent, cfg.ListenAddr)
 	} else {
 		ln, err = listenLAN(cfg.ListenAddr)
@@ -279,9 +307,10 @@ func (e *Engine) start(parent context.Context, files *lanFiles, execPeers map[st
 		return err
 	}
 	e.store = s
+	e.endpoint = endpoint
 	e.boundConfig = cfg.ListenAddr
 	e.addr = ln.Addr().String()
-	if bound, ok := ln.Addr().(*net.TCPAddr); e.lan == nil && ok && bound.IP.IsUnspecified() {
+	if bound, ok := ln.Addr().(*net.TCPAddr); endpoint == nil && e.lan == nil && ok && bound.IP.IsUnspecified() {
 		e.addr = advertise(bound)
 	}
 	if NativeOnly {
@@ -312,7 +341,16 @@ func (e *Engine) start(parent context.Context, files *lanFiles, execPeers map[st
 		TLSNextProto:      make(map[string]func(*http.Server, *tls.Conn, http.Handler)),
 	}
 	// Publish the dialer before the local API can accept its first request.
-	if e.lan != nil {
+	if endpoint != nil {
+		// This listener has one fixed certificate pin and no legacy peers.
+		tlsCfg.MaxVersion = tls.VersionTLS13
+		tlsCfg.SessionTicketsDisabled = true
+		tlsCfg.ClientAuth = tls.RequireAnyClientCert
+		tlsCfg.VerifyConnection = pinnedTLSConfig(endpoint.peer).VerifyConnection
+		// net/http diagnostics include addresses and untrusted TLS input.
+		e.server.ErrorLog = log.New(inviteServerLog{e.log}, "", 0)
+		e.dialer = endpoint.tcp.Dialer()
+	} else if e.lan != nil {
 		e.dialer = e.lanDialer()
 	} else {
 		if transport.BuildPolicy.Allows(direct) {
@@ -465,10 +503,24 @@ func (e *Engine) Stop(ctx context.Context) error {
 	}
 }
 
+// Do not reproduce addresses, TLS input or panic output from net/http.
+type inviteServerLog struct{ journal *audit.Journal }
+
+func (l inviteServerLog) Write(data []byte) (int, error) {
+	l.journal.Record(audit.DirectionInbound, "remote:unknown", "local", "invite_transport", 0, protocol.ErrIO.Error())
+	return len(data), nil
+}
+
 func (e *Engine) track(c net.Conn, state http.ConnState) {
 	e.mu.Lock()
 	switch state {
 	case http.StateNew:
+		// Bound concurrent peer handshakes separately from outbound requests.
+		if NativeOnly && e.endpoint != nil && len(e.sockets) >= 5 {
+			e.mu.Unlock()
+			c.Close()
+			return
+		}
 		e.sockets[c] = struct{}{}
 	case http.StateClosed, http.StateHijacked:
 		delete(e.sockets, c)
@@ -542,7 +594,7 @@ func (e *Engine) localStatus() (Status, error) {
 	if runtime.GOOS == "windows" {
 		shell = "cmd.exe"
 	}
-	if e.lan != nil && !validStatusText(shell, hostname, e.version) {
+	if (e.lan != nil || e.endpoint != nil) && !validStatusText(shell, hostname, e.version) {
 		return Status{}, protocol.ErrEncoding
 	}
 	etConn := e.mesh != nil && e.mesh.Connected()
@@ -596,7 +648,11 @@ func (e *Engine) handlePeer(w http.ResponseWriter, r *http.Request) {
 	}
 	defer e.finishRequest()
 	// Invitation credentials must never enter the Bearer/RPC handler.
-	if NativeOnly && e.invites != nil && strings.HasPrefix(r.URL.Path, "/v2/invite/") {
+	if NativeOnly && (e.endpoint != nil || e.invites != nil && strings.HasPrefix(r.URL.Path, "/v2/invite/")) {
+		if e.invites == nil {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
 		e.invites.serve(w, r)
 		return
 	}
@@ -1323,6 +1379,24 @@ func (e *Engine) dispatch(ctx context.Context, source, action string, data json.
 		return v, err
 	}
 
+	// A dedicated invitation process cannot dispatch through the ordinary
+	// host table, even if an older record has the same pin or address.
+	if NativeOnly && e.endpoint != nil {
+		if source != "cli" {
+			return nil, protocol.ErrUnavailable
+		}
+		switch action {
+		case "shutdown", "reset_token", "audit_query", "audit_export":
+		case "host_status":
+			if err := decodeStrict(data, &struct{}{}); err != nil {
+				return nil, protocol.ErrParams
+			}
+			return e.localStatus()
+		default:
+			return nil, protocol.ErrUnavailable
+		}
+	}
+
 	// Validate the original object before peerArgs can collapse duplicate
 	// fields or strip an invalid host selector.
 	if action == "gui_ocr" {
@@ -1494,6 +1568,12 @@ func (e *Engine) dispatch(ctx context.Context, source, action string, data json.
 			return nil, err
 		}
 		if err := e.resetToken(); err != nil {
+			if NativeOnly && e.endpoint != nil {
+				// A failed directory sync can leave a new generation on
+				// disk. Retire the old grants until the next locked open.
+				e.invites.Close()
+				return nil, protocol.ErrOutcomeUnknown
+			}
 			return nil, config.ErrInvalid
 		}
 		return result{"ok": true}, nil

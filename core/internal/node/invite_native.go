@@ -16,6 +16,7 @@ import (
 	"octact/core/internal/audit"
 	"octact/core/internal/config"
 	"octact/core/internal/protocol"
+	"octact/core/internal/transport"
 	"octact/core/ports"
 )
 
@@ -28,6 +29,7 @@ const (
 	epochHeader     = "X-Octact-Invite-ID"
 	expiryHeader    = "X-Octact-Invite-Expires"
 	callerHeader    = "X-Octact-Peer"
+	peerTCPHeader   = "X-Octact-Peer-TCP"
 )
 
 type invitations struct {
@@ -36,7 +38,25 @@ type invitations struct {
 	outbound sync.Mutex
 }
 
+func (e *Engine) StartInviteTCP(ctx context.Context, local, remote, peer string) error {
+	if e.lan != nil || ports.StatusOnly(e.native) || !config.ValidFingerprint(peer) {
+		return protocol.ErrParams
+	}
+	pair, err := transport.NewInviteTCP(local, remote)
+	if err != nil {
+		return err
+	}
+	return e.start(ctx, startOptions{endpoint: &inviteEndpoint{peer: peer, tcp: pair, outbound: make(chan struct{}, 3)}})
+}
+
 func (e *Engine) openInvites() (inviteHandler, error) {
+	if e.endpoint != nil {
+		p, err := e.store.OpenTCPPairings()
+		if err != nil {
+			return nil, err
+		}
+		return &invitations{Pairings: p, e: e}, nil
+	}
 	bind, err := netip.ParseAddrPort(e.boundConfig)
 	if err != nil || !bind.Addr().IsLoopback() || bind.Addr().Is4In6() || bind.Addr().Zone() != "" ||
 		!config.InviteEndpoint(e.addr) || e.lan != nil || ports.StatusOnly(e.native) {
@@ -58,7 +78,17 @@ func inviteWriteError(err error) error {
 	return protocol.ErrOutcomeUnknown
 }
 
+func (s *invitations) peerTCP() string {
+	if s.e.endpoint != nil {
+		return s.e.endpoint.tcp.Remote()
+	}
+	return ""
+}
+
 func (s *invitations) local(ctx context.Context, action string, data json.RawMessage) (any, string, error) {
+	if !s.Active() {
+		return nil, "", protocol.ErrIO
+	}
 	obj, err := protocol.ParseStrictJSON(data, 2048)
 	if err != nil || len(obj) != 1 {
 		return nil, "", protocol.ErrParams
@@ -66,7 +96,11 @@ func (s *invitations) local(ctx context.Context, action string, data json.RawMes
 	self := s.e.store.Settings().NodeID
 	if action == "invite_redeem" || action == "invite_recover" {
 		card, _ := obj["card"].(string)
-		i, err := config.ParseInvite(card, self, time.Now())
+		parse := config.ParseInvite
+		if s.e.endpoint != nil {
+			parse = config.ParseTCPInvite
+		}
+		i, err := parse(card, self, time.Now())
 		if err != nil {
 			return nil, "", protocol.ErrAuth
 		}
@@ -85,9 +119,15 @@ func (s *invitations) local(ctx context.Context, action string, data json.RawMes
 	if !config.ValidFingerprint(peer) || peer == self {
 		return nil, "", protocol.ErrParams
 	}
+	if s.e.endpoint != nil && peer != s.e.endpoint.peer {
+		return nil, peer, protocol.ErrAuth
+	}
 	switch action {
 	case "invite_issue":
-		i, err := s.Issue(peer, s.e.addr)
+		if s.e.endpoint != nil && !s.e.endpoint.tcp.Available() {
+			return nil, peer, protocol.ErrUnreachable
+		}
+		i, err := s.IssueTCP(peer, s.e.addr, s.peerTCP())
 		if err != nil {
 			return nil, peer, inviteWriteError(err)
 		}
@@ -150,6 +190,15 @@ func (s *invitations) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	peer := r.Header.Get(callerHeader)
 	source = "remote:" + peer
+	if ep := s.e.endpoint; ep != nil {
+		if peer != ep.peer || !exactHeader(r.Header, peerTCPHeader, s.peerTCP()) || !ep.tcp.Available() {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+	} else if len(r.Header.Values(peerTCPHeader)) != 0 {
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
 	if r.Host != s.e.addr || r.RequestURI != r.URL.Path || r.ContentLength != 0 || len(r.TransferEncoding) != 0 ||
 		len(r.Header.Values("Authorization")) != 1 || len(r.Header.Values(epochHeader)) != 1 {
 		w.WriteHeader(http.StatusUnauthorized)
@@ -183,7 +232,7 @@ func (s *invitations) answer(r *http.Request, peer string) (any, error) {
 	id, auth := r.Header.Get(epochHeader), r.Header.Get("Authorization")
 	if r.URL.Path == grantStatusPath {
 		token, ok := strings.CutPrefix(auth, grantScheme)
-		g := config.Grant{ID: id, TCP: s.e.addr, Token: token}
+		g := config.Grant{ID: id, TCP: s.e.addr, PeerTCP: s.peerTCP(), Token: token}
 		if !ok || r.Method != http.MethodGet || len(r.Header.Values(expiryHeader)) != 0 || !s.Accepts(peer, g) {
 			return nil, protocol.ErrAuth
 		}
@@ -192,7 +241,7 @@ func (s *invitations) answer(r *http.Request, peer string) (any, error) {
 			return nil, protocol.ErrIO
 		}
 		// Revocation during a slow platform overview must win.
-		if !s.Accepts(peer, g) {
+		if !s.Accepts(peer, g) || (s.e.endpoint != nil && !s.e.endpoint.tcp.Available()) {
 			return nil, protocol.ErrAuth
 		}
 		return status.peerStatus, nil
@@ -202,7 +251,7 @@ func (s *invitations) answer(r *http.Request, peer string) (any, error) {
 	if !ok || r.Method != http.MethodPost || err != nil || !exactHeader(r.Header, expiryHeader, strconv.FormatInt(exp, 10)) {
 		return nil, protocol.ErrAuth
 	}
-	i := config.Invite{ID: id, Issuer: s.e.store.Settings().NodeID, Peer: peer, TCP: s.e.addr, Secret: secret, Expires: exp}
+	i := config.Invite{ID: id, Issuer: s.e.store.Settings().NodeID, Peer: peer, TCP: s.e.addr, PeerTCP: s.peerTCP(), Secret: secret, Expires: exp}
 	if r.URL.Path == redeemPath {
 		if !s.e.enter() {
 			return nil, protocol.ErrBusy

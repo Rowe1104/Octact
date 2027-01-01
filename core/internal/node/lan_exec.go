@@ -31,7 +31,7 @@ func (e *Engine) StartLANExec(parent context.Context, args []string) error {
 		peers[args[1]] = 0
 		args = args[2:]
 	}
-	return e.start(parent, nil, peers)
+	return e.start(parent, startOptions{execPeers: peers})
 }
 
 func (e *Engine) execLAN(ctx context.Context, raw json.RawMessage) (json.RawMessage, string, error) {

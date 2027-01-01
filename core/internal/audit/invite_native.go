@@ -3,6 +3,7 @@
 package audit
 
 func init() {
+	summaries["invite_transport"] = "只读邀请传输异常"
 	summaries["invite_issue"] = "签发只读状态邀请"
 	summaries["invite_redeem"] = "兑换只读状态邀请"
 	summaries["invite_recover"] = "回查只读状态授权"
