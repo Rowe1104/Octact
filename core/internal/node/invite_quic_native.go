@@ -61,6 +61,10 @@ func (q *inviteQUIC) listen(ctx context.Context, cfg *tls.Config) (net.Listener,
 	if err != nil {
 		return nil, err
 	}
+	return q.listenOn(socket, cfg)
+}
+
+func (q *inviteQUIC) listenOn(socket net.PacketConn, cfg *tls.Config) (net.Listener, error) {
 	slots := make(chan struct{}, 5)
 	q.tr = &quic.Transport{
 		Conn: socket, DisableVersionNegotiationPackets: true,
@@ -79,6 +83,7 @@ func (q *inviteQUIC) listen(ctx context.Context, cfg *tls.Config) (net.Listener,
 		},
 	}
 	cfg.NextProtos = []string{inviteALPN}
+	var err error
 	q.ln, err = q.tr.Listen(cfg, inviteQUICConfig(-1))
 	if err != nil {
 		q.Close()
