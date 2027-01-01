@@ -250,8 +250,24 @@ func TestSync2BodyProcesses(t *testing.T) {
 		t.Fatal("published target")
 	}
 	t.Logf("restart verified Prepared bytes=%d sha256=%x retransmitted=%d new_tail=%d elapsed=%s", size, o.Version.SHA256, BlockSize, size-breakAfter(o)*BlockSize, time.Since(start))
-	must(t, r.Cancel(t.Context(), o.Binding, o))
+	crashCommit(t, a, r, o, "after rename")
+	recovery := time.Now()
+	receipt := queryReceipt(t, r, o, BlockSize)
+	t.Logf("Query recovered blocks=%d repaired=%d elapsed=%s", receipt.Blocks, receipt.RepairedBytes, time.Since(recovery))
 	must(t, os.Remove(src))
+	if again := queryReceipt(t, r, o, BlockSize); again != receipt {
+		t.Fatal("receipt changed after source removal")
+	}
+	dst := filepath.Join(b.Root, o.Target)
+	f, err = os.Open(dst)
+	must(t, err)
+	v, err := fingerprint(t.Context(), f, nil)
+	must(t, errors.Join(err, f.Close()))
+	if v != receipt.Target || v.SHA256 != [32]byte(h.Sum(nil)) {
+		t.Fatal("target version or digest mismatch")
+	}
+	t.Logf("independent target verification bytes=%d sha256=%x total=%s", v.Size, v.SHA256, time.Since(start))
+	must(t, os.Remove(dst))
 	if _, err = os.Lstat(path); !os.IsNotExist(err) {
 		t.Fatal("payload cleanup", err)
 	}
