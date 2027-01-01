@@ -1,3 +1,5 @@
+//go:build !octact_native
+
 // Package transport provides multi-host LAN direct and embedded EasyTier WASM
 // cross-network connectivity. No TUN device or elevated privilege is required.
 package transport
@@ -28,23 +30,13 @@ import (
 )
 
 const (
-	coreHash           = "23184c6e2619e1848e5d682d055911f4625eae77cc35020fcc83df1a4dd792ba"
-	VirtualPort        = 7680
-	LANDialTimeout     = 1500 * time.Millisecond
-	StatusProbeTimeout = 5 * time.Second
-	meshDialTimeout    = 8 * time.Second
-	routeWait          = 1500 * time.Millisecond
-	routePoll          = 150 * time.Millisecond
-	relayJoinWindow    = 4 * routePoll
+	coreHash        = "23184c6e2619e1848e5d682d055911f4625eae77cc35020fcc83df1a4dd792ba"
+	VirtualPort     = 7680
+	meshDialTimeout = 8 * time.Second
+	routeWait       = 1500 * time.Millisecond
+	routePoll       = 150 * time.Millisecond
+	relayJoinWindow = 4 * routePoll
 )
-
-type MeshConfig struct {
-	Hostname   string
-	MeshName   string
-	MeshSecret string
-	IPv4       string
-	RelayPeers []string
-}
 
 type resolvedPeer struct {
 	Scheme   string
@@ -487,19 +479,6 @@ func (s *MeshSupervisor) prepareStatus(ctx context.Context, h config.Host) (bool
 	return cold, err
 }
 
-type preparedStatusKey struct{}
-
-// WithPreparedStatus carries the absolute cutoff through net/http, which
-// detaches dial contexts from request deadlines but preserves their values.
-// Only the cold status request has already observed the target route.
-func WithPreparedStatus(ctx context.Context) context.Context {
-	until, ok := ctx.Deadline()
-	if !ok {
-		return ctx
-	}
-	return context.WithValue(ctx, preparedStatusKey{}, until)
-}
-
 // Prime opens the foreign client without sending any peer request. Concurrent
 // dials share its existing singleflight, even if the first caller times out.
 func (s *MeshSupervisor) Prime(ctx context.Context, h config.Host) {
@@ -857,30 +836,6 @@ func (s *MeshSupervisor) DialMesh(ctx context.Context, h config.Host) (net.Conn,
 	return s.dialClient(ctx, m, key, h.MeshIP)
 }
 
-// IsMesh identifies a connection accepted by the virtual listener.
-func IsMesh(c net.Conn) bool { _, ok := c.(*clientConn); return ok }
-
-// MeshTiming identifies a virtual connection without exposing either endpoint.
-func MeshTiming(c net.Conn) (time.Time, int64) {
-	if v, ok := c.(*clientConn); ok {
-		return v.accepted, v.dialID
-	}
-	return time.Time{}, 0
-}
-
-type clientConn struct {
-	net.Conn
-	accepted time.Time
-	dialID   int64
-	release  func()
-}
-
-func (c *clientConn) Close() error {
-	err := c.Conn.Close()
-	c.release()
-	return err
-}
-
 // Count successful dials only. Concurrent failed dials can still share one
 // replacement, while an unrelated live connection protects its transport.
 func (s *MeshSupervisor) dialClient(ctx context.Context, m *Mesh, key, ip string) (net.Conn, error) {
@@ -1025,14 +980,11 @@ func (s *MeshSupervisor) Close() {
 	s.stopLocked()
 }
 
-// PeerDialer prefers LAN direct with a 1.5s timeout and falls back seamlessly
-// to EasyTier cross-network mesh when LAN fails.
-type PeerDialer struct {
-	PrepareMesh func(context.Context, config.Host) (bool, error)
-	LANTimeout  time.Duration
-	LANDial     func(ctx context.Context, addr string) (net.Conn, error)
-	MeshDial    func(ctx context.Context, h config.Host) (net.Conn, error)
-	MeshEnabled func() bool
+const BuildPolicy = Legacy
+
+func NewPeerStack(ctx context.Context, cfg config.Settings, accept func(net.Conn), network ports.Network) (MeshRuntime, *PeerDialer) {
+	sup := NewMeshSupervisor(ctx, cfg.NodeID, accept, network)
+	return sup, DefaultPeerDialer(sup)
 }
 
 func DefaultPeerDialer(sup *MeshSupervisor) *PeerDialer {
@@ -1069,7 +1021,7 @@ func (d *PeerDialer) Dial(ctx context.Context, h config.Host) (net.Conn, string,
 	if ctx.Err() != nil {
 		return nil, "", ctx.Err()
 	}
-	if d.MeshDial != nil && h.MeshName != "" && h.MeshSecret != "" && h.MeshIP != "" {
+	if !d.nativeOnly && d.MeshDial != nil && h.MeshName != "" && h.MeshSecret != "" && h.MeshIP != "" {
 		c, err := d.MeshDial(ctx, h)
 		if err == nil {
 			return c, "easytier", nil

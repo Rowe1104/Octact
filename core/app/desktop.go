@@ -477,6 +477,7 @@ func Desktop(h ports.Host, s Surface, dir, folder string) (err error) {
 		home, homeErr := config.DefaultHome()
 		standard := os.Getenv("OCTACT_HOME") == "" && homeErr == nil && dir == home
 		d.prefs = newPreferences(h, dir, engine.Fresh(), standard, d.updates, engine.Activity)
+		d.prefs.nativeOnly = node.NativeOnly
 	}
 	html = bytes.ReplaceAll(html, []byte("OCTACT_DOCUMENT_TOKEN"), []byte(d.nonce))
 	if frame, ok := s.(interface{ Configure(*ports.WindowState) }); ok {

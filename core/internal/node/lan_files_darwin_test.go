@@ -438,6 +438,9 @@ func buildLANCLI(t *testing.T, home string) string {
 	t.Helper()
 	bin := filepath.Join(home, "octact")
 	buildArgs := []string{"build", "-mod=readonly", "-trimpath", "-o", bin}
+	if NativeOnly {
+		buildArgs = append(buildArgs, "-tags=octact_native")
+	}
 	cgo := "0"
 	if info, ok := debug.ReadBuildInfo(); ok {
 		for _, setting := range info.Settings {

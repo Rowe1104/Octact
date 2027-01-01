@@ -28,6 +28,22 @@ CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -mod=readonly -trimpath -o out/
 
 PowerShell 通过 `$env:CGO_ENABLED='0'` 等设置环境。测试本机入口前恢复本机 GOOS 与 GOARCH。Windows 使用 `.\octact-cli.exe version`，Linux 使用 `octact version`，应列出协议 2.0 和当前动作。
 
+## Windows 与 Linux 的原生 TCP 实验构建
+
+默认构建保留 EasyTier WASM、旧版直连升级和现有发布参数。仅在隔离测试中显式加 `-tags=octact_native`。用独立的临时实例目录和合成主机记录，两端分别绑定回环地址即可单机验证。构建示例和回归命令如下。
+
+```sh
+go test -count=1 ./checks
+go test -count=1 -tags=octact_native ./core/...
+CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -mod=readonly -tags=octact_native -trimpath -o out/octact-native ./platform/linux
+CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -mod=readonly -tags=octact_native -trimpath -o out/octact-native.exe ./platform/windows
+```
+
+- 实验入口的依赖图排除 EasyTier 和 wazero。共享模块清单与默认构建仍保留依赖。分层检查同时验证两种构建的四个目标及 Linux 静态 ELF。
+- 服务和独立 stdio 都仅拨主机记录中的明确 TCP 数字地址，禁用代理、域名解析、公共发现、网卡绑定、网络变更预拨和旧 QUIC 升级。允许显式私网地址，排除文档、基准、链路本地、组播等特殊地址。仅当配置的监听地址为回环时才允许拨回环。手动添加须有指纹。旧码可导入，只有虚拟路径可达的主机在此构建中不可达。生成的 v2 码省略组网三项，仍含节点访问密钥。
+- 启动不改写已有的组网偏好。`settings` 分开报告 `easytier_configured` 与始终为假的 `easytier_enabled`。桌面暂停自动检查更新。用户显式触发的更新、隧道与业务操作仍按原权限执行。网络隔离覆盖启动与节点传输，不能当作整个进程的网络沙箱。
+- 本机运行记录通过 `native_only` 标明实验节点。实验客户端拒绝把操作交给缺少该标记的运行实例。回退时正常停服，改用不带标签的程序。未验收的跨机可达性、网络协助、原生 QUIC 首拨和文件恢复仍需单独验证，不能据此切换默认版本。
+
 ## Darwin arm64 实验 CLI
 
 仅供 Apple Silicon 源码验证，未列入正式支持或发布矩阵。`go test ./checks` 额外检查此入口的无 CGO 依赖图。共享传输包仍编入 EasyTier 和 WASM 依赖，此入口不会启动它们，也不会执行公共发现、QUIC 升级或跨网回退。

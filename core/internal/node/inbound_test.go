@@ -169,6 +169,9 @@ func TestInboundTunnelAndReset(t *testing.T) {
 }
 
 func TestInboundQUICSession(t *testing.T) {
+	if NativeOnly {
+		t.Skip("legacy QUIC upgrade is excluded from octact_native")
+	}
 	a, b, h := syncPair(t)
 	pc := a.getPeerClient(h)
 	loop := netip.MustParseAddr("127.0.0.1")

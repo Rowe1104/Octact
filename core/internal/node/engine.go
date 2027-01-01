@@ -36,6 +36,9 @@ import (
 	"octact/core/ports"
 )
 
+// NativeOnly is a build-time restriction, independent of saved preferences.
+const NativeOnly = transport.BuildPolicy == transport.NativeTCP
+
 type Native = ports.Host
 
 type Engine struct {
@@ -52,7 +55,7 @@ type Engine struct {
 	direct      *chanListener
 	directSlots chan struct{}
 	blocks      blockTable
-	mesh        *transport.MeshSupervisor
+	mesh        transport.MeshRuntime
 	dialer      *transport.PeerDialer
 	addr        string
 
@@ -211,6 +214,9 @@ func advertise(bound *net.TCPAddr) string {
 	if len(candidates) == 0 {
 		return net.JoinHostPort("127.0.0.1", port)
 	}
+	if NativeOnly {
+		return net.JoinHostPort(candidates[0].String(), port)
+	}
 	// Prefer the OS default-route interface IP when available (UDP Dial does a
 	// pure local routing table lookup without transmitting any packet).
 	if c, err := net.Dial("udp4", "192.0.2.1:80"); err == nil {
@@ -300,10 +306,11 @@ func (e *Engine) start(parent context.Context, files *lanFiles, execPeers map[st
 	if e.lan != nil {
 		e.dialer = e.lanDialer()
 	} else {
-		e.direct = newChanListener(ln.Addr())
-		e.directSlots = make(chan struct{}, 16)
-		e.mesh = transport.NewMeshSupervisor(ctx, cfg.NodeID, multi.Push, e.networkPort())
-		e.dialer = transport.DefaultPeerDialer(e.mesh)
+		if transport.BuildPolicy.Allows(direct) {
+			e.direct = newChanListener(ln.Addr())
+			e.directSlots = make(chan struct{}, 16)
+		}
+		e.mesh, e.dialer = transport.NewPeerStack(ctx, cfg, multi.Push, e.networkPort())
 	}
 	if e.mesh != nil && cfg.EasyTierEnabled {
 		e.mesh.Start(true, transport.MeshConfig{
@@ -527,7 +534,7 @@ func (e *Engine) localStatus() (Status, error) {
 	}
 	etConn := e.mesh != nil && e.mesh.Connected()
 	meshIP := ""
-	if e.lan == nil {
+	if e.lan == nil && transport.BuildPolicy.Allows(mesh) {
 		meshIP = c.MeshIP()
 	}
 	return Status{peerStatus: peerStatus{
@@ -545,7 +552,7 @@ func (e *Engine) localStatus() (Status, error) {
 		Disk:              disk,
 		Free:              free,
 		Active:            active,
-		EasyTierEnabled:   e.lan == nil && c.EasyTierEnabled,
+		EasyTierEnabled:   e.lan == nil && transport.BuildPolicy.Allows(mesh) && c.EasyTierEnabled,
 		EasyTierConnected: etConn,
 		MeshIP:            meshIP,
 	}}, nil
@@ -635,13 +642,13 @@ func (e *Engine) handlePeer(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case strings.HasPrefix(r.URL.Path, blockPath):
 		e.handleBlocks(w, r)
-	case !quicStream && r.Method == "POST" && r.URL.Path == "/v2/direct":
+	case transport.BuildPolicy.Allows(direct) && !quicStream && r.Method == "POST" && r.URL.Path == "/v2/direct":
 		e.handleDirect(w, r)
 	case r.Method == "GET" && r.URL.Path == "/v2/status" && r.URL.RawQuery == "":
 		if verifiedCaller(r) {
 			w.Header().Set(syncHeader, "1")
 		}
-		w.Header().Set(featureHeader, "direct-1 blocks-1")
+		advertiseCapabilities(w.Header(), transport.BuildPolicy)
 		e.handlePeerStatus(w, r)
 	case r.Method == "POST" && strings.HasPrefix(r.URL.Path, "/v2/rpc/"):
 		e.handlePeerRPC(w, r)
@@ -873,10 +880,12 @@ func (pc *peerClient) probeStatus(parent context.Context, deadline time.Time, na
 			retire()
 			cancel()
 			if parent.Err() != nil || pc.dialCtx.Err() != nil {
+				observeStatus(t, p, pathStart, pathFailed)
 				break
 			}
 			if err != nil {
 				deadline = deadline.Add(min(time.Since(pathStart), meshPrimeBudget))
+				observeStatus(t, p, pathStart, pathFailed)
 				pc.failed(p, statusProbe, true)
 				continue
 			}
@@ -901,6 +910,18 @@ func (pc *peerClient) probeStatus(parent context.Context, deadline time.Time, na
 		if t != nil {
 			wire = traceRequest(wire, t)
 		}
+		// Keep the inline sockets private until the status identity is verified.
+		var link *inlineOffer
+		if p == mesh && e.networkPort() != nil {
+			t.Mark("offer")
+			link = pc.offerLinks(wire)
+			defer func() {
+				if link != nil {
+					link.set.Close()
+				}
+			}()
+			t.Mark("offered")
+		}
 		res, used, err := pc.send(wire, p)
 		if t != nil {
 			end := time.Now()
@@ -910,6 +931,7 @@ func (pc *peerClient) probeStatus(parent context.Context, deadline time.Time, na
 			}
 		}
 		if errors.Is(err, errAuth) {
+			observeStatus(t, p, pathStart, pathRejected)
 			stop()
 			return Status{}, "", errAuth
 		}
@@ -928,30 +950,37 @@ func (pc *peerClient) probeStatus(parent context.Context, deadline time.Time, na
 				}
 			}
 			if valid && e.lan != nil && !validStatusText(status.Name, status.Hostname, status.OS, status.Arch, status.Shell, status.Version, status.MeshIP) {
+				observeStatus(t, p, pathStart, pathFailed)
 				stop()
 				return Status{}, "", protocol.ErrEncoding
 			}
 			if valid && status.NodeID != h.NodeID {
 				t.Mark("mismatch")
+				observeStatus(t, p, pathStart, pathRejected)
 				stop()
 				return Status{}, "", errAuth
 			}
 			if valid && trial.Err() == nil {
 				t.Mark("verified")
+				observeStatus(t, p, pathStart, pathVerified)
 				bits = res.Header.Get(terminalHeader)
 				stop()
 				pc.success(p, statusProbe, time.Since(start), 0)
 				// Never trust a peer's claims about the caller's connection.
 				status.connectionInfo = sample.result(pc)
-				if res.Header.Get(featureHeader) == "direct-1 blocks-1" {
-					pc.blocks.Store(true)
-					if e.networkPort() != nil {
-						pc.tryDirect(p, local, remote)
-					}
+				caps := statusCapabilities(res.Header, transport.BuildPolicy)
+				pc.blocks.Store(caps.blocks)
+				pc.delta.Store(caps.sync)
+				if caps.upgrade && link != nil {
+					pc.acceptLinks(link, res.Header)
+					link = nil // acceptLinks takes ownership
+				} else if caps.upgrade && e.networkPort() != nil {
+					pc.tryDirect(p, local, remote)
 				}
 				return status, p.String(), nil
 			}
 		}
+		observeStatus(t, p, pathStart, pathFailed)
 		stop()
 		if parent.Err() != nil {
 			break
@@ -1117,7 +1146,7 @@ func (e *Engine) settingsPayload() result {
 			"lan_only":            true,
 		}
 	}
-	return result{
+	payload := result{
 		"active_sessions":    inbound.ActiveSessions,
 		"inbound_peers":      inbound.Peers,
 		"restart_required":   c.ListenAddr != e.boundConfig,
@@ -1136,6 +1165,12 @@ func (e *Engine) settingsPayload() result {
 		"close_behavior":     c.CloseBehavior,
 		"tray_supported":     e.traySupported != nil && e.traySupported(),
 	}
+	if !transport.BuildPolicy.Allows(mesh) {
+		payload["easytier_configured"] = c.EasyTierEnabled
+		payload["easytier_enabled"] = false
+		payload["mesh_ip"] = ""
+	}
+	return payload
 }
 
 func (e *Engine) resolveHost(name string) (config.Host, bool, error) {
@@ -1345,6 +1380,9 @@ func (e *Engine) dispatch(ctx context.Context, source, action string, data json.
 		fp := a.FP
 		alias := a.Alias
 		if fp == "" {
+			if NativeOnly {
+				return nil, protocol.ErrParams
+			}
 			var st Status
 			var err error
 			fp, st, err = e.probeTOFU(ctx, a.Addr, a.Token)
@@ -1411,7 +1449,7 @@ func (e *Engine) dispatch(ctx context.Context, source, action string, data json.
 			return nil, err
 		}
 		c := e.store.Settings()
-		if e.lan != nil {
+		if e.lan != nil || !transport.BuildPolicy.Allows(mesh) {
 			return result{"code": c.LANCode(e.addr), "node_id": c.NodeID, "lan_addr": e.addr}, nil
 		}
 		return result{"code": c.Code(e.addr), "node_id": c.NodeID, "lan_addr": e.addr, "mesh_ip": c.MeshIP()}, nil

@@ -24,7 +24,6 @@ import (
 )
 
 const directProtocol = "octact/direct-1"
-const featureHeader = "X-Octact-Features"
 
 type offer struct {
 	Caller, Target    string
@@ -279,8 +278,9 @@ func (pc *peerClient) promote(ctx context.Context, d *directSession, inbound boo
 	old := pc.session
 	pc.session = d
 	pc.retryDirect = time.Time{}
-	pc.blocks.Store(reply.Header.Get(featureHeader) == "direct-1 blocks-1")
-	pc.delta.Store(reply.Header.Get(syncHeader) == "1")
+	caps := statusCapabilities(reply.Header, transport.BuildPolicy)
+	pc.blocks.Store(caps.blocks)
+	pc.delta.Store(caps.sync)
 	for i := range pc.paths {
 		pc.paths[i].connect.retry = time.Time{}
 		pc.paths[i].connect.failures = 0
@@ -305,7 +305,7 @@ func (pc *peerClient) tryDirect(p peerPath, local, remote netip.Addr) {
 // disposable socket negotiations are retried, never an application request.
 func (pc *peerClient) upgrade(p peerPath, local, remote netip.Addr, fast *inlineOffer) {
 	e := pc.engine
-	if p == direct || e.ctx == nil || pc.dialCtx == nil {
+	if !transport.BuildPolicy.Allows(direct) || p == direct || e.ctx == nil || pc.dialCtx == nil {
 		if fast != nil {
 			fast.set.Close()
 		}

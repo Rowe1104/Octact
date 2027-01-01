@@ -56,6 +56,15 @@ func (pc *peerClient) offerLinks(req *http.Request) *inlineOffer {
 	return &inlineOffer{set: set, q: q}
 }
 
+func (pc *peerClient) acceptLinks(link *inlineOffer, h http.Header) {
+	if linkDecode(h.Get(linkHeader), &link.a) && link.set.Matches(link.a.Candidates) {
+		pc.upgrade(mesh, netip.Addr{}, netip.Addr{}, link)
+	} else {
+		link.set.Close()
+		pc.tryDirect(mesh, netip.Addr{}, netip.Addr{})
+	}
+}
+
 func (e *Engine) answerLinks(w http.ResponseWriter, r *http.Request) {
 	conn, ok := r.Context().Value(peerConnKey{}).(*tls.Conn)
 	if !ok || !transport.IsMesh(conn.NetConn()) || e.direct == nil || !e.store.Settings().EasyTierEnabled {
@@ -76,7 +85,7 @@ func (e *Engine) answerLinks(w http.ResponseWriter, r *http.Request) {
 	if !linkDecode(r.Header.Get(linkHeader), &q) || q.Caller != r.Header.Get("X-Octact-Peer") || !config.ValidFingerprint(q.Caller) || q.Target != e.store.Settings().NodeID || q.LAN || q.Wide || len(q.Candidates) > 3 {
 		return
 	}
-	w.Header().Set(featureHeader, "direct-1 blocks-1")
+	w.Header().Set(featureHeader, legacyFeatures)
 	select {
 	case e.directSlots <- struct{}{}:
 	default:

@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"time"
 
+	"octact/core/internal/transport"
 	"octact/core/ports"
 )
 
@@ -54,7 +55,7 @@ func (e *Engine) observeConnection(path peerPath, conn net.Conn) connectionSampl
 	}
 	s.local, s.remote = socketEndpoints(conn)
 	local, remote := s.local, s.remote
-	if !usableIP(local.Addr()) || !usableIP(remote.Addr()) || local.Addr().BitLen() != remote.Addr().BitLen() ||
+	if !transport.UsableIP(local.Addr()) || !transport.UsableIP(remote.Addr()) || local.Addr().BitLen() != remote.Addr().BitLen() ||
 		local.Addr() == remote.Addr() || local.Port() == 0 || remote.Port() == 0 {
 		return s
 	}
@@ -110,31 +111,6 @@ func (s connectionSample) result(pc *peerClient) connectionInfo {
 	return info
 }
 
-// Exclude shared, documentation, benchmarking, transition and reserved
-// addresses. A physical private/ULA link may still be on-link.
-var globalIPv6 = netip.MustParsePrefix("2000::/3")
-var specialNetworks = []netip.Prefix{
-	netip.MustParsePrefix("0.0.0.0/8"), netip.MustParsePrefix("100.64.0.0/10"),
-	netip.MustParsePrefix("192.0.0.0/24"), netip.MustParsePrefix("192.0.2.0/24"),
-	netip.MustParsePrefix("192.88.99.0/24"), netip.MustParsePrefix("198.18.0.0/15"),
-	netip.MustParsePrefix("198.51.100.0/24"), netip.MustParsePrefix("203.0.113.0/24"),
-	netip.MustParsePrefix("240.0.0.0/4"), netip.MustParsePrefix("2001::/23"),
-	netip.MustParsePrefix("2001:db8::/32"), netip.MustParsePrefix("2002::/16"),
-	netip.MustParsePrefix("3fff::/20"),
-}
-
-func usableIP(ip netip.Addr) bool {
-	if !ip.IsGlobalUnicast() || ip.Zone() != "" || ip.Is6() && !ip.IsPrivate() && !globalIPv6.Contains(ip) {
-		return false
-	}
-	for _, prefix := range specialNetworks {
-		if prefix.Contains(ip) {
-			return false
-		}
-	}
-	return true
-}
-
 func routeScope(local, remote netip.Addr, source netip.Prefix, hop netip.Addr) string {
 	if source.Bits() <= 0 || source.Addr() != local || hop.BitLen() != remote.BitLen() {
 		return "unknown"
@@ -143,7 +119,7 @@ func routeScope(local, remote netip.Addr, source netip.Prefix, hop netip.Addr) s
 		return "lan"
 	}
 	if !source.Contains(remote) && !remote.IsPrivate() && hop != remote && hop != local &&
-		(source.Contains(hop) && usableIP(hop) || hop.Is6() && hop.IsLinkLocalUnicast()) {
+		(source.Contains(hop) && transport.UsableIP(hop) || hop.Is6() && hop.IsLinkLocalUnicast()) {
 		return "wan"
 	}
 	return "unknown"

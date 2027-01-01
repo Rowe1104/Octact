@@ -192,3 +192,24 @@ func TestPreferencesFirstWriteAndConcurrentOpen(t *testing.T) {
 		t.Fatal(err, v, h.opens)
 	}
 }
+
+func TestNativePreferencesSuppressAutomaticChecks(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		d, _ := preferenceFixture(t, true)
+		d.nativeOnly = true
+		before := d.updates.Status().Revision
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		go d.run(ctx, func(preferences) {})
+		time.Sleep(3 * time.Minute)
+		synctest.Wait()
+		cancel()
+		synctest.Wait()
+		if !d.saved.Auto || d.last.Auto || d.last.AutoPrompt || d.updates.Status().Revision != before {
+			t.Fatal("native automatic check or saved preference change")
+		}
+		if _, err := d.action("window:set-auto-check", p.Object{"enabled": true}); err != p.ErrUnavailable {
+			t.Fatal(err)
+		}
+	})
+}

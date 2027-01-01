@@ -8,7 +8,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptrace"
-	"net/netip"
 	"sort"
 	"strconv"
 	"strings"
@@ -22,23 +21,13 @@ import (
 	"octact/core/internal/transport"
 )
 
-type peerPath int
+type peerPath = transport.Path
 
 const (
-	lan peerPath = iota
-	mesh
-	direct
+	lan    = transport.LAN
+	mesh   = transport.MeshPath
+	direct = transport.QUIC
 )
-
-func (p peerPath) String() string {
-	if p == direct {
-		return "quic"
-	}
-	if p == mesh {
-		return "easytier"
-	}
-	return "lan"
-}
 
 type traffic int
 
@@ -89,12 +78,12 @@ type pathState struct {
 type peerClient struct {
 	host        config.Host
 	engine      *Engine
-	pools       [3]*http.Transport
-	data        [3]*http.Transport
+	pools       [transport.PathCount]*http.Transport
+	data        [transport.PathCount]*http.Transport
 	dialCtx     context.Context
 	retire      context.CancelFunc
 	mu          sync.Mutex
-	paths       [3]pathState
+	paths       [transport.PathCount]pathState
 	session     *directSession
 	retryDirect time.Time
 	connecting  bool
@@ -369,10 +358,10 @@ func (e *Engine) newPeerClient(h config.Host) *peerClient {
 	if h.LANAddr != "" && e.dialer.LANDial != nil {
 		pc.pools[lan] = pc.pool(lan)
 	}
-	if h.MeshName != "" && h.MeshIP != "" && h.MeshSecret != "" && e.dialer.MeshDial != nil && (e.dialer.MeshEnabled == nil || e.dialer.MeshEnabled()) {
+	if h.MeshName != "" && h.MeshIP != "" && h.MeshSecret != "" && e.dialer.MeshAvailable() {
 		pc.pools[mesh] = pc.pool(mesh)
 	}
-	if e.lan == nil {
+	if e.lan == nil && transport.BuildPolicy.Allows(direct) {
 		pc.pools[direct] = pc.pool(direct)
 	}
 	for p, tr := range pc.pools {
@@ -402,20 +391,7 @@ func (pc *peerClient) dial(ctx context.Context, p peerPath) (net.Conn, error) {
 		}
 		return s.open(ctx)
 	}
-	d := pc.engine.dialer
-	var raw net.Conn
-	var err error
-	if p == lan {
-		limit := d.LANTimeout
-		if limit <= 0 {
-			limit = transport.LANDialTimeout
-		}
-		trial, stop := context.WithTimeout(ctx, limit)
-		raw, err = d.LANDial(trial, pc.host.LANAddr)
-		stop()
-	} else {
-		raw, err = d.MeshDial(ctx, pc.host)
-	}
+	raw, err := pc.engine.dialer.DialPath(ctx, p, pc.host)
 	if err != nil {
 		return nil, err
 	}
@@ -526,7 +502,7 @@ func (pc *peerClient) send(req *http.Request, p peerPath) (*http.Response, bool,
 		wire.Body = pendingBody{wire.Body, &acquired}
 	}
 	var link *inlineOffer
-	if p == mesh && isControlPath(req.URL.Path) && pc.engine.networkPort() != nil {
+	if p == mesh && req.URL.Path != "/v2/status" && isControlPath(req.URL.Path) && pc.engine.networkPort() != nil {
 		t.Mark("offer")
 		link = pc.offerLinks(wire)
 		t.Mark("offered")
@@ -537,19 +513,14 @@ func (pc *peerClient) send(req *http.Request, p peerPath) (*http.Response, bool,
 	t.Result("headers", err)
 	if isControlPath(req.URL.Path) {
 		pc.budget.control(p, networkTime(res, time.Since(start)), err != nil)
-		if err == nil && res.StatusCode == 200 && res.Header.Get(syncHeader) == "1" {
+		if req.URL.Path != "/v2/status" && err == nil && res.StatusCode == 200 && exactHeader(res.Header, syncHeader, "1") {
 			pc.delta.Store(true)
 		}
 	}
 	if link != nil {
-		if err == nil && res.StatusCode == 200 && res.Header.Get(featureHeader) == "direct-1 blocks-1" {
+		if err == nil && res.StatusCode == 200 && exactHeader(res.Header, featureHeader, legacyFeatures) {
 			pc.blocks.Store(true)
-			if linkDecode(res.Header.Get(linkHeader), &link.a) && link.set.Matches(link.a.Candidates) {
-				pc.upgrade(mesh, netip.Addr{}, netip.Addr{}, link)
-			} else {
-				link.set.Close()
-				pc.tryDirect(mesh, netip.Addr{}, netip.Addr{})
-			}
+			pc.acceptLinks(link, res.Header)
 		} else {
 			link.set.Close()
 		}
