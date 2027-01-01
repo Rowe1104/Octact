@@ -80,6 +80,7 @@ func Usage() string {
 	if len(protocol.InviteMethods()) != 0 {
 		extra = "  invite-id                     Print the stopped instance's public fingerprint\n" +
 			"  serve --invite-tcp <local IP:port> <peer IP:port> <peer fingerprint>\n" +
+			"  serve --invite-quic <local UDP IP:port> <peer UDP IP:port> <peer fingerprint>\n" +
 			"                                Serve only pinned status invitations\n" +
 			"  v2 invite_<action> -          Read invitation JSON from trusted stdin\n"
 	}

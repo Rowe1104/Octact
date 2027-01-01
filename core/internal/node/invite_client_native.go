@@ -28,7 +28,7 @@ func (s *invitations) receive(ctx context.Context, i config.Invite, recoverRecei
 	}
 	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://"+i.TCP+path, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://"+inviteTarget(i.InviteAddresses)+path, nil)
 	if err != nil {
 		return protocol.ErrParams
 	}
@@ -36,7 +36,7 @@ func (s *invitations) receive(ctx context.Context, i config.Invite, recoverRecei
 	req.Header.Set(expiryHeader, strconv.FormatInt(i.Expires, 10))
 	req.Header.Set(epochHeader, i.ID)
 	var v receipt
-	if err = s.request(req, i.Issuer, i.PeerTCP, &v); err != nil {
+	if err = s.request(req, i.Issuer, i.InviteAddresses, &v); err != nil {
 		return err
 	}
 	if v.Issuer != i.Issuer || v.Peer != i.Peer || v.ID != i.ID || !config.ValidSecret(v.Token) || v.Token == i.Secret {
@@ -54,14 +54,14 @@ func (s *invitations) receive(ctx context.Context, i config.Invite, recoverRecei
 func (s *invitations) status(ctx context.Context, issuer string, g config.Grant) (protocol.PeerStatus, error) {
 	ctx, cancel := context.WithTimeout(ctx, transport.StatusProbeTimeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+g.TCP+grantStatusPath, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+inviteTarget(g.InviteAddresses)+grantStatusPath, nil)
 	if err != nil {
 		return protocol.PeerStatus{}, protocol.ErrParams
 	}
 	req.Header.Set("Authorization", grantScheme+g.Token)
 	req.Header.Set(epochHeader, g.ID)
 	var st protocol.PeerStatus
-	if err = s.request(req, issuer, g.PeerTCP, &st); err != nil {
+	if err = s.request(req, issuer, g.InviteAddresses, &st); err != nil {
 		return protocol.PeerStatus{}, err
 	}
 	current, ok := s.Outbound(issuer)
@@ -74,24 +74,37 @@ func (s *invitations) status(ctx context.Context, issuer string, g config.Grant)
 	return st, nil
 }
 
+func inviteTarget(addr config.InviteAddresses) string {
+	if addr.UDP != "" {
+		return addr.UDP
+	}
+	return addr.TCP
+}
+
 // One fresh, non-resumable TLS connection per operation. RoundTrip does
 // not follow redirects. Never share the legacy Bearer pool or retry a POST.
-func (s *invitations) request(req *http.Request, issuer, peerTCP string, dst any) error {
+func (s *invitations) request(req *http.Request, issuer string, addr config.InviteAddresses, dst any) error {
 	ctx := req.Context()
 	if ep := s.e.endpoint; ep != nil {
 		// A well-formed card or saved grant is not itself permission to
 		// select a new destination, local listener or issuer.
-		if req.Host != ep.tcp.Remote() || peerTCP != s.e.addr || issuer != ep.peer {
+		expected := config.InviteAddresses{TCP: ep.path.Remote(), PeerTCP: s.e.addr}
+		if ep.dialQUIC != nil {
+			expected = config.InviteAddresses{UDP: ep.path.Remote(), PeerUDP: s.e.addr}
+		}
+		if req.Host != ep.path.Remote() || addr != expected || issuer != ep.peer {
 			return protocol.ErrAuth
 		}
 		select {
-		case s.tcpSlots <- struct{}{}:
-			defer func() { <-s.tcpSlots }()
+		case s.slots <- struct{}{}:
+			defer func() { <-s.slots }()
 		default:
 			return protocol.ErrBusy
 		}
-		req.Header.Set(peerTCPHeader, peerTCP)
-	} else if peerTCP != "" || !config.InviteEndpoint(req.Host) || !config.ValidFingerprint(issuer) {
+		if ep.dialQUIC == nil {
+			req.Header.Set(peerTCPHeader, addr.PeerTCP)
+		}
+	} else if addr != (config.InviteAddresses{TCP: req.Host}) || !config.InviteEndpoint(req.Host) || !config.ValidFingerprint(issuer) {
 		return protocol.ErrAuth
 	}
 	req.Header.Set(callerHeader, s.e.store.Settings().NodeID)
@@ -104,6 +117,9 @@ func (s *invitations) request(req *http.Request, issuer, peerTCP string, dst any
 		DialTLSContext: func(_ context.Context, _, _ string) (net.Conn, error) {
 			// net/http detaches its internal dial context. Keep the caller's
 			// cutoff through both the P1 single-path dial and handshake.
+			if ep := s.e.endpoint; ep != nil && ep.dialQUIC != nil {
+				return ep.dialQUIC(ctx, tlsCfg)
+			}
 			raw, err := s.e.dialer.DialPath(ctx, transport.LAN, config.Host{LANAddr: req.Host})
 			if err != nil {
 				return nil, err
@@ -113,7 +129,7 @@ func (s *invitations) request(req *http.Request, issuer, peerTCP string, dst any
 				raw.Close()
 				return nil, err
 			}
-			if ep := s.e.endpoint; ep != nil && !ep.tcp.Available() {
+			if ep := s.e.endpoint; ep != nil && !ep.path.Available() {
 				conn.Close()
 				return nil, protocol.ErrUnreachable
 			}

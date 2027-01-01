@@ -345,16 +345,17 @@ func TestInviteTCPMutualTLS(t *testing.T) {
 
 // Cut the actual peer socket once the issuer has replaced its snapshot,
 // before the HTTP handler can write a receipt.
-type lostTCPReceiptHost struct {
+type lostReceiptHost struct {
 	fixture
+	file string
 	drop chan net.Conn
 }
 
-func (h *lostTCPReceiptHost) Replace(temp, target string) error {
+func (h *lostReceiptHost) Replace(temp, target string) error {
 	if err := h.fixture.Replace(temp, target); err != nil {
 		return err
 	}
-	if filepath.Base(target) == "pairings-v2.json" {
+	if filepath.Base(target) == h.file {
 		select {
 		case c := <-h.drop:
 			c.Close()
@@ -367,7 +368,7 @@ func (h *lostTCPReceiptHost) Replace(temp, target string) error {
 func TestInviteTCPLostReceipt(t *testing.T) {
 	a, la := reserveInvite(t)
 	b, lb := reserveInvite(t)
-	h := &lostTCPReceiptHost{drop: make(chan net.Conn, 1)}
+	h := &lostReceiptHost{file: "pairings-v2.json", drop: make(chan net.Conn, 1)}
 	la.Close()
 	ae, ra := a.start(t, b)
 	lb.Close()
@@ -397,12 +398,12 @@ func TestInviteTCPLostReceipt(t *testing.T) {
 	t.Log("one redemption, socket closed after rename, explicit receipt lookup and status after restart")
 }
 
-type tcpPausedOverview struct {
+type invitePausedOverview struct {
 	fixture
 	entered, resume chan struct{}
 }
 
-func (h *tcpPausedOverview) Overview(dir string) (uint64, uint64, uint64, uint64, error) {
+func (h *invitePausedOverview) Overview(dir string) (uint64, uint64, uint64, uint64, error) {
 	h.entered <- struct{}{}
 	<-h.resume
 	return h.fixture.Overview(dir)
@@ -411,7 +412,7 @@ func (h *tcpPausedOverview) Overview(dir string) (uint64, uint64, uint64, uint64
 // Pause after all three overviews so a concurrent revocation can finish
 // while the final interface checks are still in progress.
 type pausedInviteLink struct {
-	*transport.InviteTCP
+	invitePath
 	pause           atomic.Bool
 	entered, resume chan struct{}
 }
@@ -421,27 +422,33 @@ func (p *pausedInviteLink) Available() bool {
 		p.entered <- struct{}{}
 		<-p.resume
 	}
-	return p.InviteTCP.Available()
+	return p.invitePath.Available()
 }
 
 func TestInviteTCPConcurrentRevoke(t *testing.T) {
 	a, la := reserveInvite(t)
 	b, lb := reserveInvite(t)
-	h := &tcpPausedOverview{entered: make(chan struct{}, 4), resume: make(chan struct{})}
-	release := sync.OnceFunc(func() { close(h.resume) })
-	defer release()
+	la.Close()
+	_, ra := a.start(t, b)
+	lb.Close()
 	tcp, err := transport.NewInviteTCP(b.addr, a.addr)
 	if err != nil {
 		t.Fatal(err)
 	}
-	link := &pausedInviteLink{InviteTCP: tcp, entered: make(chan struct{}, 4), resume: make(chan struct{})}
+	testFinalInviteCheck(t, a, b, ra, &inviteEndpoint{peer: a.id, path: inviteTCP{tcp}, dialer: tcp.Dialer()})
+}
+
+func testFinalInviteCheck(t *testing.T, a, b inviteInstance, ra localapi.Runtime, ep *inviteEndpoint) {
+	t.Helper()
+	h := &invitePausedOverview{entered: make(chan struct{}, 4), resume: make(chan struct{})}
+	release := sync.OnceFunc(func() { close(h.resume) })
+	defer release()
+	link := &pausedInviteLink{invitePath: ep.path, entered: make(chan struct{}, 4), resume: make(chan struct{})}
 	finish := sync.OnceFunc(func() { close(link.resume) })
 	defer finish()
-	la.Close()
-	_, ra := a.start(t, b)
-	lb.Close()
 	e := New(h, b.dir, "test")
-	if err := e.start(t.Context(), startOptions{endpoint: &inviteEndpoint{peer: a.id, tcp: link}}); err != nil {
+	ep.path = link
+	if err := e.start(t.Context(), startOptions{endpoint: ep}); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {

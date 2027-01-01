@@ -105,6 +105,8 @@ func runV2(ctx context.Context, h ports.Host, args []string, in io.ReadCloser, o
 			err = engine.Start(ctx)
 		} else if node.NativeOnly && len(args) == 5 && args[1] == "--invite-tcp" {
 			err = engine.StartInviteTCP(ctx, args[2], args[3], args[4])
+		} else if node.NativeOnly && len(args) == 5 && args[1] == "--invite-quic" {
+			err = engine.StartInviteQUIC(ctx, args[2], args[3], args[4])
 		} else if ports.StatusOnly(h) && args[1] == "--file-dir" && len(args) >= 7 {
 			err = engine.StartLANFiles(ctx, args[2], args[3:])
 		} else if ports.StatusOnly(h) && args[1] == "--allow-exec" {
