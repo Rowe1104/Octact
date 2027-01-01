@@ -23,6 +23,7 @@ import (
 	"octact/core/internal/config"
 	"octact/core/internal/localapi"
 	"octact/core/internal/protocol"
+	"octact/core/internal/transport"
 )
 
 type inviteInstance struct {
@@ -407,16 +408,51 @@ func (h *tcpPausedOverview) Overview(dir string) (uint64, uint64, uint64, uint64
 	return h.fixture.Overview(dir)
 }
 
+// Pause after all three overviews so a concurrent revocation can finish
+// while the final interface checks are still in progress.
+type pausedInviteLink struct {
+	*transport.InviteTCP
+	pause           atomic.Bool
+	entered, resume chan struct{}
+}
+
+func (p *pausedInviteLink) Available() bool {
+	if p.pause.Load() {
+		p.entered <- struct{}{}
+		<-p.resume
+	}
+	return p.InviteTCP.Available()
+}
+
 func TestInviteTCPConcurrentRevoke(t *testing.T) {
 	a, la := reserveInvite(t)
 	b, lb := reserveInvite(t)
 	h := &tcpPausedOverview{entered: make(chan struct{}, 4), resume: make(chan struct{})}
 	release := sync.OnceFunc(func() { close(h.resume) })
 	defer release()
+	tcp, err := transport.NewInviteTCP(b.addr, a.addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	link := &pausedInviteLink{InviteTCP: tcp, entered: make(chan struct{}, 4), resume: make(chan struct{})}
+	finish := sync.OnceFunc(func() { close(link.resume) })
+	defer finish()
 	la.Close()
 	_, ra := a.start(t, b)
 	lb.Close()
-	_, rb := b.startWithHost(t, a, h)
+	e := New(h, b.dir, "test")
+	if err := e.start(t.Context(), startOptions{endpoint: &inviteEndpoint{peer: a.id, tcp: link}}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := e.Stop(context.Background()); err != nil {
+			t.Error(err)
+		}
+	})
+	rb, err := localapi.Client(h, b.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
 	card := inviteCall(t, rb, "invite_issue", a.id, "")
 	inviteCall(t, ra, "invite_redeem", card, "")
 	input, _ := json.Marshal(result{"peer": b.id})
@@ -427,17 +463,25 @@ func TestInviteTCPConcurrentRevoke(t *testing.T) {
 			done <- err
 		}()
 	}
-	deadline := time.After(3 * time.Second)
-	for range 3 {
-		select {
-		case <-h.entered:
-		case <-deadline:
-			t.Fatal("status calls did not reach the issuer")
+	waitForThree := func(entered chan struct{}) {
+		t.Helper()
+		deadline := time.After(3 * time.Second)
+		for range 3 {
+			select {
+			case <-entered:
+			case <-deadline:
+				t.Fatal("status calls did not reach the issuer")
+			}
 		}
 	}
+	waitForThree(h.entered)
 	inviteCall(t, ra, "invite_status", b.id, "ERR_BUSY")
-	inviteCall(t, rb, "invite_revoke", a.id, "")
+	link.pause.Store(true)
 	release()
+	waitForThree(link.entered)
+	inviteCall(t, rb, "invite_revoke", a.id, "")
+	link.pause.Store(false)
+	finish()
 	for range 3 {
 		if err := <-done; err == nil || err.Error() != "ERR_AUTH" {
 			t.Fatal("in-flight status survived revocation")

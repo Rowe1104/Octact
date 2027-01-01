@@ -241,8 +241,9 @@ func (s *invitations) answer(r *http.Request, peer string) (any, error) {
 		if err != nil || !validStatusText(status.Name, status.Hostname, status.Shell, status.Version) {
 			return nil, protocol.ErrIO
 		}
-		// Revocation during a slow platform overview must win.
-		if !s.Accepts(peer, g) || (s.e.endpoint != nil && !s.e.endpoint.tcp.Available()) {
+		// Both the overview and the interface snapshot may block. Check
+		// the grant last so revocations during either operation win.
+		if (s.e.endpoint != nil && !s.e.endpoint.tcp.Available()) || !s.Accepts(peer, g) {
 			return nil, protocol.ErrAuth
 		}
 		return status.peerStatus, nil
