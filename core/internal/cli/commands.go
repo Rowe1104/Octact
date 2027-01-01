@@ -18,8 +18,10 @@ func StatusUsage() string {
     [--file-dir <private directory> <grant> ...]
     Grants: --upload <node ID> <local name> <remote directory>
             --download <node ID> <remote file> <local name>
-  mcp [--instance-dir <absolute path>] [--files]  Read-only unless explicitly enabled
+    Or: --allow-exec <paired node ID> (repeat for each trusted target)
+  mcp [--instance-dir <absolute path>] [--files | --exec]  Read-only unless explicitly enabled
   v2 fs_transfer -                    Use a grant on the running node
+  v2 exec -                           Explicit remote host required (stdin JSON only)
   setup [--list | --agent orca | --remove orca | --skills-dir <dir> | --prompt]
   hosts [list | add - [--alias <name>] | rm <host> | code]
   status [host]
@@ -56,7 +58,7 @@ func CheckStatusCommand(args []string) error {
 		return nil
 	case "v2":
 		args = args[1:]
-		if len(args) == 2 && args[0] == "fs_transfer" && args[1] == "-" {
+		if len(args) == 2 && (args[0] == "fs_transfer" || args[0] == "exec") && args[1] == "-" {
 			return nil
 		}
 	}

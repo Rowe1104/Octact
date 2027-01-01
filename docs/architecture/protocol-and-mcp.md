@@ -1,6 +1,6 @@
 # v2 本机 API 与 MCP
 
-下述完整目录适用于 Windows 和 Linux。Apple Silicon 源码实验版默认使用[只读 stdio 子集](#darwin-arm64-只读-stdio)，可单独启用[主控文件传输](#darwin-arm64-主控文件传输)。
+下述完整目录适用于 Windows 和 Linux。Apple Silicon 源码实验版默认使用[只读 stdio 子集](#darwin-arm64-只读-stdio)，可单独启用[主控文件传输](#darwin-arm64-主控文件传输)或[主控命令调用](#darwin-arm64-主控命令调用)。
 
 ## 本机通道
 
@@ -193,6 +193,16 @@ octact v2 log_tail '{"host":"build-linux","path":"/srv/app/run.log","lines":20}'
 - 使用原有 TLS 1.3 固定指纹、Bearer 校验和 LAN 拨号。仅调用 `/v2/stream/fs` 的 PUT 或 GET。每个文件上限 8 GiB，成功返回 `transfer_protocol:"legacy"`、`files:1`、`bytes`、`is_dir:false`、`sha256` 和两端路径与连接类型。上传返回发送内容的 SHA-256，远端 v2 处理器校验完成标记并回报文件数和字节数。下载要求单个普通文件、匹配的 SHA-256 标记、完整归档尾和 HTTP 正常结束。仅使用获准的本机文件名和 0600 权限。
 - 超限为 `ERR_LIMIT`。本机权限、目标已存在或校验失败为 `ERR_IO`，远端路径不存在为 `ERR_NOT_FOUND`。传输开始前取消为 `ERR_CANCELLED`，30 秒无进展会超时。若上传归档已完整交给传输层、未取得有效回执，断连、超时或取消后本机审计保留 `ERR_OUTCOME_UNKNOWN`。CLI 在本机请求发出后丢失响应也按结果未知处理。
 - MCP 用 `notifications/cancelled` 取消在途请求，已取消的请求不另发结果帧。取消不能撤销已发布的文件。结果不明时先核对本机审计、目标目录和文件摘要，切勿直接重发，同一次授权再次上传会生成另一个文件名。不支持续传或跨网回退。
+
+## Darwin arm64 主控命令调用
+
+按 [CLI 示例](../cli/SKILL.md#主控命令调用)为每个已配对目标指定 `serve --allow-exec <完整节点 ID>`。前台进程按指纹和配对记录绑定授权。删除后重新配对须重新启动授权。私有运行文件只增加 `lan_exec:true`，不保存授权清单。入站仍只允许状态查询。命令模式不提供文件工具、进程管理、PTY 或 HTTP MCP。
+
+- `mcp [--instance-dir <绝对路径>] --exec` 绑定该运行实例，停服后不能回退到独立快照或跟随重启。仅增加 `exec`，资源和提示不变。普通 `mcp`、setup 和版本目录保持默认范围。CLI 仅支持 `v2 exec -`，禁止内联参数。
+- 必填 `host`，使用远端别名或完整指纹，优先用指纹。省略、本机、空值或参数错误返回 `ERR_INVALID_PARAMS` 或 MCP -32602。未配对返回 `ERR_UNKNOWN_HOST`，未授权返回 `ERR_UNAVAILABLE`。仅复用 LAN 同网段拨号、TLS 1.3 固定指纹、Bearer 认证和 `POST /v2/rpc/exec`。认证失败为 `ERR_AUTH`，离线为 `ERR_NODE_UNREACHABLE`。
+- `argv`（首项非空的字符串数组）和 `command`（目标端 shell 字符串）二选一。可选 `cwd`、`timeout_sec`（1 至 3600，默认 60）、`env`（MCP 用 `["KEY=value"]`，v2 用 `{"KEY":"value"}`）。命令、环境和输出可能含秘密，不要在参数中传递凭据或转发敏感输出。审计仅记录操作元数据和错误码。
+- 回执含 `exit_code`、`stdout`、`stderr`、`duration_ms`、`timed_out`、`truncated`。标准输出与错误各限 512 KiB，主控在 UTF-8 边界截断并标记。收到回执仍须检查退出码与超时。主控额外预留 5 秒接收清理后的回执。
+- 发送前取消或超时分别为 `ERR_CANCELLED`、`ERR_TIMEOUT`。取得连接后丢失有效回执时按 `ERR_OUTCOME_UNKNOWN` 处理，包括断连和在途取消。本机 CLI 丢失本机响应也保守报告结果未知。MCP 用原 ID 发送 `notifications/cancelled`，取消后不再发结果帧。取消不能保证撤销命令。先核实双方审计和实际结果，禁止自动重放。
 
 ## 连接 AI 的本机状态
 

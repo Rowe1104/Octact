@@ -61,7 +61,7 @@ octact version
 2. 在可信终端用 `octact hosts code` 获取含密钥的 v2 码，勿写入日志或命令参数。在另一端用 `octact hosts add - --alias lab` 从受信标准输入读取。Darwin 签发的码省略组网字段，导入旧码仅使用 LAN 地址，验证 TLS 1.3 证书指纹、密钥及返回的节点 ID 后才保存。反向访问须独立配对。可用 `octact status lab`、`octact hosts list` 和 `octact audit` 核对。可用内存按空闲页保守估算。
 3. `octact hosts rm lab` 仅删除本地记录。撤销已签发的码须在签发端执行 `octact reset-token`。Ctrl+C、SIGTERM 或 `octact v2 shutdown` 停服。监听覆盖值仅对本次启动生效，旧配置中的组网开关保留。`octact v2 settings` 区分保存值 `easytier_configured` 与运行值 `easytier_enabled`。
 
-远端仅可查状态。本机可运行 [只读 MCP stdio](../architecture/protocol-and-mcp.md#darwin-arm64-只读-stdio) 和 [Orca 配置与 Skills 实验](../cli/SKILL.md#darwin-arm64-实验接入)。需要单文件上传或下载时，先配对，再按[主控单文件传输](../cli/SKILL.md#主控单文件传输)显式授权并重启前台节点。默认 stdio 和安装配置仍只读。其他文件操作、命令、PTY、隧道、图形与更新操作在 CLI 返回 `ERR_UNAVAILABLE`。实验入口不安装服务，不修改路由、防火墙或系统权限。
+远端仅可查状态。本机可运行 [只读 MCP stdio](../architecture/protocol-and-mcp.md#darwin-arm64-只读-stdio) 和 [Orca 配置与 Skills 实验](../cli/SKILL.md#darwin-arm64-实验接入)。需要单文件上传或下载时，先配对，再按[主控单文件传输](../cli/SKILL.md#主控单文件传输)显式授权并重启前台节点。如需对已配对节点调用命令，按[主控命令调用](../cli/SKILL.md#主控命令调用)单独授权，与文件模式互斥。默认 stdio 和安装配置仍只读。其他文件操作、本机命令、PTY、隧道、图形与更新操作在 CLI 返回 `ERR_UNAVAILABLE`。实验入口不安装服务，不修改路由、防火墙或系统权限。
 
 ## Linux 桌面构建依赖
 
