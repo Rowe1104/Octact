@@ -2,7 +2,11 @@
 
 package config
 
-import "testing"
+import (
+	"context"
+	"testing"
+	"time"
+)
 
 func TestFieldRetirementScope(t *testing.T) {
 	store, legacy, _ := pairFixture(t)
@@ -45,5 +49,32 @@ func TestFieldRetirementScope(t *testing.T) {
 	}
 	if _, err = pairs.Exchange(next, true); err != ErrInvite {
 		t.Fatal("retired receipt returned")
+	}
+}
+
+func TestFieldExchangeCutoff(t *testing.T) {
+	store, legacy, _ := pairFixture(t)
+	legacy.Close()
+	p, err := store.OpenQUICPairings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	i, err := p.IssueAt(NodeID([]byte("synthetic")), InviteAddresses{UDP: "[::1]:3100", PeerUDP: "[::1]:3101"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	for _, lookup := range []bool{false, true} {
+		if _, err := p.ExchangeBefore(ctx, time.Now().Add(time.Minute), i, lookup); err != ErrInvite {
+			t.Fatal("accepted canceled request")
+		}
+		if _, err := p.ExchangeBefore(t.Context(), time.Now().Add(-time.Second), i, lookup); err != ErrInvite {
+			t.Fatal("accepted expired request")
+		}
+		if _, err := p.ExchangeBefore(t.Context(), time.Now().Add(time.Minute), i, lookup); err != nil {
+			t.Fatal("rejected requests changed the original grant")
+		}
 	}
 }

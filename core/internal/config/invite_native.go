@@ -4,6 +4,7 @@ package config
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -358,6 +359,12 @@ func (p *Pairings) IssueAt(peer string, addr InviteAddresses) (Invite, error) {
 // Exchange requires a verified TLS peer. Receipt lookup cannot consume a
 // pending invitation or extend its lifetime. Redeeming twice is always an error.
 func (p *Pairings) Exchange(i Invite, receipt bool) (Grant, error) {
+	return p.ExchangeBefore(context.Background(), time.Time{}, i, receipt)
+}
+
+// ExchangeBefore also enforces the foreground round's cutoff under the
+// store lock, after any wait for a previous snapshot or revocation.
+func (p *Pairings) ExchangeBefore(ctx context.Context, until time.Time, i Invite, receipt bool) (Grant, error) {
 	p.store.mu.Lock()
 	defer p.store.mu.Unlock()
 	v := p.current()
@@ -366,6 +373,9 @@ func (p *Pairings) Exchange(i Invite, receipt bool) (Grant, error) {
 		r.Expires != i.Expires || !i.live(p.now()) || !ValidSecret(i.Secret) ||
 		subtle.ConstantTimeCompare([]byte(r.Proof), []byte(digest(i.Secret))) != 1 ||
 		receipt != (r.Token != "") {
+		return Grant{}, ErrInvite
+	}
+	if ctx.Err() != nil || !until.IsZero() && !time.Now().Before(until) {
 		return Grant{}, ErrInvite
 	}
 	if receipt {
