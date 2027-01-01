@@ -110,6 +110,7 @@ func (f *fieldRun) exchange(ctx context.Context) (context.Context, error) {
 		return ctx, err
 	}
 	ctx, f.end = context.WithDeadline(ctx, time.Unix(p.Until, 0))
+	f.console.ctx = ctx
 	r, err := gather(ctx, s, nil, "")
 	if err != nil {
 		return ctx, err

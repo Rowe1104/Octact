@@ -29,3 +29,10 @@ func (e *Engine) StartFieldStatus(ctx context.Context, pc net.PacketConn, pair *
 		},
 	}})
 }
+
+// NewFieldEngine defers reporting any audit write failure to the caller
+// so that the foreground command can release resources before logging.
+func NewFieldEngine(host Native, dir, version string) (*Engine, func() bool) {
+	e := New(host, dir, version)
+	return e, e.log.CaptureFieldFailures()
+}

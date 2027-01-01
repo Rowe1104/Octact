@@ -34,7 +34,13 @@ func (p fieldPackets) SetWriteBuffer(n int) error { return p.s.SetWriteBuffer(mi
 // side offers a general RPC dispatcher. Only the reader receives a P2 code.
 func (f *fieldRun) status(ctx context.Context, pc net.PacketConn) (err error) {
 	p := f.s.policy
-	e := node.New(f.fs, f.dir, fieldVersion)
+	e, auditFailed := node.NewFieldEngine(f.fs, f.dir, fieldVersion)
+	defer func() {
+		if auditFailed() {
+			fmt.Fprintln(&f.summary, "STOP audit write failed")
+			err = errors.Join(err, protocol.ErrIO)
+		}
+	}()
 	if err = e.StartFieldStatus(ctx, fieldPackets{pc, f.s}, f.pair, p.Self, p.Peer, p.Offerer, f.mark); err != nil {
 		return err
 	}
@@ -67,7 +73,7 @@ func (f *fieldRun) status(ctx context.Context, pc net.PacketConn) (err error) {
 		if _, err = rt.Call(ctx, "cli", "invite_status", peer); err == nil || err.Error() != protocol.ErrNotFound.Error() {
 			return errDenied
 		}
-		if _, err = fmt.Fprintln(f.log, "reverse=ERR_NOT_FOUND"); err != nil {
+		if _, err = fmt.Fprintln(&f.summary, "reverse=ERR_NOT_FOUND"); err != nil {
 			return err
 		}
 		f.stage = "receipt"
@@ -80,7 +86,12 @@ func (f *fieldRun) status(ctx context.Context, pc net.PacketConn) (err error) {
 		}
 		revokeCtx, end := context.WithTimeout(ctx, 2*time.Second)
 		defer end()
-		_, revoke := rt.Call(revokeCtx, "cli", "invite_revoke", peer)
+		raw, revoke := rt.Call(revokeCtx, "cli", "invite_revoke", peer)
+		if revoke == nil {
+			if result, parseErr := protocol.ParseStrictJSON(raw, 2048); parseErr != nil || len(result) != 1 || result["ok"] != true {
+				revoke = protocol.ErrOutcomeUnknown
+			}
+		}
 		if revoke == nil {
 			f.revoked = true
 			f.mark("invite_revoke", "done")

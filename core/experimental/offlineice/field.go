@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"time"
 
 	"octact/core/internal/audit"
@@ -45,6 +46,8 @@ func (h fieldHost) Overview(dir string) (uint64, uint64, uint64, uint64, error) 
 
 type fieldRun struct {
 	fieldIO
+	console            *fieldConsole
+	summary            strings.Builder
 	binding            *transport.FieldBinding
 	pair               *transport.InviteUDP
 	opts               fieldOptions
@@ -92,13 +95,26 @@ func fieldResult(err error) string {
 	return "ERR_IO"
 }
 
-// FieldStatus runs a single foreground exchange. No port retries, subprocesses,
+// FieldStatus owns the standard streams for a single foreground exchange.
+// Do not concurrently access these handles. No port retries, subprocesses,
 // shared scratch, system changes or fallback transport.
-func FieldStatus(parent context.Context, sys ports.FieldPlatform, args []string, in io.Reader, out, log io.Writer) (code int) {
-	return fieldStatus(parent, sys, args, in, out, log, nil)
+func FieldStatus(parent context.Context, sys ports.FieldPlatform, args []string, in, out, stderr *os.File) (code int) {
+	return fieldStatus(parent, sys, args, in, out, stderr, nil)
 }
 
-func fieldStatus(parent context.Context, sys ports.FieldPlatform, args []string, in io.Reader, out, log io.Writer, prepare func(*fieldRun)) (code int) {
+func fieldStatus(parent context.Context, sys ports.FieldPlatform, args []string, in, out, stderr *os.File, prepare func(*fieldRun)) (code int) {
+	// Only prompts are live. Buffer the bounded summaries and flush once,
+	// after retirement, socket close and private directory cleanup, even when
+	// the parent was cancelled. Failure of this final write is never success.
+	var f fieldRun
+	log := &f.summary
+	defer func() {
+		final, stop := context.WithTimeout(context.Background(), 250*time.Millisecond)
+		defer stop()
+		if n, err := sys.WriteOutput(final, stderr, []byte(log.String())); err != nil || n != log.Len() {
+			code = 3
+		}
+	}()
 	opts, err := parseField(args)
 	if err != nil {
 		fmt.Fprintln(log, "p3status <issue|read> <loopback|routed> <local-IP:port> [--binding <service-IP:port>]")
@@ -109,7 +125,7 @@ func fieldStatus(parent context.Context, sys ports.FieldPlatform, args []string,
 		fmt.Fprintln(log, "STOP private scratch unavailable")
 		return 2
 	}
-	f := &fieldRun{fieldIO: fieldIO{bufio.NewReaderSize(in, 1024), out, log}, opts: opts, dir: dir, stage: "bind"}
+	f.opts, f.dir, f.stage = opts, dir, "bind"
 	defer func() {
 		if f.stopPending {
 			fmt.Fprintln(log, "STOP engine shutdown and private cleanup unconfirmed")
@@ -135,6 +151,8 @@ func fieldStatus(parent context.Context, sys ports.FieldPlatform, args []string,
 	}
 	ctx, cancel := context.WithTimeout(parent, 5*time.Minute)
 	defer cancel()
+	f.console = &fieldConsole{ctx: ctx, sys: sys, in: in}
+	f.fieldIO = fieldIO{bufio.NewReaderSize(f.console, 1024), fieldOutput{f.console, out, 2 * time.Second}, fieldOutput{f.console, stderr, 500 * time.Millisecond}}
 	f.fs = fieldHost{sys: sys, loopback: opts.loopback}
 	f.binding, err = transport.PinFieldBinding(opts.bind, sys.Snapshot())
 	if err != nil {
@@ -152,7 +170,7 @@ func fieldStatus(parent context.Context, sys ports.FieldPlatform, args []string,
 	f.trace.start = begin
 	f.mark = f.trace.record
 	if prepare != nil && opts.loopback {
-		prepare(f)
+		prepare(&f)
 	}
 	err = f.run(ctx, cancel)
 	if f.end != nil {
@@ -163,10 +181,12 @@ func fieldStatus(parent context.Context, sys ports.FieldPlatform, args []string,
 	}
 	err = errors.Join(err, f.s.Close())
 	f.mark("path", "closed")
+	retireFailed := false
 	if f.issuedID != "" && !f.revoked && !f.stopPending {
 		if retireErr := f.retireOffline(); retireErr != nil {
+			retireFailed = true
 			f.mark("invite_revoke", "unconfirmed")
-			err = errors.Join(err, retireErr)
+			err = errors.Join(err, protocol.ErrOutcomeUnknown, retireErr)
 		}
 	}
 	if f.trace.report(log) != nil {
@@ -176,12 +196,16 @@ func fieldStatus(parent context.Context, sys ports.FieldPlatform, args []string,
 	if st.Overlap+st.Rejected != 0 || !st.Closed || err == nil && (!st.Bound || st.Checks == 0 || st.Data == 0) {
 		err = errors.Join(err, protocol.ErrIO)
 	}
-	if parent.Err() != nil && !errors.Is(err, protocol.ErrOutcomeUnknown) {
+	if parent.Err() != nil && !retireFailed && !errors.Is(err, protocol.ErrOutcomeUnknown) {
 		err = parent.Err()
 	}
 	if _, writeErr := fmt.Fprintf(log, "source=cli role=%s peer=%.12s family=%s stage=%s result=%s elapsed_ms=%d probes=%d sent=%d checks=%d data=%d filtered=%d rejected=%d overlaps=%d closed=%t\n",
 		args[0], f.s.policy.Peer, family(opts.bind.Addr()), f.stage, fieldResult(err), time.Since(begin).Milliseconds(),
 		st.Probes, st.Sent, st.Checks, st.Data, st.Filtered, st.Rejected, st.Overlap, st.Closed); writeErr != nil {
+		return 3
+	}
+	if retireFailed {
+		fmt.Fprintln(log, "STOP retirement=unconfirmed")
 		return 3
 	}
 	if parent.Err() != nil {
@@ -351,6 +375,6 @@ func (f *fieldRun) audit() error {
 		!f.opts.issuer && f.recovered != (recovered == 1) {
 		return protocol.ErrIO
 	}
-	_, err = fmt.Fprintf(f.log, "direction=%s transport=ice-quic tls=1.3 redeem=%d status=1 retired=1 attempts=%d recover=%d\n", direction, redeem, attempts, recovered)
+	_, err = fmt.Fprintf(&f.summary, "direction=%s transport=ice-quic tls=1.3 redeem=%d status=1 retired=1 attempts=%d recover=%d\n", direction, redeem, attempts, recovered)
 	return err
 }

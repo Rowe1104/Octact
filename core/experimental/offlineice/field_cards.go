@@ -14,9 +14,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
 	"strings"
+	"time"
 
 	"octact/core/internal/config"
+	"octact/core/ports"
 )
 
 const fieldScope = "octact/p3-field-1/peer-to-issuer-status"
@@ -39,24 +42,40 @@ func (c fieldIO) line(ctx context.Context, want string) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	next := make(chan string, 1)
-	go func() {
-		b, err := c.in.ReadSlice('\n')
-		if err != nil {
-			next <- ""
-			return
-		}
-		next <- strings.TrimSuffix(string(b[:len(b)-1]), "\r")
-	}()
-	select {
-	case <-ctx.Done():
+	b, err := c.in.ReadSlice('\n')
+	if ctx.Err() != nil {
 		return "", ctx.Err()
-	case s := <-next:
-		if s == "" {
-			return "", errMissingCard
-		}
-		return s, ctx.Err()
 	}
+	if err != nil {
+		return "", errMissingCard
+	}
+	line := strings.TrimSuffix(string(b[:len(b)-1]), "\r")
+	if line == "" {
+		return "", errMissingCard
+	}
+	return line, nil
+}
+
+// Accessed by the foreground exchange only. Tighten the console deadline
+// when the issuer's shorter handoff window becomes known.
+type fieldConsole struct {
+	ctx context.Context
+	sys ports.FieldPlatform
+	in  *os.File
+}
+
+func (c *fieldConsole) Read(p []byte) (int, error) { return c.sys.ReadInput(c.ctx, c.in, p) }
+
+type fieldOutput struct {
+	console *fieldConsole
+	file    *os.File
+	limit   time.Duration
+}
+
+func (w fieldOutput) Write(p []byte) (int, error) {
+	ctx, cancel := context.WithTimeout(w.console.ctx, w.limit)
+	defer cancel()
+	return w.console.sys.WriteOutput(ctx, w.file, p)
 }
 
 func (c fieldIO) send(kind string, b []byte) error {
