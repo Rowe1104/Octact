@@ -17,6 +17,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"octact/core/ports"
 )
 
 const (
@@ -129,18 +131,36 @@ func (v pairingState) valid(id string) bool {
 	return true
 }
 
+// Store.mu serializes updates, but two cached copies could each redeem the
+// same invitation. Allow only one live snapshot under the instance lock.
+type pairingSlot struct {
+	active *Pairings
+	closed bool
+}
+
+func (s *Store) closePairings() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.pairings = pairingSlot{closed: true}
+}
+
 // Pairings shares Store.mu with reset_token. Only the listening node opens it
 // under the instance lock. Standalone stdio snapshots never read this file.
 type Pairings struct {
-	store  *Store
-	state  pairingState
-	closed bool
-	now    func() time.Time
+	store *Store
+	state pairingState
+	now   func() time.Time
 }
 
 func (s *Store) OpenPairings() (*Pairings, error) {
+	if _, limited := s.fs.(ports.LANOnly); limited || ports.StatusOnly(s.fs) {
+		return nil, ErrInvalid
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.lock == nil || s.pairings.closed || s.pairings.active != nil {
+		return nil, ErrInvalid
+	}
 	v := pairingState{Schema: 1, NodeID: s.settings.NodeID, Generation: digest(s.settings.Token),
 		Inbound: map[string]issued{}, Outbound: map[string]Grant{}}
 	data, err := s.read(pairingFile)
@@ -159,13 +179,16 @@ func (s *Store) OpenPairings() (*Pairings, error) {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, ErrInvalid
 	}
-	return &Pairings{store: s, state: v, now: time.Now}, nil
+	s.pairings.active = &Pairings{store: s, state: v, now: time.Now}
+	return s.pairings.active, nil
 }
 
 func (p *Pairings) Close() {
 	p.store.mu.Lock()
 	defer p.store.mu.Unlock()
-	p.closed = true
+	if p.store.pairings.active == p {
+		p.store.pairings.active = nil
+	}
 }
 
 // An issuer reset, including one performed in a legacy build, invalidates
@@ -181,7 +204,7 @@ func (p *Pairings) current() pairingState {
 
 // Call with store.mu held. Publish only after the synced replacement.
 func (p *Pairings) commit(v pairingState) error {
-	if p.closed || !v.valid(p.store.settings.NodeID) {
+	if p.store.pairings.active != p || !v.valid(p.store.settings.NodeID) {
 		return ErrInvalid
 	}
 	if err := p.store.save(pairingFile, v); err != nil {
@@ -224,7 +247,7 @@ func (p *Pairings) Exchange(i Invite, receipt bool) (Grant, error) {
 	defer p.store.mu.Unlock()
 	v := p.current()
 	r, ok := v.Inbound[i.Peer]
-	if p.closed || !ok || i.Issuer != v.NodeID || r.ID != i.ID || r.TCP != i.TCP ||
+	if p.store.pairings.active != p || !ok || i.Issuer != v.NodeID || r.ID != i.ID || r.TCP != i.TCP ||
 		r.Expires != i.Expires || !i.live(p.now()) || !ValidSecret(i.Secret) ||
 		subtle.ConstantTimeCompare([]byte(r.Proof), []byte(digest(i.Secret))) != 1 ||
 		receipt != (r.Token != "") {
@@ -246,15 +269,18 @@ func (p *Pairings) Accepts(peer string, g Grant) bool {
 	p.store.mu.RLock()
 	defer p.store.mu.RUnlock()
 	r, ok := p.current().Inbound[peer]
-	return !p.closed && ok && r.ID == g.ID && r.TCP == g.TCP && r.Token != "" &&
+	return p.store.pairings.active == p && ok && r.ID == g.ID && r.TCP == g.TCP && r.Token != "" &&
 		subtle.ConstantTimeCompare([]byte(r.Token), []byte(g.Token)) == 1
 }
 
 func (p *Pairings) Outbound(issuer string) (Grant, bool) {
 	p.store.mu.RLock()
 	defer p.store.mu.RUnlock()
+	if p.store.pairings.active != p {
+		return Grant{}, false
+	}
 	g, ok := p.state.Outbound[issuer]
-	return g, ok && !p.closed
+	return g, ok
 }
 
 func (p *Pairings) Remember(issuer string, g Grant) error {

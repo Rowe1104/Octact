@@ -13,6 +13,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"octact/core/ports"
 )
 
 const localTCP = "127.0.0.1:9876"
@@ -65,6 +67,8 @@ func TestInviteStrictCard(t *testing.T) {
 	for _, bad := range []string{"", "octact://invite?", code + "#", code + "&tok=" + Secret(), code + "&v=1",
 		code + "&peer=" + peer, code + "&", code + "\n", code + strings.Repeat("x", 1024),
 		strings.Replace(code, "v=1", "v=2", 1), strings.Replace(code, "peer-to-issuer-status", "reverse", 1),
+		strings.Replace(code, "%3A", "%3a", 1), strings.Replace(code, "&exp=", "&exp=0", 1),
+		strings.Replace(code, "&id=", "&id=00", 1), strings.Replace(code, i.Secret, "%", 1),
 		strings.Replace(code, cfg.NodeID, "", 1), strings.Replace(code, i.Secret, "%ff", 1),
 		strings.Replace(code, strconv.FormatInt(i.Expires, 10), "0", 1)} {
 		reject(bad, peer, now)
@@ -210,7 +214,11 @@ func TestInviteSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, invalid := range [][]byte{data[:len(data)/2], bytes.Replace(data, []byte(`"schema": 1`), []byte(`"schema": 2`), 1),
+	p.Close()
+	for _, invalid := range [][]byte{data[:len(data)/2], append(bytes.Clone(data), '{'),
+		bytes.Replace(data, []byte(`"schema": 1`), []byte(`"schema": 2`), 1),
+		bytes.Replace(data, []byte(`"inbound": {}`), []byte(`"inbound": null`), 1),
+		bytes.Replace(data, []byte(`"schema": 1`), []byte(`"schema": 1, "extra": 2`), 1),
 		bytes.Replace(data, []byte(s.Settings().NodeID), []byte(peer), 1), append([]byte(`{"schema":1,`), data[1:]...)} {
 		if err = os.WriteFile(filepath.Join(s.dir, pairingFile), invalid, 0600); err != nil {
 			t.Fatal(err)
@@ -218,5 +226,158 @@ func TestInviteSnapshot(t *testing.T) {
 		if _, err = s.OpenPairings(); err != ErrInvalid {
 			t.Fatal("accepted invalid state")
 		}
+	}
+}
+
+type lanPairFS struct {
+	*testFS
+	ports.LANOnly
+}
+
+type statusPairFS struct{ *testFS }
+
+func (statusPairFS) StatusOnly() bool { return true }
+
+func TestInviteRestrictedStore(t *testing.T) {
+	for _, fs := range []Files{lanPairFS{testFS: new(testFS)}, statusPairFS{new(testFS)}} {
+		s, err := Open(fs, t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { s.Close() })
+		if p, err := s.OpenPairings(); err != ErrInvalid || p != nil {
+			t.Fatal("restricted store opened invitation state")
+		}
+	}
+}
+
+func TestInviteStoreOwnership(t *testing.T) {
+	s, p, _ := pairFixture(t)
+	peer := NodeID([]byte("peer"))
+	i, err := p.Issue(peer, localTCP)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second, err := s.OpenPairings(); err != ErrInvalid || second != nil {
+		t.Error("multiple writers opened the same pending invitation")
+	}
+	g, err := p.Exchange(i, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Remember(peer, Grant{ID: g.ID, TCP: g.TCP, Token: Secret()}); err != nil {
+		t.Fatal(err)
+	}
+	p.Close()
+	next, err := s.OpenPairings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Close() // A delayed close must not release the new writer.
+	if _, err := s.OpenPairings(); err != ErrInvalid || !next.Accepts(peer, g) {
+		t.Error("stale handle released the current writer")
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.OpenPairings(); err != ErrInvalid {
+		t.Error("opened pairings without the instance lock")
+	}
+	if next.Accepts(peer, g) || next.Remove(peer, true) == nil {
+		t.Error("authorization survived store close")
+	}
+	if got, ok := next.Outbound(peer); ok || got != (Grant{}) {
+		t.Error("closed handle disclosed an outbound credential")
+	}
+	if _, err := next.Exchange(i, true); err != ErrInvite {
+		t.Error("closed handle disclosed a receipt")
+	}
+}
+
+func TestInviteRestartAndRevocation(t *testing.T) {
+	s, p, fs := pairFixture(t)
+	other, reverse, _ := pairFixture(t)
+	issuer, peer := s.Settings().NodeID, other.Settings().NodeID
+	restart := func() {
+		t.Helper()
+		dir := s.dir
+		if err := s.Close(); err != nil {
+			t.Fatal(err)
+		}
+		var err error
+		s, err = Open(fs, dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p, err = s.OpenPairings()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	defer func() {
+		if s != nil {
+			s.Close()
+		}
+	}()
+	if _, err := other.AddCode(s.Settings().Code(localTCP), "旧码 📎"); err != nil {
+		t.Fatal(err)
+	}
+	i, err := p.Issue(peer, localTCP)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restart()
+	g, err := p.Exchange(i, false)
+	if err != nil || reverse.Remember(issuer, g) != nil {
+		t.Fatal("pending invitation lost")
+	}
+	restart()
+	if _, err := p.Exchange(i, false); err != ErrInvite {
+		t.Fatal("second redemption after restart")
+	}
+	if got, err := p.Exchange(i, true); err != nil || got != g || !p.Accepts(peer, g) {
+		t.Fatal("committed receipt lost")
+	}
+	if _, ok := p.Outbound(peer); ok || reverse.Accepts(issuer, g) ||
+		p.Accepts(issuer, g) || s.AcceptsBearer("Bearer "+g.Token) {
+		t.Fatal("grant crossed a direction, identity or bearer boundary")
+	}
+	back, err := reverse.Issue(issuer, "[::1]:9001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := reverse.Exchange(back, false)
+	if err != nil || p.Remember(peer, r) != nil {
+		t.Fatal("independent reverse pairing failed")
+	}
+	if err := p.Remove(peer, true); err != nil {
+		t.Fatal(err)
+	}
+	restart()
+	if _, err := p.Exchange(i, true); err != ErrInvite || p.Accepts(peer, g) {
+		t.Fatal("revoked grant or receipt restored")
+	}
+	h, ok := other.Find(issuer)
+	if !ok || !s.AcceptsBearer("Bearer "+h.Token) || len(s.Hosts()) != 0 {
+		t.Fatal("revocation changed legacy credentials")
+	}
+	i, err = p.Issue(peer, localTCP)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g, err = p.Exchange(i, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Close() // Reset through the shared store without an open pairing table.
+	if err := s.Update(func(c *Settings) { c.Token = Secret() }); err != nil {
+		t.Fatal(err)
+	}
+	restart()
+	if _, err := p.Exchange(i, true); err != ErrInvite || p.Accepts(peer, g) || s.AcceptsBearer("Bearer "+h.Token) {
+		t.Fatal("issuer reset failed to invalidate prior credentials")
+	}
+	if got, ok := p.Outbound(peer); !ok || got != r || !reverse.Accepts(issuer, got) {
+		t.Fatal("issuer reset revoked the independent reverse grant")
 	}
 }
