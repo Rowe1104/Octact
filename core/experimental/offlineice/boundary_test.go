@@ -43,7 +43,7 @@ func TestNoExchange(t *testing.T) {
 				if mode == "stale" {
 					old.Round = digest(x.answer)
 				} else {
-					old.Candidate = endpoint(x.gw.changed.LocalAddr())
+					old.Candidate = endpoint(x.gw.changed[1].LocalAddr())
 				}
 				b.send(t, start{Answer: encode(old), Budget: time.Second})
 				b.read(t, errDenied.Error())

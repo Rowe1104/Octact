@@ -20,6 +20,9 @@ import (
 // signaling, starts checks once, then gives only the adapter to quic-go.
 type round struct {
 	s         *socket
+	source    *observer
+	standard  *cardIdentity
+	proof     string
 	agent     *ice.Agent
 	offer     []byte
 	remote    card
@@ -32,22 +35,51 @@ func prepare(ctx context.Context, conn *net.UDPConn, p approval) (*round, error)
 		return nil, err
 	}
 	bound := endpoint(conn.LocalAddr())
-	if bound.Addr() != loop || bound == p.Remote {
+	if bound.Addr() != loop || bound.Addr() != p.Local.Addr() || bound == p.Remote {
 		return nil, errDenied
 	}
 	s := &socket{PacketConn: conn, bound: bound, policy: p}
+	return gather(ctx, s, nil, "")
+}
+
+// The private courier supplies the reserved pair after both observations.
+// Neither a signed mapping nor an incoming card can grant a destination.
+func prepareObserved(ctx context.Context, s *socket, o observer, ports [2]addr, candidate addr, proof string) (*round, error) {
+	p := s.policy
+	p.Local, p.Remote = ports[0], ports[1]
+	if p.valid(time.Now()) != nil || p.Local != candidate || p.Remote == s.bound || p.Remote == o.Front ||
+		!o.verify(p, candidate, proof) {
+		return nil, errDenied
+	}
+	s.policy = p
+	return gather(ctx, s, &o, proof)
+}
+
+func network(a addr) ice.NetworkType {
+	if a.Addr().Is6() {
+		return ice.NetworkTypeUDP6
+	}
+	return ice.NetworkTypeUDP4
+}
+
+func gather(ctx context.Context, s *socket, source *observer, proof string) (*round, error) {
+	bound, p := s.bound, s.policy
+	ip := bound.Addr()
 	opts := []ice.AgentOption{
 		ice.WithNet(labNet{s: s}), ice.WithIncludeLoopback(),
-		ice.WithNetworkTypes([]ice.NetworkType{ice.NetworkTypeUDP4}),
+		ice.WithNetworkTypes([]ice.NetworkType{network(bound)}),
 		ice.WithCandidateTypes([]ice.CandidateType{ice.CandidateTypeHost}),
 		ice.WithMulticastDNSMode(ice.MulticastDNSModeDisabled),
 		ice.WithUrls(nil), ice.WithDisableActiveTCP(),
-		ice.WithRemoteIPFilter(func(ip net.IP) bool { return ip.Equal(loop.AsSlice()) }),
+		ice.WithRemoteIPFilter(func(remote net.IP) bool { return remote.Equal(ip.AsSlice()) }),
 		ice.WithLoggerFactory(&logging.DefaultLoggerFactory{Writer: io.Discard, DefaultLogLevel: logging.LogLevelDisabled}),
+	}
+	if s.observing.Load() {
+		opts = append(opts, ice.WithUDPMux(oneBinding{s}))
 	}
 	if p.Local != bound {
 		opts = append(opts, ice.WithAddressRewriteRules(ice.AddressRewriteRule{
-			Local: loop.String(), External: []string{loop.String()}, AsCandidateType: ice.CandidateTypeHost,
+			Local: ip.String(), External: []string{ip.String()}, AsCandidateType: ice.CandidateTypeHost,
 			OriginalPort: int(bound.Port()), NewPort: int(p.Local.Port()),
 		}))
 	}
@@ -55,7 +87,7 @@ func prepare(ctx context.Context, conn *net.UDPConn, p approval) (*round, error)
 	if err != nil {
 		return nil, errBlocked
 	}
-	r := &round{s: s, agent: a, closeOnce: sync.OnceValue(a.GracefulClose)}
+	r := &round{s: s, source: source, proof: proof, agent: a, closeOnce: sync.OnceValue(a.GracefulClose)}
 	done := make(chan struct{})
 	if a.OnCandidate(func(c ice.Candidate) {
 		if c == nil {
@@ -80,17 +112,17 @@ func prepare(ctx context.Context, conn *net.UDPConn, p approval) (*round, error)
 }
 
 func matches(c ice.Candidate, a addr) bool {
-	return c != nil && c.Type() == ice.CandidateTypeHost && c.NetworkType() == ice.NetworkTypeUDP4 &&
+	return c != nil && c.Type() == ice.CandidateTypeHost && c.NetworkType() == network(a) &&
 		c.Component() == ice.ComponentRTP && c.Address() == a.Addr().String() && c.Port() == int(a.Port())
 }
 
 func (r *round) exchange(offer []byte) ([]byte, error) {
 	p := r.s.policy
-	if len(r.offer) != 0 || r.started {
+	if len(r.offer) != 0 || r.started || p.valid(time.Now()) != nil {
 		return nil, errDenied
 	}
 	if !p.Offerer {
-		c, err := p.accept(offer, nil, time.Now())
+		c, err := r.receive(offer, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -102,9 +134,24 @@ func (r *round) exchange(offer []byte) ([]byte, error) {
 	if err != nil {
 		return nil, errDenied
 	}
-	raw := encode(p.outgoing(u, pwd, offer))
+	local := p.outgoing(u, pwd, offer)
+	if r.source != nil {
+		local.observed(r.proof)
+	}
+	raw := encode(local)
+	if r.standard != nil {
+		raw = r.standard.sign(raw)
+	}
 	r.offer = append([]byte(nil), raw...)
 	return raw, nil
+}
+
+func (r *round) receive(raw, offer []byte) (card, error) {
+	p := r.s.policy
+	if r.standard != nil {
+		return r.standard.accept(p, raw, offer, time.Now())
+	}
+	return p.acceptFrom(raw, offer, time.Now(), r.source)
 }
 
 func (r *round) connect(ctx context.Context, answer []byte) (net.PacketConn, error) {
@@ -120,7 +167,7 @@ func (r *round) connect(ctx context.Context, answer []byte) (net.PacketConn, err
 		}
 	}()
 	if p.Offerer {
-		c, err := p.accept(answer, r.offer, time.Now())
+		c, err := r.receive(answer, r.offer)
 		if err != nil {
 			return nil, err
 		}

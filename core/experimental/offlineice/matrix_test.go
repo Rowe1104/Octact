@@ -22,6 +22,7 @@ type trial struct {
 	plans         [2]approval
 	offer, answer []byte
 	secrets       []string
+	source        *observer
 }
 
 func begin(t *testing.T, ids [2]instance, mode string, ports [2]addr) *trial {
@@ -31,7 +32,7 @@ func begin(t *testing.T, ids [2]instance, mode string, ports [2]addr) *trial {
 		// acquire ephemeral bindings from the same kernel port pool.
 		x.gw = mapped(t, mode, ports)
 	}
-	x.ends = [2]*child{spawn(t, ids[0]), spawn(t, ids[1])}
+	x.ends = [2]*child{spawn(t, ids[0], loop), spawn(t, ids[1], loop)}
 	if mode == "host" {
 		ports = [2]addr{x.ends[0].bound, x.ends[1].bound}
 	} else {
@@ -49,16 +50,29 @@ func begin(t *testing.T, ids [2]instance, mode string, ports [2]addr) *trial {
 
 func (x *trial) signal(t *testing.T) {
 	b, a := x.ends[0], x.ends[1]
-	b.send(t, setup{Plan: x.plans[0]})
-	x.offer = b.read(t, "card").Card
-	a.send(t, setup{x.plans[1], x.offer})
+	if x.source != nil {
+		x.gatherBoth(t)
+		x.offer = b.read(t, "card").Card
+		a.send(t, x.offer)
+	} else {
+		b.send(t, setup{Plan: x.plans[0]})
+		x.offer = b.read(t, "card").Card
+		a.send(t, setup{Plan: x.plans[1], Offer: x.offer})
+	}
 	x.answer = a.read(t, "card").Card
-	for _, raw := range [][]byte{x.offer, x.answer} {
+	for i, raw := range [][]byte{x.offer, x.answer} {
 		var c card
 		if json.Unmarshal(raw, &c) != nil {
 			t.Fatal("invalid envelope")
 		}
 		x.secrets = append(x.secrets, c.Password, c.Ufrag)
+		if x.source != nil {
+			if c.Candidate != x.gw.public[i] || c.Candidate == x.ends[i].bound ||
+				!x.source.verify(x.plans[i], c.Candidate, c.Proof) || c.Target != x.gw.public[1-i] {
+				t.Fatal("candidate provenance")
+			}
+			x.secrets = append(x.secrets, c.Proof)
+		}
 	}
 	if x.gw != nil && x.gw.checks.Load()+x.gw.data.Load() != 0 {
 		t.Fatal("traffic before start")
@@ -134,7 +148,11 @@ func (x *trial) call(t *testing.T, i int, op, card, want string) string {
 			t.Fatal("invitation")
 		}
 		inv, err := config.ParseQUICInvite(v.Card, peer, time.Now())
-		if err != nil || inv.Issuer != x.ends[i].id || inv.UDP != x.plans[i].Local.String() || inv.PeerUDP != x.plans[i].Remote.String() {
+		local, remote := x.plans[i].Local, x.plans[i].Remote
+		if x.source != nil {
+			local, remote = x.gw.public[i], x.gw.public[1-i]
+		}
+		if err != nil || inv.Issuer != x.ends[i].id || inv.UDP != local.String() || inv.PeerUDP != remote.String() {
 			t.Fatal("invite pair")
 		}
 		x.secrets = append(x.secrets, inv.Secret)
@@ -156,6 +174,10 @@ func (x *trial) grant(t *testing.T, i int) string {
 }
 
 func (x *trial) redaction(t *testing.T, status bool) {
+	x.checkAudit(t, status, true)
+}
+
+func (x *trial) checkAudit(t *testing.T, status, exchanged bool) {
 	for _, c := range x.ends {
 		store, err := config.Open(host{}, c.dir)
 		if err != nil {
@@ -174,14 +196,19 @@ func (x *trial) redaction(t *testing.T, status bool) {
 		store.Close()
 	}
 	for _, c := range x.ends {
-		data, err := audit.NewJournal(c.dir).Export(audit.Filter{}, "jsonl")
-		if err != nil || !strings.Contains(data, "ice_exchange") || strings.Contains(data, "invite_status") != status {
-			t.Fatal("audit missing")
-		}
-		for _, s := range append(x.secrets, "127.0.0.1", "octact://", "PRIVATE KEY", "合成节点", "\uFFFD") {
-			if s == "" || strings.Contains(data, s) {
-				t.Fatal("audit redaction")
-			}
+		checkJournal(t, c.dir, x.secrets, status, exchanged, x.source != nil)
+	}
+}
+
+func checkJournal(t *testing.T, dir string, secrets []string, status, exchanged, observed bool) {
+	data, err := audit.NewJournal(dir).Export(audit.Filter{}, "jsonl")
+	if err != nil || strings.Contains(data, "ice_exchange") != exchanged ||
+		strings.Contains(data, "ice_observe") != observed || strings.Contains(data, "invite_status") != status {
+		t.Fatal("audit missing")
+	}
+	for _, s := range append(secrets, "127.0.0.1", "::1", "octact://", "PRIVATE KEY", "合成节点", "\uFFFD") {
+		if s == "" || strings.Contains(data, s) {
+			t.Fatal("audit redaction")
 		}
 	}
 }
@@ -193,19 +220,25 @@ func (x *trial) finish(t *testing.T, mode string) {
 			c.send(t, true)
 		}
 	}
-	var checks, data, sent, filtered int64
+	var checks, data, sent, filtered, probes int64
 	for _, c := range x.ends {
 		s := c.finish(t, true)
 		if s.Sent == 0 || success && (s.Checks == 0 || s.Data == 0) || !success && s.Data != 0 {
 			t.Fatal("packet evidence")
 		}
+		if x.source != nil && s.Probes != 1 {
+			t.Fatal("binding count")
+		}
+		probes += s.Probes
 		checks += s.Checks
 		data += s.Data
 		sent += s.Sent
 		filtered += s.Filtered
 	}
+	var shifted int64
 	if g := x.gw; g != nil {
 		g.close()
+		shifted = g.shifted.Load()
 		if g.bad.Load() != 0 || g.checks.Load() == 0 || success != (g.data.Load() > 0) {
 			t.Fatal("gateway tuple")
 		}
@@ -214,7 +247,11 @@ func (x *trial) finish(t *testing.T, mode string) {
 		}
 	}
 	x.redaction(t, success)
-	t.Logf("model=%s sent=%d received_ice=%d received_data=%d filtered=%d closed=2 overlaps=0 unauthorized=0", mode, sent, checks, data, filtered)
+	if x.source != nil {
+		x.gw.verifyObservation(t, 2)
+		mode = family(x.ends[0].bound.Addr()) + "_" + mode
+	}
+	t.Logf("model=%s probes=%d sent=%d received_ice=%d received_data=%d filtered=%d shifted=%d closed=2 overlaps=0 unauthorized=0", mode, probes, sent, checks, data, filtered, shifted)
 }
 
 func TestOffline(t *testing.T) {
