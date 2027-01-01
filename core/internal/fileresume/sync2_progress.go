@@ -98,6 +98,35 @@ func (r *record) initReceiver(t *staging) error {
 	return r.writeProgress(f, &p, diskWrites{})
 }
 
+// Plan readers hold no receiver lock. A writer can atomically replace
+// progress between Lstat and Open, or unlink the reader's open snapshot.
+// Retry only a proven switch to a different regular file. Each attempt
+// checks the entire snapshot, including its identity and exact link count.
+func (r record) sharedProgress(ctx context.Context, root *os.Root) (progress, error) {
+	t := r.folder(root)
+	name := t.path("progress")
+	before, err := root.Lstat(name)
+	if err != nil || !before.Mode().IsRegular() {
+		return progress{}, errors.Join(ErrIntegrity, err)
+	}
+	for range 3 {
+		if err := ctx.Err(); err != nil {
+			return progress{}, err
+		}
+		p, err := r.progress(root)
+		if err == nil {
+			return p, nil
+		}
+		after, statErr := root.Lstat(name)
+		if statErr != nil || !after.Mode().IsRegular() || os.SameFile(before, after) {
+			return progress{}, errors.Join(err, statErr)
+		}
+		before = after
+	}
+	return progress{}, ErrBusy
+}
+
+// Locked receiver operations must fail on any unexpected replacement.
 func (r record) progress(root *os.Root) (progress, error) {
 	t := r.folder(root)
 	f, err := t.file(t.path("progress"), os.O_RDONLY)

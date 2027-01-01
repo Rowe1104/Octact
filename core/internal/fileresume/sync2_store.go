@@ -313,7 +313,7 @@ func (s PlanStore) scanRecords(ctx context.Context, root *os.Root, b Binding, id
 			return other, nil
 		}
 		if add != nil && add.Phase == Opened && other.Phase == Opened {
-			p, err := other.progress(root)
+			p, err := other.sharedProgress(ctx, root)
 			if err != nil {
 				return record{}, err
 			}

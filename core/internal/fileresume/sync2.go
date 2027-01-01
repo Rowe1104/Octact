@@ -163,7 +163,7 @@ func (s PlanStore) Page(ctx context.Context, b Binding, id [16]byte, index int64
 			return nil, err
 		}
 	} else {
-		p, err := r.progress(root)
+		p, err := r.sharedProgress(ctx, root)
 		if err != nil {
 			return nil, err
 		}
@@ -189,7 +189,7 @@ func (r record) verifyPages(ctx context.Context, root *os.Root) error {
 
 func (s PlanStore) verify(ctx context.Context, root *os.Root, r record) (PlanStatus, error) {
 	if r.Phase == Opened {
-		p, err := r.progress(root)
+		p, err := r.sharedProgress(ctx, root)
 		if err != nil {
 			return PlanStatus{}, err
 		}
