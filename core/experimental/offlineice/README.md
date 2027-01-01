@@ -15,7 +15,7 @@ go mod tidy -diff
 (
   set -e
   root="$PWD"
-  temp=$(mktemp -d)
+  temp=$(mktemp -d "${TMPDIR:-/tmp}/offlineice.XXXXXXXX")
   trap 'rm -f "$temp/go.work" "$temp/go.work.sum" && rmdir "$temp"' EXIT
   (cd "$temp" && go work init "$root" "$root/core/experimental/offlineice")
   GOWORK="$temp/go.work" go mod verify
