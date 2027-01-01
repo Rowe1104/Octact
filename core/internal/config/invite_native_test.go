@@ -249,6 +249,9 @@ func TestInviteRestrictedStore(t *testing.T) {
 		if p, err := s.OpenPairings(); err != ErrInvalid || p != nil {
 			t.Fatal("restricted store opened invitation state")
 		}
+		if p, err := s.OpenTCPPairings(); err != ErrInvalid || p != nil {
+			t.Fatal("restricted store opened TCP invitation state")
+		}
 	}
 }
 
@@ -505,5 +508,127 @@ func TestInviteReplaceFailure(t *testing.T) {
 				t.Fatal("revocation lost after restart")
 			}
 		})
+	}
+}
+
+func TestInviteTCPPair(t *testing.T) {
+	for _, endpoints := range [][2]string{
+		{"10.7.8.1:7680", "10.7.8.2:7680"},
+		{"172.17.2.3:7680", "93.184.216.34:8443"},
+		{"[fd10::1]:7680", "[fd10::2]:7680"},
+		{"[2600::1]:7680", "[2600::2]:8443"},
+		{"127.0.0.1:8000", "127.0.0.1:8001"},
+		{"[::1]:8000", "[::1]:8001"},
+	} {
+		if _, _, ok := InvitePair(endpoints[0], endpoints[1]); !ok {
+			t.Error("rejected numeric endpoints")
+		}
+	}
+	for _, bad := range []string{"", "localhost:7680", "10.7.8.1:0", "10.7.8.1:07680", "0.0.0.0:7680",
+		"10.7.8.2:7680", "10.7.8.2:8888", "127.0.0.1:7680", "169.254.1.1:7680", "198.18.1.1:7680",
+		"192.0.2.1:7680", "100.64.0.1:7680", "224.0.0.1:7680", "255.255.255.255:7680", "[fd10::1]:7680",
+		"[::ffff:10.7.8.1]:7680", "10.7.8.1:7680/extra"} {
+		if _, _, ok := InvitePair(bad, "10.7.8.2:7680"); ok {
+			t.Error("accepted invalid IPv4 endpoint")
+		}
+	}
+	for _, bad := range []string{"[::]:7680", "[::1]:7680", "[ff02::1]:80", "[fe80::1]:7680",
+		"[2001:db8::1]:7680", "[3fff::1]:7680", "[fd10::1%eth0]:7680", "[fd10:0::1]:7680"} {
+		if _, _, ok := InvitePair("[fd10::2]:7680", bad); ok {
+			t.Error("accepted invalid IPv6 endpoint")
+		}
+	}
+}
+
+func TestInviteTCPBindings(t *testing.T) {
+	s, v1, _ := pairFixture(t)
+	peer := NodeID([]byte("对端 🐙"))
+	loop, err := v1.Issue(peer, localTCP)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.OpenTCPPairings(); err != ErrInvalid {
+		t.Fatal("simultaneous snapshots")
+	}
+	v1.Close()
+	p, err := s.OpenTCPPairings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	p.now = func() time.Time { return now }
+	const issuerTCP, peerTCP = "[fd10::1]:8765", "[fd10::2]:6789"
+	i, err := p.IssueTCP(peer, issuerTCP, peerTCP)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if parsed, err := ParseTCPInvite(i.Code(), peer, now); err != nil || parsed != i {
+		t.Fatal("pair round trip")
+	}
+	if _, err := ParseInvite(i.Code(), peer, now); err == nil {
+		t.Fatal("downgrade to loopback")
+	}
+	if _, err := Parse(i.Code()); err == nil {
+		t.Fatal("downgrade to connect")
+	}
+	for _, bad := range []string{loop.Code(), s.Settings().Code(localTCP), i.Code() + "&peer_tcp=x",
+		strings.Replace(i.Code(), "v=2", "v=1", 1), strings.Replace(i.Code(), url.QueryEscape(peerTCP), "", 1)} {
+		if _, err := ParseTCPInvite(bad, peer, now); err == nil {
+			t.Fatal("invalid paired card")
+		}
+	}
+	if _, err := ParseTCPInvite(i.Code(), peer, now.Add(inviteLife)); err == nil {
+		t.Fatal("expired card")
+	}
+	for _, altered := range []string{"", "[fd10::2]:6790", "[fd10::3]:6789"} {
+		bad := i
+		bad.PeerTCP = altered
+		if _, err := p.Exchange(bad, false); err != ErrInvite {
+			t.Fatal("unbound redemption")
+		}
+	}
+	g, err := p.Exchange(i, false)
+	if err != nil || g.PeerTCP != peerTCP || !p.Accepts(peer, g) {
+		t.Fatal("paired grant")
+	}
+	now = now.Add(inviteLife)
+	if _, err := p.Exchange(i, true); err != ErrInvite || !p.Accepts(peer, g) {
+		t.Fatal("expiry changed the grant or allowed receipt lookup")
+	}
+	if _, err := s.OpenPairings(); err != ErrInvalid {
+		t.Fatal("loopback snapshot opened alongside TCP")
+	}
+	p.Close()
+	v1, err = s.OpenPairings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v1.Remember(peer, g) == nil || v1.Accepts(peer, g) {
+		t.Fatal("cross-schema grant")
+	}
+	v1.Close()
+	p, err = s.OpenTCPPairings()
+	if err != nil || !p.Accepts(peer, g) {
+		t.Fatal("paired grant lost on reopen")
+	}
+	bad := g
+	bad.PeerTCP = "[fd10::2]:6790"
+	if p.Accepts(peer, bad) {
+		t.Fatal("unbound authorization")
+	}
+	if err := s.Update(func(v *Settings) { v.Token = Secret() }); err != nil {
+		t.Fatal(err)
+	}
+	if p.Accepts(peer, g) {
+		t.Fatal("issuer reset ignored")
+	}
+	p.Close()
+	v1, err = s.OpenPairings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer v1.Close()
+	if _, err := v1.Exchange(loop, false); err != ErrInvite {
+		t.Fatal("loopback reset ignored")
 	}
 }
