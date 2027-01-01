@@ -33,7 +33,7 @@ func prepare(ctx context.Context, conn *net.UDPConn, p approval) (*round, error)
 	}
 	bound := endpoint(conn.LocalAddr())
 	if bound.Addr() != loop || bound == p.Remote {
-		return nil, denied
+		return nil, errDenied
 	}
 	s := &socket{PacketConn: conn, bound: bound, policy: p}
 	opts := []ice.AgentOption{
@@ -53,7 +53,7 @@ func prepare(ctx context.Context, conn *net.UDPConn, p approval) (*round, error)
 	}
 	a, err := ice.NewAgentWithOptions(opts...)
 	if err != nil {
-		return nil, blocked
+		return nil, errBlocked
 	}
 	r := &round{s: s, agent: a, closeOnce: sync.OnceValue(a.GracefulClose)}
 	done := make(chan struct{})
@@ -63,7 +63,7 @@ func prepare(ctx context.Context, conn *net.UDPConn, p approval) (*round, error)
 		}
 	}) != nil || a.GatherCandidates() != nil {
 		r.Close()
-		return nil, blocked
+		return nil, errBlocked
 	}
 	select {
 	case <-ctx.Done():
@@ -74,7 +74,7 @@ func prepare(ctx context.Context, conn *net.UDPConn, p approval) (*round, error)
 	cs, err := a.GetLocalCandidates()
 	if err != nil || len(cs) != 1 || !matches(cs[0], p.Local) || !s.boundOnce.Load() {
 		r.Close()
-		return nil, denied
+		return nil, errDenied
 	}
 	return r, nil
 }
@@ -87,7 +87,7 @@ func matches(c ice.Candidate, a addr) bool {
 func (r *round) exchange(offer []byte) ([]byte, error) {
 	p := r.s.policy
 	if len(r.offer) != 0 || r.started {
-		return nil, denied
+		return nil, errDenied
 	}
 	if !p.Offerer {
 		c, err := p.accept(offer, nil, time.Now())
@@ -96,11 +96,11 @@ func (r *round) exchange(offer []byte) ([]byte, error) {
 		}
 		r.remote = c
 	} else if len(offer) != 0 {
-		return nil, denied
+		return nil, errDenied
 	}
 	u, pwd, err := r.agent.GetLocalUserCredentials()
 	if err != nil {
-		return nil, denied
+		return nil, errDenied
 	}
 	raw := encode(p.outgoing(u, pwd, offer))
 	r.offer = append([]byte(nil), raw...)
@@ -110,7 +110,7 @@ func (r *round) exchange(offer []byte) ([]byte, error) {
 func (r *round) connect(ctx context.Context, answer []byte) (net.PacketConn, error) {
 	s, p := r.s, r.s.policy
 	if r.started || len(r.offer) == 0 {
-		return nil, denied
+		return nil, errDenied
 	}
 	r.started = true
 	connected := false
@@ -126,7 +126,7 @@ func (r *round) connect(ctx context.Context, answer []byte) (net.PacketConn, err
 		}
 		r.remote = c
 	} else if len(answer) != 0 {
-		return nil, denied
+		return nil, errDenied
 	}
 	if err := p.valid(time.Now()); err != nil {
 		return nil, err
@@ -135,7 +135,7 @@ func (r *round) connect(ctx context.Context, answer []byte) (net.PacketConn, err
 		Network: "udp", Address: p.Remote.Addr().String(), Port: int(p.Remote.Port()), Component: ice.ComponentRTP,
 	})
 	if err != nil || r.agent.AddRemoteCandidate(candidate) != nil {
-		return nil, denied
+		return nil, errDenied
 	}
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
@@ -150,19 +150,19 @@ func (r *round) connect(ctx context.Context, answer []byte) (net.PacketConn, err
 		return nil, ctx.Err()
 	}
 	if err != nil {
-		return nil, blocked
+		return nil, errBlocked
 	}
 	pair, err := r.agent.GetSelectedCandidatePair()
 	stats, ok := r.agent.GetSelectedCandidatePairStats()
 	if err != nil || pair == nil || !ok || !stats.Nominated || stats.State != ice.CandidatePairStateSucceeded ||
 		!matches(pair.Local, p.Local) || !matches(pair.Remote, p.Remote) || endpoint(c.RemoteAddr()) != p.Remote ||
 		endpoint(s.LocalAddr()) != s.bound || s.checks.Load() == 0 || !s.live() {
-		return nil, denied
+		return nil, errDenied
 	}
 	// v4.4.11 may cache the pre-rewrite port in LocalAddr. Both addresses
 	// are pinned to loopback, and the nominated tuple must be the published one.
 	if a := endpoint(c.LocalAddr()); a != s.bound && a != p.Local {
-		return nil, denied
+		return nil, errDenied
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -202,7 +202,7 @@ func (a *adapter) WriteTo(b []byte, to net.Addr) (int, error) {
 		return 0, net.ErrClosed
 	}
 	if endpoint(to) != a.s.policy.Remote || endpoint(a.c.RemoteAddr()) != a.s.policy.Remote {
-		return 0, denied
+		return 0, errDenied
 	}
 	if d := a.writeBy.Load(); d != nil && !d.IsZero() && !time.Now().Before(*d) {
 		return 0, os.ErrDeadlineExceeded

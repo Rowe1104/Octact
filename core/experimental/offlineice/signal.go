@@ -19,11 +19,11 @@ type addr = netip.AddrPort
 
 var loop = netip.MustParseAddr("127.0.0.1")
 var (
-	denied    = errors.New("ERR_AUTH")
-	unknown   = errors.New("ERR_NODE_UNREACHABLE mapping_required")
-	missing   = errors.New("ERR_NODE_UNREACHABLE signaling_required")
-	blocked   = errors.New("ERR_NODE_UNREACHABLE udp_unconfirmed")
-	cancelled = errors.New("ERR_CANCELLED")
+	errDenied         = errors.New("ERR_AUTH")
+	errUnknownMapping = errors.New("ERR_NODE_UNREACHABLE mapping_required")
+	errMissingCard    = errors.New("ERR_NODE_UNREACHABLE signaling_required")
+	errBlocked        = errors.New("ERR_NODE_UNREACHABLE udp_unconfirmed")
+	errCancelled      = errors.New("ERR_CANCELLED")
 )
 
 // Approval is supplied privately, independently of either card. The harness
@@ -37,11 +37,11 @@ type approval struct {
 
 func (p approval) valid(now time.Time) error {
 	if p.Local.Addr() != loop || p.Remote.Addr() != loop || p.Local.Port() == 0 || p.Remote.Port() == 0 || p.Local == p.Remote {
-		return unknown
+		return errUnknownMapping
 	}
 	if !config.ValidFingerprint(p.Self) || !config.ValidFingerprint(p.Peer) || p.Self == p.Peer ||
 		!config.ValidFingerprint(p.Round) || p.Until <= now.Unix() || p.Until > now.Add(time.Minute).Unix() {
-		return denied
+		return errDenied
 	}
 	return nil
 }
@@ -78,17 +78,17 @@ func (p approval) accept(raw, offer []byte, now time.Time) (card, error) {
 		return card{}, err
 	}
 	if len(raw) == 0 {
-		return card{}, missing
+		return card{}, errMissingCard
 	}
 	var c card
 	if len(raw) > 1024 || json.Unmarshal(raw, &c) != nil || !bytes.Equal(raw, encode(c)) ||
 		len(c.Ufrag) != 16 || len(c.Password) != 32 || !letters.MatchString(c.Ufrag) || !letters.MatchString(c.Password) ||
 		p.Offerer != (len(offer) > 0) {
-		return card{}, denied
+		return card{}, errDenied
 	}
 	other := approval{p.Peer, p.Self, p.Round, p.Remote, p.Local, !p.Offerer, p.Until}
 	if c != other.outgoing(c.Ufrag, c.Password, offer) {
-		return card{}, denied
+		return card{}, errDenied
 	}
 	return c, nil
 }

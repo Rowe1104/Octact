@@ -25,15 +25,15 @@ func TestNoExchange(t *testing.T) {
 					p := x.plans[i]
 					p.Remote = addr{}
 					c.send(t, setup{Plan: p})
-					c.read(t, unknown.Error())
+					c.read(t, errUnknownMapping.Error())
 				}
 			case "absent":
 				b.send(t, setup{Plan: x.plans[0]})
 				b.read(t, "card")
 				a.send(t, setup{Plan: x.plans[1]})
-				a.read(t, missing.Error())
+				a.read(t, errMissingCard.Error())
 				b.send(t, start{})
-				b.read(t, missing.Error())
+				b.read(t, errMissingCard.Error())
 			default:
 				x.signal(t)
 				var old card
@@ -46,10 +46,10 @@ func TestNoExchange(t *testing.T) {
 					old.Candidate = endpoint(x.gw.changed.LocalAddr())
 				}
 				b.send(t, start{Answer: encode(old), Budget: time.Second})
-				b.read(t, denied.Error())
+				b.read(t, errDenied.Error())
 				// B did not authorize a start. The courier cancels A before checks.
 				a.send(t, start{Abort: true, Budget: time.Second})
-				a.read(t, cancelled.Error())
+				a.read(t, errCancelled.Error())
 			}
 			for _, c := range x.ends {
 				if s := c.finish(t, mode != "unknown"); s.Sent != 0 {
@@ -84,7 +84,7 @@ func TestCard(t *testing.T) {
 		bytes.Replace(raw, []byte("{"), []byte("{\"Extra\":0,"), 1),
 		bytes.Replace(raw, []byte("{"), []byte("{\"Kind\":\"answer-1\","), 1),
 	} {
-		if _, err := p.accept(bad, offer, now); err != denied {
+		if _, err := p.accept(bad, offer, now); err != errDenied {
 			t.Fatal("ambiguous answer")
 		}
 	}
@@ -97,19 +97,19 @@ func TestCard(t *testing.T) {
 	} {
 		bad := answer
 		change(&bad)
-		if _, err := p.accept(encode(bad), offer, now); err != denied {
+		if _, err := p.accept(encode(bad), offer, now); err != errDenied {
 			t.Fatal("altered answer")
 		}
 	}
-	if _, err := p.accept(raw, offer, now.Add(time.Minute)); err != denied {
+	if _, err := p.accept(raw, offer, now.Add(time.Minute)); err != errDenied {
 		t.Fatal("expiry")
 	}
-	if _, err := p.accept(raw, append(offer, ' '), now); err != denied {
+	if _, err := p.accept(raw, append(offer, ' '), now); err != errDenied {
 		t.Fatal("different offer")
 	}
 	for _, ip := range []string{"0.0.0.0", "::1", "192.0.2.1", "10.0.0.1", "224.0.0.1", "::ffff:127.0.0.1"} {
 		p.Remote = netip.AddrPortFrom(netip.MustParseAddr(ip), 3002)
-		if p.valid(now) != unknown {
+		if p.valid(now) != errUnknownMapping {
 			t.Fatal("unexpected address")
 		}
 	}
@@ -131,7 +131,7 @@ func TestDatagram(t *testing.T) {
 		t.Fatal("before start")
 	}
 	s.active.Store(true)
-	if _, err := s.WriteTo([]byte{0}, trap.LocalAddr()); err != denied {
+	if _, err := s.WriteTo([]byte{0}, trap.LocalAddr()); err != errDenied {
 		t.Fatal("wrong destination")
 	}
 	trap.SetReadDeadline(time.Now().Add(20 * time.Millisecond))

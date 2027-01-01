@@ -70,11 +70,11 @@ func (x *trial) connect(t *testing.T, mode string) {
 	budget, want := 3*time.Second, "ready"
 	switch mode {
 	case "block", "dependent":
-		budget, want = 350*time.Millisecond, blocked.Error()
+		budget, want = 350*time.Millisecond, errBlocked.Error()
 	case "cancel":
-		want = cancelled.Error()
+		want = errCancelled.Error()
 	case "wrong_identity":
-		want = denied.Error()
+		want = errDenied.Error()
 	}
 	startAt := time.Now()
 	cmd := start{Budget: budget, Cancel: mode == "cancel", WrongSelf: mode == "wrong_identity"}
@@ -251,11 +251,11 @@ func TestOffline(t *testing.T) {
 				x.call(t, 0, "revoke", "", "")
 				x.finish(t, mode)
 				y := begin(t, ids, "restart", x.gw.public)
-				if _, err := y.plans[1].accept(x.offer, nil, time.Now()); err != denied {
+				if _, err := y.plans[1].accept(x.offer, nil, time.Now()); err != errDenied {
 					t.Fatal("previous offer accepted after restart")
 				}
 				y.connect(t, "restart")
-				if _, err := y.plans[0].accept(x.answer, y.offer, time.Now()); err != denied {
+				if _, err := y.plans[0].accept(x.answer, y.offer, time.Now()); err != errDenied {
 					t.Fatal("previous answer accepted after restart")
 				}
 				if y.plans[0].Round == x.plans[0].Round {

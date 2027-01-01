@@ -38,7 +38,7 @@ func (f labNet) Interfaces() ([]*transport.Interface, error) {
 func (f labNet) ListenUDP(network string, l *net.UDPAddr) (transport.UDPConn, error) {
 	if (network != "udp" && network != "udp4") || l == nil || l.Zone != "" || l.Port != 0 || !l.IP.Equal(loop.AsSlice()) || !f.s.boundOnce.CompareAndSwap(false, true) {
 		f.s.rejected.Add(1)
-		return nil, denied
+		return nil, errDenied
 	}
 	return f.s, nil
 }
@@ -69,7 +69,7 @@ func (s *socket) Close() error {
 func (s *socket) ReadFrom(b []byte) (int, net.Addr, error) {
 	if !s.reading.CompareAndSwap(false, true) {
 		s.overlaps.Add(1)
-		return 0, nil, denied
+		return 0, nil, errDenied
 	}
 	defer s.reading.Store(false)
 	for {
@@ -96,7 +96,7 @@ func (s *socket) WriteTo(b []byte, to net.Addr) (int, error) {
 	}
 	if endpoint(to) != s.policy.Remote || endpoint(s.LocalAddr()) != s.bound {
 		s.rejected.Add(1)
-		return 0, denied
+		return 0, errDenied
 	}
 	n, err := s.PacketConn.WriteTo(b, udp(s.policy.Remote))
 	if err == nil {
@@ -111,13 +111,13 @@ func (s *socket) WriteTo(b []byte, to net.Addr) (int, error) {
 func (*socket) RemoteAddr() net.Addr         { return nil }
 func (s *socket) SetReadBuffer(n int) error  { return s.PacketConn.(*net.UDPConn).SetReadBuffer(n) }
 func (s *socket) SetWriteBuffer(n int) error { return s.PacketConn.(*net.UDPConn).SetWriteBuffer(n) }
-func (*socket) Read([]byte) (int, error)     { return 0, denied }
-func (*socket) Write([]byte) (int, error)    { return 0, denied }
+func (*socket) Read([]byte) (int, error)     { return 0, errDenied }
+func (*socket) Write([]byte) (int, error)    { return 0, errDenied }
 func (*socket) ReadMsgUDP([]byte, []byte) (int, int, int, *net.UDPAddr, error) {
-	return 0, 0, 0, nil, denied
+	return 0, 0, 0, nil, errDenied
 }
 
-func (*socket) WriteMsgUDP([]byte, []byte, *net.UDPAddr) (int, int, error) { return 0, 0, denied }
+func (*socket) WriteMsgUDP([]byte, []byte, *net.UDPAddr) (int, int, error) { return 0, 0, errDenied }
 func (s *socket) ReadFromUDP(b []byte) (int, *net.UDPAddr, error) {
 	n, a, err := s.ReadFrom(b)
 	if err != nil {

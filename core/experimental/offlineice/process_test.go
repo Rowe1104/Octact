@@ -79,10 +79,10 @@ type event struct {
 func outcome(err error) string {
 	switch {
 	case errors.Is(err, context.Canceled):
-		return cancelled.Error()
-	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, blocked):
-		return blocked.Error()
-	case errors.Is(err, missing), errors.Is(err, unknown), errors.Is(err, denied):
+		return errCancelled.Error()
+	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, errBlocked):
+		return errBlocked.Error()
+	case errors.Is(err, errMissingCard), errors.Is(err, errUnknownMapping), errors.Is(err, errDenied):
 		return err.Error()
 	default:
 		return "fixture_error"
@@ -201,7 +201,7 @@ func TestEndpoint(t *testing.T) {
 	if cmd.WrongSelf && err == protocol.ErrAuth {
 		// Keep ICE alive until both sides have checked their identities.
 		var stop bool
-		if out.Encode(event{Stage: denied.Error()}) != nil || in.Decode(&stop) != nil || !stop {
+		if out.Encode(event{Stage: errDenied.Error()}) != nil || in.Decode(&stop) != nil || !stop {
 			t.Fatal("identity barrier")
 		}
 		return
