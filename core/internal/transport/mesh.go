@@ -28,14 +28,12 @@ import (
 )
 
 const (
-	coreHash           = "23184c6e2619e1848e5d682d055911f4625eae77cc35020fcc83df1a4dd792ba"
-	VirtualPort        = 7680
-	LANDialTimeout     = 1500 * time.Millisecond
-	StatusProbeTimeout = 5 * time.Second
-	meshDialTimeout    = 8 * time.Second
-	routeWait          = 1500 * time.Millisecond
-	routePoll          = 150 * time.Millisecond
-	relayJoinWindow    = 4 * routePoll
+	coreHash        = "23184c6e2619e1848e5d682d055911f4625eae77cc35020fcc83df1a4dd792ba"
+	VirtualPort     = 7680
+	meshDialTimeout = 8 * time.Second
+	routeWait       = 1500 * time.Millisecond
+	routePoll       = 150 * time.Millisecond
+	relayJoinWindow = 4 * routePoll
 )
 
 type MeshConfig struct {
@@ -1023,16 +1021,6 @@ func (s *MeshSupervisor) Close() {
 	defer s.mu.Unlock()
 	s.enabled = false
 	s.stopLocked()
-}
-
-// PeerDialer prefers LAN direct with a 1.5s timeout and falls back seamlessly
-// to EasyTier cross-network mesh when LAN fails.
-type PeerDialer struct {
-	PrepareMesh func(context.Context, config.Host) (bool, error)
-	LANTimeout  time.Duration
-	LANDial     func(ctx context.Context, addr string) (net.Conn, error)
-	MeshDial    func(ctx context.Context, h config.Host) (net.Conn, error)
-	MeshEnabled func() bool
 }
 
 func DefaultPeerDialer(sup *MeshSupervisor) *PeerDialer {

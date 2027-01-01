@@ -131,8 +131,10 @@ octact v2 log_tail '{"host":"build-linux","path":"/srv/app/run.log","lines":20}'
 
 ## 节点间传输协商
 
-节点的认证状态响应通过 `X-Octact-Features` 声明 `direct-1 blocks-1`，另用可选响应头 `X-Octact-Sync: 1` 协商增量传输，旧客户端忽略新头。以下路径仅在节点间使用，不增加本机管理 API 或 MCP 工具。所有请求保留 Bearer 校验。客户端在发送访问密钥前验证节点指纹。独立 stdio 的文件任务最多使用 14 个并发槽位，另留 2 个槽位给控制调用。
+默认节点的认证状态响应通过 `X-Octact-Features` 声明 `direct-1 blocks-1`，另用可选响应头 `X-Octact-Sync: 1` 协商增量传输，旧客户端忽略新头。以下路径仅在节点间使用，不增加本机管理 API 或 MCP 工具。所有请求保留 Bearer 校验。客户端在发送访问密钥前验证节点指纹。独立 stdio 的文件任务最多使用 14 个并发槽位，另留 2 个槽位给控制调用。
 
+- 接收端在 TLS 1.3 指纹、Bearer 和状态主体的 NodeID 校验通过后读取能力。除旧头精确值外，也识别配套的 `X-Octact-Transport: tcp-1` 与 `X-Octact-Transfer-Caps: blocks-1`。这组头仅表示支持分块，不触发 UDP 升级。缺失或不识别的能力按旧流式传输处理。点名时指纹、密钥或响应身份不符，立即返回 `ERR_AUTH`，不切换路径。
+- 可选的 `OCTACT_TRACE_STATUS=1` 诊断用 `path_verified`、`path_auth`、`path_failed` 记录每次状态尝试结果，路径编号 0、1、2 分别为 TCP 池、EasyTier 池和 QUIC 池。`path_elapsed_us` 为该次尝试耗时。路径编号不代表物理网络范围，诊断不记录目标地址或凭据。
 - EasyTier 上的已认证状态与 RPC 可通过可选 `X-Octact-Link` 头交换最多三个同网段私网候选，旧端忽略该头。候选只用于当次有界检查，反向使用连接必须另验本机已保存的指纹和密钥。
 - `POST /v2/direct` 交换本次候选。短期 HMAC 校验绑定双方节点 ID，成功后原套接字承载双向证书校验的 QUIC 流。旧端无法协商时继续走原传输。
 - `POST /v2/stream/fs-blocks/open` 创建单个文件的传输会话。后续同前缀的 `GET/PUT part` 传递编号块，`GET status` 查询确认位图和提交结果，`POST commit` 仅执行一次，`DELETE abort` 清理未发布文件。请求以随机传输 ID 和来源关联，确认记录仅在进程内短期有效。具体大小、压缩和超时见[多机连接](../easytier.md)。
