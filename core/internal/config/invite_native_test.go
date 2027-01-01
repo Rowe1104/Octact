@@ -168,7 +168,7 @@ func TestInviteSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	reverse := Grant{ID: g.ID, TCP: g.TCP, Token: Secret()}
+	reverse := Grant{ID: g.ID, InviteAddresses: g.InviteAddresses, Token: Secret()}
 	if err = p.Remember(peer, reverse); err != nil {
 		t.Fatal(err)
 	}
@@ -252,6 +252,9 @@ func TestInviteRestrictedStore(t *testing.T) {
 		if p, err := s.OpenTCPPairings(); err != ErrInvalid || p != nil {
 			t.Fatal("restricted store opened TCP invitation state")
 		}
+		if p, err := s.OpenQUICPairings(); err != ErrInvalid || p != nil {
+			t.Fatal("restricted store opened QUIC invitation state")
+		}
 	}
 }
 
@@ -269,7 +272,7 @@ func TestInviteStoreOwnership(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := p.Remember(peer, Grant{ID: g.ID, TCP: g.TCP, Token: Secret()}); err != nil {
+	if err := p.Remember(peer, Grant{ID: g.ID, InviteAddresses: g.InviteAddresses, Token: Secret()}); err != nil {
 		t.Fatal(err)
 	}
 	p.Close()
@@ -446,7 +449,7 @@ func TestInviteReplaceFailure(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			reverse := Grant{ID: i.ID, TCP: "[::1]:9001", Token: Secret()}
+			reverse := Grant{ID: i.ID, InviteAddresses: InviteAddresses{TCP: "[::1]:9001"}, Token: Secret()}
 			resume := func() {
 				t.Helper()
 				fs.fail, fs.afterRename, fs.unreadable = false, false, false
@@ -558,7 +561,7 @@ func TestInviteTCPBindings(t *testing.T) {
 	now := time.Now()
 	p.now = func() time.Time { return now }
 	const issuerTCP, peerTCP = "[fd10::1]:8765", "[fd10::2]:6789"
-	i, err := p.IssueTCP(peer, issuerTCP, peerTCP)
+	i, err := p.IssueAt(peer, InviteAddresses{TCP: issuerTCP, PeerTCP: peerTCP})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -630,5 +633,67 @@ func TestInviteTCPBindings(t *testing.T) {
 	defer v1.Close()
 	if _, err := v1.Exchange(loop, false); err != ErrInvite {
 		t.Fatal("loopback reset ignored")
+	}
+}
+
+func TestInviteQUICBindings(t *testing.T) {
+	s, v1, _ := pairFixture(t)
+	if _, err := s.OpenQUICPairings(); err != ErrInvalid {
+		t.Fatal("simultaneous snapshots")
+	}
+	v1.Close()
+	p, err := s.OpenQUICPairings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.OpenTCPPairings(); err != ErrInvalid {
+		t.Fatal("TCP snapshot opened alongside QUIC")
+	}
+	peer := NodeID([]byte("对端 🐙"))
+	pair := InviteAddresses{UDP: "[fd10::1]:8123", PeerUDP: "[fd10::2]:8124"}
+	i, err := p.IssueAt(peer, pair)
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, now := i.Code(), time.Now()
+	if parsed, err := ParseQUICInvite(code, peer, now); err != nil || parsed != i {
+		t.Fatal("QUIC round trip")
+	}
+	other := i
+	other.InviteAddresses = InviteAddresses{TCP: pair.UDP, PeerTCP: pair.PeerUDP}
+	if _, err := ParseTCPInvite(code, peer, now); err == nil {
+		t.Fatal("accepted UDP card on TCP")
+	}
+	for _, bad := range []string{other.Code(), strings.Replace(code, "v=3", "v=2", 1), code + "&tcp=x", code + "&udp=x", strings.Replace(code, "peer_udp=", "peer_tcp=", 1)} {
+		if _, err := ParseQUICInvite(bad, peer, now); err == nil {
+			t.Fatal("accepted invalid card")
+		}
+	}
+	if _, err := ParseQUICInvite(code, peer, now.Add(inviteLife)); err == nil {
+		t.Fatal("expired")
+	}
+	for _, a := range []InviteAddresses{other.InviteAddresses, {UDP: pair.UDP, PeerUDP: "[fd10::2]:8125"}, {UDP: pair.UDP, PeerUDP: pair.PeerUDP, TCP: pair.UDP}} {
+		bad := i
+		bad.InviteAddresses = a
+		if _, err := p.Exchange(bad, false); err != ErrInvite {
+			t.Fatal("accepted changed pair")
+		}
+	}
+	g, err := p.Exchange(i, false)
+	if err != nil || !p.Accepts(peer, g) {
+		t.Fatal("cross-transport grant")
+	}
+	p.Close()
+	tcp, err := s.OpenTCPPairings()
+	if err != nil || tcp.Remember(peer, g) == nil || tcp.Accepts(peer, g) {
+		t.Fatal("TCP accepted QUIC grant")
+	}
+	tcp.Close()
+	reopened, err := s.OpenQUICPairings()
+	if err != nil || !reopened.Accepts(peer, g) {
+		t.Fatal("lost grant")
+	}
+	if err := s.Update(func(v *Settings) { v.Token = Secret() }); err != nil || reopened.Accepts(peer, g) {
+		t.Fatal("reset ignored")
 	}
 }

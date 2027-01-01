@@ -240,14 +240,17 @@ func (e *Engine) Addr() string { return e.addr }
 
 // Only the experimental foreground entry supplies an endpoint. Never
 // derive it from saved settings, a wildcard listener or an invitation.
+type invitePath interface {
+	listen(context.Context, *tls.Config) (net.Listener, error)
+	Remote() string
+	Available() bool
+}
+
 type inviteEndpoint struct {
-	peer string
-	tcp  interface {
-		Listen(context.Context) (net.Listener, error)
-		Dialer() *transport.PeerDialer
-		Remote() string
-		Available() bool
-	}
+	peer     string
+	path     invitePath
+	dialer   *transport.PeerDialer
+	dialQUIC func(context.Context, *tls.Config) (net.Conn, error)
 }
 
 func (e *Engine) Start(parent context.Context) error {
@@ -289,13 +292,23 @@ func (e *Engine) start(parent context.Context, opts startOptions) error {
 		}
 	}
 	cfg := s.Settings()
+	tlsCfg := &tls.Config{
+		MinVersion:   tls.VersionTLS13,
+		ClientAuth:   tls.RequestClientCert,
+		Certificates: []tls.Certificate{s.Certificate()},
+	}
 	var ln net.Listener
 	if endpoint != nil {
 		if !NativeOnly || endpoint.peer == cfg.NodeID || len(execPeers) != 0 || files != nil || e.lan != nil || ports.StatusOnly(e.native) {
 			s.Close()
 			return protocol.ErrParams
 		}
-		ln, err = endpoint.tcp.Listen(parent)
+		// Both dedicated transports use a single immutable certificate pin.
+		tlsCfg.MaxVersion = tls.VersionTLS13
+		tlsCfg.SessionTicketsDisabled = true
+		tlsCfg.ClientAuth = tls.RequireAnyClientCert
+		tlsCfg.VerifyConnection = pinnedTLSConfig(endpoint.peer).VerifyConnection
+		ln, err = endpoint.path.listen(parent, tlsCfg)
 	} else if e.lan != nil {
 		ln, err = e.lan.ListenLAN(parent, cfg.ListenAddr)
 	} else {
@@ -324,11 +337,6 @@ func (e *Engine) start(parent context.Context, opts startOptions) error {
 	e.ctx = ctx
 
 	multi := newChanListener(ln.Addr())
-	tlsCfg := &tls.Config{
-		MinVersion:   tls.VersionTLS13,
-		ClientAuth:   tls.RequestClientCert,
-		Certificates: []tls.Certificate{s.Certificate()},
-	}
 	e.server = &http.Server{
 		Handler:           http.HandlerFunc(e.handlePeer),
 		ReadHeaderTimeout: 5 * time.Second,
@@ -341,14 +349,9 @@ func (e *Engine) start(parent context.Context, opts startOptions) error {
 	}
 	// Publish the dialer before the local API can accept its first request.
 	if endpoint != nil {
-		// This listener has one fixed certificate pin and no legacy peers.
-		tlsCfg.MaxVersion = tls.VersionTLS13
-		tlsCfg.SessionTicketsDisabled = true
-		tlsCfg.ClientAuth = tls.RequireAnyClientCert
-		tlsCfg.VerifyConnection = pinnedTLSConfig(endpoint.peer).VerifyConnection
 		// net/http diagnostics include addresses and untrusted TLS input.
 		e.server.ErrorLog = log.New(inviteServerLog{e.log}, "", 0)
-		e.dialer = endpoint.tcp.Dialer()
+		e.dialer = endpoint.dialer
 	} else if e.lan != nil {
 		e.dialer = e.lanDialer()
 	} else {
@@ -388,13 +391,23 @@ func (e *Engine) start(parent context.Context, opts startOptions) error {
 	go e.reapBlocks(ctx)
 	go e.inbound.run(ctx)
 
-	// Pump LAN connections into the shared TLS server.
+	// A QUIC stream is already mutually authenticated. Never nest TCP TLS
+	// inside the stream or publish an additional TCP listener.
+	var incoming net.Listener = tls.NewListener(multi, tlsCfg)
+	if endpoint != nil && endpoint.dialQUIC != nil {
+		incoming = multi
+		e.server.SetKeepAlivesEnabled(false)
+	}
+
 	lanDone := make(chan struct{})
 	go func() {
 		defer close(lanDone)
 		for {
 			c, err := ln.Accept()
 			if err != nil {
+				if endpoint != nil && endpoint.dialQUIC != nil {
+					cancel()
+				}
 				return
 			}
 			multi.Push(c)
@@ -407,7 +420,7 @@ func (e *Engine) start(parent context.Context, opts startOptions) error {
 	served := make(chan struct{})
 	go func() {
 		defer close(served)
-		if !errors.Is(e.server.Serve(tls.NewListener(multi, tlsCfg)), http.ErrServerClosed) {
+		if !errors.Is(e.server.Serve(incoming), http.ErrServerClosed) {
 			cancel()
 		}
 	}()
@@ -420,12 +433,15 @@ func (e *Engine) start(parent context.Context, opts startOptions) error {
 		deadline, stop := context.WithTimeout(context.Background(), 1500*time.Millisecond)
 		defer stop()
 		e.closeAllResources()
-		_ = ln.Close()
+		listenErr := ln.Close()
 		_ = multi.Close()
 		if e.direct != nil {
 			_ = e.direct.Close()
 		}
 		a := e.server.Close()
+		if endpoint != nil && endpoint.dialQUIC != nil {
+			a = errors.Join(a, listenErr)
+		}
 		<-lanDone
 		<-served
 		if e.mesh != nil {

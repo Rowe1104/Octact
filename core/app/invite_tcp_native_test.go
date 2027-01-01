@@ -23,15 +23,19 @@ import (
 
 // Start the actual foreground CLI with a synthetic platform. No invitations
 // or access keys cross the child bootstrap channel or appear in diagnostics.
-func TestInviteTCPProcesses(t *testing.T) {
+func TestInviteTCPProcesses(t *testing.T)  { inviteProcesses(t, "--invite-tcp") }
+func TestInviteQUICProcesses(t *testing.T) { inviteProcesses(t, "--invite-quic") }
+
+func inviteProcesses(t *testing.T, flag string) {
+	testName := t.Name()
 	h := new(browserHost)
-	if os.Getenv("OCTACT_TEST_INVITE_TCP") == "child" {
+	if os.Getenv("OCTACT_TEST_INVITE_CHILD") == "child" {
 		var args [3]string
 		if json.NewDecoder(os.Stdin).Decode(&args) != nil || !config.InviteEndpoint(args[0]) || !config.InviteEndpoint(args[1]) {
 			t.Fatal("invalid loopback fixture")
 		}
 		var diag bytes.Buffer
-		if Execute(t.Context(), h, append([]string{"serve", "--invite-tcp"}, args[:]...), nil, io.Discard, &diag) != 0 || diag.Len() != 0 {
+		if Execute(t.Context(), h, append([]string{"serve", flag}, args[:]...), nil, io.Discard, &diag) != 0 || diag.Len() != 0 {
 			t.Fatal("foreground CLI failed")
 		}
 		return
@@ -63,14 +67,39 @@ func TestInviteTCPProcesses(t *testing.T) {
 			if family == "6" {
 				addr = "[::1]:0"
 			}
-			reserve := func() net.Listener {
+			reserve := func() (string, func(), func() error) {
+				if flag == "--invite-quic" {
+					c, err := net.ListenPacket("udp"+family, addr)
+					if err != nil {
+						t.Fatal("UDP loopback unavailable")
+					}
+					closeSocket := func() { c.Close() }
+					t.Cleanup(closeSocket)
+					return c.LocalAddr().String(), closeSocket, func() error {
+						if err := c.SetReadDeadline(time.Now().Add(20 * time.Millisecond)); err != nil {
+							return err
+						}
+						_, _, err := c.ReadFrom(make([]byte, 1500))
+						return err
+					}
+				}
 				t.Helper()
 				ln, err := net.Listen("tcp"+family, addr)
 				if err != nil {
 					t.Fatal("loopback unavailable")
 				}
-				t.Cleanup(func() { ln.Close() })
-				return ln
+				closeSocket := func() { ln.Close() }
+				t.Cleanup(closeSocket)
+				return ln.Addr().String(), closeSocket, func() error {
+					if err := ln.(*net.TCPListener).SetDeadline(time.Now().Add(20 * time.Millisecond)); err != nil {
+						return err
+					}
+					c, err := ln.Accept()
+					if err == nil {
+						c.Close()
+					}
+					return err
+				}
 			}
 			a, b := t.TempDir(), t.TempDir()
 			aid, bid := run(a, "invite-id", "", ""), run(b, "invite-id", "", "")
@@ -78,19 +107,19 @@ func TestInviteTCPProcesses(t *testing.T) {
 				t.Fatal("invalid identity bootstrap")
 			}
 			for _, dir := range []string{a, b} {
-				for _, file := range []string{"runtime.json", "pairings-v1.json", "pairings-v2.json"} {
+				for _, file := range []string{"runtime.json", "pairings-v1.json", "pairings-v2.json", "pairings-v3.json"} {
 					if _, err := os.Stat(filepath.Join(dir, file)); !os.IsNotExist(err) {
 						t.Fatal("unexpected bootstrap side effect")
 					}
 				}
 			}
-			la, lb := reserve(), reserve()
-			localA, localB := la.Addr().String(), lb.Addr().String()
+			localA, closeA, probeA := reserve()
+			localB, closeB, _ := reserve()
 			start := func(dir, local, other, peer string) func() {
 				t.Helper()
 				t.Setenv("OCTACT_HOME", dir)
-				cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestInviteTCPProcesses$")
-				cmd.Env = append(os.Environ(), "OCTACT_TEST_INVITE_TCP=child")
+				cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^"+testName+"$")
+				cmd.Env = append(os.Environ(), "OCTACT_TEST_INVITE_CHILD=child")
 				args, _ := json.Marshal([3]string{local, other, peer})
 				cmd.Stdin = bytes.NewReader(args)
 				var diag bytes.Buffer
@@ -128,20 +157,14 @@ func TestInviteTCPProcesses(t *testing.T) {
 			startA := func() func() { return start(a, localA, localB, bid) }
 			startB := func() func() { return start(b, localB, localA, aid) }
 			toA, toB := `{"peer":"`+aid+`"}`, `{"peer":"`+bid+`"}`
-			lb.Close()
+			closeB()
 			stopB := startB()
 			card := run(b, "invite_issue", toA, "") // A is offline.
 			stopB()
-			if err := la.(*net.TCPListener).SetDeadline(time.Now().Add(20 * time.Millisecond)); err != nil {
-				t.Fatal("listener deadline")
+			if err := probeA(); !errors.Is(err, os.ErrDeadlineExceeded) {
+				t.Fatal("offline issuance contacted peer or invalid fixture")
 			}
-			if conn, err := la.Accept(); err == nil {
-				conn.Close()
-				t.Fatal("offline issuance contacted the peer")
-			} else if !errors.Is(err, os.ErrDeadlineExceeded) {
-				t.Fatal("invalid offline fixture")
-			}
-			la.Close()
+			closeA()
 			stopA := startA()
 			run(a, "invite_redeem", card, "ERR_NODE_UNREACHABLE")
 			run(a, "invite_status", toB, "ERR_NOT_FOUND")

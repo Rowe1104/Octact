@@ -21,7 +21,7 @@ octact audit --host build-linux --limit 10
 
 `octact hosts rm build-linux` 只删除本机保存的记录。要使旧凭据失效，在签发机执行 `octact reset-token`，再向仍受信任的控制端分发新码。
 
-仅隔离实验构建提供 [双端 TCP 只读邀请](../development/build.md#双机最小复验)。`invite-id` 仅在停服时读取或初始化本机身份，`serve --invite-tcp` 须指定两端入口和对端指纹。邀请操作只由本机 CLI 通过标准输入完成。不要把邀请交给 MCP、Skills、`hosts add` 或独立 stdio。
+仅隔离实验构建提供 [双端 TCP 与 QUIC 只读邀请](../development/build.md#双机最小复验)。`invite-id` 仅在停服时读取或初始化本机身份，`serve --invite-tcp` 或 `serve --invite-quic` 须指定对应传输的两端数字地址、端口和对端指纹。QUIC 使用固定 UDP 源端口和独立的 v3 卡片，不能与 TCP 混用或自动回退。邀请操作只由本机 CLI 通过标准输入完成。不要把邀请交给 MCP、Skills、`hosts add` 或独立 stdio。
 
 ## 接入和撤回
 

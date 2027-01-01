@@ -63,7 +63,11 @@ func restartInviteNode(t *testing.T, e *Engine) (*Engine, localapi.Runtime) {
 	next := New(e.native, e.dir, "restart")
 	var err error
 	if ep := e.endpoint; ep != nil {
-		err = next.StartInviteTCP(t.Context(), addr, ep.tcp.Remote(), ep.peer)
+		start := next.StartInviteTCP
+		if ep.dialQUIC != nil {
+			start = next.StartInviteQUIC
+		}
+		err = start(t.Context(), addr, ep.path.Remote(), ep.peer)
 	} else {
 		err = next.Start(t.Context())
 	}
@@ -85,15 +89,25 @@ func restartInviteNode(t *testing.T, e *Engine) (*Engine, localapi.Runtime) {
 }
 
 func TestInviteNodePersistence(t *testing.T) {
-	t.Run("loopback", func(t *testing.T) { testInvitePersistence(t, false) })
-	t.Run("tcp", func(t *testing.T) { testInvitePersistence(t, true) })
+	t.Run("loopback", func(t *testing.T) { testInvitePersistence(t, "loopback") })
+	t.Run("tcp", func(t *testing.T) { testInvitePersistence(t, "tcp") })
+	t.Run("quic", func(t *testing.T) { testInvitePersistence(t, "quic") })
 }
 
-func testInvitePersistence(t *testing.T, tcp bool) {
+func testInvitePersistence(t *testing.T, mode string) {
 	ha, hb := &inviteFaultHost{file: "pairings-v1.json"}, &inviteFaultHost{file: "pairings-v1.json"}
 	var a, b *Engine
 	var ra, rb localapi.Runtime
-	if tcp {
+	switch mode {
+	case "quic":
+		ha.file, hb.file = "pairings-v3.json", "pairings-v3.json"
+		x, lx := reserveQUIC(t)
+		y, ly := reserveQUIC(t)
+		lx.Close()
+		a, ra = x.startQUICWithHost(t, y, ha)
+		ly.Close()
+		b, rb = y.startQUICWithHost(t, x, hb)
+	case "tcp":
 		ha.file, hb.file = "pairings-v2.json", "pairings-v2.json"
 		x, lx := reserveInvite(t)
 		y, ly := reserveInvite(t)
@@ -101,7 +115,7 @@ func testInvitePersistence(t *testing.T, tcp bool) {
 		a, ra = x.startWithHost(t, y, ha)
 		ly.Close()
 		b, rb = y.startWithHost(t, x, hb)
-	} else {
+	default:
 		a, ra, _ = launchWithHost(t, ha)
 		b, rb, _ = launchWithHost(t, hb)
 	}
@@ -151,7 +165,7 @@ func testInvitePersistence(t *testing.T, tcp bool) {
 		card = inviteCall(t, rb, "invite_issue", aid, "")
 		inviteCall(t, ra, "invite_redeem", card, "")
 	}
-	if tcp {
+	if mode != "loopback" {
 		hb.failReset.Store(true)
 		if _, err := rb.Call(t.Context(), "cli", "reset_token", nil); err == nil || err.Error() != unknown {
 			t.Error("uncertain reset not reported")

@@ -12,4 +12,8 @@ func (*Engine) StartInviteTCP(context.Context, string, string, string) error {
 	return protocol.ErrParams
 }
 
+func (*Engine) StartInviteQUIC(context.Context, string, string, string) error {
+	return protocol.ErrParams
+}
+
 func (*Engine) openInvites() (inviteHandler, error) { return nil, nil }

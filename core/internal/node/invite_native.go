@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/netip"
 	"strconv"
@@ -36,7 +37,7 @@ type invitations struct {
 	*config.Pairings
 	e        *Engine
 	outbound sync.Mutex
-	tcpSlots chan struct{}
+	slots    chan struct{}
 }
 
 func (e *Engine) StartInviteTCP(ctx context.Context, local, remote, peer string) error {
@@ -47,16 +48,28 @@ func (e *Engine) StartInviteTCP(ctx context.Context, local, remote, peer string)
 	if err != nil {
 		return err
 	}
-	return e.start(ctx, startOptions{endpoint: &inviteEndpoint{peer: peer, tcp: pair}})
+	return e.start(ctx, startOptions{endpoint: &inviteEndpoint{
+		peer: peer, path: inviteTCP{pair}, dialer: pair.Dialer(),
+	}})
+}
+
+type inviteTCP struct{ *transport.InviteTCP }
+
+func (p inviteTCP) listen(ctx context.Context, _ *tls.Config) (net.Listener, error) {
+	return p.Listen(ctx)
 }
 
 func (e *Engine) openInvites() (inviteHandler, error) {
 	if e.endpoint != nil {
-		p, err := e.store.OpenTCPPairings()
+		open := e.store.OpenTCPPairings
+		if e.endpoint.dialQUIC != nil {
+			open = e.store.OpenQUICPairings
+		}
+		p, err := open()
 		if err != nil {
 			return nil, err
 		}
-		return &invitations{Pairings: p, e: e, tcpSlots: make(chan struct{}, 3)}, nil
+		return &invitations{Pairings: p, e: e, slots: make(chan struct{}, 3)}, nil
 	}
 	bind, err := netip.ParseAddrPort(e.boundConfig)
 	if err != nil || !bind.Addr().IsLoopback() || bind.Addr().Is4In6() || bind.Addr().Zone() != "" ||
@@ -79,11 +92,15 @@ func inviteWriteError(err error) error {
 	return protocol.ErrOutcomeUnknown
 }
 
-func (s *invitations) peerTCP() string {
-	if s.e.endpoint != nil {
-		return s.e.endpoint.tcp.Remote()
+func (s *invitations) addresses() config.InviteAddresses {
+	ep := s.e.endpoint
+	if ep == nil {
+		return config.InviteAddresses{TCP: s.e.addr}
 	}
-	return ""
+	if ep.dialQUIC != nil {
+		return config.InviteAddresses{UDP: s.e.addr, PeerUDP: ep.path.Remote()}
+	}
+	return config.InviteAddresses{TCP: s.e.addr, PeerTCP: ep.path.Remote()}
 }
 
 func (s *invitations) local(ctx context.Context, action string, data json.RawMessage) (any, string, error) {
@@ -100,6 +117,9 @@ func (s *invitations) local(ctx context.Context, action string, data json.RawMes
 		parse := config.ParseInvite
 		if s.e.endpoint != nil {
 			parse = config.ParseTCPInvite
+			if s.e.endpoint.dialQUIC != nil {
+				parse = config.ParseQUICInvite
+			}
 		}
 		i, err := parse(card, self, time.Now())
 		if err != nil {
@@ -125,10 +145,10 @@ func (s *invitations) local(ctx context.Context, action string, data json.RawMes
 	}
 	switch action {
 	case "invite_issue":
-		if s.e.endpoint != nil && !s.e.endpoint.tcp.Available() {
+		if s.e.endpoint != nil && !s.e.endpoint.path.Available() {
 			return nil, peer, protocol.ErrUnreachable
 		}
-		i, err := s.IssueTCP(peer, s.e.addr, s.peerTCP())
+		i, err := s.IssueAt(peer, s.addresses())
 		if err != nil {
 			return nil, peer, inviteWriteError(err)
 		}
@@ -184,6 +204,15 @@ func (s *invitations) serve(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
 		return
 	}
+	if ep := s.e.endpoint; ep != nil && ep.dialQUIC != nil {
+		stream, ok := r.Context().Value(peerConnKey{}).(*inviteQUICStream)
+		if !ok || !stream.valid() {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		state := stream.session.ConnectionState().TLS
+		r.TLS = &state
+	}
 	if r.TLS == nil || r.TLS.Version != tls.VersionTLS13 || r.TLS.DidResume ||
 		len(r.Header.Values(callerHeader)) != 1 || !verifiedCaller(r) {
 		w.WriteHeader(http.StatusUnauthorized)
@@ -191,8 +220,13 @@ func (s *invitations) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	peer := r.Header.Get(callerHeader)
 	source = "remote:" + peer
-	if ep := s.e.endpoint; ep != nil {
-		if peer != ep.peer || !exactHeader(r.Header, peerTCPHeader, s.peerTCP()) || !ep.tcp.Available() {
+	ep := s.e.endpoint
+	if ep != nil && (peer != ep.peer || !ep.path.Available()) {
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+	if ep != nil && ep.dialQUIC == nil {
+		if !exactHeader(r.Header, peerTCPHeader, ep.path.Remote()) {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
@@ -233,7 +267,7 @@ func (s *invitations) answer(r *http.Request, peer string) (any, error) {
 	id, auth := r.Header.Get(epochHeader), r.Header.Get("Authorization")
 	if r.URL.Path == grantStatusPath {
 		token, ok := strings.CutPrefix(auth, grantScheme)
-		g := config.Grant{ID: id, TCP: s.e.addr, PeerTCP: s.peerTCP(), Token: token}
+		g := config.Grant{ID: id, InviteAddresses: s.addresses(), Token: token}
 		if !ok || r.Method != http.MethodGet || len(r.Header.Values(expiryHeader)) != 0 || !s.Accepts(peer, g) {
 			return nil, protocol.ErrAuth
 		}
@@ -243,7 +277,7 @@ func (s *invitations) answer(r *http.Request, peer string) (any, error) {
 		}
 		// Both the overview and the interface snapshot may block. Check
 		// the grant last so revocations during either operation win.
-		if (s.e.endpoint != nil && !s.e.endpoint.tcp.Available()) || !s.Accepts(peer, g) {
+		if (s.e.endpoint != nil && !s.e.endpoint.path.Available()) || !s.Accepts(peer, g) {
 			return nil, protocol.ErrAuth
 		}
 		return status.peerStatus, nil
@@ -253,7 +287,7 @@ func (s *invitations) answer(r *http.Request, peer string) (any, error) {
 	if !ok || r.Method != http.MethodPost || err != nil || !exactHeader(r.Header, expiryHeader, strconv.FormatInt(exp, 10)) {
 		return nil, protocol.ErrAuth
 	}
-	i := config.Invite{ID: id, Issuer: s.e.store.Settings().NodeID, Peer: peer, TCP: s.e.addr, PeerTCP: s.peerTCP(), Secret: secret, Expires: exp}
+	i := config.Invite{ID: id, Issuer: s.e.store.Settings().NodeID, Peer: peer, InviteAddresses: s.addresses(), Secret: secret, Expires: exp}
 	if r.URL.Path == redeemPath {
 		if !s.e.enter() {
 			return nil, protocol.ErrBusy
