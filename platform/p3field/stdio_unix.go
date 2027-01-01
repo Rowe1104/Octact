@@ -6,6 +6,7 @@ import (
 	"context"
 	"io"
 	"os"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -25,7 +26,7 @@ func transfer(ctx context.Context, f *os.File, data []byte, write bool) (int, er
 		var n int
 		var opErr error
 		err = raw.Control(func(fd uintptr) {
-			n, opErr = transferOnce(int(fd), data, write)
+			n, opErr = transferOnce(ctx, int(fd), data, write)
 		})
 		if err != nil {
 			return total, err
@@ -51,7 +52,7 @@ func transfer(ctx context.Context, f *os.File, data []byte, write bool) (int, er
 	return total, nil
 }
 
-func transferOnce(fd int, data []byte, write bool) (n int, err error) {
+func transferOnce(ctx context.Context, fd int, data []byte, write bool) (n int, err error) {
 	event := int16(unix.POLLIN)
 	if write {
 		event = unix.POLLOUT
@@ -78,6 +79,14 @@ func transferOnce(fd int, data []byte, write bool) (n int, err error) {
 				err = reset
 			}
 		}()
+	}
+	// Cancellation may have preceded readiness while Poll was asleep.
+	// Check the actual deadline too, even if the timer has not run yet.
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	if d, ok := ctx.Deadline(); ok && !time.Now().Before(d) {
+		return 0, context.DeadlineExceeded
 	}
 	if write {
 		return unix.Write(fd, data)
