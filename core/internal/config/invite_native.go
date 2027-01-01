@@ -171,8 +171,7 @@ func (s *Store) OpenPairings() (*Pairings, error) {
 		}
 		// A private, versioned snapshot has a single encoding. Fail closed on
 		// duplicate members, trailing input or a schema we don't understand.
-		canonical, err := json.MarshalIndent(disk, "", "  ")
-		if err != nil || !bytes.Equal(data, append(canonical, '\n')) {
+		if !disk.matches(data) {
 			return nil, ErrInvalid
 		}
 		v = disk
@@ -181,6 +180,11 @@ func (s *Store) OpenPairings() (*Pairings, error) {
 	}
 	s.pairings.active = &Pairings{store: s, state: v, now: time.Now}
 	return s.pairings.active, nil
+}
+
+func (v pairingState) matches(data []byte) bool {
+	canonical, err := json.MarshalIndent(v, "", "  ")
+	return err == nil && bytes.Equal(data, append(canonical, '\n'))
 }
 
 func (p *Pairings) Close() {
@@ -202,13 +206,31 @@ func (p *Pairings) current() pairingState {
 	return v
 }
 
-// Call with store.mu held. Publish only after the synced replacement.
+// Preserve the filesystem cause for local diagnostics without exposing paths.
+type pairingWriteError struct{ cause error }
+
+func (e pairingWriteError) Error() string { return "ERR_OUTCOME_UNKNOWN" }
+func (e pairingWriteError) Unwrap() error { return e.cause }
+
+// Call with store.mu held. Report success only after the synced replacement.
 func (p *Pairings) commit(v pairingState) error {
 	if p.store.pairings.active != p || !v.valid(p.store.settings.NodeID) {
 		return ErrInvalid
 	}
 	if err := p.store.save(pairingFile, v); err != nil {
-		return ErrInvalid
+		// Rename can succeed before directory sync fails. Reconcile the
+		// visible snapshot under the lock, without claiming durability.
+		data, readErr := p.store.read(pairingFile)
+		switch {
+		case readErr == nil && v.matches(data):
+			p.state = v
+		case readErr == nil && p.state.matches(data):
+			return ErrInvalid
+		default:
+			// No verified snapshot. Require a fresh open before any access.
+			p.store.pairings.active = nil
+		}
+		return pairingWriteError{err}
 	}
 	p.state = v
 	return nil

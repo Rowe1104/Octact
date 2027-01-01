@@ -4,6 +4,7 @@ package config
 
 import (
 	"bytes"
+	"errors"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -379,5 +380,130 @@ func TestInviteRestartAndRevocation(t *testing.T) {
 	}
 	if got, ok := p.Outbound(peer); !ok || got != r || !reverse.Accepts(issuer, got) {
 		t.Fatal("issuer reset revoked the independent reverse grant")
+	}
+}
+
+var errDirectorySync = errors.New("injected directory sync failure")
+
+type pairingFaultFS struct {
+	*testFS
+	afterRename, unreadable bool
+}
+
+// Linux and Darwin replace the file before syncing its directory.
+func (fs *pairingFaultFS) Replace(temp, target string) error {
+	if err := fs.testFS.Replace(temp, target); err != nil {
+		return err
+	}
+	if fs.afterRename && filepath.Base(target) == pairingFile {
+		return errDirectorySync
+	}
+	return nil
+}
+
+func (fs *pairingFaultFS) CheckFile(path string) error {
+	if fs.unreadable && filepath.Base(path) == pairingFile {
+		return os.ErrPermission
+	}
+	return nil
+}
+
+func TestInviteReplaceFailure(t *testing.T) {
+	for _, stage := range []string{"before-rename", "directory-sync", "unreadable"} {
+		t.Run(stage, func(t *testing.T) {
+			dir := t.TempDir()
+			fs := &pairingFaultFS{testFS: new(testFS)}
+			var s *Store
+			restart := func() *Pairings {
+				t.Helper()
+				if s != nil {
+					if err := s.Close(); err != nil {
+						t.Fatal(err)
+					}
+				}
+				var err error
+				s, err = Open(fs, dir)
+				if err != nil {
+					t.Fatal(err)
+				}
+				p, err := s.OpenPairings()
+				if err != nil {
+					t.Fatal(err)
+				}
+				return p
+			}
+			defer func() {
+				if s != nil {
+					s.Close()
+				}
+			}()
+			p := restart()
+			peer := NodeID([]byte("peer"))
+			i, err := p.Issue(peer, localTCP)
+			if err != nil {
+				t.Fatal(err)
+			}
+			reverse := Grant{ID: i.ID, TCP: "[::1]:9001", Token: Secret()}
+			resume := func() {
+				t.Helper()
+				fs.fail, fs.afterRename, fs.unreadable = false, false, false
+				if stage == "unreadable" {
+					if p.Remember(peer, reverse) == nil {
+						t.Fatal("stale handle wrote after failed reconciliation")
+					}
+					p = restart()
+				}
+			}
+			inject := func() {
+				fs.fail = stage == "before-rename"
+				fs.afterRename = !fs.fail
+				fs.unreadable = stage == "unreadable"
+			}
+			inject()
+			if got, err := p.Exchange(i, false); err == nil || got != (Grant{}) ||
+				fs.afterRename && (!errors.Is(err, errDirectorySync) || err.Error() != "ERR_OUTCOME_UNKNOWN") {
+				t.Error("lost write failure or returned a grant")
+			}
+			resume()
+			g, err := p.Exchange(i, true)
+			if stage == "before-rename" {
+				if err != ErrInvite {
+					t.Fatal("pending invitation returned a receipt")
+				}
+				g, err = p.Exchange(i, false)
+			}
+			if err != nil || !p.Accepts(peer, g) {
+				t.Error("visible grant missing")
+			}
+			if err := p.Remember(peer, reverse); err != nil {
+				t.Fatal(err)
+			}
+			p = restart()
+			if got, err := p.Exchange(i, true); err != nil || got != g {
+				t.Error("unrelated write changed the receipt")
+			}
+			if _, err := p.Exchange(i, false); err != ErrInvite {
+				t.Fatal("redeemed twice")
+			}
+			inject()
+			if err := p.Remove(peer, true); err == nil || fs.afterRename && !errors.Is(err, errDirectorySync) ||
+				p.Accepts(peer, g) != fs.fail {
+				t.Error("lost revoke error or served stale authorization")
+			}
+			resume()
+			if err := p.Remember(peer, reverse); err != nil {
+				t.Fatal(err)
+			}
+			p = restart()
+			if stage == "before-rename" {
+				if !p.Accepts(peer, g) {
+					t.Fatal("failed revoke changed the persisted grant")
+				}
+				return
+			}
+			if _, err := p.Exchange(i, true); err != ErrInvite || p.Accepts(peer, g) {
+				t.Fatal("revocation lost after restart")
+			}
+		})
 	}
 }
