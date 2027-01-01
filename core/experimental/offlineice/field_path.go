@@ -5,7 +5,6 @@ package offlineice
 import (
 	"context"
 	"crypto/ed25519"
-	"fmt"
 	"net"
 	"time"
 
@@ -57,8 +56,7 @@ func (f *fieldRun) observe(ctx context.Context) (addr, error) {
 	if err := ctx.Err(); err != nil {
 		return addr{}, err
 	}
-	_, err = fmt.Fprintln(f.out, "observed", a)
-	return a, err
+	return a, f.show("observed", a.String())
 }
 
 func (f *fieldRun) authorizePath(ctx context.Context, cancel context.CancelFunc, observed addr) error {

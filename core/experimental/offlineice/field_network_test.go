@@ -92,7 +92,7 @@ func TestFieldRoutedICE(t *testing.T) {
 				pair, err := binding.Permit(local.String(), remote.String())
 				need(t, err)
 				s := &socket{PacketConn: link, bound: f.bind, policy: p, permit: pair.Available}
-				run := &fieldRun{s: s, pair: pair, fieldIO: fieldIO{bufio.NewReader(strings.NewReader("start\n")), io.Discard, io.Discard}}
+				run := &fieldRun{s: s, pair: pair, fieldChannel: fieldIO{bufio.NewReader(strings.NewReader("start\n")), io.Discard, io.Discard}}
 				run.mark = run.trace.record
 				runs[i] = run
 				s.observing.Store(true)
@@ -198,7 +198,7 @@ func TestFieldDriftNoSend(t *testing.T) {
 		}
 		line := "allow 10.4.2.2:2002 10.4.1.4:4001\n"
 		s := &socket{PacketConn: trap, bound: opts.bind}
-		f := fieldRun{binding: binding, opts: opts, s: s, fieldIO: fieldIO{bufio.NewReader(strings.NewReader(line)), io.Discard, io.Discard}}
+		f := fieldRun{binding: binding, opts: opts, s: s, fieldChannel: fieldIO{bufio.NewReader(strings.NewReader(line)), io.Discard, io.Discard}}
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		need(t, f.authorizePath(ctx, cancel, mapped))
@@ -239,7 +239,7 @@ func TestFieldShorterDeadlines(t *testing.T) {
 				<-ctx.Done()
 				return true
 			}}
-			run := fieldRun{s: s, fieldIO: fieldIO{bufio.NewReader(strings.NewReader("start\n")), io.Discard, io.Discard}, mark: func(string, string) {}}
+			run := fieldRun{s: s, fieldChannel: fieldIO{bufio.NewReader(strings.NewReader("start\n")), io.Discard, io.Discard}, mark: func(string, string) {}}
 			expect := context.DeadlineExceeded
 			if mode == "cancel" {
 				expect = context.Canceled

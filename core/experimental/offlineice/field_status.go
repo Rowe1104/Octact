@@ -157,7 +157,11 @@ func (f *fieldRun) status(ctx context.Context, pc net.PacketConn) (err error) {
 	if err := f.send("receipt", ed25519.Sign(f.keys.key, fieldInput("receipt", []byte(f.transcript)))); err != nil {
 		return err
 	}
-	f.mark("handoff", "receipt_sent")
+	if _, direct := f.fieldChannel.(*fieldIO); direct {
+		f.mark("handoff", "receipt_sent")
+	} else {
+		f.mark("handoff", "receipt_prepared")
+	}
 	return nil
 }
 

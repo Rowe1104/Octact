@@ -52,5 +52,11 @@ runs:
         export GOPROXY=off GOFLAGS=-mod=readonly
         go test -race -tags="$tags" -count=1 -run '^TestField' ./core/internal/{audit,config,node,transport} ./platform/p3field
         cd core/experimental/offlineice
+        for cmd in ./cmd/p3status ./cmd/p3courier; do
+          for subset in '' octact_native octact_ice_lab; do
+            test "$(go list -e -tags="$subset" -f '{{len .GoFiles}}' "$cmd")" = 0
+          done
+          CGO_ENABLED=0 go build -tags="$tags" -trimpath -o "$RUNNER_TEMP/${cmd##*/}" "$cmd"
+        done
         go vet -tags="$tags" ./...
         go test -race -tags="$tags" -count=1 -timeout=6m ./...

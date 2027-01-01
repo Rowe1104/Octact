@@ -46,6 +46,9 @@ func TestFieldChild(t *testing.T) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	mode := os.Getenv("OCTACT_TIMING_CASE")
+	if mode == "courier" {
+		os.Exit(Courier(ctx, p3field.Host{}, args[:2], os.Stdin, os.Stdout, os.Stderr))
+	}
 	if mode == "short-deadline" {
 		var stop context.CancelFunc
 		ctx, stop = context.WithTimeout(ctx, 350*time.Millisecond)
@@ -55,7 +58,7 @@ func TestFieldChild(t *testing.T) {
 	if mode == "revoke-failure" && f.issuer {
 		sys = &failRetirement{FieldPlatform: sys}
 	}
-	os.Exit(fieldStatus(ctx, sys, args, os.Stdin, os.Stdout, os.Stderr, func(run *fieldRun) {
+	os.Exit(fieldStatus(ctx, sys, args, os.Stdin, os.Stdout, os.Stderr, nil, func(run *fieldRun) {
 		parent, err := os.Stat(filepath.Dir(run.dir))
 		wd, wdErr := os.Stat(".")
 		if err != nil || wdErr != nil || !os.SameFile(parent, wd) {

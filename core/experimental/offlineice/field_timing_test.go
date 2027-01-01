@@ -80,7 +80,8 @@ func timingFixture(mode string, cancel context.CancelFunc) func(*fieldRun) {
 		}
 		switch mode {
 		case "write-accepted":
-			f.out = failAccepted{f.out}
+			c := f.fieldChannel.(*fieldIO)
+			c.out = failAccepted{c.out}
 		case "drop-reply", "drop-all":
 			orig := f.mark
 			loss := &replyLoss{UDPConn: f.s.PacketConn.(*net.UDPConn), allowRecovery: mode == "drop-reply", mark: orig}
