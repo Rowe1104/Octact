@@ -67,6 +67,8 @@ go test -tags=octact_native -race -count=3 -run '^TestInvite(QUIC|UDP)' -v ./cor
 
 另用 `TestInviteUDPWatch` 验证合成接口的逐包定点检查、变化时全量复核和拒绝路径。计数不能代表 Windows 实机耗时。
 
+[离线 ICE 回环实验](../../core/experimental/offlineice/README.md)单独使用嵌套 Go 模块和 `octact_native,octact_ice_lab` 双标签。根目录全测不运行该模块。复验前按模块说明校验依赖。仅使用合成身份、预先指定的 IPv4 回环端点和私有管道，不提供发现或跨机入口。
+
 ### 双机最小复验
 
 **跨机实测待验收。** 仅供两台获准的隔离测试机，已有同族双向路由和准入规则。两边均使用上述带标签的独立 CLI。下文以 `octact-native` 代称对应平台的程序。每台选择不同的全新私有绝对目录作为 `OCTACT_HOME`，该机所有终端指向同一目录。Windows 用非系统盘。勿启动普通 `serve` 或桌面，勿改路由、防火墙或真实配对。
