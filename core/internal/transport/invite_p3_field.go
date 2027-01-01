@@ -4,47 +4,90 @@ package transport
 
 import (
 	"net"
+	"net/netip"
 	"sync"
 
+	"octact/core/internal/config"
 	"octact/core/internal/protocol"
 	"octact/core/ports"
 )
 
-// NewFieldUDP validates the physical and published tuples separately. The
-// nominated socket exposes the latter. Never bind to a translated address.
-func NewFieldUDP(bound, published, remote string, snapshot ports.FieldSnapshot) (*InviteUDP, error) {
+// FieldBinding belongs to one socket, including the time spent waiting for
+// identity, service observation and peer approval. Never replace its baseline.
+type FieldBinding struct {
+	bound   netip.AddrPort
+	links   func() ([]inviteLink, error)
+	mu      sync.Mutex
+	initial inviteLink
+	retired bool
+}
+
+func PinFieldBinding(bound netip.AddrPort, snapshot ports.FieldSnapshot) (*FieldBinding, error) {
+	ip := bound.Addr()
+	if bound.Port() == 0 || ip.Is4In6() || ip.Zone() != "" || !(ip.IsLoopback() || config.UsableIP(ip)) {
+		return nil, protocol.ErrParams
+	}
+	b := &FieldBinding{bound: bound, links: inviteLinks}
+	if snapshot != nil {
+		b.links = fieldLinks(snapshot)
+	}
+	if !b.Available() {
+		return nil, protocol.ErrUnreachable
+	}
+	return b, nil
+}
+
+func (b *FieldBinding) Available() bool { return b.check(nil) }
+
+type fieldPermit struct {
+	remote netip.Addr
+	denied bool // protected by the binding mutex
+}
+
+func (b *FieldBinding) check(dest *fieldPermit) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.retired || dest != nil && dest.denied {
+		return false
+	}
+	if b.bound.Addr().IsLoopback() {
+		return true
+	}
+	links, err := b.links()
+	// Select the source independently. A local alias or subnet edge at one
+	// destination must not grant or change permission for the other.
+	source := invitePair{local: b.bound, links: func() ([]inviteLink, error) { return links, err }}
+	link, ok := source.selectedLink()
+	if !ok || link.index <= 0 || b.initial.prefix.IsValid() && (b.initial.index != link.index || b.initial.prefix != link.prefix) {
+		b.retired = true
+		return false
+	}
+	b.initial = link
+	if dest != nil {
+		for _, l := range links {
+			if l.prefix.Addr() == dest.remote || subnetEdge(l.prefix, dest.remote) {
+				dest.denied = true
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// Permit rechecks the binding immediately, before the caller can wait for
+// an offer. The service and peer have distinct immutable destinations.
+func (b *FieldBinding) Permit(published, remote string) (*InviteUDP, error) {
 	p, err := NewInviteUDP(published, remote)
 	if err != nil {
 		return nil, err
 	}
-	physical, err := NewInviteUDP(bound, remote)
-	if err != nil {
-		return nil, err
+	if _, _, ok := config.InvitePair(b.bound.String(), remote); !ok {
+		return nil, protocol.ErrParams
 	}
-	if physical.local.Addr().IsLoopback() {
-		return p, nil
-	}
-	if snapshot != nil {
-		physical.links = fieldLinks(snapshot)
-	}
-	// A changed adapter or prefix permanently retires this round, even
-	// when an address later reappears. Serialize concurrent packet checks.
-	var mu sync.Mutex
-	var initial inviteLink
-	var retired bool
-	p.checkBinding = func() bool {
-		mu.Lock()
-		defer mu.Unlock()
-		if retired {
-			return false
-		}
-		link, ok := physical.selectedLink()
-		if !ok || link.index <= 0 || initial.prefix.IsValid() && (initial.index != link.index || initial.prefix != link.prefix) {
-			retired = true
-			return false
-		}
-		initial = link
-		return true
+	dest := fieldPermit{remote: p.remote.Addr()}
+	p.checkBinding = func() bool { return b.check(&dest) }
+	if !p.Available() {
+		return nil, protocol.ErrUnreachable
 	}
 	return p, nil
 }

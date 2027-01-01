@@ -3,12 +3,18 @@
 package offlineice
 
 import (
+	"bufio"
 	"bytes"
 	"context"
+	"io"
 	"net"
 	"net/netip"
+	"strings"
 	"testing"
 	"time"
+
+	"octact/core/internal/transport"
+	"octact/core/ports"
 )
 
 // Simulate two unrelated networks over actual loopback sockets. Neither
@@ -107,5 +113,52 @@ func TestFieldRoutedICE(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// No network delegate. An accidental write will reach this counter.
+type fieldTrap struct {
+	net.PacketConn
+	bound  addr
+	writes int
+}
+
+func (c *fieldTrap) LocalAddr() net.Addr                   { return udp(c.bound) }
+func (c *fieldTrap) WriteTo([]byte, net.Addr) (int, error) { c.writes++; return 0, errDenied }
+
+func TestFieldDriftNoSend(t *testing.T) {
+	for _, observed := range []bool{false, true} {
+		opts, err := parseField([]string{"read", "routed", "10.4.1.2:2001"})
+		need(t, err)
+		trap := &fieldTrap{bound: opts.bind}
+		index := 3
+		binding, err := transport.PinFieldBinding(opts.bind, func() ([]ports.FieldLink, error) {
+			return []ports.FieldLink{{Index: index, Prefix: netip.MustParsePrefix("10.4.1.2/24"), Active: true}}, nil
+		})
+		need(t, err)
+		var mapped addr
+		if observed {
+			opts.service = netip.MustParseAddrPort("10.4.1.3:3001")
+			service, err := binding.Permit(opts.bind.String(), opts.service.String())
+			need(t, err)
+			if !service.Available() {
+				t.Fatal("service")
+			}
+			mapped = netip.MustParseAddrPort("10.4.2.2:2002")
+		}
+		line := "allow 10.4.2.2:2002 10.4.1.4:4001\n"
+		s := &socket{PacketConn: trap, bound: opts.bind}
+		f := fieldRun{binding: binding, opts: opts, s: s, fieldIO: fieldIO{bufio.NewReader(strings.NewReader(line)), io.Discard, io.Discard}}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		need(t, f.authorizePath(ctx, cancel, mapped))
+		s.policy.Until = time.Now().Add(time.Minute).Unix()
+		s.active.Store(true)
+		for _, indexNow := range []int{4, 3} {
+			index = indexNow
+			if _, err = s.WriteTo([]byte("synthetic"), udp(s.policy.Remote)); err == nil || trap.writes != 0 || f.pair.Available() {
+				t.Fatal("sent after drift")
+			}
+		}
 	}
 }

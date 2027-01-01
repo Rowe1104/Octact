@@ -12,10 +12,12 @@ import (
 	"github.com/pion/stun/v4"
 
 	"octact/core/internal/config"
-	"octact/core/internal/transport"
 )
 
 func (f *fieldRun) observe(ctx context.Context) (addr, error) {
+	if !f.binding.Available() {
+		return addr{}, errDenied
+	}
 	if !f.opts.service.IsValid() {
 		return addr{}, nil
 	}
@@ -24,7 +26,7 @@ func (f *fieldRun) observe(ctx context.Context) (addr, error) {
 	if err != nil {
 		return addr{}, err
 	}
-	service, err := transport.NewFieldUDP(s.bound.String(), s.bound.String(), f.opts.service.String(), f.fs.sys.Snapshot())
+	service, err := f.binding.Permit(s.bound.String(), f.opts.service.String())
 	if line != "observe" || err != nil || !service.Available() || endpoint(s.LocalAddr()) != s.bound {
 		return addr{}, errDenied
 	}
@@ -58,7 +60,7 @@ func (f *fieldRun) authorizePath(ctx context.Context, cancel context.CancelFunc,
 	if err != nil {
 		return err
 	}
-	pair, err := transport.NewFieldUDP(s.bound.String(), p.Local.String(), p.Remote.String(), f.fs.sys.Snapshot())
+	pair, err := f.binding.Permit(p.Local.String(), p.Remote.String())
 	if err != nil {
 		return err
 	}
@@ -126,6 +128,9 @@ func (f *fieldRun) exchange(ctx context.Context) (context.Context, error) {
 		if err != nil {
 			return ctx, err
 		}
+		if err = s.valid(time.Now()); err != nil {
+			return ctx, err
+		}
 		if err = f.send("offer", offer); err != nil {
 			return ctx, err
 		}
@@ -146,6 +151,9 @@ func (f *fieldRun) exchange(ctx context.Context) (context.Context, error) {
 	}
 	answer, err = f.keys.seal("answer", fieldCard{Until: p.Until, ICE: local, Previous: digest(offer)})
 	if err != nil {
+		return ctx, err
+	}
+	if err = s.valid(time.Now()); err != nil {
 		return ctx, err
 	}
 	if err = f.send("answer", answer); err != nil {
@@ -172,6 +180,9 @@ func (f *fieldRun) nominate(ctx context.Context) (net.PacketConn, error) {
 		return nil, err
 	}
 	if line != "start" {
+		return nil, errDenied
+	}
+	if !f.pair.Available() {
 		return nil, errDenied
 	}
 	f.startedChecks = time.Now()

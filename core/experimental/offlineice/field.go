@@ -45,6 +45,7 @@ func (h fieldHost) Overview(dir string) (uint64, uint64, uint64, uint64, error) 
 
 type fieldRun struct {
 	fieldIO
+	binding            *transport.FieldBinding
 	pair               *transport.InviteUDP
 	opts               fieldOptions
 	dir                string
@@ -135,6 +136,11 @@ func fieldStatus(parent context.Context, sys ports.FieldPlatform, args []string,
 	ctx, cancel := context.WithTimeout(parent, 5*time.Minute)
 	defer cancel()
 	f.fs = fieldHost{sys: sys, loopback: opts.loopback}
+	f.binding, err = transport.PinFieldBinding(opts.bind, sys.Snapshot())
+	if err != nil {
+		fmt.Fprintln(log, "STOP source")
+		return 1
+	}
 	conn, err := net.ListenUDP(family(opts.bind.Addr()), udp(opts.bind))
 	if err != nil {
 		fmt.Fprintln(log, "STOP bind")
@@ -259,7 +265,7 @@ func (f *fieldRun) retireOffline() (err error) {
 }
 
 func (f *fieldRun) run(ctx context.Context, cancel context.CancelFunc) error {
-	if endpoint(f.s.LocalAddr()) != f.s.bound {
+	if endpoint(f.s.LocalAddr()) != f.s.bound || !f.binding.Available() {
 		return errDenied
 	}
 	f.stage = "identity"

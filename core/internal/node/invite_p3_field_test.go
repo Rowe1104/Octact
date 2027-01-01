@@ -17,7 +17,7 @@ func TestFieldLocalScope(t *testing.T) {
 	for _, issuer := range []bool{false, true} {
 		a, pc := reserveQUIC(t)
 		b, _ := reserveQUIC(t)
-		pair, err := transport.NewFieldUDP(a.addr, a.addr, b.addr, nil)
+		pair, err := transport.NewInviteUDP(a.addr, b.addr)
 		if err != nil {
 			t.Fatal(err)
 		}
