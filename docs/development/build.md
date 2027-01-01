@@ -28,7 +28,7 @@ CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -mod=readonly -trimpath -o out/
 
 PowerShell 通过 `$env:CGO_ENABLED='0'` 等设置环境。测试本机入口前恢复本机 GOOS 与 GOARCH。Windows 使用 `.\octact-cli.exe version`，Linux 使用 `octact version`，应列出协议 2.0 和当前动作。
 
-## Windows 与 Linux 的原生 TCP 实验构建
+## Windows 与 Linux 的原生 TCP 与 QUIC 实验构建
 
 默认构建保留 EasyTier WASM、旧版直连升级和现有发布参数。仅在隔离测试中显式加 `-tags=octact_native`。用独立的临时实例目录和合成主机记录，两端分别绑定回环地址即可单机验证。构建示例和回归命令如下。
 
@@ -42,11 +42,11 @@ CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -mod=readonly -tags=octact_nati
 - 实验入口的依赖图排除 EasyTier 和 wazero。共享模块清单与默认构建仍保留依赖。分层检查同时验证两种构建的四个目标及 Linux 静态 ELF。
 - 普通实验服务和独立 stdio 仅拨主机记录中的明确 TCP 数字地址，禁用代理、域名解析、公共发现、网卡绑定、网络变更预拨和旧 QUIC 升级。允许显式私网地址，排除文档、基准、链路本地、组播等特殊地址。仅当配置的监听地址为回环时才允许拨回环。手动添加须有指纹。旧码可导入，只有虚拟路径可达的主机在此构建中不可达。生成的 v2 码省略组网三项，仍含节点访问密钥。
 - 启动不改写已有的组网偏好。`settings` 分开报告 `easytier_configured` 与始终为假的 `easytier_enabled`。桌面暂停自动检查更新。用户显式触发的更新、隧道与业务操作仍按原权限执行。网络隔离覆盖启动与节点传输，不能当作整个进程的网络沙箱。
-- 本机运行记录通过 `native_only` 标明实验节点。实验客户端拒绝把操作交给缺少该标记的运行实例。回退时正常停服，改用不带标签的程序。未验收的跨机可达性、网络协助、原生 QUIC 首拨和文件恢复仍需单独验证，不能据此切换默认版本。
+- 本机运行记录通过 `native_only` 标明实验节点。实验客户端拒绝把操作交给缺少该标记的运行实例。回退时正常停服，改用不带标签的程序。跨机 TCP 和 QUIC 首拨、网络协助及文件恢复仍需单独验证，不能据此切换默认版本。
 
 ### 短期邀请的回环验收
 
-[只读邀请](../architecture/protocol-and-mcp.md#原生-tcp-实验的只读邀请)使用独立临时目录与合成身份。不要修改真实实例。以下用例覆盖原有回环卡片、新双端卡片、合成接口、双进程 IPv4 和 IPv6 回环、离线签发、重复消费、并发、过期、错身份、重启、回执丢失、撤销和旧码隔离。
+[只读邀请](../architecture/protocol-and-mcp.md#原生-tcp-与-quic-实验的只读邀请)使用独立临时目录与合成身份。不要修改真实实例。以下用例覆盖原有回环卡片、TCP 与 QUIC 双端卡片、合成接口、双进程 IPv4 和 IPv6 回环、离线签发、重复消费、并发、过期、错身份、重启、回执丢失、撤销和旧码隔离。
 
 ```sh
 go test -count=1 -run '^TestInvite' ./core/internal/node
@@ -54,7 +54,18 @@ go test -count=1 -tags=octact_native -v -run '^TestInvite' ./core/app ./core/int
 go test -count=3 -race -tags=octact_native -run '^TestInvite' ./core/app ./core/internal/config ./core/internal/transport ./core/internal/node
 ```
 
-这些用例使用模拟平台能力和真实 TCP/TLS。`TestInviteNodePersistence` 对两种授权表在文件改名后注入目录同步错误，并在原端口重启节点，核对单写句柄、回执和撤销结果。`TestInviteLostReceipt` 单独统计兑换与回查请求。`TestInviteTCPLostReceipt` 在授权表替换后切断实际连接，重启签发端再回查。未覆盖真实断电、局域网、跨机、UDP 首拨、休眠恢复或配置迁移。不要据此切换默认栈。
+这些用例使用模拟平台能力和真实 TCP/TLS、UDP/QUIC 回环。`TestInviteNodePersistence` 对三种授权表在文件改名后注入目录同步错误，并在原端口重启节点，核对单写句柄、回执和撤销结果。`TestInviteLostReceipt` 单独统计兑换与回查请求。`TestInviteTCPLostReceipt` 和 `TestInviteQUICLostReceipt` 在授权表替换后切断实际连接，重启签发端再回查。未覆盖真实断电、局域网、跨机、Windows 原生接口通知、休眠恢复或配置迁移。不要据此切换默认栈。
+
+### QUIC 单机复验
+
+```sh
+go test -tags=octact_native -count=30 -run '^TestInviteQUICProcesses$' -v ./core/app
+go test -tags=octact_native -race -count=3 -run '^TestInvite(QUIC|UDP)' -v ./core/internal/config ./core/internal/transport ./core/internal/node
+```
+
+首条命令每轮分别以 IPv4、IPv6 回环运行两个前台子进程。预期对端离线时签发不发包，兑换和查询在对端停服时返回 `ERR_NODE_UNREACHABLE`。恢复原入口后仅首次兑换成功，重启不复活旧卡，撤销后反向独立授权仍可用。第二条命令检查端口冲突、数据报来源与出口、证书错误、并发撤销、超时取消、停服后重新绑定、同端口 TCP 陷阱、旧码和独立 stdio 隔离。无需连接实验室或公共节点。
+
+另用 `TestInviteUDPWatch` 验证合成接口的逐包定点检查、变化时全量复核和拒绝路径。计数不能代表 Windows 实机耗时。
 
 ### 双机最小复验
 
@@ -73,6 +84,8 @@ go test -count=3 -race -tags=octact_native -run '^TestInvite' ./core/app ./core/
 | B | `octact-native v2 invite_status -` | `{"peer":"<A指纹>"}`，新实例应返回 `ERR_NOT_FOUND` |
 | B | `octact-native v2 invite_revoke -` | `{"peer":"<A指纹>"}`，此后 A 再次查询应返回 `ERR_AUTH` |
 | A | `octact-native v2 invite_forget -` | `{"peer":"<B指纹>"}`，清除出站记录 |
+
+QUIC 复验使用另一组全新实例和双方独立约定的 UDP 入口。将表中两条启动命令分别换成 B 的 `octact-native serve --invite-quic "<B的UDP入口>" "<A的UDP入口>" "<A指纹>"` 和 A 的 `octact-native serve --invite-quic "<A的UDP入口>" "<B的UDP入口>" "<B指纹>"`。按同一顺序签发、兑换和查状态，卡片应以 `octact://invite?v=3&` 开头。TCP 卡片应在拨号前被拒绝。双方必须看到与指定值完全一致的源 IP **和源端口**。若 UDP 不通，停止检查，不会自动切换到 TCP。需要改用 TCP 时先撤销 QUIC 授权并停服，显式选择 TCP 并重新签发。
 
 双方各运行 `octact-native v2 shutdown` 停服。测反向时交换角色单独签发。若兑换返回 `ERR_OUTCOME_UNKNOWN`，仅用原卡执行 `v2 invite_recover -` 回查，无法确认则先由签发端撤销。遇到身份冲突立即停止操作，重新核对指纹。不可达时检查已声明的地址、路由与端口，不探测其他目标。此模式要求每端看到的源 IP 均与预先指定的对端 IP 一致，不支持改写源地址的 NAT 或端口映射，也不提供发现、转发、命令或文件能力。无须且不应导入旧连接码。
 
