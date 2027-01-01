@@ -8,8 +8,6 @@ import (
 	"errors"
 	"hash"
 	"io"
-	"os"
-	"path/filepath"
 )
 
 type Progress struct {
@@ -119,6 +117,9 @@ func (s Receiver) Resume(ctx context.Context, b Binding, o Offer, source Source,
 	var st Progress
 	err := s.run(ctx, b, o, func(t *receiveTask) error {
 		if !t.p.active() {
+			if t.p.Phase == Expired {
+				return ErrUnknown
+			}
 			if _, err := t.finalStatus(t.p); err != nil {
 				return err
 			}
@@ -185,7 +186,7 @@ func (s Receiver) Prepare(ctx context.Context, b Binding, o Offer, source Source
 		if err != nil || after.Size() != before.Size() || !after.ModTime().Equal(before.ModTime()) {
 			return errors.Join(ErrIntegrity, err)
 		}
-		if err = t.space(0); err != nil {
+		if err = t.space(ctx); err != nil {
 			return err
 		}
 		t.p.Phase = Prepared
@@ -216,91 +217,6 @@ func (s Receiver) Cancel(ctx context.Context, b Binding, o Offer) error {
 				return err
 			}
 		}
-		if err := t.syncDir(t.files.root, t.files.dir); err != nil {
-			return err
-		}
-		if err := t.inspect(ctx, false); err != nil {
-			return err
-		}
-		// A prior cancellation may have lost the parent sync after unlink.
-		if err := t.syncDir(t.files.root, filepath.Dir(t.part())); err != nil {
-			return err
-		}
-		if err := t.inspect(ctx, true); err != nil {
-			return err
-		}
-		t.p.Phase = Cancelled
-		return t.persist(ctx)
+		return t.clean(ctx, Cancelled)
 	})
-}
-
-// Inspect the full set, then recheck immediately before each unlink. A
-// missing name can indicate a previous interrupted cleanup. Keep any
-// surviving pin of a displaced target and all ambiguous entries.
-func (t *receiveTask) inspect(ctx context.Context, remove bool) error {
-	root := t.files.root
-	if err := t.checkDirs(root, t.record); err != nil {
-		return err
-	}
-	dst := filepath.FromSlash(t.Offer.Target)
-	parent, err := t.parent(root, dst)
-	if err != nil || parent != t.ParentID {
-		return errors.Join(ErrTarget, err)
-	}
-	check := func(name string, id fileID, links uint64) error {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		f, err := t.files.file(name, os.O_RDONLY)
-		if err != nil {
-			return errors.Join(ErrIntegrity, err)
-		}
-		if err = errors.Join(t.owned(f, id, links), f.Close()); err != nil {
-			return err
-		}
-		if remove {
-			if err = root.Remove(name); err != nil {
-				return err
-			}
-			return t.syncDir(root, filepath.Dir(name))
-		}
-		return nil
-	}
-	pin := t.files.path("data")
-	links := uint64(1)
-	if _, err = root.Lstat(t.part()); err == nil {
-		if err = check(t.part(), t.DataID, 2); err != nil {
-			return err
-		}
-		if !remove {
-			links = 2
-		}
-	} else if !os.IsNotExist(err) {
-		return err
-	}
-	if _, err = root.Lstat(pin); links == 2 || !os.IsNotExist(err) {
-		if err = check(pin, t.DataID, links); err != nil {
-			return err
-		}
-	}
-	if t.Previous == nil {
-		if _, err = root.Lstat(dst); !os.IsNotExist(err) {
-			return errors.Join(ErrTarget, err)
-		}
-	} else {
-		prev := t.files.path("previous")
-		if _, err = root.Lstat(prev); !os.IsNotExist(err) {
-			if err = t.target(ctx, root, &t.record, nil); err != nil {
-				return err
-			}
-			if err = check(prev, t.PreviousID, 2); err != nil {
-				return err
-			}
-		}
-	}
-	pages := t.files.path("pages")
-	if _, err = root.Lstat(pages); !os.IsNotExist(err) {
-		return check(pages, t.PagesID, 1)
-	}
-	return nil
 }

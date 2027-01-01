@@ -231,9 +231,6 @@ func (t *receiveTask) receive(ctx context.Context, source Source, ack Acknowledg
 	if err = t.check(ctx); err != nil {
 		return err
 	}
-	if err = t.space(n); err != nil {
-		return err
-	}
 	if r.First < t.p.Through {
 		if ^uint64(0)-t.p.RepairedBytes < uint64(n) {
 			return ErrIntegrity
@@ -244,6 +241,14 @@ func (t *receiveTask) receive(ctx context.Context, source Source, ack Acknowledg
 		if err = t.persist(ctx); err != nil {
 			return err
 		}
+	}
+	// A durable repair range also reserves copy-on-write space. Include
+	// that reservation in the volume check before issuing a credit.
+	if err = t.space(ctx); err != nil {
+		return err
+	}
+	if err = ctx.Err(); err != nil {
+		return err
 	}
 	w := sink{ctx: ctx, task: t, block: sha256.New(), offset: r.First * BlockSize, left: n}
 	err = source.Send(ctx, o.Binding, o, c, &w)

@@ -224,7 +224,7 @@ func TestSync2BodyProcesses(t *testing.T) {
 		t.Fatal("prehash mismatch")
 	}
 	t.Logf("prehash=%s Plan=%s", p.Prehash, time.Since(planStart))
-	_, err = b.Open(t.Context(), o.Binding, o, pagesFor(a, o))
+	_, err = receiverFor(b).Open(t.Context(), o.Binding, o, pagesFor(a, o))
 	must(t, err)
 	processTransfer(t, a, receiverRun{b, o, breakAfter(o)})
 	// Physically corrupt one previously durable block. The last credit
@@ -258,6 +258,10 @@ func TestSync2BodyProcesses(t *testing.T) {
 	if again := queryReceipt(t, r, o, BlockSize); again != receipt {
 		t.Fatal("receipt changed after source removal")
 	}
+	r.Now = func() time.Time { return time.Now().Add(2 * receiptLifetime) }
+	must(t, r.CollectSynthetic(t.Context(), o.Binding, o))
+	assertExpired(t, receiverFor(b), o)
+	t.Log("expired receipt after recovery, queries returned no receipt and replay was refused")
 	dst := filepath.Join(b.Root, o.Target)
 	f, err = os.Open(dst)
 	must(t, err)

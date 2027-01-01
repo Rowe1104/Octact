@@ -171,7 +171,7 @@ func TestSync2ScratchBoundary(t *testing.T) {
 	ctx := t.Context()
 	a, b, o := planned(t)
 	for _, bad := range []PlanStore{{Root: b.Root}, {Root: directory(t), Disk: testDisk()}} {
-		if _, err := bad.Open(ctx, o.Binding, o, pagesFor(a, o)); !errors.Is(err, ErrBinding) {
+		if _, err := receiverFor(bad).Open(ctx, o.Binding, o, pagesFor(a, o)); !errors.Is(err, ErrBinding) {
 			t.Fatal(err)
 		}
 		if _, err := os.Lstat(filepath.Join(bad.Root, planDir)); !os.IsNotExist(err) {
@@ -182,14 +182,14 @@ func TestSync2ScratchBoundary(t *testing.T) {
 		return
 	}
 	must(t, os.Chmod(b.Root, 0755))
-	if _, err := b.Open(ctx, o.Binding, o, pagesFor(a, o)); !errors.Is(err, ErrBinding) {
+	if _, err := receiverFor(b).Open(ctx, o.Binding, o, pagesFor(a, o)); !errors.Is(err, ErrBinding) {
 		t.Fatal(err)
 	}
 	if _, err := os.Lstat(filepath.Join(b.Root, planDir)); !os.IsNotExist(err) {
 		t.Fatal("opened untrusted journal", err)
 	}
 	must(t, os.Chmod(b.Root, 0700))
-	_, err := b.Open(ctx, o.Binding, o, pagesFor(a, o))
+	_, err := receiverFor(b).Open(ctx, o.Binding, o, pagesFor(a, o))
 	must(t, err)
 	r := Receiver{PlanStore: b}
 	must(t, r.Transfer(ctx, o.Binding, o, a, nil))

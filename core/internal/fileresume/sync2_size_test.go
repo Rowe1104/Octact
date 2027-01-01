@@ -69,7 +69,7 @@ func TestSync2Boundaries(t *testing.T) {
 			if o.Manifest != sha256.Sum256(want) {
 				t.Fatal("manifest hash")
 			}
-			st, err := b.Open(ctx, o.Binding, o, pagesFor(a, o))
+			st, err := receiverFor(b).Open(ctx, o.Binding, o, pagesFor(a, o))
 			must(t, err)
 			if st.Offer != o || st.Phase != Opened || st.Previous != nil {
 				t.Fatal("open")
@@ -127,7 +127,8 @@ func TestSync2TiBManifest(t *testing.T) {
 	o.Manifest = [32]byte(h.Sum(nil))
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
-	_, err := b.Open(t.Context(), o.Binding, o, generate)
+	b.Disk = &capacityDisk{free: 2 << 40, total: 3 << 40}
+	_, err := receiverFor(b).Open(t.Context(), o.Binding, o, generate)
 	must(t, err)
 	got, err := b.Query(t.Context(), o.Binding, o.ID)
 	must(t, err)

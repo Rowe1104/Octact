@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"time"
 )
 
 const (
@@ -25,7 +26,8 @@ var ErrSpace = errors.New("insufficient staging space")
 // Calls on the same task fail fast while any other call holds its record lock.
 type Receiver struct {
 	PlanStore
-	io diskWrites
+	Now func() time.Time `json:"-"` // trusted local clock, nil uses time.Now
+	io  diskWrites
 }
 
 type diskWrites struct {
@@ -57,6 +59,7 @@ func (d diskWrites) flush(f *os.File) error {
 // even for alternating holes and prevents a failed repair from reviving an
 // old acknowledgement merely because unsynced data is in the page cache.
 type progress struct {
+	Updated            time.Time
 	Plan               [32]byte
 	DataID, SnapshotID fileID
 	Phase              Phase
@@ -76,7 +79,10 @@ func (r record) part() string {
 	return filepath.Join(filepath.Dir(filepath.FromSlash(r.Offer.Target)), privatePrefix+r.Dir+".part")
 }
 
-func (r *record) initReceiver(t *staging) error {
+func (r *record) initReceiver(t *staging, now time.Time) error {
+	if now.IsZero() {
+		return ErrIntegrity
+	}
 	data, err := t.newFile("data")
 	if err != nil {
 		return err
@@ -92,7 +98,7 @@ func (r *record) initReceiver(t *staging) error {
 	if err != nil {
 		return err
 	}
-	p := progress{Plan: plan, DataID: r.DataID, Phase: Opened}
+	p := progress{Plan: plan, DataID: r.DataID, Phase: Opened, Updated: now}
 	f, err := t.newFile("progress")
 	if err != nil {
 		return err
@@ -150,7 +156,8 @@ func (r record) progress(root *os.Root) (progress, error) {
 		return progress{}, err
 	}
 	if sha256.Sum256(raw) != [32]byte(data[len(raw):]) || json.Unmarshal(raw, &p) != nil ||
-		p.Plan != plan || p.DataID == (fileID{}) || p.DataID != r.DataID || p.Through < 0 || p.Through > r.Offer.Blocks() ||
+		p.Updated.IsZero() || p.Updated.Location() != time.UTC || p.Plan != plan ||
+		p.DataID == (fileID{}) || p.DataID != r.DataID || p.Through < 0 || p.Through > r.Offer.Blocks() ||
 		p.Repair.Count < 0 || p.Repair.Count > window || p.Repair.First < 0 || p.Repair.First > p.Through-p.Repair.Count {
 		return progress{}, ErrIntegrity
 	}
@@ -162,8 +169,12 @@ func (r record) progress(root *os.Root) (progress, error) {
 		if p.Through != 0 || p.Repair != (BlockRange{}) {
 			return progress{}, ErrIntegrity
 		}
-	case Receiving, Cancelling, Cancelled:
-	case Prepared, intent, Unpublished, receipted, Committed:
+	case Receiving, Cancelling, Cancelled, expiring:
+	case Expired:
+		if p.Through != 0 || p.Repair != (BlockRange{}) || p.Staged != (FileVersion{}) || p.RepairedBytes != 0 {
+			return progress{}, ErrIntegrity
+		}
+	case Prepared, intent, Unpublished, receipted, Committed, retiring:
 		if p.Through != r.Offer.Blocks() || p.Repair != (BlockRange{}) ||
 			p.Staged.Size != r.Offer.Version.Size || p.Staged.Modified.IsZero() ||
 			p.Staged.SHA256 != r.Offer.Version.SHA256 || p.Phase != Prepared && r.Previous != nil {
@@ -198,6 +209,10 @@ func (t *receiveTask) persist(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	now := t.clock()
+	if now.IsZero() {
+		return ErrIntegrity
+	}
 	root := t.files.root
 	var f *os.File
 	var err error
@@ -217,6 +232,9 @@ func (t *receiveTask) persist(ctx context.Context) error {
 		return errors.Join(err, f.Close())
 	}
 	next := t.p
+	if now.After(next.Updated) {
+		next.Updated = now
+	}
 	err = t.writeProgress(f, &next, t.io)
 	verify := func() error {
 		if err := t.checkDirs(root, t.record); err != nil {
@@ -386,23 +404,6 @@ func (t *receiveTask) check(ctx context.Context) error {
 	return ctx.Err()
 }
 
-func (t *receiveTask) space(needed int64) error {
-	dir := filepath.Dir(filepath.Join(t.Root, t.part()))
-	info, err := os.Lstat(dir)
-	if err != nil || !info.IsDir() || info.Mode().Perm()&0222 == 0 {
-		return errors.Join(ErrTarget, err)
-	}
-	free, total, err := t.Disk.Space(dir)
-	if err != nil {
-		return err
-	}
-	reserve := max(uint64(1<<30), total/50)
-	if free < reserve || free-reserve < uint64(needed)+recordLimit {
-		return ErrSpace
-	}
-	return nil
-}
-
 func (t *receiveTask) start(ctx context.Context, write bool) error {
 	if !t.p.active() {
 		return ErrState
@@ -421,11 +422,7 @@ func (t *receiveTask) start(ctx context.Context, write bool) error {
 	}
 
 	if write {
-		var remaining int64
-		if t.p.Through < t.Offer.Blocks() {
-			remaining = t.Offer.Version.Size - t.p.Through*BlockSize
-		}
-		if err = t.space(remaining); err != nil {
+		if err = t.space(ctx); err != nil {
 			return err
 		}
 	}

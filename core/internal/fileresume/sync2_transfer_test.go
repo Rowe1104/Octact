@@ -26,7 +26,7 @@ func opened(t *testing.T, size int, existing bool) (PlanStore, Receiver, Offer) 
 	p, err := a.Plan(t.Context(), testBinding(), files)
 	must(t, err)
 	o := p.Offer
-	_, err = b.Open(t.Context(), o.Binding, o, pagesFor(a, o))
+	_, err = receiverFor(b).Open(t.Context(), o.Binding, o, pagesFor(a, o))
 	must(t, err)
 	return a, Receiver{PlanStore: b}, o
 }
