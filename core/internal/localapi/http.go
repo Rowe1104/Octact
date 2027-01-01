@@ -293,7 +293,7 @@ func StartWithLANFiles(ctx context.Context, fs config.Files, dir, version string
 		pending: make(map[net.Conn]struct{}),
 	}
 	srv.http.ConnState = srv.trackPending
-	data, _ := json.Marshal(rt)
+	data, _ := json.Marshal(runtimeRecord{Runtime: rt, NativeOnly: nativeOnly})
 	if e = ports.SaveState(fs, srv.path, data); e != nil {
 		ln.Close()
 		return nil, e
@@ -346,24 +346,35 @@ func (s *Server) Close(ctx context.Context) error {
 	return errors.Join(err, removeErr)
 }
 
+// The build marker belongs to the on-disk record, not the set of actions
+// a local client can request. Legacy writers omit it.
+type runtimeRecord struct {
+	Runtime
+	NativeOnly bool `json:"native_only,omitempty"`
+}
+
 func Client(fs config.Files, dir string) (Runtime, error) {
-	var r Runtime
+	var r runtimeRecord
 	path := filepath.Join(dir, "runtime.json")
 	if _, e := os.Lstat(path); e != nil {
-		return r, e
+		return Runtime{}, e
 	}
 	if e := fs.CheckFile(path); e != nil {
-		return r, e
+		return Runtime{}, e
 	}
 	b, e := os.ReadFile(path)
 	if e != nil || len(b) > 4096 || json.Unmarshal(b, &r) != nil || !config.ValidSecret(r.Token) {
 		return Runtime{}, config.ErrInvalid
 	}
+	// Recheck on every reload so a restart cannot silently switch stacks.
+	if nativeOnly && !r.NativeOnly {
+		return Runtime{}, errors.New("ERR_UNAVAILABLE")
+	}
 	ap, e := netip.ParseAddrPort(r.Addr)
 	if e != nil || !ap.Addr().IsLoopback() || ap.Port() == 0 {
 		return Runtime{}, config.ErrInvalid
 	}
-	return r, nil
+	return r.Runtime, nil
 }
 
 // InputOutcome supplies conservative guidance for lost replies and old

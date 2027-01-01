@@ -215,7 +215,7 @@ func forbidden(p pkg) error {
 			continue
 		}
 		// Only transitive platform adapters. Direct OS imports are checked above.
-		if (slices.Contains(p.Deps, easyTier) || direct && slices.Contains(p.Imports, "github.com/quic-go/quic-go")) &&
+		if (slices.Contains(p.Deps, easyTier) || nodeTree && slices.Contains(p.Deps, "github.com/quic-go/quic-go") || direct && slices.Contains(p.Imports, "github.com/quic-go/quic-go")) &&
 			(dep == "golang.org/x/sys/cpu" || !darwin && dep == "golang.org/x/sys/windows" || dep == "golang.org/x/sys/unix") {
 			continue
 		}
@@ -311,15 +311,23 @@ func TestExperimentalCLIBoundary(t *testing.T) {
 }
 
 func TestLayers(t *testing.T) {
+	testLayers(t, "")
+	t.Run("octact_native", func(t *testing.T) { testLayers(t, "octact_native") })
+}
+
+func testLayers(t *testing.T, tags string) {
 	for _, osName := range []string{"windows", "linux", "darwin"} {
 		architectures := []string{"amd64", "arm64"}
 		if osName == "darwin" {
+			if tags != "" {
+				continue
+			}
 			architectures = []string{"arm64"}
 		}
 		for _, arch := range architectures {
 			t.Run(osName+"-"+arch, func(t *testing.T) {
 				target := "octact/platform/" + osName
-				cmd := exec.CommandContext(t.Context(), "go", "list", "-mod=readonly", "-deps", "-json=ImportPath,Dir,Name,GoFiles,Standard,Imports,Deps,CgoFiles", "./core/...", target)
+				cmd := exec.CommandContext(t.Context(), "go", "list", "-mod=readonly", "-tags="+tags, "-deps", "-json=ImportPath,Dir,Name,GoFiles,Standard,Imports,Deps,CgoFiles", "./core/...", target)
 				cmd.Dir = ".."
 				cmd.Env = append(os.Environ(), "GOOS="+osName, "GOARCH="+arch, "CGO_ENABLED=0", "GOPROXY=off")
 				output, err := cmd.CombinedOutput()
@@ -337,6 +345,17 @@ func TestLayers(t *testing.T) {
 						t.Error(err)
 					}
 					if p.ImportPath == target {
+						const et = "github.com/easytier/easytier/easytier-go"
+						if tags == "" && !slices.Contains(p.Deps, et) {
+							t.Error("missing default EasyTier stack")
+						}
+						if tags == "octact_native" {
+							for _, dep := range p.Deps {
+								if inModule(dep, et) || inModule(dep, "github.com/metacubex/wazero") {
+									t.Errorf("native launcher depends on %s", dep)
+								}
+							}
+						}
 						found = true
 					}
 				}
@@ -349,10 +368,15 @@ func TestLayers(t *testing.T) {
 }
 
 func TestLinuxHeadlessStaticELF(t *testing.T) {
+	testStaticELF(t, "")
+	t.Run("octact_native", func(t *testing.T) { testStaticELF(t, "octact_native") })
+}
+
+func testStaticELF(t *testing.T, tags string) {
 	for _, arch := range []string{"amd64", "arm64"} {
 		t.Run("linux-"+arch, func(t *testing.T) {
 			out := filepath.Join(t.TempDir(), "octact-linux-"+arch)
-			cmd := exec.CommandContext(t.Context(), "go", "build", "-mod=readonly", "-o", out, "./platform/linux")
+			cmd := exec.CommandContext(t.Context(), "go", "build", "-mod=readonly", "-tags="+tags, "-o", out, "./platform/linux")
 			cmd.Dir = ".."
 			cmd.Env = append(os.Environ(), "GOOS=linux", "GOARCH="+arch, "CGO_ENABLED=0", "GOPROXY=off")
 			if msg, err := cmd.CombinedOutput(); err != nil {

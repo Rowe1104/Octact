@@ -13,6 +13,9 @@ import (
 )
 
 func TestQUICUpgradeAndBlocks(t *testing.T) {
+	if NativeOnly {
+		t.Skip("legacy QUIC upgrade is excluded from octact_native")
+	}
 	a, _, _ := launch(t)
 	b, _, _ := launch(t)
 	if _, err := a.store.AddCode(b.store.Settings().Code(b.addr), "target"); err != nil {

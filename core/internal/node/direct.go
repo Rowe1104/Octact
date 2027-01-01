@@ -62,11 +62,10 @@ func (e *Engine) ServeMCP(ctx context.Context, in io.ReadCloser, out io.Writer) 
 		}
 		e.dialer = e.lanDialer()
 	} else {
-		e.mesh = transport.NewMeshSupervisor(session, cfg.NodeID, nil, e.networkPort())
-		if cfg.EasyTierEnabled {
+		e.mesh, e.dialer = transport.NewPeerStack(session, cfg, nil, e.networkPort())
+		if e.mesh != nil && cfg.EasyTierEnabled {
 			e.mesh.StartClient(transport.MeshConfig{Hostname: cfg.Name, RelayPeers: cfg.RelayPeers})
 		}
-		e.dialer = transport.DefaultPeerDialer(e.mesh)
 		e.watchNetwork(session)
 	}
 	err = serve(session, in, out, e.version, func(ctx context.Context, source, name string, args json.RawMessage) (json.RawMessage, error) {

@@ -278,7 +278,7 @@ func (pc *peerClient) promote(ctx context.Context, d *directSession, inbound boo
 	old := pc.session
 	pc.session = d
 	pc.retryDirect = time.Time{}
-	caps := statusCapabilities(reply.Header, transport.Legacy)
+	caps := statusCapabilities(reply.Header, transport.BuildPolicy)
 	pc.blocks.Store(caps.blocks)
 	pc.delta.Store(caps.sync)
 	for i := range pc.paths {
@@ -305,7 +305,7 @@ func (pc *peerClient) tryDirect(p peerPath, local, remote netip.Addr) {
 // disposable socket negotiations are retried, never an application request.
 func (pc *peerClient) upgrade(p peerPath, local, remote netip.Addr, fast *inlineOffer) {
 	e := pc.engine
-	if p == direct || e.ctx == nil || pc.dialCtx == nil {
+	if !transport.BuildPolicy.Allows(direct) || p == direct || e.ctx == nil || pc.dialCtx == nil {
 		if fast != nil {
 			fast.set.Close()
 		}

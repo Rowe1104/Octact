@@ -102,6 +102,9 @@ type testFlow struct {
 }
 
 func TestConnectionQUICStatus(t *testing.T) {
+	if NativeOnly {
+		t.Skip("legacy QUIC upgrade is excluded from octact_native")
+	}
 	flow := func(local, peer, hop string) testFlow {
 		return testFlow{netip.MustParseAddrPort(local), netip.MustParseAddrPort(peer), netip.MustParseAddr(hop)}
 	}

@@ -45,8 +45,9 @@ type savedPreferences struct {
 }
 
 type desktopPreferences struct {
-	mu    sync.Mutex
-	saved savedPreferences
+	nativeOnly bool
+	mu         sync.Mutex
+	saved      savedPreferences
 	// Only passive changes may be retried. Failed interactive writes roll back.
 	pending           *savedPreferences
 	retryWrite        time.Time
@@ -210,6 +211,9 @@ func (d *desktopPreferences) snapshot(now time.Time, refreshLogin bool) preferen
 	} else {
 		d.prompts(&v, d.updates.Status(), now)
 	}
+	if d.nativeOnly {
+		v.Auto, v.AutoPrompt, v.UpdatePrompt = false, false, false
+	}
 	if v != d.last {
 		v.Revision++
 		d.last = v
@@ -272,6 +276,9 @@ func (d *desktopPreferences) action(url string, args p.Object) (preferences, err
 			return preferences{}, p.Code("ERR_AUTOSTART")
 		}
 	case "window:set-auto-check":
+		if d.nativeOnly {
+			return preferences{}, p.ErrUnavailable
+		}
 		if len(args) != 1 || !flag {
 			return preferences{}, p.ErrParams
 		}
@@ -356,7 +363,7 @@ func (d *desktopPreferences) run(ctx context.Context, notify func(preferences)) 
 		}
 		// A write fault is part of the snapshot; do not suppress notifications.
 		_ = d.flush(now, false)
-		if !d.blocked() && !now.Before(d.start) && d.saved.due(now) {
+		if !d.nativeOnly && !d.blocked() && !now.Before(d.start) && d.saved.due(now) {
 			_ = d.updates.Automatic(ctx, d.recorded)
 		}
 		v := d.snapshot(now, false)

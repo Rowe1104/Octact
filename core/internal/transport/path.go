@@ -57,14 +57,18 @@ func (p Policy) Allows(path Path) bool {
 	}
 }
 
-// PeerDialer prefers LAN direct with a 1.5s timeout and falls back seamlessly
-// to EasyTier cross-network mesh when LAN fails.
+// PeerDialer exposes only the transports installed by the selected stack.
 type PeerDialer struct {
+	nativeOnly  bool
 	PrepareMesh func(context.Context, config.Host) (bool, error)
 	LANTimeout  time.Duration
 	LANDial     func(ctx context.Context, addr string) (net.Conn, error)
 	MeshDial    func(ctx context.Context, h config.Host) (net.Conn, error)
 	MeshEnabled func() bool
+}
+
+func (d *PeerDialer) MeshAvailable() bool {
+	return !d.nativeOnly && d.MeshDial != nil && (d.MeshEnabled == nil || d.MeshEnabled())
 }
 
 // DialPath opens exactly one raw TCP connection. Only the owner of the
@@ -85,7 +89,7 @@ func (d *PeerDialer) DialPath(ctx context.Context, path Path, h config.Host) (ne
 			return d.LANDial(trial, h.LANAddr)
 		}
 	case MeshPath:
-		if d.MeshDial != nil {
+		if !d.nativeOnly && d.MeshDial != nil {
 			return d.MeshDial(ctx, h)
 		}
 	}
@@ -97,7 +101,7 @@ func (d *PeerDialer) DialPath(ctx context.Context, path Path, h config.Host) (ne
 // A loopback entry is local-only and requires a local-only configuration.
 func NativePeerDialer(listen string) *PeerDialer {
 	local, _ := netip.ParseAddrPort(listen)
-	return &PeerDialer{LANDial: func(ctx context.Context, addr string) (net.Conn, error) {
+	return &PeerDialer{nativeOnly: true, LANDial: func(ctx context.Context, addr string) (net.Conn, error) {
 		remote, err := netip.ParseAddrPort(addr)
 		ip := remote.Addr()
 		if err != nil || remote.Port() == 0 || ip.Zone() != "" || ip.Is4In6() ||

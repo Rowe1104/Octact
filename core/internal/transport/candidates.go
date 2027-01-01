@@ -44,6 +44,9 @@ func (s *CandidateSet) Addresses() (out []netip.AddrPort) {
 // A mesh's virtual addresses are never used as physical destinations.
 func Gather(ctx context.Context, n ports.Network, local netip.Addr, wide bool) *CandidateSet {
 	set := new(CandidateSet)
+	if BuildPolicy != Legacy {
+		return set
+	}
 	if local.IsValid() && !fakeRange.Contains(local) && !local.IsUnspecified() && local.Zone() == "" {
 		if c, e := net.ListenUDP("udp", net.UDPAddrFromAddrPort(netip.AddrPortFrom(local, 0))); e == nil {
 			set.entries = append(set.entries, mappedSocket{conn: c, addrs: []netip.AddrPort{c.LocalAddr().(*net.UDPAddr).AddrPort()}})
@@ -150,7 +153,9 @@ func Gather(ctx context.Context, n ports.Network, local netip.Addr, wide bool) *
 // wait for STUN or public DNS before trying a shared local network.
 func PrivateLinks() *CandidateSet {
 	s := new(CandidateSet)
-	s.addPrivateLinks()
+	if BuildPolicy == Legacy {
+		s.addPrivateLinks()
+	}
 	return s
 }
 func (s *CandidateSet) Matches(peer []netip.AddrPort) bool {

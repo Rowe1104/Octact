@@ -155,6 +155,24 @@ func TestStreamableHTTP(t *testing.T) {
 	}
 }
 
+func TestRuntimeStackMarker(t *testing.T) {
+	e, rt, _ := launch(t)
+	data, err := os.ReadFile(filepath.Join(e.dir, "runtime.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if NativeOnly {
+		var record struct {
+			NativeOnly bool `json:"native_only"`
+		}
+		if json.Unmarshal(data, &record) != nil || !record.NativeOnly {
+			t.Fatal("native runtime marker missing")
+		}
+	} else if legacy, err := json.Marshal(rt); err != nil || !bytes.Equal(data, legacy) {
+		t.Fatal("default runtime format changed")
+	}
+}
+
 func TestStdioBackends(t *testing.T) {
 	remote, peer, _ := launch(t)
 	code := callJSON(t, peer, "connection_code", map[string]any{})["code"].(string)
@@ -168,6 +186,11 @@ func TestStdioBackends(t *testing.T) {
 			store, err := config.Open(fixture{}, dir)
 			if err != nil {
 				t.Fatal(err)
+			}
+			if NativeOnly {
+				if err = store.Update(func(c *config.Settings) { c.ListenAddr = "127.0.0.1:0" }); err != nil {
+					t.Fatal(err)
+				}
 			}
 			if _, err = store.AddCode(code, "other"); err != nil {
 				t.Fatal(err)

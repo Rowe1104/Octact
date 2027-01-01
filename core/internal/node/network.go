@@ -21,7 +21,7 @@ func (e *Engine) lanDialer() *transport.PeerDialer {
 }
 
 func (e *Engine) networkPort() ports.Network {
-	if e.lan != nil {
+	if e.lan != nil || NativeOnly {
 		return nil
 	}
 	n, _ := e.native.(ports.Network)
