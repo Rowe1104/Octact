@@ -28,6 +28,20 @@ const partSize = 640 // also fits terminals with a 1 KiB canonical input limit
 
 var fieldKEM = hpke.DHKEM(ecdh.X25519())
 
+// The channel only transports records and local decisions. Both front ends
+// share all certificate, endpoint, transcript and lifetime checks.
+type fieldChannel interface {
+	show(string, string) error
+	line(context.Context, string) (string, error)
+	send(string, []byte) error
+	read(context.Context, string) ([]byte, error)
+}
+
+func (c fieldIO) show(label, value string) error {
+	_, err := fmt.Fprintln(c.out, label, value)
+	return err
+}
+
 // stdout carries only the public identity, local observation and opaque cards.
 // Keep the diagnostic stream separate, even when stdin is an interactive tty.
 type fieldIO struct {
@@ -135,14 +149,14 @@ func fieldInput(kind string, raw []byte) []byte {
 
 // A fresh, separately checked certificate signs the HPKE key and role. The two
 // ordered identities fix the round before any endpoint can be proposed.
-func (c fieldIO) identify(ctx context.Context, p *approval, cert tls.Certificate) (*fieldKeys, error) {
+func (c *fieldRun) identify(ctx context.Context, p *approval, cert tls.Certificate) (*fieldKeys, error) {
 	private, err := fieldKEM.GenerateKey()
 	if err != nil {
 		return nil, err
 	}
 	local, _ := json.Marshal(fieldHello{p.Offerer, cert.Certificate[0], private.PublicKey().Bytes()})
 	signature := ed25519.Sign(cert.PrivateKey.(ed25519.PrivateKey), fieldInput("identity", local))
-	if _, err = fmt.Fprintln(c.out, "pin", p.Self); err != nil {
+	if err = c.show("pin", p.Self); err != nil {
 		return nil, err
 	}
 	if err = c.send("identity", append(signature, local...)); err != nil {

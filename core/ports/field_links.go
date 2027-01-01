@@ -28,3 +28,10 @@ type FieldPlatform interface {
 	WriteOutput(context.Context, *os.File, []byte) (int, error)
 	Overview(dir string) (uint64, uint64, uint64, uint64, error)
 }
+
+// CourierPlatform creates a separate exchange folder beside the executable.
+type CourierPlatform interface {
+	FieldPlatform
+	NewExchange() (string, error)
+	OpenIncoming(*os.Root, string) (*os.File, error)
+}

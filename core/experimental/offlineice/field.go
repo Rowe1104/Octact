@@ -45,7 +45,7 @@ func (h fieldHost) Overview(dir string) (uint64, uint64, uint64, uint64, error) 
 }
 
 type fieldRun struct {
-	fieldIO
+	fieldChannel
 	console            *fieldConsole
 	summary            strings.Builder
 	binding            *transport.FieldBinding
@@ -100,10 +100,10 @@ func fieldResult(err error) string {
 // Do not concurrently access these handles. No port retries, subprocesses,
 // shared scratch, system changes or fallback transport.
 func FieldStatus(parent context.Context, sys ports.FieldPlatform, args []string, in, out, stderr *os.File) (code int) {
-	return fieldStatus(parent, sys, args, in, out, stderr, nil)
+	return fieldStatus(parent, sys, args, in, out, stderr, nil, nil)
 }
 
-func fieldStatus(parent context.Context, sys ports.FieldPlatform, args []string, in, out, stderr *os.File, prepare func(*fieldRun)) (code int) {
+func fieldStatus(parent context.Context, sys ports.FieldPlatform, args []string, in, out, stderr *os.File, channel func(*fieldConsole, *approval) fieldChannel, prepare func(*fieldRun)) (code int) {
 	// Only prompts are live. Buffer the bounded summaries and flush once,
 	// after retirement, socket close and private directory cleanup, even when
 	// the parent was cancelled. Failure of this final write is never success.
@@ -153,7 +153,6 @@ func fieldStatus(parent context.Context, sys ports.FieldPlatform, args []string,
 	ctx, cancel := context.WithTimeout(parent, 5*time.Minute)
 	defer cancel()
 	f.console = &fieldConsole{ctx: ctx, sys: sys, in: in}
-	f.fieldIO = fieldIO{bufio.NewReaderSize(f.console, 1024), fieldOutput{f.console, out, 2 * time.Second}, fieldOutput{f.console, stderr, 500 * time.Millisecond}}
 	f.fs = fieldHost{sys: sys, loopback: opts.loopback}
 	f.binding, err = transport.PinFieldBinding(opts.bind, sys.Snapshot())
 	if err != nil {
@@ -167,6 +166,11 @@ func fieldStatus(parent context.Context, sys ports.FieldPlatform, args []string,
 	}
 	f.s = &socket{PacketConn: conn, bound: opts.bind}
 	f.s.policy.Offerer = opts.issuer
+	if channel == nil {
+		f.fieldChannel = &fieldIO{bufio.NewReaderSize(f.console, 1024), fieldOutput{f.console, out, 2 * time.Second}, fieldOutput{f.console, stderr, 500 * time.Millisecond}}
+	} else {
+		f.fieldChannel = channel(f.console, &f.s.policy)
+	}
 	begin := time.Now()
 	f.trace.start = begin
 	f.mark = f.trace.record

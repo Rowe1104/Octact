@@ -67,7 +67,7 @@ go test -tags=octact_native -race -count=3 -run '^TestInvite(QUIC|UDP)' -v ./cor
 
 另用 `TestInviteUDPWatch` 验证合成接口的逐包定点检查、变化时全量复核和拒绝路径。计数不能代表 Windows 实机耗时。
 
-[离线 ICE 回环实验](../../core/experimental/offlineice/README.md)单独使用嵌套 Go 模块和 `octact_native,octact_ice_lab` 双标签。根目录全测不运行该模块。复验前按模块说明校验依赖。仅使用合成身份与回环端点。已知地址组使用 IPv4，签名观察和最小标准 Binding 组覆盖 IPv4、IPv6 同族回环。观察不授予发包权限。四进程文件交换需要 POSIX 私有权限与硬链接，未提供跨机入口。
+[离线 ICE 回环实验](../../core/experimental/offlineice/README.md)单独使用嵌套 Go 模块和 `octact_native,octact_ice_lab` 双标签。根目录全测不运行该模块。复验前按模块说明校验依赖。仅使用合成身份与回环端点。已知地址组使用 IPv4，签名观察和最小标准 Binding 组覆盖 IPv4、IPv6 同族回环。观察不授予发包权限。四进程回环测试需要 POSIX 私有权限与硬链接。独立的 [P3 只读命令](../../core/experimental/offlineice/P3-FIELD.md)和[前台换卡助手](../../core/experimental/offlineice/P3-COURIER.md)使用同一组双标签，真实网络使用另需授权。
 
 ### 双机最小复验
 
