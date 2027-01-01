@@ -17,15 +17,26 @@ import (
 	"runtime"
 	"testing"
 	"time"
+
+	"octact/platform/syncdisk"
 )
 
 func testBinding() Binding {
 	return Binding{Sender: [32]byte{1}, Receiver: [32]byte{2}, Generation: 42, Pull: true}
 }
 
+func testDisk() syncdisk.Disk { return syncdisk.Disk{} }
+
+func testStore(t *testing.T) PlanStore {
+	t.Helper()
+	dir, err := syncdisk.NewPrivateTemp(directory(t), scratchPrefix)
+	must(t, err)
+	return PlanStore{Root: dir, Disk: testDisk()}
+}
+
 func stores(t *testing.T) (PlanStore, PlanStore, Files) {
 	t.Helper()
-	sender, receiver := PlanStore{Root: directory(t)}, PlanStore{Root: directory(t)}
+	sender, receiver := testStore(t), testStore(t)
 	files := Files{Source: "源 #1 & Ω", Target: "多级 目录/目标 + ✨", Replace: true}
 	must(t, os.Mkdir(filepath.Join(receiver.Root, filepath.Dir(files.Target)), 0700))
 	return sender, receiver, files
@@ -150,7 +161,7 @@ func TestSync2RealLarge(t *testing.T) {
 		t.Skip("opt in to write 8 GiB + 1 B")
 	}
 	a, b, files := stores(t)
-	f, err := os.Create(filepath.Join(a.Root, files.Source))
+	f, err := os.OpenFile(filepath.Join(a.Root, files.Source), os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0600)
 	must(t, err)
 	h := sha256.New()
 	start := time.Now()

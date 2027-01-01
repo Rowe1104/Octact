@@ -30,14 +30,36 @@ func (s PlanStore) Plan(ctx context.Context, b Binding, files Files) (PlanStatus
 	r := record{PlanStatus: PlanStatus{Phase: Planned, Offer: o}}
 	return s.stage(ctx, root, r, func(t *staging, r *record) error {
 		t.req.Source = filepath.Join(s.Root, filepath.FromSlash(files.Source))
+		parent, err := s.parent(root, filepath.FromSlash(files.Source))
+		if err != nil {
+			return err
+		}
+		r.ParentID = parent
 		src, err := t.source()
 		if err != nil {
 			return err
 		}
 		defer src.Close()
+		info, err := src.Stat()
+		if err != nil {
+			return err
+		}
+		if err = s.Disk.Private(src, false); err != nil {
+			return errors.Join(ErrBinding, err)
+		}
+		if r.SourceID, err = s.Disk.Identity(src); err != nil {
+			return err
+		}
+		if err = root.Link(filepath.FromSlash(files.Source), t.path("source")); err != nil {
+			return err
+		}
+		t.owned["source"] = info
 		f, err := t.newFile("pages")
 		if err != nil {
 			return err
+		}
+		if r.PagesID, err = s.Disk.Identity(f); err != nil {
+			return errors.Join(err, f.Close())
 		}
 		start := time.Now()
 		err = r.Offer.prehash(ctx, src, f)
@@ -65,7 +87,7 @@ func (s PlanStore) Open(ctx context.Context, b Binding, o Offer, next PageSource
 	}
 	defer root.Close()
 	r := record{PlanStatus: PlanStatus{Phase: Opened, Offer: o}}
-	existing, err := scanRecords(ctx, root, b, o.ID, &r)
+	existing, err := s.scanRecords(ctx, root, b, o.ID, &r)
 	if err == nil {
 		return s.verify(ctx, root, existing)
 	}
@@ -80,6 +102,9 @@ func (s PlanStore) Open(ctx context.Context, b Binding, o Offer, next PageSource
 		if err != nil {
 			return err
 		}
+		if r.PagesID, err = s.Disk.Identity(f); err != nil {
+			return errors.Join(err, f.Close())
+		}
 		got, err := o.writeManifest(ctx, f, next)
 		if err == nil && got != o.Manifest {
 			err = ErrIntegrity
@@ -87,7 +112,10 @@ func (s PlanStore) Open(ctx context.Context, b Binding, o Offer, next PageSource
 		if err = finish(f, err); err != nil {
 			return err
 		}
-		return s.target(ctx, t.root, r, nil)
+		if err = s.target(ctx, t.root, r, nil); err != nil {
+			return err
+		}
+		return r.initReceiver(t)
 	})
 }
 
@@ -102,7 +130,7 @@ func (s PlanStore) Query(ctx context.Context, b Binding, id [16]byte) (PlanStatu
 		return PlanStatus{}, err
 	}
 	defer root.Close()
-	r, err := scanRecords(ctx, root, b, id, nil)
+	r, err := s.scanRecords(ctx, root, b, id, nil)
 	if err != nil {
 		return PlanStatus{}, err
 	}
@@ -120,18 +148,27 @@ func (s PlanStore) Page(ctx context.Context, b Binding, id [16]byte, index int64
 		return nil, err
 	}
 	defer root.Close()
-	r, err := scanRecords(ctx, root, b, id, nil)
+	r, err := s.scanRecords(ctx, root, b, id, nil)
 	if err != nil {
 		return nil, err
 	}
 	if r.Phase == Planned {
 		name := filepath.Join(root.Name(), filepath.FromSlash(r.Offer.Source))
-		if err := plain(name); err != nil {
+		src, err := (&task{req: Request{Source: name}}).source()
+		if err != nil {
 			return nil, err
 		}
-		st, err := os.Lstat(name)
-		if err != nil || !matches(st, r.Offer.Version) {
-			return nil, errors.Join(ErrSource, err)
+		defer src.Close()
+		if err = r.pinnedSource(root, src); err != nil {
+			return nil, err
+		}
+	} else {
+		p, err := r.sharedProgress(ctx, root)
+		if err != nil {
+			return nil, err
+		}
+		if p.Phase == Cancelled || p.Phase == Cancelling {
+			return nil, ErrState
 		}
 	}
 	f, err := r.pages(root)
@@ -151,6 +188,16 @@ func (r record) verifyPages(ctx context.Context, root *os.Root) error {
 }
 
 func (s PlanStore) verify(ctx context.Context, root *os.Root, r record) (PlanStatus, error) {
+	if r.Phase == Opened {
+		p, err := r.sharedProgress(ctx, root)
+		if err != nil {
+			return PlanStatus{}, err
+		}
+		if p.Phase == Cancelled || p.Phase == Cancelling {
+			r.Phase = p.Phase
+			return r.PlanStatus, nil
+		}
+	}
 	if err := r.verifyPages(ctx, root); err != nil {
 		return PlanStatus{}, err
 	}
@@ -174,6 +221,9 @@ func (s PlanStore) verify(ctx context.Context, root *os.Root, r record) (PlanSta
 // P0's descriptor and path checks also reject replacement during a pass.
 func (r record) checkSource(ctx context.Context, root *os.Root, src *os.File) error {
 	t := task{req: Request{Source: filepath.Join(root.Name(), filepath.FromSlash(r.Offer.Source))}}
+	if err := r.pinnedSource(root, src); err != nil {
+		return err
+	}
 	t.Source = r.Offer.Version
 	if err := t.checkSource(src); err != nil {
 		return err
@@ -182,15 +232,24 @@ func (r record) checkSource(ctx context.Context, root *os.Root, src *os.File) er
 	if err != nil || v != t.Source {
 		return errors.Join(ErrSource, err)
 	}
-	return t.checkSource(src)
+	if err = t.checkSource(src); err != nil {
+		return err
+	}
+	return r.pinnedSource(root, src)
 }
 
 // Pin an existing destination under a private name without touching its
 // contents. Later calls check both inode identity and the complete version.
 func (s PlanStore) target(ctx context.Context, root *os.Root, r *record, capture *staging) error {
 	name := filepath.FromSlash(r.Offer.Target)
-	if err := plain(filepath.Join(root.Name(), name)); err != nil {
+	parent, err := s.parent(root, name)
+	if err != nil {
 		return err
+	}
+	if capture != nil {
+		r.ParentID = parent
+	} else if parent != r.ParentID {
+		return ErrTarget
 	}
 	st, err := root.Lstat(name)
 	if os.IsNotExist(err) && r.Previous == nil {
@@ -201,11 +260,17 @@ func (s PlanStore) target(ctx context.Context, root *os.Root, r *record, capture
 	}
 	// Conservative local alias check for colocated fixtures.
 	if s.LocalSourceRoot != "" {
-		source := filepath.Join(s.LocalSourceRoot, filepath.FromSlash(r.Offer.Source))
+		local := PlanStore{Root: s.LocalSourceRoot, Disk: s.Disk}
+		sender, err := local.root(false)
+		if err != nil {
+			return err
+		}
+		defer sender.Close()
+		source := filepath.Join(sender.Name(), filepath.FromSlash(r.Offer.Source))
 		if err := plain(source); err != nil {
 			return err
 		}
-		src, err := os.Lstat(source)
+		src, err := sender.Lstat(filepath.FromSlash(r.Offer.Source))
 		if err != nil || !matches(src, r.Offer.Version) {
 			return errors.Join(ErrSource, err)
 		}
@@ -231,6 +296,14 @@ func (s PlanStore) target(ctx context.Context, root *os.Root, r *record, capture
 		return err
 	}
 	defer f.Close()
+	if capture != nil {
+		if r.PreviousID, err = s.Disk.Identity(f); err != nil {
+			return err
+		}
+	}
+	if err = r.owned(f, r.PreviousID, 0); err != nil {
+		return errors.Join(ErrTarget, err)
+	}
 	v, err := fingerprint(ctx, f, nil)
 	if err != nil {
 		return err

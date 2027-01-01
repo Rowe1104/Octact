@@ -85,6 +85,16 @@ func (s PlanStore) stage(ctx context.Context, root *os.Root, r record, build fun
 			}
 		}
 	}()
+	r.disk = s.Disk
+	if r.RootID, err = s.privateDir(root, "."); err != nil {
+		return status, err
+	}
+	if r.JournalID, err = s.privateDir(root, planDir); err != nil {
+		return status, err
+	}
+	if r.DirID, err = s.privateDir(root, t.dir); err != nil {
+		return status, err
+	}
 	if err = build(t, &r); err != nil {
 		return status, err
 	}
@@ -97,7 +107,10 @@ func (s PlanStore) stage(ctx context.Context, root *os.Root, r record, build fun
 	if err = r.verifyPages(ctx, root); err != nil {
 		return status, err
 	}
-	winner, err := r.publish(ctx, t)
+	if err = s.checkDirs(root, r); err != nil {
+		return status, err
+	}
+	winner, err := s.publish(ctx, t, r)
 	if err != nil {
 		return status, err
 	}
@@ -105,5 +118,11 @@ func (s PlanStore) stage(ctx context.Context, root *os.Root, r record, build fun
 		return s.verify(ctx, root, winner)
 	}
 	published = true
+	if err = s.syncDir(root, planDir); err != nil {
+		return status, err
+	}
+	if err = s.syncDir(root, "."); err != nil {
+		return status, err
+	}
 	return winner.PlanStatus, nil
 }

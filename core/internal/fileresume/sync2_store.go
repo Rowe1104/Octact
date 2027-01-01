@@ -17,6 +17,8 @@ import (
 	"unicode/utf8"
 
 	"golang.org/x/text/unicode/norm"
+
+	"octact/core/ports"
 )
 
 // A PlanStore owns an isolated, trusted local directory on a hard-link
@@ -24,6 +26,7 @@ import (
 // intact across restarts. Do not allow outside writers or path redirection.
 type PlanStore struct {
 	Root string
+	Disk ports.SyncDisk `json:"-"`
 	// Set only for a colocated sender. Never derive this from an offer.
 	LocalSourceRoot string
 }
@@ -42,10 +45,11 @@ type Files struct {
 }
 
 const (
-	Planned     Phase = "planned"
-	Opened      Phase = "opened"
-	planDir           = privatePrefix + "sync2"
-	recordLimit       = 64 << 10
+	Planned       Phase = "planned"
+	Opened        Phase = "opened"
+	scratchPrefix       = "octact-sync2-"
+	planDir             = privatePrefix + "sync2"
+	recordLimit         = 64 << 10
 )
 
 type PlanStatus struct {
@@ -62,7 +66,14 @@ var ErrNoPlan = errors.New("sync-2 task not found")
 type record struct {
 	PlanStatus
 	Dir string
+	// Local identities are never part of the offer. A detached or pre-body
+	// journal cannot authorize access to a new file with matching contents.
+	RootID, JournalID, DirID, PagesID, RecordID fileID
+	SourceID, PreviousID, DataID, ParentID      fileID
+	disk                                        ports.SyncDisk
 }
+
+type fileID = [2]uint64
 
 func (b Binding) valid() bool {
 	return b.Sender != [32]byte{} && b.Receiver != [32]byte{} && b.Sender != b.Receiver && b.Generation != 0
@@ -96,7 +107,13 @@ func (o Offer) valid() bool {
 }
 
 func (s PlanStore) root(create bool) (*os.Root, error) {
-	if !filepath.IsAbs(s.Root) || filepath.Clean(s.Root) != s.Root {
+	base, err := filepath.EvalSymlinks(os.TempDir())
+	if err != nil {
+		return nil, err
+	}
+	rel, err := filepath.Rel(base, s.Root)
+	if s.Disk == nil || err != nil || rel == "." || !filepath.IsLocal(rel) ||
+		!strings.HasPrefix(filepath.Base(s.Root), scratchPrefix) || !filepath.IsAbs(s.Root) || filepath.Clean(s.Root) != s.Root {
 		return nil, ErrBinding
 	}
 	if err := plain(filepath.Join(s.Root, "probe")); err != nil {
@@ -107,6 +124,10 @@ func (s PlanStore) root(create bool) (*os.Root, error) {
 		return nil, err
 	}
 	if err := checkRoot(r); err != nil {
+		r.Close()
+		return nil, err
+	}
+	if _, err := s.privateDir(r, "."); err != nil {
 		r.Close()
 		return nil, err
 	}
@@ -124,6 +145,10 @@ func (s PlanStore) root(create bool) (*os.Root, error) {
 	if err != nil || !st.IsDir() {
 		r.Close()
 		return nil, errors.Join(ErrIntegrity, err)
+	}
+	if _, err := s.privateDir(r, planDir); err != nil {
+		r.Close()
+		return nil, err
 	}
 	return r, nil
 }
@@ -148,12 +173,15 @@ func (r record) pages(root *os.Root) (*os.File, error) {
 		f.Close()
 		return nil, errors.Join(ErrIntegrity, err)
 	}
+	if err := r.owned(f, r.PagesID, 1); err != nil {
+		return nil, errors.Join(err, f.Close())
+	}
 	return f, nil
 }
 
 func slot(n int64) string { return filepath.Join(planDir, fmt.Sprintf("slot-%d", n)) }
 
-func loadRecord(root *os.Root, n int64) (record, error) {
+func (s PlanStore) loadRecord(root *os.Root, n int64) (record, error) {
 	var r record
 	f, err := (&task{root: root}).file(slot(n), os.O_RDONLY)
 	if err != nil {
@@ -184,6 +212,13 @@ func loadRecord(root *os.Root, n int64) (record, error) {
 	if err != nil || statErr != nil || !os.SameFile(peer, st) {
 		return record{}, errors.Join(ErrIntegrity, err, statErr)
 	}
+	r.disk = s.Disk
+	if err := r.owned(f, r.RecordID, 2); err != nil {
+		return record{}, err
+	}
+	if err := s.checkDirs(root, r); err != nil {
+		return record{}, err
+	}
 	return r, nil
 }
 
@@ -191,19 +226,23 @@ func loadRecord(root *os.Root, n int64) (record, error) {
 // are synced and closed. Link is a no-replace compare-and-insert across
 // processes. Losers inspect the new slot before trying the next. No global
 // mutex or long-running hash under a lock, and no stale lock after exit.
-func (r record) publish(ctx context.Context, t *staging) (record, error) {
-	data, err := json.Marshal(r)
-	if err != nil {
-		return record{}, err
-	}
-	if len(data)+sha256.Size >= recordLimit {
-		return record{}, ErrBinding
-	}
-	sum := sha256.Sum256(data)
+func (s PlanStore) publish(ctx context.Context, t *staging, r record) (record, error) {
 	f, err := t.newFile("record")
 	if err != nil {
 		return record{}, err
 	}
+	r.RecordID, err = s.Disk.Identity(f)
+	if err != nil || r.RecordID == (fileID{}) {
+		return record{}, errors.Join(ErrIntegrity, err, f.Close())
+	}
+	data, err := json.Marshal(r)
+	if err != nil {
+		return record{}, errors.Join(err, f.Close())
+	}
+	if len(data)+sha256.Size >= recordLimit {
+		return record{}, errors.Join(ErrBinding, f.Close())
+	}
+	sum := sha256.Sum256(data)
 	_, err = f.Write(append(data, sum[:]...))
 	if err = finish(f, err); err != nil {
 		return record{}, err
@@ -211,7 +250,10 @@ func (r record) publish(ctx context.Context, t *staging) (record, error) {
 	if err := t.check(); err != nil {
 		return record{}, err
 	}
-	return scanRecords(ctx, t.root, r.Offer.Binding, r.Offer.ID, &r)
+	if err := s.syncDir(t.root, t.dir); err != nil {
+		return record{}, err
+	}
+	return s.scanRecords(ctx, t.root, r.Offer.Binding, r.Offer.ID, &r)
 }
 
 func finish(f *os.File, err error) error {
@@ -221,12 +263,12 @@ func finish(f *os.File, err error) error {
 	return errors.Join(err, f.Close())
 }
 
-func scanRecords(ctx context.Context, root *os.Root, b Binding, id [16]byte, add *record) (record, error) {
+func (s PlanStore) scanRecords(ctx context.Context, root *os.Root, b Binding, id [16]byte, add *record) (record, error) {
 	for i := int64(0); ; i++ {
 		if err := ctx.Err(); err != nil {
 			return record{}, err
 		}
-		other, err := loadRecord(root, i)
+		other, err := s.loadRecord(root, i)
 		if os.IsNotExist(err) {
 			// Never fill a hole in the published journal. A concurrent
 			// append can also move the tail while it is being inspected.
@@ -271,6 +313,13 @@ func scanRecords(ctx context.Context, root *os.Root, b Binding, id [16]byte, add
 			return other, nil
 		}
 		if add != nil && add.Phase == Opened && other.Phase == Opened {
+			p, err := other.sharedProgress(ctx, root)
+			if err != nil {
+				return record{}, err
+			}
+			if p.Phase == Cancelled {
+				continue
+			}
 			if err := other.distinct(root, *add); err != nil {
 				return record{}, err
 			}
