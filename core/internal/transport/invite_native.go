@@ -20,6 +20,7 @@ type invitePair struct {
 	local, remote netip.AddrPort
 	network       string
 	links         func() ([]inviteLink, error)
+	checkBinding  func() bool // pre-bound ICE path only
 }
 
 func NewInviteTCP(local, remote string) (*InviteTCP, error) {
@@ -89,6 +90,9 @@ func subnetEdge(prefix netip.Prefix, ip netip.Addr) bool {
 // Re-evaluate the local address before binding, issuing, accepting and
 // dialing. Never discover a substitute or claim the peer is reachable.
 func (p *invitePair) Available() bool {
+	if p.checkBinding != nil {
+		return p.checkBinding()
+	}
 	if p.local.Addr().IsLoopback() {
 		// The exact loopback bind is checked by the kernel. In particular
 		// a loopback fixture has no need to inspect the machine's LAN.
