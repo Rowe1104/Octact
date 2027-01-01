@@ -49,6 +49,7 @@ func (p *invitePair) Remote() string { return p.remote.String() }
 type inviteLink struct {
 	flags  net.Flags
 	prefix netip.Prefix
+	index  int
 }
 
 func inviteLinks() ([]inviteLink, error) {
@@ -67,7 +68,7 @@ func inviteLinks() ([]inviteLink, error) {
 			if err != nil {
 				return nil, err
 			}
-			links = append(links, inviteLink{iface.Flags, prefix})
+			links = append(links, inviteLink{iface.Flags, prefix, iface.Index})
 		}
 	}
 	return links, nil
@@ -88,32 +89,38 @@ func subnetEdge(prefix netip.Prefix, ip netip.Addr) bool {
 // Re-evaluate the local address before binding, issuing, accepting and
 // dialing. Never discover a substitute or claim the peer is reachable.
 func (p *invitePair) Available() bool {
-	local, remote := p.local.Addr(), p.remote.Addr()
-	if local.IsLoopback() {
+	if p.local.Addr().IsLoopback() {
 		// The exact loopback bind is checked by the kernel. In particular
 		// a loopback fixture has no need to inspect the machine's LAN.
 		return true
 	}
+	_, ok := p.selectedLink()
+	return ok
+}
+
+func (p *invitePair) selectedLink() (inviteLink, bool) {
+	local, remote := p.local.Addr(), p.remote.Addr()
+	var selected inviteLink
 	links, err := p.links()
 	if err != nil {
-		return false
+		return inviteLink{}, false
 	}
 	found := false
 	for _, link := range links {
 		prefix := link.prefix
 		if prefix.Addr() == remote || subnetEdge(prefix, remote) {
-			return false
+			return inviteLink{}, false
 		}
 		if prefix.Addr() == local {
 			const up = net.FlagUp | net.FlagRunning
 			if found || link.flags&up != up || link.flags&net.FlagLoopback != 0 ||
 				prefix.Bits() <= 0 || subnetEdge(prefix, local) {
-				return false
+				return inviteLink{}, false
 			}
-			found = true
+			selected, found = link, true
 		}
 	}
-	return found
+	return selected, found
 }
 
 // Use the kernel socket addresses, never HTTP forwarding headers. In one

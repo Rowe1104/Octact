@@ -51,9 +51,9 @@ func TestInviteTCPInterfaces(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			links := []inviteLink{{test.flags, local}}
+			links := []inviteLink{{test.flags, local, 1}}
 			if test.other != "" {
-				links = append(links, inviteLink{up, netip.MustParsePrefix(test.other)})
+				links = append(links, inviteLink{up, netip.MustParsePrefix(test.other), 2})
 			}
 			p.links = func() ([]inviteLink, error) { return links, nil }
 			if p.Available() != test.want {
