@@ -57,6 +57,7 @@ type setup struct {
 	Plan    approval
 	Offer   []byte
 	Observe *observer
+	Check   *checkPlan
 }
 type start struct {
 	Answer       []byte
@@ -127,6 +128,7 @@ func TestEndpoint(t *testing.T) {
 		t.Fatal("open identity")
 	}
 	self := store.Settings().NodeID
+	cert := store.Certificate()
 	if store.Close() != nil || self != req.Plan.Self {
 		t.Fatal("wrong instance")
 	}
@@ -134,6 +136,15 @@ func TestEndpoint(t *testing.T) {
 	defer stop()
 	unblock := context.AfterFunc(ctx, func() { os.Stdin.Close() })
 	defer unblock()
+	if req.Check != nil {
+		report, err := checkOnly(t, ctx, c, cert, req, in, out)
+		record("ice_check", at, err)
+		if err != nil {
+			need(t, out.Encode(event{Stage: outcome(err)}))
+		}
+		need(t, out.Encode(report))
+		return
+	}
 	var r *round
 	if req.Observe != nil {
 		s := &socket{PacketConn: c, bound: endpoint(c.LocalAddr()), policy: req.Plan}
